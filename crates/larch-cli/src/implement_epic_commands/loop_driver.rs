@@ -7,6 +7,7 @@
 use super::{
     Run,
     bindings::{bindings_dir, read_binding, write_binding},
+    check_pin,
     ledger::{RUN_TSV, ledger, read_pairs},
     read_optional_file,
     watching::check_transcript,
@@ -364,6 +365,8 @@ pub fn recorded_late(
     let Some(at) = ours.iter().position(|row| row.id == key) else {
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
+    // A binding leads here past the check at the command's entry.
+    check_pin(&place.dir)?;
     let later = &ours[at + 1..];
     // The cuts of the loop's later sessions, and its others.
     let (mut later_cuts, cuts): (Vec<Cut>, Vec<Cut>) = read_cuts(&place.dir)?

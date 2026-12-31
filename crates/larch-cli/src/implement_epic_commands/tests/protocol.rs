@@ -8,19 +8,18 @@ mod protocol_tests {
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, StartRunArgs,
+        bindings::runs,
         checkpoint::{checkpoint, start_run},
-        dispatch, refuse_protocol_one,
+        dispatch, refuse_protocol,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::{pin_refused, protocol_1_refused},
         table::{StateTable, Step, StepKind},
     };
     use std::{fs, path::Path};
 
     const BROKEN: &str = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
-    const NEWER: &str = "this epic's records are protocol 9, newer than this larch reads";
 
     fn world(kind: ForgeKind) -> World {
         let n = names(kind);
@@ -143,7 +142,12 @@ mod protocol_tests {
         // Records of an unknown protocol: refused by every reader.
         let newer = good.replace("Protocol: 2", "Protocol: 9");
         set_body(&world, n.epic, &newer);
-        assert_eq!(start(&world, n.epic, "newer"), Err(NEWER.to_owned()));
+        assert_eq!(
+            start(&world, n.epic, "newer"),
+            runs()
+                .check("the epic's state block", 9)
+                .map(|()| Vec::new())
+        );
         let faults = state_faults(&world, n.epic, "audit-newer");
         assert!(faults.contains("it declares protocol 9"), "{faults}");
 
@@ -159,7 +163,8 @@ mod protocol_tests {
         )
         .expect("protocol-1 state");
         set_body(&world, n.epic, &old);
-        let refused = Err(protocol_1_refused("the epic's state block"));
+        let why = runs().check("the epic's state block", 1).expect_err("old");
+        let refused = Err(why);
         assert_eq!(start(&world, n.epic, "old"), refused);
         assert!(!world.scratch().join("old").exists());
         assert_eq!(run_checkpoint(&world), refused);
@@ -233,7 +238,7 @@ mod protocol_tests {
         });
         let parsed = Line::try_parse_from(std::iter::once("implement-epic").chain(argv))
             .unwrap_or_else(|error| panic!("{line}: {error}"));
-        let said = refuse_protocol_one(&parsed.verb);
+        let said = refuse_protocol(&parsed.verb);
         if said.is_err() {
             assert_eq!(dispatch(parsed.verb).map(drop), said, "{line}");
         }
@@ -273,8 +278,7 @@ mod protocol_tests {
         all(&|_| Ok(()));
         for (text, found) in [
             (None, "is missing"),
-            (Some("1\n"), "holds `1`"),
-            (Some("3\n"), "holds `3`"),
+            (Some("0\n"), "holds `0`"),
             (Some("x\n"), "holds `x`"),
             (Some("2\n\n"), "holds `2\\n`"),
             (Some(" 2\n"), "holds ` 2`"),
@@ -282,14 +286,20 @@ mod protocol_tests {
         ] {
             pin(text);
             let files = tree(world.scratch());
-            all(&|dir| Err(pin_refused(&dir.display().to_string(), found)));
+            all(&|dir| Err(runs().pin_refused(&dir.display().to_string(), found)));
             assert_eq!(tree(world.scratch()), files);
         }
+        // One of another larch's names its protocol, whichever it is.
+        for protocol in [1, 3] {
+            pin(Some(&format!("{protocol}\n")));
+            all(&|dir| runs().check(&dir.display().to_string(), protocol));
+        }
+        pin(Some("\n"));
         fs::write(run.join("protocol"), "2\n").expect("pin");
         let pairs = format!("loop\t{}\nloop_id\tl\n", looped.display());
         fs::write(run.join("run.tsv"), pairs).expect("run");
         for line in RUN_VERBS {
-            let refused = pin_refused(&looped.display().to_string(), "holds ``");
+            let refused = runs().pin_refused(&looped.display().to_string(), "holds ``");
             assert_eq!(checked(line, run, &looped), Err(refused), "{line}");
         }
         // Processes are stopped whatever became of the loop.
@@ -304,19 +314,15 @@ mod protocol_tests {
         for (line, what) in [
             (
                 "start-run --scratch none --epic acme/app#1 --session 1",
-                "a run started without `--protocol 2`",
+                "the run asked for",
             ),
             (
                 "start-run --scratch none --epic acme/app#1 --session 1 --protocol 1",
-                "a run started without `--protocol 2`",
+                "the run asked for",
             ),
             ("round --dir none", "`round --dir`"),
         ] {
-            assert_eq!(
-                checked(line, none, none),
-                Err(protocol_1_refused(what)),
-                "{line}"
-            );
+            assert_eq!(checked(line, none, none), runs().check(what, 1), "{line}");
         }
         assert!(!none.exists());
     }

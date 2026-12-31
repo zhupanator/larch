@@ -7,7 +7,7 @@
 use super::{
     Run,
     binding::Pace,
-    check_run_of,
+    check_pin, check_run_of,
     granting::{put_back, read_ledger, rewrite},
     issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},

@@ -125,7 +125,7 @@ pub struct Proposal<'a> {
 }
 
 /// The lines of a finding's text that come behind its failure.
-const BEHIND: [&str; 3] = ["Rules:", "Assumption:", "Repair:"];
+pub(super) const BEHIND: [&str; 3] = ["Rules:", "Assumption:", "Repair:"];
 
 impl Proposal<'_> {
     /// The path or requirement, then the line: claims in this order show

@@ -226,6 +226,7 @@ mod review_engine_tests {
                 against: Vec::new(),
                 changed: None,
                 same: Vec::new(),
+                known: None,
             }],
         }
     }
@@ -284,6 +285,7 @@ mod review_engine_tests {
             place: place(1),
             claims: reference(&inventory()),
             positions: vec![reference(&positions())],
+            choices: None,
             items: vec![Item {
                 id: item_id("1"),
                 claims: first_claim(),
@@ -300,6 +302,7 @@ mod review_engine_tests {
                 unfiltered: false,
                 beside: Vec::new(),
                 disagreement: Some(apart()),
+                known: None,
             }],
         }
     }
@@ -607,7 +610,7 @@ mod review_engine_tests {
     }
 
     #[test]
-    fn a_repair_is_chosen_in_one_of_three_ways() {
+    fn a_repair_is_chosen_in_one_of_four_ways() {
         let with = |candidates: &[Candidate], chosen: Chosen| {
             let mut record = settlement();
             if let Settled::Repair { choice, .. } = &mut record.items[0].outcome {
@@ -622,17 +625,18 @@ mod review_engine_tests {
         let split = [
             candidate("a", &["driver"], &[]),
             candidate("b", &["epic-generic"], &["driver"]),
-            candidate("c", &[], &[]),
         ];
-        let none = [candidate("c", &[], &[])];
+        let infeasible = |why: &str| Chosen::Infeasible {
+            why: why.to_owned(),
+        };
         let written = || Chosen::Written {
             repair: "d".to_owned(),
         };
         let good = [
             with(&two, Chosen::Supported { candidate: 0 }),
             with(&split, Chosen::ByDriver { candidate: 1 }),
-            with(&none, written()),
             with(&[], written()),
+            with(&[], infeasible("the format is fixed")),
         ];
         for record in good {
             let text = write(&record).expect("text");
@@ -644,6 +648,7 @@ mod review_engine_tests {
             with(&two, Chosen::ByDriver { candidate: 0 }),
             with(&split, Chosen::ByDriver { candidate: 2 }),
             with(&split, written()),
+            with(&split, infeasible("the format is fixed")),
         ];
         for record in bad {
             refused(record, |_| {}, "chosen as it says");
@@ -654,6 +659,9 @@ mod review_engine_tests {
         ];
         let chosen = Chosen::ByDriver { candidate: 0 };
         refused(with(&both, chosen), |_| {}, "named twice");
+        let nobodys = [candidate("c", &[], &[])];
+        refused(with(&nobodys, written()), |_| {}, "adequate to nobody");
+        refused(with(&[], infeasible(" ")), |_| {}, "is blank");
         let supports = |it: &mut Positions| it.items[0].repairs[1].supported = true;
         refused(positions(), supports, "two repairs are supported");
     }

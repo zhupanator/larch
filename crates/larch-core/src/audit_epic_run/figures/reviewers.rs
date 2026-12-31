@@ -23,6 +23,7 @@ use crate::{
         panel_pins::{Cli, Role},
         timeline::{CheckState, CheckedEntry, Disposition, FindingsNote, Text, parse},
     },
+    review_engine::costs::ExecutionKey,
 };
 use std::collections::BTreeSet;
 
@@ -335,6 +336,8 @@ fn calls<'a>(rows: &[&'a Row]) -> (Vec<Call<'a>>, Vec<&'a Row>) {
     for row in only(rows, is_call) {
         match CallKey::parse(cell(row, "agent")) {
             Some(key) => calls.push(Call { key, row }),
+            // Protocol 3's reviewers are no CLIs, and have a table of their own.
+            None if ExecutionKey::parse(cell(row, "agent")).is_some() => {}
             None => unread.push(row),
         }
     }

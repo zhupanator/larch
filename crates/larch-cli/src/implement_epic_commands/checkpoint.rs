@@ -384,6 +384,7 @@ async fn carry_rows(
                     agent: row.column("agent").to_owned(),
                     first_id: row.column("first_id").to_owned(),
                     last_id: row.column("last_id").to_owned(),
+                    session: session.clone(),
                     key: row.key,
                     item: row.item,
                     role: row.role,
@@ -1048,7 +1049,7 @@ fn costs(
     let (found, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
         Ok((found, pricing, loop_row)) => {
             // Each work's next call or agent waits for this (#9184).
-            super::work::mark_priced(run, &found.rows);
+            super::work::mark_priced(run, &found.own_calls);
             (found, pricing, loop_row)
         }
         Err(why) => {

@@ -5,6 +5,7 @@
 
 use super::protocol;
 use super::table::{WaitingKind, WaitingRow};
+use crate::review_engine::costs::is_apart;
 
 /// A session's verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -345,6 +346,7 @@ pub fn explain_trip(kept: Result<Option<&str>, &str>, last: &str) -> TripExplain
             "the cause is ambiguous: the average cost of {which} steps, or child step {which} itself, was {at_least}${figure}, over the ${limit} limit, and this record of an earlier larch does not say which"
         ),
         (_, work) if super::work::is_item(work) => format!("work item {work} {across}"),
+        (_, review) if is_apart(review) => format!("the review {review} {across}"),
         (_, child) => format!("child step {child} {across}"),
     };
     let evidence = if !missing.is_empty() {

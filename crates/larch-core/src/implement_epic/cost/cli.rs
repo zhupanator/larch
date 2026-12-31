@@ -14,12 +14,13 @@
 //!
 //! Every function here is pure; the CLI owns the files and the forge.
 
-use super::{AgentRow, Amount, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
+use super::{AgentRow, Amount, TEN_THOUSANDTH, prices::Billing, prices::PriceTable, prices::Rate};
 use crate::implement_epic::{
     is_token,
     panel_pins::{Cli, Role},
     records::CostRow,
 };
+use crate::review_engine::costs::ExecutionKey;
 use crate::reviewer_panel::PanelUsage;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,10 +157,11 @@ impl<'a> CallKey<'a> {
     }
 }
 
-/// Whether `text` is a key as [`UsageRow::key`] writes it.
+/// Whether `text` is a key as [`UsageRow::key`] writes it, or that of a launch
+/// under protocol 3.
 #[must_use]
 pub fn is_cli_key(text: &str) -> bool {
-    CallKey::parse(text).is_some()
+    CallKey::parse(text).is_some() || ExecutionKey::parse(text).is_some()
 }
 
 /// A CLI call's cost role: `review-codex`, `discuss-cursor`, `check-opus`.
@@ -349,11 +351,37 @@ pub fn price_usage(rows: &[UsageRow], table: &PriceTable) -> Result<Vec<AgentRow
 }
 
 fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
-    let usage = &row.usage;
+    let rate = table.lookup(&row.model, row.billing)?;
+    let times = (row.start.as_str(), row.end.as_str());
+    Ok(AgentRow {
+        cli_key: Some(row.key()),
+        description: row.description(),
+        item: row.step.clone(),
+        role: row.cost_role(),
+        ..call_row(
+            &row.usage,
+            row.whole,
+            (rate, row.billing),
+            &row.model,
+            times,
+        )
+    })
+}
+
+/// The row of one call that used `usage`, or at least that unless `whole`,
+/// priced at `rate`. Whose call it is the caller adds.
+#[must_use]
+pub fn call_row(
+    usage: &PanelUsage,
+    whole: bool,
+    (rate, billing): (Rate, Billing),
+    model: &str,
+    (start, end): (&str, &str),
+) -> AgentRow {
     let request = super::Request {
         id: String::new(),
-        model: row.model.clone(),
-        time: row.start.clone(),
+        model: model.to_owned(),
+        time: start.to_owned(),
         input: usage.input,
         output: usage.output,
         cache_read: usage.cache_read,
@@ -361,14 +389,10 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         write_1h: usage.cache_write_1h,
         split_unread: false,
     };
-    let cost = Amount::from(table.lookup(&row.model, row.billing)?.cost(&request));
-    Ok(AgentRow {
+    let cost = Amount::from(rate.cost(&request));
+    AgentRow {
         id: "-".to_owned(),
-        cli_key: Some(row.key()),
-        billing: Some(row.billing),
-        description: row.description(),
-        item: row.step.clone(),
-        role: row.cost_role(),
+        billing: Some(billing),
         requests: 1,
         peak: usage.input + usage.cache_read + usage.cache_write,
         input: usage.input,
@@ -377,17 +401,17 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         write_5m: request.write_5m,
         write_1h: request.write_1h,
         starts: 1,
-        first: row.start.clone(),
-        last: row.end.clone(),
+        first: start.to_owned(),
+        last: end.to_owned(),
         // A subscription's call adds nothing to the run, whatever it used.
-        cost: if row.whole || row.billing == Billing::Subscription {
+        cost: if whole || billing == Billing::Subscription {
             cost
         } else {
             cost.lacking()
         },
-        models: BTreeSet::from([row.model.clone()]),
+        models: BTreeSet::from([model.to_owned()]),
         ..AgentRow::default()
-    })
+    }
 }
 
 /// A `cli:` row of an earlier costs comment as the agents row it was

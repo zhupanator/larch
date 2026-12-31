@@ -90,6 +90,27 @@ mod shared_notes_tests {
         assert_eq!(now.held_notes().len(), 1);
         assert_eq!(rewritten("of acme/app#8\n", moved), "of new/r#8\n");
 
+        // A step may be called `shared`, in the block as in the file.
+        for shared in [false, true] {
+            let mut named = self::table(&["Read acme/app#7 first."]);
+            named.steps[0].name = "shared".to_owned();
+            if shared {
+                define(&mut named, "rules", "Read acme/app#7 first.").expect("defined");
+                join(&mut named, "rules", &names(&["shared"])).expect("joined");
+            }
+            let block = |text: &str| format!("Protocol: 2\n\n```state.tsv\n{text}```\n");
+            let file = rewritten(&named.render(), moved);
+            assert_eq!(rewritten(&block(&named.render()), moved), block(&file));
+            let now = StateTable::parse_for(&file, 2).expect("a table");
+            assert_eq!(now.steps[0].issue.as_deref(), Some("new/r#1"));
+            assert_eq!(notes(&now), ["Read new/r#7 first."]);
+            assert_eq!(now.held_notes(), [] as [String; 0]);
+        }
+        assert_eq!(
+            rewritten("shared\tacme/app#1\n", moved),
+            "shared\tnew/r#1\n"
+        );
+
         // The change would give a cut text the end it lost.
         let mut other = self::table(&["own"]);
         define(&mut other, "rules", "Read acme/app2").expect("defined");

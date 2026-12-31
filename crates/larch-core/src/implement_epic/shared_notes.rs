@@ -110,23 +110,27 @@ impl Line {
     }
 }
 
-/// `text`, of a state table or any other, with `change` made in it. A shared
-/// note's line gets the digest of its changed text; a broken one stays as it is.
+/// `text`, of a run's file or a state block, with `change` made in it. Of the
+/// lines before a state table's header, a shared note's gets the digest of its
+/// changed text, and a broken one stays as it is. A row named `shared` is a row.
 #[must_use]
 pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
-    if !text.lines().any(is_shared_line) {
-        return change(text);
-    }
+    let (shared, table) = SharedNotes::split(text);
+    let header = table.lines().next().unwrap_or_default();
+    let mut ahead = !shared.is_empty() && header.split('\t').any(|cell| cell == "note");
     let lines = text.split_inclusive('\n').map(|line| {
         let own = line.trim_end_matches(['\n', '\r']);
-        match is_shared_line(own).then(|| Line::parse(own)) {
-            Some(Line::Whole { name, text }) => {
-                let text = change(&text);
-                Line::Whole { name, text }.render() + &line[own.len()..]
-            }
-            Some(Line::Broken { .. }) => line.to_owned(),
-            None => change(line),
+        if ahead && is_shared_line(own) {
+            return match Line::parse(own) {
+                Line::Whole { name, text } => {
+                    let text = change(&text);
+                    Line::Whole { name, text }.render() + &line[own.len()..]
+                }
+                Line::Broken { .. } => line.to_owned(),
+            };
         }
+        ahead = own == "```state.tsv" || ahead && own.trim().is_empty();
+        change(line)
     });
     lines.collect()
 }

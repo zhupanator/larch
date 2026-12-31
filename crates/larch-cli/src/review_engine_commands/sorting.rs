@@ -6,12 +6,13 @@
 //! a stopped one ended, and no decision on record is asked for again.
 
 use super::driving::{
-    Brought, Ended, Out, Work, attempted, counting, drive, keep, load, miss, missed, save,
+    Brought, CONVERSATION, Ended, Out, Work, attempted, counting, drive, keep, load, miss, missed,
+    save,
 };
 use crate::run_and_debug_commands::review::held;
 use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath, ObjectId, RepositoryRead as _, Revision as GitRevision,
+    GitPath, HeldFile, ObjectId, RepositoryRead as _, Revision as GitRevision,
     implement_epic::panel_answer::Fault,
     redact_issue_text_outbound,
     review_engine::{
@@ -59,9 +60,18 @@ pub struct Asked<'a> {
     /// The launches to count as failed attempts, whose end nobody knows. Each is
     /// one that [`Sorted::Uncertain`] named.
     pub lost: &'a [Launched],
-    /// The round's sorted claims as they came back from their comment, on a
-    /// machine that has none of the judges' answers.
-    pub restored: Option<&'a Inventory>,
+    /// What came back from the review's comments, on a machine that has none of
+    /// the judges' answers.
+    pub restored: Option<Restored<'a>>,
+}
+
+/// A round's sorting as its comments hold it.
+#[derive(Clone, Copy)]
+pub struct Restored<'a> {
+    /// What [`begin`] gave.
+    pub plan: &'a Plan,
+    /// The result, if there was one.
+    pub sorted: Option<&'a Inventory>,
 }
 
 /// How the sorting ended. Only the first is a result, and the others spend no
@@ -82,6 +92,17 @@ pub enum Sorted {
 /// the same time.
 pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, String> + Sync + 'a;
 
+/// Freeze how the round's new claims are to be decided, for the caller to post
+/// before it has them sorted: only with that does another machine know which
+/// claims a judge's call was about. `None` without a claim.
+///
+/// # Errors
+/// As [`sort`].
+pub fn begin(asked: &Asked<'_>) -> Result<Option<Plan>, String> {
+    let _held = taken(asked)?;
+    Ok(frozen(asked)?.map(|(_, plan)| plan))
+}
+
 /// Have the round's new claims sorted to the end. Without a claim it calls
 /// nobody. One command at a time sorts a round.
 ///
@@ -90,22 +111,13 @@ pub type Launcher<'a> = dyn Fn(&CallId, &Launch, &Path) -> Result<Brought, Strin
 /// material, and what [`drive`] refuses.
 pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> {
     let inventory = asked.inventory;
-    let begun = inventory.claims.is_empty() || inventory.sorting == Sorting::Pending;
-    if !begun {
-        return Err(format!("the claims of {} were sorted", inventory.place));
-    }
-    let dir = asked.dir;
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let _held = held(dir)?;
-    hold_claims(asked)?;
-    if inventory.claims.is_empty() {
+    let _held = taken(asked)?;
+    let Some((judge, plan)) = frozen(asked)? else {
         return Ok(Sorted::Done(Box::new(inventory.clone())));
+    };
+    if let Some(sorted) = asked.restored.and_then(|it| it.sorted) {
+        return brought(asked, sorted);
     }
-    if let Some(restored) = asked.restored {
-        return brought(asked, restored);
-    }
-    let judge = judge(asked)?;
-    let plan = freeze(asked, judge)?;
     // A result that is there is held to the answers it was made of.
     let before = load::<Inventory>(asked.dir, SORTED, &inventory.place)?;
     let launch = before.is_none().then_some(launch);
@@ -203,6 +215,36 @@ fn bound(plan: &Plan, about: &impl serde::Serialize) -> Result<String, String> {
     Ok(format!("{}\n{about}\n", Digest::of(&write(plan)?)))
 }
 
+/// The round's directory, for this command alone.
+fn taken(asked: &Asked<'_>) -> Result<HeldFile, String> {
+    let dir = asked.dir;
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    held(dir)
+}
+
+/// The judge and the plan of the round's claims, both kept. `None` without a
+/// claim.
+fn frozen<'a>(asked: &Asked<'a>) -> Result<Option<(&'a Reviewer, Plan)>, String> {
+    let inventory = asked.inventory;
+    let place = &inventory.place;
+    if !inventory.claims.is_empty() && inventory.sorting != Sorting::Pending {
+        return Err(format!("the claims of {place} were sorted"));
+    }
+    if let Some(restored) = &asked.restored
+        && restored.plan.claims != RecordRef::of(inventory, &write(inventory)?)
+    {
+        return Err(format!(
+            "the sorting that came back is of other claims than those of {place}"
+        ));
+    }
+    hold_claims(asked)?;
+    if inventory.claims.is_empty() {
+        return Ok(None);
+    }
+    let judge = judge(asked)?;
+    Ok(Some((judge, freeze(asked, judge)?)))
+}
+
 /// The sorted claims that came back, held to the round's claims and to a result
 /// that is here.
 fn brought(asked: &Asked<'_>, restored: &Inventory) -> Result<Sorted, String> {
@@ -246,8 +288,8 @@ fn hold_claims(asked: &Asked<'_>) -> Result<(), String> {
     }
 }
 
-/// Keep how the claims are to be decided, or go on with what was kept. The
-/// parts stay what they were at the start.
+/// Keep how the claims are to be decided, or go on with what was kept here or
+/// came back. The parts stay what they were at the start.
 fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
     let (dir, inventory) = (asked.dir, asked.inventory);
     let claims = write(inventory)?;
@@ -260,15 +302,28 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
         (&judge.setup, &substitute.setup),
         asked.limit,
     );
-    if let Some(before) = load::<Plan>(dir, PLAN, &inventory.place)? {
+    let here = load::<Plan>(dir, PLAN, &inventory.place)?;
+    let there = asked.restored.map(|it| it.plan);
+    if let Some(before) = here.as_ref().or(there) {
         now.parts.clone_from(&before.parts);
-        if before != now {
+        if *before != now || there.is_some_and(|there| *there != now) {
             return Err(format!(
                 "{}: the sorting was begun with another judge, brief or material",
                 dir.join(PLAN).display()
             ));
         }
-        return Ok(before);
+        if here.is_some() {
+            return Ok(now);
+        }
+    } else {
+        for (number, _) in (1..).zip(&now.parts) {
+            let of = call(&inventory.place, &party, Duty::Sort, number)?.assignment;
+            if (asked.conversation)(&of).join(CONVERSATION).exists() {
+                return Err(format!(
+                    "a judge was asked about {of}, and nothing here says about which claims"
+                ));
+            }
+        }
     }
     save(dir, PLAN, &now)?;
     Ok(now)

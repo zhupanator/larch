@@ -8,9 +8,10 @@ use super::{
     sorting::{Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
+use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath, RepositoryErrorKind, RepositoryRead as _, Revision as GitRevision,
-    balanced_fence_line_indices,
+    GitPath, ObjectId, RepositoryError, RepositoryErrorKind, RepositoryRead as _,
+    Revision as GitRevision, balanced_fence_line_indices,
     review_engine::{
         call::{CallId, Duty},
         conversation::{Launched, Missed, RunsOn},
@@ -233,42 +234,73 @@ pub fn rule_files(
         .collect();
     let mut seen = BTreeSet::new();
     let mut found = BTreeMap::new();
-    let mut links = BTreeMap::new();
-    while let Some(path) = due.pop() {
-        if !seen.insert(path.clone()) {
+    while let Some(named) = due.pop() {
+        if !seen.insert(named.clone()) {
             continue;
         }
-        let name = GitPath::new(path.as_bytes());
-        let text = match repository.blob_at_commit(&commit, &name) {
-            Ok(Some(text)) => text,
-            Ok(None) => continue,
-            // A directory or a submodule.
-            Err(error) if error.kind() == RepositoryErrorKind::ObjectType => continue,
-            Err(error) => return Err(failed(&error)),
+        let path = leads(&repository, &commit, &named).map_err(|error| failed(&error))?;
+        let text = match &path {
+            None => None,
+            Some(path) => {
+                match repository.blob_at_commit(&commit, &GitPath::new(path.as_bytes())) {
+                    // A directory or a submodule is no rule file.
+                    Err(error) if error.kind() == RepositoryErrorKind::ObjectType => None,
+                    text => text.map_err(|error| failed(&error))?,
+                }
+            }
         };
+        let (Some(path), Some(text)) = (&path, text) else {
+            if path.as_ref() != Some(&named) {
+                let gone = "This name leads by a symlink to no file of the repository.\n";
+                found.insert(named, gone.to_owned());
+            }
+            continue;
+        };
+        if *path != named {
+            due.push(path.clone());
+            continue;
+        }
         let text = String::from_utf8(text).map_err(|_| failed(&format!("{path} is no UTF-8")))?;
         let directory = path.rfind('/').map_or("", |at| &path[..=at]);
-        let link = repository.is_symlink_at_commit(&commit, &name);
-        if link.map_err(|error| failed(&error))? {
-            let to = within(directory, &text);
-            due.extend(to.clone());
-            links.insert(path, to);
-            continue;
-        }
         due.extend(imports(&text).filter_map(|import| within(directory, import)));
-        found.insert(path, text);
-    }
-    for path in links.keys() {
-        let mut to = links[path].as_ref();
-        for _ in &links {
-            to = to.and_then(|name| links.get(name).map_or(Some(name), Option::as_ref));
-        }
-        if to.is_none_or(|name| !found.contains_key(name)) {
-            let gone = "This rule file is a symlink that leads to no file of the repository.\n";
-            found.insert(path.clone(), gone.to_owned());
-        }
+        found.insert(named, text);
     }
     Ok(found.into_iter().collect())
+}
+
+/// The most symlinks followed for one path, as an operating system has such a
+/// limit too.
+const LINKS: usize = 40;
+
+/// The path that `path` leads to at `commit`, each symlink in it followed. `None`
+/// for one that leads out of the repository or round in a circle.
+fn leads(
+    repository: &GixRepository,
+    commit: &ObjectId,
+    path: &str,
+) -> Result<Option<String>, RepositoryError> {
+    let mut path = path.to_owned();
+    for _ in 0..LINKS {
+        let mut link = None;
+        for end in (path.match_indices('/').map(|(at, _)| at)).chain([path.len()]) {
+            let name = GitPath::new(&path.as_bytes()[..end]);
+            if repository.is_symlink_at_commit(commit, &name)? {
+                let to = repository.blob_at_commit(commit, &name)?;
+                link = Some((end, to.unwrap_or_default()));
+                break;
+            }
+        }
+        let Some((end, to)) = link else {
+            return Ok(Some(path));
+        };
+        let directory = path[..end].rfind('/').map_or("", |at| &path[..=at]);
+        let to = String::from_utf8(to).ok();
+        let Some(to) = to.and_then(|to| within(directory, &format!("{to}{}", &path[end..]))) else {
+            return Ok(None);
+        };
+        path = to;
+    }
+    Ok(None)
 }
 
 /// The paths that `text` imports, one a line. An example in a fence is none.

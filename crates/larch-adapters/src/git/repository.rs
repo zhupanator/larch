@@ -365,18 +365,20 @@ impl GixRepository {
     }
 
     /// Return whether the entry of `path` at a commit is a symlink, whose blob is
-    /// the path it leads to. A path that isn't there is none.
+    /// the path it leads to. A directory and a path that isn't there are none.
     ///
     /// # Errors
     ///
-    /// Returns a typed hash, missing-object, object-type, or tree-read failure.
+    /// Returns a typed hash, missing-object, or tree-read failure.
     pub fn is_symlink_at_commit(
         &self,
         commit: &ObjectId,
         path: &GitPath,
     ) -> Result<bool, RepositoryError> {
-        let entry = file_entry(&self.local()?, commit, path)?;
-        Ok(entry.is_some_and(|(mode, _)| mode.is_link()))
+        match file_entry(&self.local()?, commit, path) {
+            Err(error) if error.kind() == RepositoryErrorKind::ObjectType => Ok(false),
+            entry => Ok(entry?.is_some_and(|(mode, _)| mode.is_link())),
+        }
     }
 
     /// Return the object ID of one regular-file or symlink tree entry at a commit.

@@ -334,8 +334,14 @@ mod review_engine_searching_tests {
         fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
         link("docs/team.md", "AGENTS.md");
         link("../out.md", "CONTRIBUTING.md");
+        // One through a linked directory, and two that lead to each other.
+        link("docs", "shared");
+        link("shared/deep.md", "ARCHITECTURAL_INVARIANTS.md");
+        link("api/CLAUDE.md", "ARCHITECTURAL_GUIDELINES.md");
+        link("../ARCHITECTURAL_GUIDELINES.md", "api/CLAUDE.md");
         let linked = commit(&[
             ("docs/team.md", "@style.md\n@../docs\n"),
+            ("docs/deep.md", "deep"),
             ("CLAUDE.md", "```\n@web/AGENTS.md\n```\n"),
         ]);
         fs::remove_file(dir.join("AGENTS.md")).expect("replaced");
@@ -356,15 +362,20 @@ mod review_engine_searching_tests {
         assert_eq!(
             names,
             [
+                "ARCHITECTURAL_GUIDELINES.md",
                 "CLAUDE.md",
                 "CONTRIBUTING.md",
+                "api/CLAUDE.md",
                 "api/v1/AGENTS.md",
+                "docs/deep.md",
                 "docs/style.md",
                 "docs/team.md"
             ]
         );
-        assert!(shared[1].1.contains("leads to no file"));
-        assert!(shared[4].1.starts_with("@style.md"));
+        for lost in [0, 2, 3] {
+            assert!(shared[lost].1.contains("to no file"));
+        }
+        assert!(shared[7].1.starts_with("@style.md"));
         let found = rules(&base);
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(

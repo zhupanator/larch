@@ -8,7 +8,7 @@
 //! transcript's usage touches.
 
 use super::{
-    Found,
+    Found, agent_and_line,
     agents::{Counted, FIXER, OWNER, rows_of},
     dash, dashes,
     lines::{Call, Line, Transcript},
@@ -700,7 +700,7 @@ impl WorkTables {
                     tables.fixers.read += usize::from(transcript.is_some());
                 }
                 let [asked_type, asked_model, asked_effort] = asked
-                    .get(id)
+                    .get(agent_and_line(id).0)
                     .cloned()
                     .unwrap_or_else(|| [dash(), dash(), dash()]);
                 let Some((transcript, gaps)) = transcript else {

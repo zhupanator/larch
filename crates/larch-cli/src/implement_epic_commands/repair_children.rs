@@ -114,6 +114,34 @@ pub async fn answered(
     save(&work.dir, GROUPS, &grouping)
 }
 
+/// File `grouping`, which nobody has to agree on any more, and the lines that tell
+/// of it. `false` when nobody knows yet whether an issue was made.
+///
+/// # Errors
+/// As [`next`].
+pub(super) async fn file_groups(
+    forge: &dyn RunForge,
+    run: &Run,
+    reviewed: &Reviewed<'_>,
+    grouping: &Grouping,
+) -> Result<(bool, Vec<String>), String> {
+    let mut work = Work::open(forge, run, reviewed)?;
+    let _held = held_in_turn(&work.dir)?;
+    work.moved = moved_out(forge, run).await?;
+    // As they were first filed, by the names that the projects have now.
+    let known = kept::<Grouping>(&work.dir.join(GROUPS), reviewed.place, &work.moves)?;
+    let known = known.map(|it| renamed(&it, &work.moves)).transpose()?;
+    if known.as_ref() != Some(grouping) {
+        work.room(grouping).await?;
+        save(&work.dir, GROUPS, grouping)?;
+    }
+    let filed = work.file(grouping).await?;
+    if filed {
+        work.keep_private(&run.table()?)?;
+    }
+    Ok((filed, work.lines))
+}
+
 /// The text of an issue with the comments that the run's account made there.
 async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
     let failed = |why: Failure| format!("{reference}: {why}");
@@ -216,6 +244,7 @@ impl<'a> Work<'a> {
         let name = match place.unit {
             Unit::Epic { cycle } => format!("C{cycle}-R{}", place.round),
             Unit::Repairs { cycle, .. } => format!("C{cycle}-V"),
+            Unit::Resolution { ref check } => check.to_uppercase(),
             _ => return Err(format!("{place} is no round of an epic's review")),
         };
         if place.subject != run.epic() {
@@ -1226,7 +1255,7 @@ fn number_of(issue: &str) -> Result<u64, String> {
 
 /// How long the creation that `pending` tells of may still be missing from the
 /// forge's list.
-fn still_late(pending: &std::path::Path) -> Result<Option<Duration>, String> {
+pub(super) fn still_late(pending: &std::path::Path) -> Result<Option<Duration>, String> {
     let made = fs::metadata(pending).and_then(|it| it.modified());
     let made = made.map_err(|error| format!("{}: {error}", pending.display()))?;
     // A clock that was set back tells nothing: wait.

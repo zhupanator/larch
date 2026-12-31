@@ -646,6 +646,7 @@ mod going_on_tests {
             severity: Severity::Blocking,
             findings: Vec::new(),
             why: "it loses a page".to_owned(),
+            older: false,
         };
         let checked = LateChecked {
             place: Place {
@@ -672,6 +673,7 @@ mod going_on_tests {
             severity: Severity::Blocking,
             findings: Vec::new(),
             why: "nobody checked it".to_owned(),
+            older: false,
         };
         let mut played = Played::new();
         played.round(0, 1);

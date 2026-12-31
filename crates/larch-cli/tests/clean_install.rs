@@ -1858,6 +1858,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "grand-turn",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-grand-resolve",
+        "implement-epic",
+        "grand-resolve",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-grand-review",
         "implement-epic",
         "grand-review",

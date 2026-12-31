@@ -76,7 +76,7 @@ pub struct Outcome {
 }
 
 /// Asks several roles the same at one time.
-pub(super) struct Several<'a> {
+pub struct Several<'a> {
     pub place: &'a Place,
     pub duty: Duty,
     pub keeper: &'a Keeper<'a>,
@@ -86,7 +86,7 @@ pub(super) struct Several<'a> {
 
 /// Has one reviewer answer, in the folder of its conversation, with the launch to
 /// count as lost.
-pub(super) type One<'a, T> = dyn Fn(&Path, &CallId, Result<&RunsOn, &Out>, Option<&Launched>) -> Result<Ended<T>, String>
+pub type One<'a, T> = dyn Fn(&Path, &CallId, Result<&RunsOn, &Out>, Option<&Launched>) -> Result<Ended<T>, String>
     + Sync
     + 'a;
 
@@ -191,7 +191,21 @@ impl Merged<'_> {
         calls: &Calls<'_>,
         tell: &Tell<'_>,
     ) -> Result<Result<Outcome, Stand>, String> {
-        self.settled(of, false, calls, tell)
+        let checked = self.settled(of, false, calls, tell)?;
+        Ok(checked.map(|(outcome, _)| outcome))
+    }
+
+    /// [`Self::check`], with what each project is told of what it found.
+    ///
+    /// # Errors
+    /// As [`Self::check`].
+    pub fn worded(
+        &self,
+        of: &Check<'_>,
+        calls: &Calls<'_>,
+        tell: &Tell<'_>,
+    ) -> Result<Result<(Outcome, Vec<Findings>), Stand>, String> {
+        self.settled(of, true, calls, tell)
     }
 
     /// [`Self::check`]. With `worded` each project has its findings of it as well.
@@ -201,7 +215,7 @@ impl Merged<'_> {
         worded: bool,
         calls: &Calls<'_>,
         tell: &Tell<'_>,
-    ) -> Result<Result<Outcome, Stand>, String> {
+    ) -> Result<Result<(Outcome, Vec<Findings>), Stand>, String> {
         of.place.check()?;
         if of.repairs.revisions != revisions(self.changes) {
             return Err(format!("{}: other commits are read", of.place));
@@ -251,18 +265,24 @@ impl Merged<'_> {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(Err(stand)),
         };
-        if worded && let Err(stand) = settling.worded(&sorted)? {
-            return Ok(Err(stand));
-        }
+        let told = if worded {
+            match settling.worded(&sorted)? {
+                Ok(told) => told,
+                Err(stand) => return Ok(Err(stand)),
+            }
+        } else {
+            Vec::new()
+        };
         let discussion = keeper.discussion(of.place.round);
         let settled = Discussed::again(&discussion, &sorted)?;
         let mut confirmed = settled.confirmed()?;
         let again = repeated(&earlier, &sorted, &confirmed)?;
         confirmed.extend(again);
-        Ok(Ok(Outcome {
+        let outcome = Outcome {
             verdicts: verdicts(of.repairs, &checked)?,
             confirmed,
-        }))
+        };
+        Ok(Ok((outcome, told)))
     }
 
     /// The rounds and checks before the one at `place`, and the claims of the focused
@@ -365,7 +385,7 @@ impl Merged<'_> {
             note: &subject.note(),
         };
         let outcome = match self.settled(&of, true, calls, tell)? {
-            Ok(outcome) => outcome,
+            Ok((outcome, _)) => outcome,
             Err(stand) => return Ok(Err(stand)),
         };
         let (repairs, conditions) = subject.judged(&outcome.verdicts)?;

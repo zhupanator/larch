@@ -30,6 +30,7 @@ mod debugging;
 mod deciding;
 mod epic_check;
 mod epic_driver;
+mod epic_resolution;
 mod epic_snapshot;
 pub mod evidence_gate;
 mod finding;
@@ -212,6 +213,15 @@ pub enum ImplementEpicCommand {
     /// List the call forms of a role, `owner`, `session` or `skill`, one a line
     /// (#9558). `--handle <handle>` stands for its run, step or step directory.
     Forms(call_forms::FormsArgs),
+    /// Take the epic's resolution as far as it goes (#9568).
+    ///
+    /// The `session` command starts it as a job, one at a time, once the last cycle
+    /// is over. It freezes what is still serious, has the three negotiators choose
+    /// what is done about each harm, files each remedy as a child, checks what that
+    /// landed, and tells people of what is left. Asked again it goes on from the
+    /// records. `--lost` is as in `grand-review`.
+    #[command(name = "grand-resolve")]
+    GrandResolve(GrandReviewArgs),
     /// Keep a note that several steps share once in the state table (#10051).
     ///
     /// `--name <name> --file <file>` stores its text, or changes it: the steps
@@ -2342,6 +2352,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::GrandTurn(GrandTurnArgs { run, .. })
         | C::GrandReview(GrandReviewArgs { run, .. })
         | C::GrandCheck(GrandReviewArgs { run, .. })
+        | C::GrandResolve(GrandReviewArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
         | C::View(StepOnlyArgs { run, .. })
@@ -2462,6 +2473,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::GrandTurn(args) => epic_driver::turn(&args),
         C::GrandReview(args) => epic_driver::review(&args),
         C::GrandCheck(args) => epic_check::check(&args),
+        C::GrandResolve(args) => epic_resolution::resolve(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),
         C::View(args) => advancing::view(&args),

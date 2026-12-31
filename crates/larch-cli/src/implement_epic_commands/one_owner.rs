@@ -390,10 +390,10 @@ fn over(run: &Run, step: &str, requests: &[Request]) -> Result<Option<String>, S
         None => None,
     };
     Ok(last.and_then(|last| {
-        if last.id != key {
-            Some("another session has the step".to_owned())
-        } else {
+        if last.id == key {
             (last.verdict != "-").then(|| "the session has ended".to_owned())
+        } else {
+            Some("another session has the step".to_owned())
         }
     }))
 }

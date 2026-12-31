@@ -417,7 +417,7 @@ mod one_owner_tests {
         host.read_on();
         host.agent("id-a", "a own", Says::Quiet);
         assert!(!host.next().starts_with("start"));
-        assert!(host.how("a").is_empty());
+        assert_eq!(host.how("a"), []);
         // The command asked the operator about it.
         assert_eq!(host.run.waiting().expect("rows")[0].reference, "q1");
         let pace = Pace::fake(0);

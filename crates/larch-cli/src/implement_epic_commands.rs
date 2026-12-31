@@ -24,6 +24,7 @@ mod checkpoint;
 mod checks;
 pub mod cleaning;
 pub mod clone;
+mod closing;
 mod cost_table;
 mod debugging;
 mod deciding;

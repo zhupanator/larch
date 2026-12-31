@@ -673,7 +673,7 @@ impl Look<'_> {
             told: self.told,
             waits: row(WaitingKind::Approval),
             asked: row(WaitingKind::Question),
-            next: actions(next, &self.run),
+            next: actions(next, self.run),
             rest: stage(&table, REST),
             names_rest: table.get(REST).is_some_and(|rest| {
                 rest.issue == step.issue && step.note.contains(&format!("in step {REST}"))

@@ -155,19 +155,29 @@ impl Command {
             checks: vec![check("test", Conclusion::Success)],
             ..DefaultCi::default()
         };
-        let commit = format!("{}@{landed}", names(self.kind).app);
+        let app = names(self.kind).app;
+        let commit = format!("{app}@{landed}");
         let mut state = self.whole.host.looped.world.forge.state();
         state.default_ci.insert(commit, [Some(green)].into());
         drop(state);
         assert_eq!(self.whole.host.next(), "wait -");
         self.whole.jobs();
+        let asked = format!("default-ci {app} {landed} -");
+        let state = self.whole.host.looped.world.forge.state();
+        assert!(state.calls.contains(&asked), "{:?}", state.calls);
+        drop(state);
         let lines = self.whole.host.call(&[]);
         assert_eq!(self.whole.turns(), turns);
         let begun = |line: &String| line.starts_with("outstanding @cycle-1:");
         assert!(lines.iter().any(begun), "{lines:?}");
         assert!(!lines.iter().any(|line| line.contains("s1")), "{lines:?}");
         let next = self.verb("next", &[]);
-        assert!(!next.iter().any(|line| line.contains(" s1 ")), "{next:?}");
+        assert!(
+            !next
+                .iter()
+                .any(|line| line.split(' ').any(|word| word == STEP)),
+            "{next:?}"
+        );
     }
 
     fn verb(&self, verb_name: &str, rest: &[&str]) -> Vec<String> {

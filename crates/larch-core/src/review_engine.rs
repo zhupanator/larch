@@ -22,6 +22,9 @@ pub mod checks;
 #[cfg(test)]
 mod checks_tests;
 pub mod claims;
+pub mod evidence;
+#[cfg(test)]
+mod evidence_tests;
 pub mod landing;
 pub mod left;
 pub mod panel;

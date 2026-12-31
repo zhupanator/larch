@@ -31,7 +31,7 @@ use std::{
 mod panel;
 mod panel_call;
 
-pub use panel::{PanelProbeContext, probe_panel};
+pub use panel::{PanelProbeContext, probe_panel, probe_setups};
 pub use panel_call::{PanelCall, PanelCallRefused, PanelCallResult, run_panel_call};
 
 /// Bounded capture ceiling for one probe or model-list child.

@@ -14,7 +14,7 @@
 use super::{
     ImplementEpicCommand, Run, all_file_names,
     allowance::issued_runs,
-    bindings,
+    bindings, call_forms,
     cleaning::CLONES,
     file_names, fixing,
     ledger::{
@@ -24,6 +24,7 @@ use super::{
     locks::{lock_dir, older_locks},
     read_file, real_dir,
     round_files::CARRIED,
+    session_requests::{dir_of, last_request},
     steps, write_atomic,
 };
 use clap::Subcommand as _;
@@ -31,6 +32,7 @@ use larch_core::{
     hex_lower,
     implement_epic::{
         brief,
+        grand_driver::cycle_of,
         installation::INSTALLATION_FILE,
         is_token,
         ledger::{BROKEN, LedgerRow},
@@ -47,18 +49,27 @@ use std::{
 };
 
 /// The flag, given once and before any `--`.
-const FLAG: &str = "--handle";
+pub(super) const FLAG: &str = "--handle";
 /// The step of a session's handle.
 const NO_STEP: &str = "-";
 /// The loop of a run that has none.
 const NO_LOOP: &str = "-";
+/// The role's word of a driver's handle.
+const DRIVER: &str = "driver";
+/// The one verb of a driver.
+const TURN: &str = "grand-turn";
 
 /// Whose calls a handle is for, with the number of the agent's attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Holder {
     Session(u32),
     Owner(u32),
-    Fixer { round: u32, attempt: u32 },
+    Fixer {
+        round: u32,
+        attempt: u32,
+    },
+    /// The driver of the epic's review, whose step is its key.
+    Driver(u32),
 }
 
 impl Holder {
@@ -68,6 +79,7 @@ impl Holder {
             Self::Session(number) => ("session".to_owned(), number),
             Self::Owner(number) => ("own".to_owned(), number),
             Self::Fixer { round, attempt } => (format!("fix-{round}"), attempt),
+            Self::Driver(number) => (DRIVER.to_owned(), number),
         }
     }
 
@@ -76,6 +88,7 @@ impl Holder {
         match role {
             "session" => Some(Self::Session(attempt)),
             "own" => Some(Self::Owner(attempt)),
+            DRIVER => Some(Self::Driver(attempt)),
             _ => Some(Self::Fixer {
                 round: role.strip_prefix("fix-")?.parse().ok()?,
                 attempt,
@@ -185,6 +198,17 @@ impl Record {
             Holder::Fixer { round, attempt } => {
                 fixing::outstanding(&self.step_dir(&run)?, round, attempt)
             }
+            Holder::Driver(number) => {
+                let last = last_request(&dir_of(&run, &self.step))?;
+                let newest = last.map_or(0, |last| last.attempt);
+                if newest == number {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "driver {number} has ended: driver {newest} came after it"
+                    ))
+                }
+            }
         }
     }
 
@@ -255,7 +279,7 @@ impl Record {
     /// a later session briefs the step.
     fn session_over(&self, looped: &Loop) -> Result<bool, String> {
         let ended = looped.verdict != "-";
-        if matches!(self.holder, Holder::Session(_)) {
+        if matches!(self.holder, Holder::Session(_) | Holder::Driver(_)) {
             return Ok(ended || !looped.later.is_empty());
         }
         Ok((ended && looped.verdict != BROKEN) || looped.briefed_later(&self.step)?)
@@ -438,7 +462,7 @@ fn in_form(name: &str) -> bool {
     digest.len() == 8
         && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         && Holder::parse(role, attempt).is_some()
-        && (step == NO_STEP || is_token(step))
+        && (step == NO_STEP || is_token(step) || cycle_of(step).is_some())
 }
 
 fn refused(name: &str, why: &str) -> String {
@@ -448,7 +472,8 @@ fn refused(name: &str, why: &str) -> String {
 fn find(name: &str) -> Result<Record, String> {
     let refused = |why: &str| refused(name, why);
     if !in_form(name) {
-        return Err(refused("it has not the form of one"));
+        // It can be any text.
+        return Err("--handle: it has not the form of one; nothing was changed".to_owned());
     }
     let made = records()?.join(name);
     // One an older larch made says which installation to call.
@@ -498,6 +523,14 @@ fn stands_for(
             .iter()
             .any(|text| text == name || text.starts_with(&format!("{name}=")))
     };
+    let of_driver = matches!(record.holder, Holder::Driver(_));
+    if of_driver != (verb == TURN) {
+        return Err(if of_driver {
+            format!("the driver of the epic's review runs `{TURN}` alone")
+        } else {
+            format!("`{TURN}` is for the driver of the epic's review")
+        });
+    }
     let step = (record.step != NO_STEP).then_some(record.step.as_str());
     // Neither an owner nor a fixer runs these, and a step given by its place
     // could be another's.
@@ -526,6 +559,9 @@ fn stands_for(
         if let Some(step) = step.filter(|_| has("step")) {
             stands.push(("--step", step.into()));
         }
+        if let Holder::Driver(number) = record.holder {
+            stands.push(("--attempt", number.to_string().into()));
+        }
     } else {
         return Err(format!("{verb} takes no {FLAG}"));
     }
@@ -549,6 +585,7 @@ fn stands_for(
 /// that writes the state tables.
 pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
     BY_HANDLE.set(None);
+    call_forms::keep(&argv);
     let given: Vec<String> = argv
         .iter()
         .take_while(|text| *text != "--")
@@ -602,7 +639,14 @@ pub fn expand(argv: Vec<OsString>) -> Result<Vec<OsString>, String> {
         run: record.run.display().to_string(),
         step: record.step,
     }));
+    call_forms::keep(&line);
     Ok(line)
+}
+
+/// Whether the handle of the call under way names a step; `None` for a call
+/// without one.
+pub(super) fn given_step() -> Option<bool> {
+    BY_HANDLE.with_borrow(|given| given.as_ref().map(|given| given.step != NO_STEP))
 }
 
 /// `line` with each `long`, a whole run of arguments, as `short`.

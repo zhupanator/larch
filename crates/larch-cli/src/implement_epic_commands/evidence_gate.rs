@@ -1003,11 +1003,19 @@ pub(super) struct Fault {
 pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String> {
     let mut found: Vec<Fault> = Vec::new();
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut runs = BTreeSet::new();
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
             continue;
         };
+        // A rerun at a head takes the place of the run before.
+        if !runs.insert((round.subject.clone(), round.head.clone())) {
+            continue;
+        }
         if round.end == End::Open || round.is_infra() || !heads.contains(&round.head.as_str()) {
+            continue;
+        }
+        if red_round::has_passed(dir, &round)? {
             continue;
         }
         for job in round.jobs {

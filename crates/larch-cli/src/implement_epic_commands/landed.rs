@@ -16,6 +16,7 @@ use super::{
     merge_target::logged_heads,
     programs, progress,
     recording::StateLock,
+    steps,
 };
 use larch_core::implement_epic::{
     blocks::DurableState,
@@ -25,7 +26,7 @@ use larch_core::implement_epic::{
     landed::{self, Landed, Landing, Merged, Sure},
     lift_carry::CarryGit as _,
     protocol,
-    table::{StateTable, Step, project_of},
+    table::{StateTable, Step, StepKind, project_of},
 };
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -133,24 +134,71 @@ pub(super) fn before(command: &ImplementEpicCommand) -> Result<(), String> {
     with_forge(&run.epic(), async |forge, _| {
         let owed = record_owed(forge, &run).await?;
         for project in projects {
-            let failed =
-                |why: String| format!("where {project} stands before {name} can't be read: {why}");
-            let settings = forge.settings(project).await;
-            let branch = settings
-                .map_err(|error| failed(error.to_string()))?
-                .default_branch;
-            let tip = forge.branch(project, &branch).await;
-            let tip = tip
-                .map_err(|error| failed(error.to_string()))?
-                .ok_or_else(|| failed(format!("it has no branch {branch}")))?;
-            let _lock = StateLock::take(&run, name)?;
-            let mut landed = read(&run)?;
-            landed.starts(project, &branch, &tip.head, name);
-            run.write(LANDED, &landed.render())?;
+            keep_start(forge, &run, project, name).await?;
         }
         landed::check_start(&epic, &table, &read(&run)?, step)
             .map_err(|why| [vec![why], owed].concat().join("; "))
     })
+}
+
+/// Keep where the default branch of `project` stands before `step` changes it.
+///
+/// # Errors
+/// The branch can't be read, or a file error.
+async fn keep_start(
+    forge: &dyn RunForge,
+    run: &Run,
+    project: &str,
+    step: &str,
+) -> Result<(), String> {
+    let failed = |why: String| format!("where {project} stands before {step} can't be read: {why}");
+    let settings = forge.settings(project).await;
+    let branch = settings
+        .map_err(|error| failed(error.to_string()))?
+        .default_branch;
+    let tip = forge.branch(project, &branch).await;
+    let tip = tip
+        .map_err(|error| failed(error.to_string()))?
+        .ok_or_else(|| failed(format!("it has no branch {branch}")))?;
+    let _lock = StateLock::take(run, step)?;
+    let mut landed = read(run)?;
+    landed.starts(project, &branch, &tip.head, step);
+    run.write(LANDED, &landed.render())
+}
+
+/// `reports --project`: a skill step names a `project` that it found, before its
+/// first change there. Gives `started <project>`, or `known <project>` where a
+/// step's look at it is on record.
+///
+/// # Errors
+/// Refuses under protocol 2, for a step that is no skill's, and what is no
+/// project; else as [`keep_start`].
+pub(super) fn name_project(step_dir: &Path, project: &str) -> Verb {
+    let (run, step) = steps::step_of(step_dir)?;
+    let Some(landed) = of_run(&run)? else {
+        return Err("--project is protocol 3's: this run keeps no such record".to_owned());
+    };
+    let table = run.table()?;
+    if super::named_step(&table, &step)?.kind != StepKind::Skill {
+        return Err(format!(
+            "{step} is no skill step: its issue names its project"
+        ));
+    }
+    // What a change of it would be called tells whether it is one.
+    let of_it = [format!("{project}#1"), format!("{project}!1")];
+    if !of_it
+        .iter()
+        .any(|change| project_of(change) == Some(project))
+    {
+        return Err("--project names no project: give its path on the forge".to_owned());
+    }
+    if landed.has_start(project) {
+        return Ok(Outcome::ok(vec![format!("known {project}")]));
+    }
+    with_forge(&run.epic(), async |forge, _| {
+        keep_start(forge, &run, project, &step).await
+    })?;
+    Ok(Outcome::ok(vec![format!("started {project}")]))
 }
 
 /// The run of a command that can leave a step landed, and whose answer may have

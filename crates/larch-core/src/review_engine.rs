@@ -90,6 +90,9 @@ pub mod position;
 pub mod posted;
 pub mod record;
 pub mod remainder;
+pub mod remedies;
+#[cfg(test)]
+mod remedies_tests;
 pub mod repairs;
 #[cfg(test)]
 mod repairs_tests;

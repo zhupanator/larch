@@ -12,7 +12,7 @@ use super::{
     posted::public,
     record::{Record, RecordRef},
     repairs::{Answer, Due, Repairs, place_of},
-    subject::{FindingRef, Revision, distinct, filled},
+    subject::{FindingRef, Place, Revision, distinct, filled},
 };
 use crate::{
     implement_epic::panel_answer::{CLOSE, Fault, OPEN, between_markers, check_heads, quoted},
@@ -121,33 +121,46 @@ impl Checked {
         self.call.raised(number, self)
     }
 
-    /// Its new claims as the judge gets them, undecided. The same check always
-    /// gives the same inventory, so they are judged once. One that repeats a
-    /// claim of `before`, the review's earlier inventories, isn't judged again.
-    /// Without a new claim there is nothing to decide, and no judge is called.
+    /// Its new claims as the judge gets them, undecided: see [`together`].
     ///
     /// # Errors
     /// What [`Record::check`] refuses.
     pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
-        self.check()?;
-        let proposals = (1..).zip(&self.raised).map(|(number, raised)| {
-            Ok(Proposal {
-                from: self.reference(number)?,
+        together(&self.call.place, std::slice::from_ref(self), before)
+    }
+}
+
+/// The new claims of `all` that checked at `place`, as the judge gets them,
+/// undecided.
+///
+/// The same checks always give the same inventory, so they are judged
+/// once. One that repeats a claim of `before`, the review's earlier inventories,
+/// isn't judged again. Without a new claim there is nothing to decide, and no judge
+/// is called.
+///
+/// # Errors
+/// What [`Record::check`] refuses, no check, and checks of different revisions.
+pub fn together(place: &Place, all: &[Checked], before: &[Inventory]) -> Result<Inventory, String> {
+    let revisions = &all.first().ok_or("nobody checked it")?.revisions;
+    let mut proposals = Vec::new();
+    for one in all {
+        one.check()?;
+        if one.revisions != *revisions {
+            return Err(format!("{} checked other revisions", one.call));
+        }
+        for (number, raised) in (1..).zip(&one.raised) {
+            proposals.push(Proposal {
+                from: one.reference(number)?,
                 title: &raised.title,
                 at: &raised.at,
                 text: &raised.text,
                 older: raised.older.as_deref(),
                 carried: std::collections::BTreeSet::new(),
-            })
-        });
-        Inventory::collect(
-            (&self.call.place, &self.revisions),
-            vec![self.call.clone()],
-            Vec::new(),
-            proposals.collect::<Result<_, String>>()?,
-            before,
-        )
+            });
+        }
     }
+    let calls = all.iter().map(|it| it.call.clone()).collect();
+    Inventory::collect((place, revisions), calls, Vec::new(), proposals, before)
 }
 
 /// The repairs a checker judges: all but the jobs that were left.

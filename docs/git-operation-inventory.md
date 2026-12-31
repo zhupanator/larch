@@ -86,6 +86,7 @@ crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/checks_run_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/checks_run_commands/subject.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/advancing/beside.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/evidence_gate.rs	gix-read	#7671	typed-read
@@ -148,6 +149,7 @@ crates/larch-cli/src/migration_governance_commands.rs	git-cli	#7671	typed-cli,ty
 crates/larch-cli/src/main.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/patch_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/pr_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/push_guard.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/push_network.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/push_rebase.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_common.rs	git-cli	#7671	typed-cli,typed-read

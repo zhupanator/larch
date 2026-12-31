@@ -359,6 +359,14 @@ pub async fn heads_of(
     let mut now = Vec::new();
     for old in before {
         let own = all.iter().position(|it| it.pr.as_ref() == Some(&old.of));
+        if own.is_none() {
+            let change = forge.read_change(&old.of).await;
+            let change = change.map_err(|error| format!("cannot read {}: {error}", old.of))?;
+            if change.state == ChangeState::Merged {
+                now.push(old.clone());
+                continue;
+            }
+        }
         let own =
             all.swap_remove(own.ok_or_else(|| format!("--clone names no clone of {}", old.of))?);
         let head = commit(&own.dir, "HEAD")?;

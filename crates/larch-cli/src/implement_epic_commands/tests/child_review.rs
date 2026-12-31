@@ -70,21 +70,53 @@ pub mod child_review_tests {
         );
     }
 
+    /// A child of two PRs whose review was begun, and the head of its second.
+    pub fn second() -> (Child, [String; 2], String) {
+        let mut child = Child::new();
+        let pr = child.open(TEXT);
+        child.served();
+        let at = child.own.parent().expect("a folder").to_path_buf();
+        let served = at.join("served.git").display().to_string();
+        git(&at, &["clone", "-q", &served, "more"]);
+        let more = at.join("more");
+        git(&more, &["checkout", "-q", "-b", "more"]);
+        write(&more, "src/more.rs", "fn more() {}\n");
+        commit(&more, "One more");
+        for to in ["more", "more:refs/pull/11/head"] {
+            git(&more, &["push", "-q", "origin", to]);
+        }
+        let other = "a/app#11".to_owned();
+        let there = git(&more, &["rev-parse", "HEAD"]);
+        (child.looped.world.forge).add_change(&other, "more", &there);
+        child.stands(&more, &other);
+        child.others.push(more);
+        let args = ReviewFirstArgs {
+            prs: vec![pr.clone(), other.clone()],
+            ..child.args()
+        };
+        let first = child.first_by(&args, &[]).expect("begun");
+        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
+        (child, [pr, other], there)
+    }
+
     /// The CI of `head` ended with `job` failed.
     fn red(child: &Child, round: u32, head: &str, job: &str) {
         red_of(child, "a/app#10", round, head, job);
     }
 
     fn red_of(child: &Child, pr: &str, round: u32, head: &str, job: &str) {
+        let jobs = job.split(", ").map(|job| {
+            serde_json::json!({
+                "id": "1", "name": job, "url": "", "faults": [], "unread": [],
+                "read": true, "stopped": false, "before": null,
+                "steps": {"failed": [], "unrun": []},
+            })
+        });
         let record = serde_json::json!({
             "version": 1, "round": round, "subject": pr, "head": head,
             "url": "", "first_read": 0, "end": "all", "repeats": [], "running": [],
             "unchecked": [], "repair": null,
-            "jobs": [{
-                "id": "1", "name": job, "url": "", "faults": [], "unread": [],
-                "read": true, "stopped": false, "before": null,
-                "steps": {"failed": [], "unrun": []},
-            }],
+            "jobs": jobs.collect::<Vec<_>>(),
         });
         let file = child.step_dir().join(format!("red-{round}.json"));
         fs::write(file, record.to_string()).expect("red round");
@@ -375,31 +407,8 @@ pub mod child_review_tests {
     /// neither PR yet.
     #[test]
     fn a_failure_on_one_pr_is_not_repaired_on_another() {
-        let mut child = Child::new();
-        let pr = child.open(TEXT);
-        child.served();
-        let at = child.own.parent().expect("a folder").to_path_buf();
-        let served = at.join("served.git").display().to_string();
-        git(&at, &["clone", "-q", &served, "more"]);
-        let more = at.join("more");
-        git(&more, &["checkout", "-q", "-b", "more"]);
-        write(&more, "src/more.rs", "fn more() {}\n");
-        commit(&more, "One more");
-        for to in ["more", "more:refs/pull/11/head"] {
-            git(&more, &["push", "-q", "origin", to]);
-        }
-        let other = "a/app#11".to_owned();
-        let there = git(&more, &["rev-parse", "HEAD"]);
-        (child.looped.world.forge).add_change(&other, "more", &there);
-        child.stands(&more, &other);
-        child.others.push(more);
-        let args = ReviewFirstArgs {
-            prs: vec![pr.clone(), other.clone()],
-            ..child.args()
-        };
-        let first = child.first_by(&args, &[]).expect("begun");
-        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
-
+        let (child, prs, there) = second();
+        let [pr, other] = prs;
         let here = child.head();
         for program in ["codex", "sonnet"] {
             child.finds_nothing(program, &format!("{here},{there}"));
@@ -415,7 +424,7 @@ pub mod child_review_tests {
             assert!(text.contains(&format!("it failed at {head}: ")), "{text}");
         }
 
-        red_of(&child, &other, 3, &there, "docs");
+        red_of(&child, &other, 3, &there, "build, docs");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         let fixed = repaired("job build", &head);
         let stale = child.answers(&build.id, &fixed);

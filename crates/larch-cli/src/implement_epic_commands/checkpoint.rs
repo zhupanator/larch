@@ -5,7 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
-    carrying, instructions,
+    carrying, closing, instructions,
     issuing::UNCOUNTED,
     late_costs::{Recorded, carry_ended, record_ended},
     ledger::{RUN_TSV, render_pairs, run_slug},
@@ -42,7 +42,7 @@ use larch_core::implement_epic::{
     is_token, ledger,
     limit::{RunLimit, StateLimit, state_line},
     ops::shared_status,
-    owed_check,
+    owed_check, protocol,
     records::gather,
     repair_children::plan_titles,
     reports::{
@@ -51,9 +51,10 @@ use larch_core::implement_epic::{
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
     table::{StateTable, Step, StepKind, WaitingKind, project_of},
-    timeline::{Holder, parse_timeline},
+    timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
 };
+use larch_core::is_public_comment_of;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -1794,6 +1795,24 @@ pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Resul
     append_in_place(path, line.as_bytes())
 }
 
+/// How a comment about the plan begins.
+const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
+
+/// The end of `queued` that no comment on `epic` tells: a comment whose answer
+/// was lost may be there, and what was queued behind it since is not in it.
+async fn untold(forge: &dyn RunForge, epic: &str, queued: &str) -> Result<String, String> {
+    let account = (forge.current_user().await).map_err(|error| error.to_string())?;
+    let comments = (forge.comments(epic).await).map_err(|error| error.to_string())?;
+    let is_told = |lines: &str| {
+        let body = format!("{PLAN_CHANGED}{lines}");
+        (comments.iter())
+            .any(|own| own.author == account.login && is_public_comment_of(&own.body, &body))
+    };
+    let mut ends = queued.match_indices('\n').map(|(at, _)| at + 1);
+    let told = ends.rfind(|end| is_told(&queued[..*end]));
+    Ok(queued[told.unwrap_or(0)..].to_owned())
+}
+
 /// Post what changed in the plan, after what is queued in [`PLAN_NOTE`].
 async fn plan_note(
     forge: &dyn RunForge,
@@ -1815,11 +1834,23 @@ async fn plan_note(
             return Ok(format!("plan {rows} unnoted {why}"));
         }
     };
-    if changes.is_empty() && queued.is_empty() {
+    let queued = if queued.is_empty() {
+        queued
+    } else {
+        match untold(forge, epic, &queued).await {
+            Ok(untold) => untold,
+            Err(why) => {
+                run.write(PLAN_NOTE, &(queued + &line))?;
+                return Ok(format!("plan {rows} unnoted {why}"));
+            }
+        }
+    };
+    let note = queued + &line;
+    if note.is_empty() {
+        let _ = std::fs::remove_file(&path);
         return Ok(format!("plan {rows} unchanged"));
     }
-    let note = queued + &line;
-    let body = format!("The /implement-epic plan changed:\n\n{note}");
+    let body = format!("{PLAN_CHANGED}{note}");
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
             let _ = std::fs::remove_file(&path);
@@ -1910,10 +1941,7 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
                 let text = format!(
                     "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
                 );
-                forge
-                    .post_comment(issue, &text)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                post_comment_once(forge, issue, &text).await?;
                 let wanted = larch_core::implement_epic::ops::shared_status(&table, issue);
                 forge
                     .set_status(issue, wanted)
@@ -2142,6 +2170,8 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .map_err(|error| error.to_string())?
         .open
     {
+        // An earlier call may have opened it and stopped before the question.
+        settle_reopened(run, &table, &issue, step).await?;
         return Ok(Outcome::ok(vec![format!("open {issue}")]));
     }
     let login = match forge
@@ -2165,6 +2195,20 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
+    settle_reopened(run, &table, &issue, step).await?;
+    Ok(Outcome::ok(vec![
+        format!("reopened {issue} {login}"),
+        format!("status {issue} {}", wanted.as_str()),
+    ]))
+}
+
+/// Settle the question why the open `issue` of `step` was closed, if one waits.
+async fn settle_reopened(
+    run: &Run,
+    table: &StateTable,
+    issue: &str,
+    step: &str,
+) -> Result<(), String> {
     let _ledger = hold_run_ledger(run).await?;
     let _lock = super::recording::StateLock::take(run, step)?;
     let mut rows = run.waiting()?;
@@ -2173,7 +2217,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .iter()
         .find(|row| {
             row.kind == WaitingKind::Question
-                && sync::is_closed_early_question(&row.why, &issue, step)
+                && sync::is_closed_early_question(&row.why, issue, step)
         })
         .cloned();
     if let Some(row) = asked {
@@ -2189,10 +2233,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         }
         park(run, &mut parked, &row.holds)?;
     }
-    Ok(Outcome::ok(vec![
-        format!("reopened {issue} {login}"),
-        format!("status {issue} {}", wanted.as_str()),
-    ]))
+    Ok(())
 }
 
 pub fn reopen(args: &ReopenArgs) -> Verb {
@@ -2274,6 +2315,16 @@ pub async fn finish_epic(
 /// `summary` with how long the epic's `Parallel:` lines held ready steps back,
 /// over the timelines of its sessions and this one's logs (#10466).
 async fn with_held_time(forge: &dyn RunForge, run: &Run, summary: &str) -> Result<String, String> {
+    let (sessions, whole) = timelines(forge, run).await?;
+    Ok(capped::reported(&sessions, whole, summary))
+}
+
+/// The entries of this session's logs and of the other sessions' timelines, and
+/// whether each timeline could be read.
+pub(super) async fn timelines(
+    forge: &dyn RunForge,
+    run: &Run,
+) -> Result<(Vec<Vec<Entry>>, bool), String> {
     let comments = session_comments(forge, &run.epic()).await?;
     let gathered = gather(&comments);
     let (own, _) = session_start(run)?;
@@ -2287,12 +2338,12 @@ async fn with_held_time(forge: &dyn RunForge, run: &Run, summary: &str) -> Resul
         .faults
         .iter()
         .any(|fault| fault.block == "timeline" && fault.unreadable);
-    Ok(capped::reported(&sessions, whole, summary))
+    Ok((sessions, whole))
 }
 
 /// Protocol 2's open work, one line each: unfinished steps, owed checks of the
 /// default branch's CI, open children, and waiting rows.
-fn open_work(
+pub(super) fn open_work(
     run: &Run,
     table: &StateTable,
     children: &[larch_core::implement_epic::forge::Issue],
@@ -2336,18 +2387,46 @@ pub(super) fn web_host(kind: ForgeKind, url: &str) -> String {
     format!("{scheme}://{host}")
 }
 
-/// Protocol 2's done summary (#9156): every repository with a child issue
-/// or with a PR of a `merged` or `done` step, and the found and plan issues
-/// the forge refused to make children for its child limit that are still
-/// no child (#9356).
+/// Protocol 2's done summary (#9156).
 async fn summarize_two(
     forge: &dyn RunForge,
     run: &Run,
-    view: &larch_core::implement_epic::forge::EpicView,
+    view: &EpicView,
     children: &[larch_core::implement_epic::forge::Issue],
     summary: &str,
     mut lines: Vec<String>,
 ) -> Verb {
+    let affected = affected(forge, run, view, children).await?;
+    let text = affected.summary(view, children.len(), summary);
+    run.write("summary.md", &text)?;
+    lines.push(format!("summary {}", run.dir.join("summary.md").display()));
+    Ok(Outcome::ok(lines))
+}
+
+/// What the done summary's header names beside the epic, as URLs.
+pub(super) struct Affected {
+    repos: Vec<String>,
+    not_children: Vec<String>,
+}
+
+impl Affected {
+    /// The done summary of the epic `view` with so many `children`.
+    pub(super) fn summary(&self, view: &EpicView, children: usize, text: &str) -> String {
+        let (repos, others) = (&self.repos, &self.not_children);
+        blocks::summary_two(&view.url, &view.title, children, repos, others, text)
+    }
+}
+
+/// Every repository with a child issue
+/// or with a PR of a `merged` or `done` step, and the found and plan issues
+/// the forge refused to make children for its child limit that are still
+/// no child (#9356).
+pub(super) async fn affected(
+    forge: &dyn RunForge,
+    run: &Run,
+    view: &EpicView,
+    children: &[larch_core::implement_epic::forge::Issue],
+) -> Result<Affected, String> {
     let host = web_host(forge.kind(), &view.url);
     let table = run.table()?;
     let prs = table
@@ -2387,27 +2466,24 @@ async fn summarize_two(
             .map_err(|error| error.to_string())?;
         not_children.push(issue.url);
     }
-    let text = blocks::summary_two(
-        &view.url,
-        &view.title,
-        children.len(),
-        &repos,
-        &not_children,
-        summary,
-    );
-    run.write("summary.md", &text)?;
-    lines.push(format!("summary {}", run.dir.join("summary.md").display()));
-    Ok(Outcome::ok(lines))
+    Ok(Affected {
+        repos,
+        not_children,
+    })
 }
 
 pub fn finish(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    run.protocol()?;
+    let phases = protocol::keeps_phases(run.protocol()?);
     // A missing, empty or header-only file is refused before any forge call
     // (#9156).
     let summary = super::read_optional_file(&args.file)?;
     blocks::summary_text(&summary)?;
     with_forge(&run.epic(), async |forge, _| {
+        if phases {
+            let unread = || Err("this larch can't read them yet (#9574)".to_owned());
+            return closing::finish(forge, &run, &blocks::summary_text(&summary)?, unread).await;
+        }
         finish_epic(forge, &run, &summary).await
     })
 }

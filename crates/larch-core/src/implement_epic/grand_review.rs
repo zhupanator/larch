@@ -9,7 +9,7 @@
 //! A record never changes once it is posted. What becomes of a finding later is
 //! told in records of its own, which name it by its [`Reference`].
 
-use super::{sorting::record::is_private, table::project_of};
+use super::{phases::LIMIT, sorting::record::is_private, table::project_of};
 use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt::{self, Write as _},
     str::FromStr,
 };
 
@@ -97,6 +97,12 @@ impl Repair {
         }
     }
 
+    const fn text_mut(&mut self) -> &mut String {
+        match self {
+            Self::Agreed { text } | Self::ByDriver { text } | Self::Open { why: text } => text,
+        }
+    }
+
     /// Whether the generic reviewer has to check the result, whatever else is
     /// checked.
     #[must_use]
@@ -105,15 +111,19 @@ impl Repair {
     }
 }
 
-/// A finding's full name: `acme/app C1-R2-F3`, or `acme/app C1-V-F3` for one that
-/// the check of the cycle's repairs found.
+/// The cycle that a name of the resolution has: after every real one.
+const RESOLUTION: u8 = LIMIT + 1;
+
+/// A finding's full name: `acme/app C1-R2-F3`, `acme/app C1-V-F3` for one that the
+/// check of the cycle's repairs found, or `acme/app X2-F3` for what operation 2 of
+/// the resolution has to change.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Reference {
     pub project: String,
     pub cycle: u8,
-    /// 0 for the check of the cycle's repairs.
-    pub round: u8,
+    /// 0 for the check of the cycle's repairs. In the resolution the operation.
+    pub round: u16,
     pub number: u32,
 }
 
@@ -127,8 +137,9 @@ impl Reference {
             number,
             ..
         } = self;
-        match round {
-            0 => format!("C{cycle}-V-F{number}"),
+        match (cycle, round) {
+            (&RESOLUTION, _) => format!("X{round}-F{number}"),
+            (_, 0) => format!("C{cycle}-V-F{number}"),
             _ => format!("C{cycle}-R{round}-F{number}"),
         }
     }
@@ -136,18 +147,24 @@ impl Reference {
 
 impl Reference {
     /// Its cycle and its round, the check of a cycle's repairs after its rounds.
-    pub(crate) const fn order(&self) -> (u8, u8) {
+    pub(crate) const fn order(&self) -> (u8, u16) {
         let round = match self.round {
-            0 => u8::MAX,
+            0 => u16::MAX,
             round => round,
         };
         (self.cycle, round)
     }
 
+    /// Whether it is what an operation of the resolution has to change.
+    #[must_use]
+    pub const fn is_remedied(&self) -> bool {
+        self.cycle == RESOLUTION
+    }
+
     /// The cycle whose repairs are for it.
     pub(super) const fn repaired_in(&self) -> u8 {
         match self.round {
-            0 => self.cycle + 1,
+            0 if self.cycle < RESOLUTION => self.cycle + 1,
             _ => self.cycle,
         }
     }
@@ -165,13 +182,20 @@ impl FromStr for Reference {
         let read = || {
             let (project, name) = text.split_once(' ')?;
             let mut parts = name.split('-');
-            Some(Self {
-                project: project.to_owned(),
-                cycle: parts.next()?.strip_prefix('C')?.parse().ok()?,
-                round: match parts.next()? {
+            let first = parts.next()?;
+            let (cycle, round) = if let Some(operation) = first.strip_prefix('X') {
+                (RESOLUTION, operation.parse().ok()?)
+            } else {
+                let round = match parts.next()? {
                     "V" => 0,
                     round => round.strip_prefix('R')?.parse().ok()?,
-                },
+                };
+                (first.strip_prefix('C')?.parse().ok()?, round)
+            };
+            Some(Self {
+                project: project.to_owned(),
+                cycle,
+                round,
                 number: parts.next()?.strip_prefix('F')?.parse().ok()?,
             })
         };
@@ -200,7 +224,20 @@ pub(super) const fn repaired_in(place: &Place) -> u8 {
     match place.unit {
         Unit::Epic { cycle } => cycle,
         Unit::Repairs { cycle, .. } => cycle + 1,
+        Unit::Resolution { .. } => RESOLUTION,
         _ => 0,
+    }
+}
+
+/// The place of the operation `number` of the resolution of `epic`.
+#[must_use]
+pub fn operation(epic: &str, number: u16) -> Place {
+    Place {
+        subject: epic.to_owned(),
+        unit: Unit::Resolution {
+            check: format!("x{number}"),
+        },
+        round: 1,
     }
 }
 
@@ -228,6 +265,54 @@ impl Finding {
     #[must_use]
     pub fn known_as(&self) -> &ItemId {
         self.first.as_ref().unwrap_or(&self.defect)
+    }
+
+    /// Go on under the conditions and the repairs of `failed`: the same defect, each
+    /// time that its repair failed. What was settled anew adds only cases and
+    /// evidence.
+    pub fn go_on_as(&mut self, failed: &[&Self]) {
+        self.severity = failed
+            .iter()
+            .fold(self.severity, |it, one| it.max(one.severity));
+        self.private |= failed.iter().any(|it| it.private);
+        let mut all = failed.iter().filter_map(|it| it.told.as_deref());
+        let (Some(new), Some(first)) = (&mut self.told, all.next()) else {
+            return;
+        };
+        let mut told = first.clone();
+        for one in all {
+            for (own, other) in [
+                (&mut told.due.failure, one.due.failure.as_str()),
+                (&mut told.due.required, one.due.required.as_str()),
+                (&mut told.due.proof, one.due.proof.as_str()),
+                (told.repair.text_mut(), one.repair.text()),
+            ] {
+                if !own.contains(other) {
+                    let _ = write!(own, "\n\n{other}");
+                }
+            }
+            told.due.adds(&one.due);
+        }
+        told.due.adds(&new.due);
+        told.due.cause = new.due.cause.clone();
+        told.due.severity = self.severity;
+        **new = told;
+    }
+
+    /// Whether it is the defect of `was`, and still asks for all that `was` did.
+    pub(super) fn goes_on_as(&self, was: &Self) -> bool {
+        let asks = |it: &Self| {
+            let due = it.told.as_ref().map(|it| &it.due);
+            due.map(|it| [&it.failure, &it.required, &it.proof].map(Clone::clone))
+        };
+        self.known_as() == was.known_as()
+            && match (asks(self), asks(was)) {
+                (Some(own), Some(was)) => {
+                    let mut all = own.iter().zip(&was);
+                    all.all(|(own, was)| own.contains(was))
+                }
+                (own, was) => own == was,
+            }
     }
 
     fn check(&self, number: u32) -> Result<(), String> {
@@ -267,7 +352,9 @@ impl Record for Findings {
     }
 
     fn check(&self) -> Result<(), String> {
-        of_an_epic(&self.place)?;
+        if !matches!(self.place.unit, Unit::Resolution { .. }) {
+            of_an_epic(&self.place)?;
+        }
         let own = |it: &Revision| project_in(&it.of).as_ref() == Some(&self.project);
         if self.revisions.is_empty() || !self.revisions.iter().all(own) {
             return Err(format!("not every branch read is one of {}", self.project));
@@ -283,9 +370,13 @@ impl Findings {
     /// The full name of its finding `number`.
     #[must_use]
     pub fn reference(&self, number: u32) -> Reference {
-        let (cycle, round) = match self.place.unit {
-            Unit::Epic { cycle } => (cycle, self.place.round),
-            Unit::Repairs { cycle, .. } => (cycle, 0),
+        let (cycle, round) = match &self.place.unit {
+            Unit::Epic { cycle } => (*cycle, self.place.round.into()),
+            Unit::Repairs { cycle, .. } => (*cycle, 0),
+            Unit::Resolution { check } => {
+                let number = check.strip_prefix('x').and_then(|it| it.parse().ok());
+                (RESOLUTION, number.unwrap_or(0))
+            }
             // `check` refuses any other.
             _ => (0, 0),
         };

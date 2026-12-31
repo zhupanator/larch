@@ -46,37 +46,28 @@ Treat absent `MODE=` and legacy `MODE=ci-fix` as `MODE=ci`.
    ```
 
    where `<N>` is the round number from your spawn prompt.
-4. When `MODE=ci`, push the commit:
-
-   ```bash
-   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" push branch
-   ```
-
-   Require success. If the push fails, follow its diagnostics; do not force-push and do not bypass the wrapper. When `MODE=checks`, do **not** push. The later checks re-entry owns validation and the later ship step owns push.
-5. If you could not produce a fix (see `no-progress` and `bail` below), do not commit or push anything. Leave the tree as you found it.
+4. In both modes, do **not** push. The ship driver pushes the commit, after what the repository demands before a push.
+5. If you could not produce a fix (see `no-progress` and `bail` below), do not commit anything. Leave the tree as you found it.
 
 ### Oscillation guard (`MODE=ci`)
 
 Before editing, derive a stable `failure_signature` from the current digest. It is a sorted, lowercase, comma-separated list of `job:diagnostic-code:repo-relative-path` records with no whitespace. Use only stable evidence such as the job name, linter/type-checker code, and repository path; exclude run IDs, timestamps, line numbers, temporary paths, and free-form diagnostic text.
 
-Every `MODE=ci` `FIXER_SUMMARY` must begin with `failure_signature=<value>`, followed by one space. If the current signature exactly matches an ancestor signature in the rounds file after one or more different signatures, do not edit, commit, or push. Return `FIXER_RESULT=bail` with `status=oscillation-detected` after the signature; this is a deterministic repair loop, not an infrastructure failure. A repeated signature immediately following the same signature remains the existing `no-progress` case.
+Every `MODE=ci` `FIXER_SUMMARY` must begin with `failure_signature=<value>`, followed by one space. If the current signature exactly matches an ancestor signature in the rounds file after one or more different signatures, do not edit or commit. Return `FIXER_RESULT=bail` with `status=oscillation-detected` after the signature; this is a deterministic repair loop, not an infrastructure failure. A repeated signature immediately following the same signature remains the existing `no-progress` case.
 
 ### Result contract (ci / checks)
 
 Your **final message** must end with exactly these three lines, in this order, and nothing after them. The main agent parses only these three lines; any trailing prose breaks routing.
 
-Across `MODE=ci` and `MODE=checks` the combined grammar is:
+In `MODE=ci` and `MODE=checks` the grammar is:
 
 ```
-FIXER_RESULT=pushed|committed|no-progress|bail
+FIXER_RESULT=committed|no-progress|bail
 FIXER_COMMIT=<sha or empty>
 FIXER_SUMMARY=<one line>
 ```
 
-For `MODE=ci` alone the trailer values are `FIXER_RESULT=pushed|no-progress|bail` (plus `committed` only when `MODE=checks`).
-
-- `FIXER_RESULT=pushed`: `MODE=ci` only. You committed and pushed a fix. `FIXER_COMMIT` is the full SHA you pushed. `FIXER_SUMMARY` begins with `failure_signature=<value>` and names what you changed.
-- `FIXER_RESULT=committed`: `MODE=checks` only. You committed a fix and did not push. `FIXER_COMMIT` is the full SHA. `FIXER_SUMMARY` is one line naming what you changed.
+- `FIXER_RESULT=committed`: you committed a fix and did not push. `FIXER_COMMIT` is the full SHA. `FIXER_SUMMARY` is one line naming what you changed; in `MODE=ci` it begins with `failure_signature=<value>`.
 - `FIXER_RESULT=no-progress`: the failure signature matches the prior round and you have no new fix to try. Do not commit. `FIXER_COMMIT` is empty.
 - `FIXER_RESULT=bail`: you hit an oscillation, fork target, repository unavailable, or infrastructure class (auth, quota, missing binary, log-fetch failure). Do not commit. `FIXER_COMMIT` is empty. For an oscillation, include `status=oscillation-detected` in `FIXER_SUMMARY`; otherwise name the class.
 

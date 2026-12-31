@@ -222,6 +222,7 @@ mod found_v2_tests {
         // An open issue with the same title that a title search finds first.
         let older = issue(kind, 10);
         world.forge.add_issue(&older, "Retry me", "Older.\n");
+        std::fs::write(&retry.body_file, "It leaks again.\n").expect("body");
         let second = lines(found(&retry));
         assert!(
             second[0].starts_with(&format!("commented\t{filed}\thttps://forge.test/{filed}#")),
@@ -595,6 +596,7 @@ mod found_v2_tests {
             let mut state = world.forge.state();
             state.before.insert("post_comment".to_owned(), completes);
             drop(state);
+            std::fs::write(&person.body_file, "Decide it now.\n").expect("body");
             assert_eq!(lines(found(&person))[1], "already\tdecide\tdone");
             assert_eq!(world.run.waiting().expect("waiting").len(), 0);
             let table = world.run.table().expect("table");

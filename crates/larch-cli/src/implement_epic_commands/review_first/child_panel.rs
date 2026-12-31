@@ -763,7 +763,7 @@ fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
 
 /// What `one` runs on, or why it can't be called, by the job's probes and the
 /// vendors in `signed_out`.
-fn called_as(
+pub(in crate::implement_epic_commands) fn called_as(
     one: &Reviewer,
     probes: &[SetupProbe],
     signed_out: &BTreeSet<&'static str>,

@@ -6,10 +6,11 @@
 //! or PR of a step there. A post that is there never changes: the run's account
 //! alone counts, and another record of the same round and project is refused.
 
-use super::Run;
+use super::{Run, relocating};
 use crate::review_engine_commands::keeping::Keeper;
 use larch_core::{
     implement_epic::{
+        epic_snapshot::renamed,
         forge::RunForge,
         grand_review::{Findings, FindingsId},
         protocol,
@@ -56,6 +57,7 @@ pub async fn publish(
         return Err(format!("the findings are of {}", findings.place));
     }
     let public = findings.public()?;
+    let moves = relocating::moves(run)?;
     let id = public.id();
     let homes = homes(&run.table()?, &epic, &id.project);
     let new = homes.first().ok_or_else(|| {
@@ -66,7 +68,7 @@ pub async fn publish(
     })?;
     let other = || format!("{id} are posted already with another text, and that never changes");
     for home in &homes {
-        match there(forge, keeper, home, &id).await?.as_slice() {
+        match there(forge, (keeper, &moves), home, &id).await?.as_slice() {
             [] => {}
             [(own, name)] if *own == public => return Ok((home.clone(), name.clone())),
             _ => return Err(other()),
@@ -74,7 +76,7 @@ pub async fn publish(
     }
     let name = keeper.post_record(forge, new, &public).await?;
     // Another machine may have posted at the same time.
-    if there(forge, keeper, new, &id).await?.len() == 1 {
+    if there(forge, (keeper, &moves), new, &id).await?.len() == 1 {
         Ok((new.clone(), name))
     } else {
         Err(other())
@@ -92,8 +94,9 @@ pub async fn read(
     keeper: &Keeper<'_>,
     id: &FindingsId,
 ) -> Result<Option<Findings>, String> {
+    let moves = relocating::moves(run)?;
     for home in homes(&run.table()?, &run.epic(), &id.project) {
-        let mut all = there(forge, keeper, &home, id).await?;
+        let mut all = there(forge, (keeper, &moves), &home, id).await?;
         if all.len() > 1 {
             return Err(format!("{home} has two records of {id}"));
         }
@@ -104,13 +107,20 @@ pub async fn read(
     Ok(None)
 }
 
+/// The records of `id` at `home`, by the names of today. One that was posted before
+/// one of `moves` has the epic's name of that day.
 async fn there(
     forge: &dyn RunForge,
-    keeper: &Keeper<'_>,
+    (keeper, moves): (&Keeper<'_>, &[(String, String)]),
     home: &str,
     id: &FindingsId,
 ) -> Result<Vec<(Findings, RecordRef)>, String> {
-    let mut all = keeper.records_on::<Findings>(forge, home).await?;
-    all.retain(|(one, _)| one.id() == *id);
+    let mut all = Vec::new();
+    for (one, name) in keeper.records_on::<Findings>(forge, home).await? {
+        let one = renamed(&one, moves)?;
+        if one.id() == *id {
+            all.push((one, name));
+        }
+    }
     Ok(all)
 }

@@ -84,6 +84,24 @@ impl Due {
         }
     }
 
+    /// Take the cases and the evidence of `other` too, each once.
+    pub(crate) fn adds(&mut self, other: &Self) {
+        let mut cases = self.all_cases().to_vec();
+        for one in other.all_cases() {
+            if !cases.contains(one) {
+                cases.push(one.clone());
+            }
+        }
+        if cases != self.all_cases() {
+            self.cases = cases;
+        }
+        for one in &other.evidence {
+            if !self.evidence.contains(one) {
+                self.evidence.push(one.clone());
+            }
+        }
+    }
+
     /// Every text of it.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let one = [&self.failure, &self.required, &self.proof];
@@ -143,7 +161,7 @@ impl Due {
 }
 
 /// `text` with every further line set in, so that none of them is a heading.
-pub(super) fn inset(text: &str) -> String {
+pub(crate) fn inset(text: &str) -> String {
     text.trim().replace('\n', "\n  ")
 }
 

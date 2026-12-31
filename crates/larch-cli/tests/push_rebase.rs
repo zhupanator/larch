@@ -296,6 +296,124 @@ fn rebase_updates_an_existing_remote_branch_after_main_advances() {
     assert_fsck_clean(&repo);
 }
 
+/// Somebody takes a commit off the branch, or deletes it, while it is rebased here.
+#[test]
+fn a_branch_that_others_put_back_or_deleted_stays_so() {
+    let (root, repo) = setup(&Setup::Topic);
+    git(&repo, &["push", "origin", "topic"]);
+    let bare = root.path().join("origin.git");
+    let first = installed_git(&bare, &["rev-parse", "topic"]);
+    commit(&repo, "more.txt", "more\n", "more work");
+    installed_git(&repo, &["push", "-q", "origin", "topic"]);
+    let pushed = installed_git(&bare, &["rev-parse", "topic"]);
+    // What came by a pull counts as what was pushed from here.
+    let other = root.path().join("other");
+    let paths = [&bare, &other].map(|path| path.to_str().expect("a UTF-8 path"));
+    installed_git(root.path(), &["clone", "-q", "-b", "topic", paths[0], paths[1]]);
+    let theirs = |name: &str, how: &str| {
+        commit(&other, name, "theirs\n", "their work");
+        installed_git(&other, &["push", "-q", "origin", "topic"]);
+        installed_git(&repo, &["pull", "-q", how, "origin", "topic"]);
+        installed_git(&bare, &["rev-parse", "topic"])
+    };
+    let pulled = theirs("theirs.txt", "--ff-only");
+    commit(&repo, "mine.txt", "mine\n", "my work");
+    let taken_in = theirs("again.txt", "--rebase");
+    // A push from another local branch hides nothing of it.
+    installed_git(&repo, &["checkout", "-q", "-b", "side", &taken_in]);
+    commit(&repo, "side.txt", "side\n", "side work");
+    installed_git(&repo, &["push", "-q", "origin", "side:topic"]);
+    installed_git(&repo, &["checkout", "-q", "topic"]);
+    advance_main(&repo);
+    let refused = |state: &str, commit: &str| {
+        for (arguments, code) in [(["push", "rebase"], 2), (["push", "force"], 1)] {
+            let refused = larch().args(arguments).current_dir(&repo).output();
+            let refused = refused.expect("push");
+            let said = String::from_utf8([refused.stdout, refused.stderr].concat());
+            let said = said.expect("UTF-8");
+            assert_eq!(refused.status.code(), Some(code), "{said}");
+            assert!(said.contains(state) && said.contains(&commit[..12]), "{said}");
+        }
+    };
+    for (from, back) in [(&taken_in, &pulled), (&pulled, &pushed), (&pushed, &first)] {
+        installed_git(&bare, &["update-ref", "refs/heads/topic", back]);
+        refused("back from", from);
+        assert_eq!(installed_git(&bare, &["rev-parse", "topic"]), *back);
+    }
+    installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
+    refused("others deleted", &first);
+    assert_eq!(installed_git(&bare, &["branch", "--list", "topic"]), "");
+
+    // Who goes on from there may push.
+    installed_git(&bare, &["update-ref", "refs/heads/topic", &first]);
+    commit(&repo, "repair.txt", "repair\n", "a repair");
+    let repair = installed_git(&repo, &["rev-parse", "HEAD"]);
+    refused(&pushed[..12], &repair);
+    installed_git(&repo, &["fetch", "-q", "origin", "topic"]);
+    installed_git(&repo, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    installed_git(&repo, &["cherry-pick", &repair]);
+    larch().args(["push", "rebase"]).current_dir(&repo).assert().success();
+    let subjects = installed_git(&bare, &["log", "--format=%s", "topic"]);
+    assert_eq!(subjects, "a repair\ntopic work\nmain work\ninit");
+    // Nor does the end of an earlier branch hold up a new one of its name.
+    installed_git(&bare, &["update-ref", "-d", "refs/heads/topic"]);
+    git(&repo, &["checkout", "main"]);
+    installed_git(&repo, &["merge", "-q", "--ff-only", "topic"]);
+    installed_git(&repo, &["branch", "-q", "-D", "topic"]);
+    git(&repo, &["checkout", "-b", "topic"]);
+    commit(&repo, "new.txt", "new\n", "new work");
+    larch().args(["push", "rebase"]).current_dir(&repo).assert().success();
+}
+
+/// Somebody pushes to the branch while a rebase of it isn't pushed yet. Each command
+/// is a process of its own, as in a run that was held back or resumed.
+#[test]
+fn what_others_push_during_a_rebase_stays() {
+    let (root, repo) = setup(&Setup::Topic);
+    git(&repo, &["push", "origin", "topic"]);
+    let bare = root.path().join("origin.git");
+    let there = || installed_git(&bare, &["rev-parse", "topic"]);
+    let push = |arguments: &[&str]| {
+        let output = larch()
+            .env("LARCH_TEST_PUSH_WITHOUT_PAUSE", "1")
+            .arg("push")
+            .args(arguments)
+            .current_dir(&repo)
+            .output()
+            .expect("push");
+        let said = [output.stdout, output.stderr].concat();
+        (output.status.code(), String::from_utf8(said).expect("UTF-8"))
+    };
+    advance_main(&repo);
+    installed_git(root.path(), &["clone", "-q", "-b", "topic", "origin.git", "theirs"]);
+    let theirs = root.path().join("theirs");
+    commit(&theirs, "theirs.txt", "theirs\n", "their work");
+    installed_git(&theirs, &["push", "-q", "origin", "topic"]);
+    let their = there();
+
+    let held = push(&["rebase", "--no-push"]);
+    assert_eq!(held, (Some(0), String::new()));
+    for (arguments, code) in [
+        (&["force"][..], 1),
+        (&["rebase"], 2),
+        (&["force", "--expected-remote-oid", &their], 1),
+    ] {
+        let (ended, said) = push(arguments);
+        assert_eq!(ended, Some(code), "{said}");
+        assert!(said.contains(&their[..12]), "{said}");
+        assert!(said.contains("git pull --rebase origin topic"), "{said}");
+        assert_eq!(there(), their);
+    }
+
+    installed_git(&repo, &["pull", "-q", "--rebase", "origin", "topic"]);
+    let (ended, said) = push(&["rebase"]);
+    assert_eq!(ended, Some(0), "{said}");
+    assert_eq!(there(), installed_git(&repo, &["rev-parse", "HEAD"]));
+    let subjects = installed_git(&bare, &["log", "--format=%s", "topic"]);
+    assert_eq!(subjects, "their work\ntopic work\nmain work\ninit");
+    assert_fsck_clean(&repo);
+}
+
 #[test]
 fn rebase_continue_requires_an_active_rebase() {
     let (_root, repo) = setup(&Setup::Main);

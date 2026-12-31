@@ -1172,8 +1172,12 @@ commit has no other. No job is run again.
   directory, without hooks, by the address of the project that GitLab gives, and
   with the login that Git has for it. The commit has the name and address that
   Git is set to.
-- Where the project or the login doesn't allow that push, nobody claims the
-  repair and no merge waits. `/implement-epic` says so once.
+- Where the project or the login doesn't allow that push, or Git has no password
+  for it, nobody claims the repair and no merge waits. `/implement-epic` says so
+  once in a run. Only a refusal that the server names counts, or Git's own word
+  that it has no name or password (#9576). Any other failure, as of the
+  connection or of a ref that is locked, may pass and is tried again. A word in
+  the project's address counts for nothing.
 - `larch red-main land` merges by the project's own method, and only a merge
   request that GitLab calls mergeable and that owes no approval. It merges
   nothing while an approval rule of the project is lifted. A head without a
@@ -1569,6 +1573,17 @@ tool list is no sandbox, since both have Bash: what they may push, merge or
 delete rests on the brief, larch's commands and the operator's permission rules,
 as before. On a host without these types they run as `general-purpose`, with
 every tool of the session, under the same brief.
+
+Under protocol 3, which no epic can choose yet, the driver of an epic's final
+review runs as `larch:epic-driver`, with file and search tools, Write and Bash,
+and no Edit, Agent or MCP tool. Its handle runs one verb, `grand-turn`, which
+takes answers alone: a call that would write the state, a step's record or an
+issue is refused by that handle, and the verb files nothing itself: the
+session's job does. Bash and Write are no sandbox here either. So
+the command takes no count, result or hand-back from the driver: it computes
+each from the reviewers' and the driver's checked answers, and refuses a record
+that says otherwise. What the driver reads of several projects stays on the
+machine: only the findings worded for one project are posted there.
 
 `/implement-epic`'s `clean` deletes only the entries of a merged step's
 `steps/<step>/clones/` directories in the run directories of the same epic

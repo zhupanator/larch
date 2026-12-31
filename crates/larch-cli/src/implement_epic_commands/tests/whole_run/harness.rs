@@ -148,6 +148,15 @@ pub fn reference(name: &str) -> String {
         .to_string()
 }
 
+/// How often a command is given when the forge loses answers to its writes.
+const MOST_REPEATS: usize = 20;
+
+thread_local! {
+    /// Whether the forges of this thread's next runs lose the first answer to
+    /// each write.
+    pub static LOSES_EACH: Cell<bool> = const { Cell::new(false) };
+}
+
 /// The words a cut job's unwinding carries: any other panic is a failure.
 const CUT: &str = "the job is cut off";
 
@@ -275,6 +284,14 @@ fn given_values(words: &[String]) -> Vec<(String, Vec<Vec<std::ffi::OsString>>)>
         matches = of_verb;
     }
     given
+}
+
+/// `said` is `wanted`. Where the forge loses answers, a verb was called
+/// more than once, and its last call may say that an earlier one did it.
+pub fn says(said: &[String], wanted: &[String]) {
+    if !LOSES_EACH.get() {
+        assert_eq!(said, wanted);
+    }
 }
 
 impl Harness {
@@ -415,6 +432,7 @@ impl Harness {
             world.forge.set_tier(project, "run-bot", AccessTier::Write);
         }
         world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
+        world.forge.state().loses_each = LOSES_EACH.get();
         let panel = FakePanel::new(&world.scratch().join("panel"));
         set_test_var("PATH", &panel.path());
         run_in(world.scratch());
@@ -873,8 +891,24 @@ impl Harness {
         Ok(outcome)
     }
 
-    /// One verb by its explicit arguments.
+    /// One verb by its explicit arguments. A forge that loses the first answer
+    /// to each write (`loses_each`) has the caller of a verb that did not end
+    /// well give the same command again, as an agent does.
     fn run_line(&self, argv: &[&str]) -> Result<Outcome, String> {
+        let forge = &self.world.forge;
+        for _ in 0..MOST_REPEATS {
+            let before = forge.state().lost_calls.len();
+            let outcome = self.run_once(argv);
+            let ended_well = matches!(&outcome, Ok(outcome) if outcome.code == 0);
+            if ended_well || forge.state().lost_calls.len() == before {
+                return outcome;
+            }
+        }
+        panic!("{argv:?} still loses an answer after {MOST_REPEATS} calls");
+    }
+
+    /// One verb, run once.
+    fn run_once(&self, argv: &[&str]) -> Result<Outcome, String> {
         assert!(
             !matches!(
                 argv.first(),

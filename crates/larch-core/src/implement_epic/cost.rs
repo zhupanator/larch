@@ -707,9 +707,13 @@ pub(crate) fn waiting_notices(entry: &Value) -> impl Iterator<Item = WaitingNoti
 }
 
 /// Item and role from an agent description: `<step> <role>[ <n>]`, or
-/// `session <n>`. Anything else is item `-`, role `other`.
+/// `session <n>`, or that of the driver of an epic's review
+/// ([`super::grand_driver`]). Anything else is item `-`, role `other`.
 #[must_use]
 pub fn classify(description: &str) -> (String, String) {
+    if let Some(key) = super::grand_driver::key_in(description) {
+        return (key, super::grand_driver::ROLE.to_owned());
+    }
     let words: Vec<&str> = description.split_whitespace().collect();
     match words.as_slice() {
         ["session", number] if number.parse::<u32>().is_ok() => {

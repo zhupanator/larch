@@ -316,6 +316,44 @@ pub mod child_review_tests {
         agreed(&after, 2);
     }
 
+    /// Acceptance 6 of #9830: the step's log has the figures of its repairs. By hand:
+    /// one item, repaired at the second try, one new claim that the judge kept and that
+    /// was repaired too, a second round of checks, and one failure that main has as well.
+    #[test]
+    fn the_steps_log_counts_its_repairs() {
+        let (child, pr) = Child::begun();
+        let (_, first) = child.asked();
+        let repair = child.settled(&first);
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
+        let new = "## new 1. The name is dropped\nat: src/auth.rs:1\nA second name is to be kept, and keep_both() drops it.\nAssumption: none\nRepair: keep it\nnew: 1";
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## {ITEM}. not done: one is lost\n{new}"),
+        );
+        child.says(
+            "claude",
+            "B001 | KEEP | harm | src/auth.rs:1 loses the name",
+        );
+        assert_eq!(child.job().code, 0);
+        let second = "R2-B001";
+        let item = format!("## {second}. repair blocking\n{REPAIR}");
+        let repair = child.holds(&request(&child.first()), &item, &item);
+        let head = child.pushes(&pr, "fn login() { keep_all() }\n");
+        let both = repaired(ITEM, &head) + &repaired(second, &head);
+        child.answers(&repair.id, &both).expect("taken");
+        child.checked(&head, &format!("{ITEM}. done: it is\n## {second}"));
+        red(&child, 1, &head, "docs");
+        let last = request(&child.first());
+        let left = "## job docs. left: target: main has the same failure\n";
+        agreed(&child.answers(&last.id, left).expect("taken"), 3);
+        agreed(&child.first(), 3);
+        let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
+        let figures = "note: repairs child-generic repaired 2 reopened 1 regressions 1 additional rounds 1; target 1\n";
+        assert_eq!(log.matches("note: repairs ").count(), 1, "{log}");
+        assert!(log.contains(figures), "{log}");
+    }
+
     /// A repair that its check refuses is asked for as before, also where CI is red
     /// again there, and the job may then be left.
     #[test]

@@ -29,6 +29,7 @@ use crate::{
             sorting::UNCERTAIN_EXIT,
         },
         reviewers::setups_bound,
+        steps::note_once,
     },
     review_engine_commands::{
         child_rounds::Child,
@@ -51,6 +52,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        figures::figures,
         panel::{Level, Panel, Reviewer, SetupProbe},
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
@@ -419,8 +421,22 @@ impl<'a> Round<'a> {
             );
             vec![format!("note not every older defect is filed: {why}{kept}")]
         });
+        self.counted()?;
         lines.push(format!("agreed round {number}"));
         Ok(lines)
+    }
+
+    /// Put in the step's log what its repairs came to. An agreement that is reached
+    /// again after more of them adds a line.
+    fn counted(&self) -> Result<(), String> {
+        let child = Child::load(&self.dir, &self.place)?;
+        let rounds = child.rounds();
+        let pushes = rounds.iter().flat_map(|it| &it.repairs);
+        let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
+        let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
+        let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
+        let line = figures(&repairs, &checks, &judged)?.line();
+        line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }
 
     /// Whether the review came back from the comments of one of the step's PRs, on a

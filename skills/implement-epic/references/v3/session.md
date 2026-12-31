@@ -119,7 +119,7 @@ Quote, never paraphrase. When larch asks for public wording, ask the operator fo
 
 Only after `state none`. Write `state.tsv` for the epic's plan, and `<run>/blockers.tsv`, a tab-separated row for each blocker: step, blocker, source, what the step needs from it.
 
-- **A step** is one repository's work. Kinds are `issue`, `skill`, `person`, `chore` and `reformat`. A step that needs a formatter's run and other work is two. Closed children are `done`.
+- **A step** is one repository's work. Kinds are `issue`, `skill`, `person`, `chore` and `reformat`. A step that needs a formatter's run and other work is two. Closed children are `done`. Where the plan gives a size, a step's note has it in the plan's words, `size: 400 changed lines`: only then may its owner split it.
 - **`blocked_by`** is what a step can't be written or tested without. A mere order is `merge_after`, which holds no start. The source is `stated` (by an issue or the plan), `ordered` (by the operator) or `inferred` (by you). Look at each inferred one of the longest chain again: keep it only when you are sure of the need, or in doubt.
 - A part in another repository is a step of its own: `split --handle <handle> --step <step> --project <project> --title <title> --body-file <file>`.
 - `draft --handle <handle> --file <draft> --blockers <run>/blockers.tsv`, until it passes.

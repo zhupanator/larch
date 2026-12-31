@@ -194,6 +194,8 @@ mod split_tests {
             split_note("fixed x", "o/r#4", &parts),
             "fixed x ; split: part 1 of the split posted on o/r#4; parts a-p2; left: parts a-p2"
         );
+        let sized = split_note("size: 400 changed lines ; fixed x", "o/r#4", &parts);
+        assert_eq!(sized, split_note("fixed x", "o/r#4", &parts));
         let noted = split_note("-", "o/r#4", &parts);
         assert_eq!(split_note(&noted, "o/r#4", &parts), noted);
         assert_eq!(noted_parts(&noted), Some(vec!["a-p2".to_owned()]));

@@ -30,6 +30,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         phases::Phase,
         requests::{How, owner_of},
         settings::Settings,
+        split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
     use std::{
@@ -674,6 +675,32 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 .count(),
             2
         );
+    }
+
+    /// The plan's size reaches the owner of its step, and none of a step without one or
+    /// of a part of a split.
+    #[test]
+    fn a_plans_size_reaches_the_owner_of_its_step() {
+        let size = "size: 400 changed lines";
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", ""), ("b", ""), ("c", "")]);
+            host.row("a", |row| row.note = format!("read #3 first ; {size}"));
+            host.row("c", |row| {
+                row.note = split_note(size, "a/app#4", &["c-p2".to_owned()]);
+            });
+            let host = host.begun();
+            let mut next = host.next();
+            for step in ["a", "b", "c"] {
+                assert_eq!(next, format!("start {step}.1"));
+                next = host.started(
+                    &format!("{step}.1"),
+                    &format!("id-{step}"),
+                    &format!("{step} own"),
+                );
+                let brief = fs::read_to_string(host.step_dir(step).join("brief-own.md"));
+                assert_eq!(brief.expect("a brief").contains(size), step == "a");
+            }
+        }
     }
 
     /// Acceptance 2: a failed launch and a lost acknowledgement.

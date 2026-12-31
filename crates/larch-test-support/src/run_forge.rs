@@ -2368,6 +2368,27 @@ impl RunForge for FakeRunForge {
         })
     }
 
+    /// As GitLab's: the project is found by its number, at the filing.
+    fn file_left_behind<'a>(
+        &'a self,
+        project: u64,
+        title: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, String> {
+        Box::pin(async move {
+            self.check("file_left_behind")?;
+            let path = Self::lift_path(&self.state(), project)?;
+            let issue = match self.find_open_issue(&path, title).await? {
+                Some(issue) => {
+                    self.post_comment(&issue, body).await?;
+                    issue
+                }
+                None => self.create_issue(&path, title, body, &[]).await?,
+            };
+            Ok(format!("https://forge.test/{issue}"))
+        })
+    }
+
     /// As the adapters do: GitHub's lift leaves nothing to restore.
     fn recover_approvals<'a>(
         &'a self,

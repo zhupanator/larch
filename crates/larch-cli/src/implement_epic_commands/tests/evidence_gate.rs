@@ -3,13 +3,19 @@
 //! routes of the judge and the discussion are tested where the rule is, in
 //! `review_engine/gate_tests.rs`.
 #[cfg(test)]
-mod evidence_gate_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names, phases::phases_tests};
+pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
+    use super::super::{
+        FakeWorkspace, World, block_on, check,
+        lifts_landing::lifts_landing_tests::{By, Lifting},
+        names,
+        phases::phases_tests,
+    };
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, StepOnlyArgs,
-            evidence_gate::{Commits, TEST_COMMITS},
+            evidence_gate::{Commits, TEST_COMMITS, fetched},
             landing::{land, record_landing},
+            programs::set_test_programs,
             remainders::publish,
             reviewing::reviewed,
             steps,
@@ -23,6 +29,7 @@ mod evidence_gate_tests {
         implement_epic::{
             ci::Conclusion,
             forge::{ForgeKind, RunForge},
+            identity::{ObjectSource, Target},
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
@@ -37,6 +44,7 @@ mod evidence_gate_tests {
             subject::{Assignment, Commit, Digest, Party, Place, Revision, Severity, Unit},
         },
     };
+    use larch_test_support::{FakeApprovalBranch, RecordedGit, RunFolder, git};
     use std::{
         collections::BTreeMap,
         fmt::Write as _,
@@ -48,8 +56,13 @@ mod evidence_gate_tests {
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const JOB: &str = "test";
 
-    fn sha(digit: char) -> String {
-        digit.to_string().repeat(40)
+    /// A head for each letter.
+    pub fn sha(letter: char) -> String {
+        if letter.is_ascii_hexdigit() {
+            letter.to_string().repeat(40)
+        } else {
+            format!("{:040x}", u32::from(letter))
+        }
     }
 
     fn commit(digit: char) -> Commit {
@@ -59,7 +72,7 @@ mod evidence_gate_tests {
     /// What a test's commits hold: the change of each head, and the commits that
     /// one conflicts with.
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Held>>);
+    pub struct Fake(Arc<Mutex<Held>>);
 
     #[derive(Default)]
     struct Held {
@@ -112,21 +125,90 @@ mod evidence_gate_tests {
         }
     }
 
+    fn place(epic: &str, step: &str, round: u8) -> Place {
+        Place {
+            subject: epic.to_owned(),
+            unit: Unit::Child {
+                step: step.to_owned(),
+            },
+            round,
+        }
+    }
+
+    fn call(place: Place, duty: Duty, reviewer: &str) -> CallId {
+        CallId {
+            place,
+            reviewer: Party::new(reviewer).expect("party"),
+            stands_for: None,
+            assignment: Assignment::whole(),
+            duty,
+            part: 1,
+            attempt: 1,
+        }
+    }
+
+    /// Protocol 3's first round of `step` read `pr` at `head` and found nothing.
+    fn reviewed_clean(world: &World, step: &str, pr: &str, head: &str) {
+        phases_tests::larch_runs(3);
+        fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+        let place = place(&world.run.epic(), step, 1);
+        let claims = Inventory {
+            revisions: vec![Revision {
+                of: pr.to_owned(),
+                base: commit('0'),
+                head: Commit::new(head).expect("commit"),
+            }],
+            answered: ["child-generic", "child-proposer"]
+                .map(|by| call(place.clone(), Duty::Search, by))
+                .to_vec(),
+            place,
+            coverage: Vec::new(),
+            claims: Vec::new(),
+            known: Vec::new(),
+            sorting: Sorting::Ended {
+                calls: Vec::new(),
+                groups: Vec::new(),
+                maybe_same: Vec::new(),
+                same: Vec::new(),
+            },
+        };
+        let dir = world.run.step_dir(step).expect("dir");
+        keep_claims(&dir, &claims).expect("claims");
+    }
+
+    fn published(world: &World, step: &str, pr: &str) {
+        let dir = world.run.step_dir(step).expect("dir");
+        let child = Child::load(&dir, &place(&world.run.epic(), step, 1)).expect("loaded");
+        let left = child.left().expect("the review ended");
+        let forge: &dyn RunForge = &*world.forge;
+        block_on(publish(forge, &world.run, (step, pr), &left))
+            .map(drop)
+            .expect("published");
+    }
+
+    /// The step's PR is reviewed at `head` under protocol 3, and by nothing of
+    /// protocol 2.
+    pub fn under_protocol_three(world: &World, step: &str, pr: &str, head: &str) {
+        let dir = world.run.step_dir(step).expect("dir");
+        fs::remove_dir_all(&dir).expect("removed");
+        fs::create_dir_all(&dir).expect("folder");
+        reviewed_clean(world, step, pr, head);
+        published(world, step, pr);
+    }
+
     /// A step of protocol 3 whose one PR was reviewed at `a`.
-    struct Reviewed {
-        world: World,
+    pub struct Reviewed {
+        pub world: World,
         project: String,
-        pr: String,
+        pub pr: String,
         epic: String,
         fake: Fake,
     }
 
     impl Reviewed {
-        fn new(kind: ForgeKind) -> Self {
+        pub fn new(kind: ForgeKind) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
-            phases_tests::larch_runs(3);
-            fs::write(world.run.path("protocol"), "3\n").expect("protocol");
             world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
             let project = format!("{}-evidence", n.lib);
             let pr = format!("{project}{}7", n.change);
@@ -151,23 +233,7 @@ mod evidence_gate_tests {
                 fake,
             };
             it.commit('a', "src/a.rs");
-            let claims = Inventory {
-                place: it.place(1),
-                revisions: it.at('a'),
-                answered: ["child-generic", "child-proposer"]
-                    .map(|by| it.call(1, Duty::Search, by))
-                    .to_vec(),
-                coverage: Vec::new(),
-                claims: Vec::new(),
-                known: Vec::new(),
-                sorting: Sorting::Ended {
-                    calls: Vec::new(),
-                    groups: Vec::new(),
-                    maybe_same: Vec::new(),
-                    same: Vec::new(),
-                },
-            };
-            keep_claims(&it.dir(), &claims).expect("claims");
+            reviewed_clean(&it.world, "s1", &it.pr, &sha('a'));
             it
         }
 
@@ -176,13 +242,7 @@ mod evidence_gate_tests {
         }
 
         fn place(&self, round: u8) -> Place {
-            Place {
-                subject: self.epic.clone(),
-                unit: Unit::Child {
-                    step: "s1".to_owned(),
-                },
-                round,
-            }
+            place(&self.epic, "s1", round)
         }
 
         fn at(&self, head: char) -> Vec<Revision> {
@@ -193,20 +253,8 @@ mod evidence_gate_tests {
             }]
         }
 
-        fn call(&self, round: u8, duty: Duty, reviewer: &str) -> CallId {
-            CallId {
-                place: self.place(round),
-                reviewer: Party::new(reviewer).expect("party"),
-                stands_for: None,
-                assignment: Assignment::whole(),
-                duty,
-                part: 1,
-                attempt: 1,
-            }
-        }
-
         /// A commit whose PR changes `tree`, with green CI.
-        fn commit(&self, head: char, tree: &str) {
+        pub fn commit(&self, head: char, tree: &str) {
             let mut commits = self.fake.0.lock().expect("held");
             commits.trees.insert(sha(head), tree.to_owned());
             drop(commits);
@@ -218,14 +266,14 @@ mod evidence_gate_tests {
             self.ci(head, Conclusion::Success);
         }
 
-        fn ci(&self, head: char, end: Conclusion) {
+        pub fn ci(&self, head: char, end: Conclusion) {
             let checks = vec![vec![check(JOB, end)]];
             let forge = &self.world.forge;
             forge.script_checks(&self.project, &sha(head), checks);
         }
 
         /// The PR and the step are at `head` now.
-        fn moved(&self, head: char) {
+        pub fn moved(&self, head: char) {
             let mut state = self.world.forge.state();
             state.changes.get_mut(&self.pr).expect("pr").head = sha(head);
             drop(state);
@@ -234,14 +282,14 @@ mod evidence_gate_tests {
             self.world.run.save_table(&table).expect("table");
         }
 
-        fn state(&self, state: StepState) {
+        pub fn state(&self, state: StepState) {
             let mut table = self.world.run.table().expect("table");
             table.get_mut("s1").expect("s1").state = state;
             self.world.run.save_table(&table).expect("table");
         }
 
         /// Larch read CI red at `head`, in the red round `round`.
-        fn red(&self, round: u32, head: char) {
+        pub fn red(&self, round: u32, head: char) {
             let record = serde_json::json!({
                 "version": 1, "round": round, "subject": self.pr, "head": sha(head),
                 "url": "", "first_read": 0, "end": "all", "repeats": [], "running": [],
@@ -262,7 +310,7 @@ mod evidence_gate_tests {
 
         /// Answer `cause` as repaired by a push to `head`, `number` its own in the
         /// round, as the author's records have it.
-        fn repair(&self, number: usize, head: char, cause: Cause) {
+        pub fn repair(&self, number: usize, head: char, cause: Cause) {
             let child = self.child();
             let due = Due {
                 cause,
@@ -298,7 +346,7 @@ mod evidence_gate_tests {
         }
 
         /// The last repairs are checked, and done.
-        fn checked(&self) {
+        pub fn checked(&self) {
             let child = self.child();
             let (round, repairs) = child.history(|history| {
                 let last = history.rounds.last().expect("a round");
@@ -309,7 +357,7 @@ mod evidence_gate_tests {
                 )
             });
             let checked = Checked {
-                call: self.call(round, Duty::Check, "child-generic"),
+                call: call(self.place(round), Duty::Check, "child-generic"),
                 repairs: RecordRef::of(&repairs, &write(&repairs).expect("written")),
                 revisions: repairs.revisions.clone(),
                 verdicts: (repairs.due.iter())
@@ -335,16 +383,11 @@ mod evidence_gate_tests {
             }
         }
 
-        fn publish(&self) {
-            let left = self.child().left().expect("the review ended");
-            let forge: &dyn RunForge = &*self.world.forge;
-            let of = ("s1", self.pr.as_str());
-            block_on(publish(forge, &self.world.run, of, &left))
-                .map(drop)
-                .expect("published");
+        pub fn publish(&self) {
+            published(&self.world, "s1", &self.pr);
         }
 
-        fn gate(&self, head: char) -> Result<Outcome, String> {
+        pub fn gate(&self, head: char) -> Result<Outcome, String> {
             reviewed(&ReviewedArgs {
                 run: self.world.run.dir.clone(),
                 step: "s1".to_owned(),
@@ -370,7 +413,7 @@ mod evidence_gate_tests {
             }
         }
 
-        fn land(&self) -> String {
+        pub fn land(&self) -> String {
             let (forge, run) = (self.world.dyn_forge(), &self.world.run);
             let workspace = FakeWorkspace::default();
             let lines = block_on(land(forge, &self.world.pace, run, &workspace, "s1"));
@@ -600,5 +643,123 @@ mod evidence_gate_tests {
             fs::remove_dir_all(folder(&step.dir(), 1)).expect("removed");
             step.blocks('a', &["nobody has reviewed it"]);
         }
+    }
+
+    /// Acceptance 7: only an approval can be passed over, and only by a lift that
+    /// the operator gave. What the review's evidence is worth is asked before it.
+    #[test]
+    fn a_missing_approval_needs_its_own_authority() {
+        for kind in KINDS {
+            let lifting = |by| {
+                let lifting = Lifting::at(kind, StepKind::Issue, by, &sha('a'), &sha('a'));
+                under_protocol_three(&lifting.world, "s1", &lifting.pr, &sha('a'));
+                lifting
+            };
+            let last = |it: &Lifting| it.land().pop().expect("a line");
+
+            let step = lifting(By::Nothing);
+            let line = last(&step);
+            assert!(line.starts_with("review-required "), "{line}");
+            assert!(!step.lifted());
+
+            let step = lifting(By::Answer);
+            assert_eq!(last(&step), "merged s1");
+            assert!(step.lifted());
+
+            // Another protection beside the approval.
+            let step = lifting(By::Answer);
+            let mut state = step.world.forge.state();
+            let branches = &mut state.approval_branches;
+            match branches.values_mut().next().expect("main") {
+                FakeApprovalBranch::GitHub(branch) => branch.queue = Some(true),
+                FakeApprovalBranch::GitLab(branch) => branch.merge_trains = Some(true),
+            }
+            drop(state);
+            let line = last(&step);
+            assert!(line.starts_with("review-required "), "{line}");
+            assert!(!step.lifted());
+
+            // Nor does a lift stand for the review.
+            let step = lifting(By::Answer);
+            let dir = step.world.run.step_dir("s1").expect("dir");
+            fs::remove_dir_all(folder(&dir, 1)).expect("removed");
+            let line = last(&step);
+            assert!(line.starts_with("blocked no review of "), "{line}");
+            assert!(!step.lifted());
+
+            if kind == ForgeKind::GitLab {
+                // The settings can't be put back: the merge is no success.
+                let step = lifting(By::Answer);
+                let mut state = step.world.forge.state();
+                state.pass_first.insert("write_approval".to_owned(), 1);
+                state.fail_times.insert("write_approval".to_owned(), 1);
+                drop(state);
+                let line = last(&step);
+                assert!(line.starts_with("blocked left-lifted "), "{line}");
+            }
+        }
+    }
+
+    /// The questions about commits, asked of git in the clone that a gate fetches.
+    #[test]
+    fn the_commits_answer_for_themselves() {
+        set_test_programs(Arc::new(RecordedGit::new("evidence_gate")));
+        let folder = RunFolder::new();
+        let repo = folder.path();
+        let lines = |second: &str| format!("one\n{second}\nthree\nfour\n");
+        let commit = |on: &str, files: &[(&str, String)]| {
+            if on != "main" || repo.join("a").exists() {
+                git(repo, &["checkout", "-q", on]);
+            }
+            for (name, text) in files {
+                fs::write(repo.join(name), text).expect("file");
+            }
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-q", "-m", on]);
+            git(repo, &["rev-parse", "HEAD"])
+        };
+        git(repo, &["init", "-q", "-b", "main"]);
+        let base = commit("main", &[("a", lines("two")), ("b", "b\n".to_owned())]);
+        git(repo, &["branch", "pr"]);
+        let read = commit("pr", &[("a", lines("mine"))]);
+        let pushed = commit("pr", &[("b", "repaired\n".to_owned())]);
+        let newer = commit("main", &[("c", "c\n".to_owned())]);
+        git(repo, &["branch", "again"]);
+        let again = commit("again", &[("a", lines("mine"))]);
+        let clash = commit("main", &[("a", lines("theirs"))]);
+
+        let source = ObjectSource {
+            url: repo.display().to_string(),
+            head_ref: "refs/heads/pr".to_owned(),
+            target: Target::Branch("main".to_owned()),
+        };
+        let commits = fetched(&source).expect("fetched");
+        let at = |head: &str| commits.revision("acme/app#7", head).expect("a revision");
+        assert_eq!(at(&read).base.as_str(), base);
+        assert_eq!(at(&again).base.as_str(), newer);
+        let touched = |one: &str, other: &str| commits.touched(&at(one), &at(other));
+        assert_eq!(touched(&read, &read), Ok(None));
+        let change = touched(&read, &pushed).expect("read").expect("a change");
+        assert_eq!(
+            (change.paths, change.equivalent),
+            (vec!["b".to_owned()], false)
+        );
+        let change = touched(&read, &again).expect("read").expect("a change");
+        assert!(change.equivalent && change.paths.is_empty(), "{change:?}");
+        assert_eq!(commits.same(&read, &again), Ok(true));
+        assert_eq!(commits.same(&read, &pushed), Ok(false));
+
+        // A revision may stand on the target, or on another PR of the step.
+        assert_eq!(commits.stands_on(&base, &read, &[]), Ok(true));
+        assert_eq!(commits.stands_on(&newer, &read, &[]), Ok(false));
+        assert_eq!(commits.stands_on(&read, &pushed, &[]), Ok(false));
+        assert_eq!(commits.stands_on(&read, &pushed, &[&pushed]), Ok(true));
+
+        // Only a commit of the target can be what a head conflicts with.
+        assert_eq!(commits.conflict(&read, None), Ok(Some(clash.clone())));
+        assert_eq!(commits.conflict(&read, Some(&clash)), Ok(Some(clash)));
+        assert_eq!(commits.conflict(&read, Some(&newer)), Ok(None));
+        assert_eq!(commits.conflict(&read, Some(&pushed)), Ok(None));
+        commits.same(&read, &sha('e')).expect_err("no such commit");
     }
 }

@@ -1952,7 +1952,7 @@ Inactive: no command reaches it before protocol 3 can be chosen (#9556). The cod
 - **After the last round** what is serious is repaired once more, with a test where one is possible, and nobody checks it. The child is agreed, and the landing's checks decide.
 - **What is left goes on record before the agreement.** The command builds `review-remainder-<n>.md` from the records, `<n>` being the last round. It names where each PR stood. It holds each repair that nobody checked: the defect, the condition, the last revision that a reviewer read, what the push with the repair changed from which commit to which, the paths, the evidence, and the statement that no one reviewed it. It holds each disagreement of every round with all positions, and each assignment that nobody took. When nothing is left it says `none:`. A file too long for one comment is cut into `review-remainder-<n>.md`, `review-remainder-<n>-2.md` and so on. Each says which part it is and has the digest of the whole, and only all of them together are read.
 - **Its form.** A text for people, and at its end the `review-left` record that the text follows from. Secrets are taken out of both, and so is all that follows a private key's BEGIN mark up to its END. An author's answer with such a mark is refused, so that it can be worded again. A job whose name has one goes by its digest.
-- **Where it is.** The run's account posts it on the child's first PR, only while the PRs stand where the review ended. The command reads it back, and then names it in the note of the step's row: `review left <file>:<digest>[+<digest>…]`. So the epic's state says which file there has to be. A new session reads it by that name. A file that is missing, changed, cut or another step's is unreadable. It is never taken as `none`, and neither is a row that names no file.
+- **Where it is.** The run's account posts it on the child's first PR, only while the PRs stand where the review ended, or at a head that is proven to make the same change. The command reads it back, and then names it in the note of the step's row: `review left <file>:<digest>[+<digest>…]`. So the epic's state says which file there has to be. A new session reads it by that name. A file that is missing, changed, cut or another step's is unreadable. It is never taken as `none`, and neither is a row that names no file.
 - **It ends in every case.** No dispute and no spent round becomes a question or a waiting row. An approval that the project demands and a missing login wait as before.
 
 ### Protocol 3's landing gate
@@ -3093,6 +3093,10 @@ make heavy NAME=landing RUN='env LARCH_LANDING_SEEDS=0-99 LARCH_COLLECT_GIT=/tmp
 ```
 
 After a change to `SEEDS`, the events or a fixed sequence, run `make store-whole-run-git` ([stored answers](rust-testing.md#stored-answers-of-git-in-a-whole-run)).
+
+#### The model of protocol 3's landing evidence
+
+`evidence_model.rs` beside `whole_run/` goes on from that model for [protocol 3's landing gate](#protocol-3s-landing-gate) (#9557). It says in its own words what each event after the first review opens or closes: CI that fails or passes, a push, the same change put back or brought up, an answer that calls a push a repair, the check of it, and the record of what was left. The test draws 240 sequences, a third of them each from round 1, 2 and 3 on, on both forges in turn. After every event it compares the gate's answer with the model, with the action that a block permits, and at the end the landing's. The missing approval, its lift and a lift cut short are in `evidence_gate.rs` and `interrupted_lifts.rs`. The player of whole runs stays with protocol 2 until protocol 3 can be chosen.
 
 ### How protocol 2 is measured
 

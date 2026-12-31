@@ -14,6 +14,7 @@ use super::{
 use larch_core::{
     implement_epic::{
         forge::RunForge,
+        identity::{StackResult, StepPr, stack_change},
         protocol,
         remainder_record::{self, Named, noted},
         shared_notes,
@@ -24,6 +25,16 @@ use larch_core::{
         subject::{Digest, Place, Unit},
     },
 };
+
+/// The PRs of a step as its review left them.
+pub(super) fn step_prs(left: &Left) -> Vec<StepPr> {
+    (left.revisions.iter())
+        .map(|it| StepPr {
+            change: it.of.clone(),
+            reviewed: it.head.to_string(),
+        })
+        .collect()
+}
 
 /// Put what the review of `step` left on `pr`, its first PR, read it back, and
 /// name it in the step's row. The review has then ended in agreement. Done
@@ -47,10 +58,17 @@ pub async fn publish(
     if place(run, step, left.place.round) != left.place {
         return Err(format!("what is left is of {}, not of step {step}", left.place).into());
     }
+    let ended = step_prs(left);
     for at in &left.revisions {
         let now = forge.read_change(&at.of).await;
         let now = now.map_err(|error| error.to_string())?.head;
-        if now != at.head.as_str() {
+        // The same change on a newer target, or put back, is where it ended.
+        if now != at.head.as_str()
+            && stack_change(forge, &ended, &at.of, at.head.as_str(), &now)
+                .await
+                .map_err(|error| error.to_string())?
+                == StackResult::Differs
+        {
             return Err(
                 format!("{} is at {now}, and its review ended at {}", at.of, at.head).into(),
             );

@@ -6,6 +6,7 @@
 mod interrupted_lifts_tests {
     use super::super::{
         FakeWorkspace, block_on, check,
+        evidence_gate::evidence_gate_tests::under_protocol_three,
         lifts_landing::lifts_landing_tests::{By, Lifting, agreed_step, at_call},
         reviewed_at,
     };
@@ -254,8 +255,11 @@ mod interrupted_lifts_tests {
     /// `s1`'s landing, of process `landing` with its lift by `lift`, is
     /// killed once it has lowered the rule: nothing of it runs any more. Then
     /// `s2` is agreed on an approved PR, `!8`, of the same project.
-    fn killed(landing: u32, lift: u32) -> Lifting {
+    fn killed(landing: u32, lift: u32, protocol: u32) -> Lifting {
         let lifting = waiting();
+        if protocol == 3 {
+            under_protocol_three(&lifting.world, "s1", &lifting.pr, &sha('a'));
+        }
         let world = &lifting.world;
         let own = std::mem::replace(&mut world.forge.state().lift_env.pid, lift);
         set_test_pid(Some(landing));
@@ -288,8 +292,12 @@ mod interrupted_lifts_tests {
         world.forge.add_issue(&issue, "Do more", "Do more.\n");
         let step = agreed_step(world, "s2", StepKind::Issue, &issue, 8, &sha('b'));
         let mut table = world.run.table().expect("table");
+        let pr = step.mr[0].clone();
         table.steps.push(step);
         world.run.save_table(&table).expect("table");
+        if protocol == 3 {
+            under_protocol_three(world, "s2", &pr, &sha('b'));
+        }
         lifting
     }
 
@@ -315,14 +323,16 @@ mod interrupted_lifts_tests {
     #[test]
     fn the_next_landing_restores_what_a_killed_one_left_before_it_merges() {
         let gone = gone_pid();
-        lands_after_the_restore(&killed(gone, gone));
+        for protocol in [2, 3] {
+            lands_after_the_restore(&killed(gone, gone, protocol));
+        }
     }
 
     #[test]
     fn a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing() {
         static LOOKED: AtomicBool = AtomicBool::new(false);
         let process = StandIn::new();
-        let lifting = killed(gone_pid(), process.pid());
+        let lifting = killed(gone_pid(), process.pid(), 2);
         // `a_reused_pid_holds_no_lock` of larch-adapters asks about real processes.
         lifting.world.forge.state().lift_env.holds = |line| {
             lift_holder_by(line, &|_| None, &alive, &|pid| {
@@ -363,7 +373,7 @@ mod interrupted_lifts_tests {
         ];
         for (what, damage) in damages {
             let gone = gone_pid();
-            let lifting = killed(gone, gone);
+            let lifting = killed(gone, gone, 2);
             damage(&lifting);
             let lines = land_step(&lifting, "s2").expect("land");
             assert!(
@@ -385,7 +395,7 @@ mod interrupted_lifts_tests {
     #[test]
     fn a_recovery_restores_the_recorded_project_and_not_the_one_at_its_old_path() {
         let gone = gone_pid();
-        let lifting = killed(gone, gone);
+        let lifting = killed(gone, gone, 2);
         another_project(&lifting, "0");
         let left = disk::unrestored(&state_dir(&lifting), None).expect("left");
         let mut state = disk::read_state(&left[0]).expect("state");
@@ -399,7 +409,7 @@ mod interrupted_lifts_tests {
     #[test]
     fn a_stop_during_the_recovery_waits_for_the_restore_and_lands_nothing() {
         let gone = gone_pid();
-        let lifting = killed(gone, gone);
+        let lifting = killed(gone, gone, 2);
         let term = term(&lifting);
         at_call(&lifting.world.forge, "write_approval", 0, Box::new(term));
         let landed = land_step(&lifting, "s2");
@@ -414,7 +424,7 @@ mod interrupted_lifts_tests {
     #[test]
     fn a_stop_during_the_recovery_waits_for_no_queue() {
         let gone = gone_pid();
-        let lifting = killed(gone, gone);
+        let lifting = killed(gone, gone, 2);
         let world = &lifting.world;
         // An earlier landing of `s2` put its PR in the merge queue.
         let sent = SentMerge {

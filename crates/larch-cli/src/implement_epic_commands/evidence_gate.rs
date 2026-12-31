@@ -24,7 +24,7 @@ use larch_core::{
     checked_run::{CheckState, Verdict as CheckVerdict},
     implement_epic::{
         forge::RunForge,
-        identity::{ObjectSource, StackResult, StepPr, same_change, stack_change},
+        identity::{ObjectSource, StackResult, same_change, stack_change},
         red_round::RedRound,
         remainder_record,
         requests::{Cause as Owed, Due},
@@ -212,12 +212,7 @@ async fn moved(
             }
         }
     }
-    let step: Vec<StepPr> = (agreed.left.revisions.iter())
-        .map(|it| StepPr {
-            change: it.of.clone(),
-            reviewed: it.head.to_string(),
-        })
-        .collect();
+    let step = remainders::step_prs(&agreed.left);
     let mut moved = Vec::new();
     for (pr, head) in prs.iter().zip(now) {
         let Some(last) = agreed.at(pr).filter(|it| it.head.as_str() != head) else {
@@ -545,7 +540,7 @@ pub(super) type OpenCommits =
     Arc<dyn Fn(&ObjectSource) -> Result<Box<dyn Commits>, String> + Send + Sync>;
 
 /// The commits of the PR that `source` is of, fetched from its project.
-fn fetched(source: &ObjectSource) -> Result<Box<dyn Commits>, String> {
+pub(super) fn fetched(source: &ObjectSource) -> Result<Box<dyn Commits>, String> {
     let bare = Bare::fetch(source)?;
     Ok(Box::new(Clone {
         git: LocalGit::open(bare.dir())?,

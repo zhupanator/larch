@@ -1634,7 +1634,7 @@ impl Driver<'_> {
         let attempt = super::handles::newest_owner(dir).unwrap_or(1);
         let request = made.to(channel, agent, attempt, left);
         save(dir, &request)?;
-        steps::take_slot(self.run, &row.name, dir, self.run.lists()?)?;
+        self.take_slot(&row.name, dir)?;
         if !review && row.state == StepState::Todo {
             self.move_step("start", &row.name)?;
         }
@@ -1917,6 +1917,12 @@ impl Driver<'_> {
         save(&dir, &request)
     }
 
+    /// [`steps::take_slot`] under the state lock.
+    fn take_slot(&self, step: &str, dir: &Path) -> Result<(), String> {
+        let lock = StateLock::take(self.run, step)?;
+        steps::take_slot(self.run, &lock, step, dir)
+    }
+
     /// The request `name` goes to its agent, whose time begins.
     fn given(&self, name: &str) -> Result<(), String> {
         let (dir, mut request) = self.named(name)?;
@@ -1924,7 +1930,7 @@ impl Driver<'_> {
         let last = mtime(&dir.join(&request.expects)).map_or(0, |last| last + 1);
         if request.channel != Channel::Start {
             // Again: its preparation may have been cut off before.
-            steps::take_slot(self.run, &request.step, &dir, self.run.lists()?)?;
+            self.take_slot(&request.step, &dir)?;
             // The time on record was that of the last request.
             larch_adapters::remove_file_if_present(&dir.join("deadline"))?;
             let causes: Vec<&str> = request.due.iter().map(|due| due.cause.as_str()).collect();

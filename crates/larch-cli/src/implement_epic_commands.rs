@@ -138,6 +138,7 @@ mod tests;
 use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
+    already_done,
     ops::RunLists,
     owed_check,
     settings::Settings,
@@ -2592,6 +2593,7 @@ impl Run {
             let had = saved.get(&step.name);
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
+            step.note = already_done::kept(had, step);
         }
         Ok(())
     }

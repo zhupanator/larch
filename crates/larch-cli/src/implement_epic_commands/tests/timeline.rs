@@ -20,7 +20,7 @@ mod timeline_tests {
         table::{StateTable, Step, StepKind, StepState},
         timeline::{PHASES_2, Text, parse_timeline},
     };
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fmt::Write as _, fs, path::PathBuf, time::Duration};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -259,6 +259,84 @@ mod timeline_tests {
                     matches!(entry.form(), Ok(Some(Text::Landing(_)))),
                     "{entry:?}"
                 );
+            }
+        }
+    }
+
+    /// The timeline that a checkpoint publishes.
+    fn published(world: &World) -> String {
+        block_on(checkpoint(
+            world.dyn_forge(),
+            &world.run,
+            None,
+            false,
+            false,
+        ))
+        .expect("checkpoint");
+        let epic = world.run.epic();
+        let comments = world.forge.state().issues[&epic].comments.clone();
+        let found = comments
+            .iter()
+            .find_map(|comment| parse_comment("timeline", &comment.body));
+        found.expect("timeline comment").2
+    }
+
+    /// #9971: the epic's timeline names the paths of a step's merges where the
+    /// epic's readers can read them too, and counts them elsewhere; the run's
+    /// own log keeps them.
+    #[test]
+    fn a_timeline_names_paths_only_where_its_readers_can_read_them() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            // The project of the step, whether anyone can read its files, and
+            // whether the timeline names the paths.
+            for (project, public, named) in [
+                (Some(n.app), false, kind == ForgeKind::GitHub),
+                (Some(n.lib), false, false),
+                (Some(n.lib), true, true),
+                // The forge knows no such project.
+                (Some("gone/away"), true, false),
+                // No line and no row names a project.
+                (None, true, false),
+            ] {
+                let world = World::new(kind, n.epic);
+                world.run.write("protocol", "2\n").expect("protocol");
+                world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+                world.forge.add_project(n.app);
+                world.forge.add_project(n.lib);
+                if let Some(settings) = world.forge.state().settings.get_mut(n.lib) {
+                    settings.public_files = public;
+                }
+                let step = Step::new("s1", StepKind::Issue, None);
+                let table = StateTable::new(vec![step]);
+                world.run.save_table(&table).expect("table");
+                let mut log = String::from(
+                    "- 2026-12-14T10:01:00Z note: rows: conflicts secret/a.md; merged secret/b.md\n",
+                );
+                if let Some(project) = project {
+                    let (pr, commit) = (format!("{project}{}4", n.change), "c".repeat(40));
+                    let _ = write!(
+                        log,
+                        "- 2026-12-14T10:02:00Z note: conflict 2 {pr}: merged {commit}, conflicts secret/a.md\n\
+                         - 2026-12-14T10:03:00Z note: landing: ends conflict {pr}: secret/a.md secret/b.md\n"
+                    );
+                }
+                let file = world.run.step_dir("s1").expect("dir").join("log.md");
+                fs::write(&file, &log).expect("log");
+                let timeline = published(&world);
+                assert_eq!(
+                    timeline.contains("secret"),
+                    named,
+                    "{project:?}: {timeline}"
+                );
+                assert_eq!(timeline.contains(&log), named, "{timeline}");
+                let (entries, bad) = parse_timeline(&timeline);
+                assert!(bad.is_empty(), "{bad:?}");
+                let forms = entries.iter().filter(|entry| {
+                    matches!(entry.form(), Ok(Some(Text::Rows(_) | Text::Conflict(_))))
+                });
+                assert_eq!(forms.count(), 1 + usize::from(project.is_some()));
+                assert_eq!(fs::read_to_string(&file).expect("log"), log);
             }
         }
     }

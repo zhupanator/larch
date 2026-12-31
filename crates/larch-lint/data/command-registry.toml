@@ -7193,15 +7193,6 @@ clean_install_test = "clean-install-implement-epic-epic-snapshot"
 
 [[commands]]
 domain = "implement-epic"
-verb = "epic-map"
-machine_stdout = false
-owner = "rust"
-planning_issue = 9562
-migration_issue = 9562
-clean_install_test = "clean-install-implement-epic-epic-map"
-
-[[commands]]
-domain = "implement-epic"
 verb = "clean"
 machine_stdout = false
 owner = "rust"

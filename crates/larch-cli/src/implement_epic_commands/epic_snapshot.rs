@@ -1,5 +1,5 @@
-//! `epic-snapshot` and `epic-map` (#9562): what a cycle of the review of a whole
-//! epic reads, frozen, and the map of it.
+//! `epic-snapshot` (#9562): what a cycle of the review of a whole epic reads,
+//! frozen. Its map comes with the driver's answer.
 //!
 //! The rules live in [`larch_core::implement_epic::epic_snapshot`]. This module
 //! reads the forge, checks the frozen trees out and keeps the records in the
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{MAP, TO_JUDGE, as_read, judged_map},
+    grand::{MAP, TO_JUDGE, as_read},
     keeping::REVIEWS,
     records::Records,
 };
@@ -43,7 +43,6 @@ use larch_core::{
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
-        ledger::bounded,
         left::Left,
         record::{self, Record},
         subject::{Commit, Digest, Place, Unit},
@@ -72,18 +71,6 @@ pub struct EpicSnapshotArgs {
     /// requirements, and why.
     #[arg(long, num_args = 2, value_names = ["ISSUE", "WHY"])]
     without: Vec<String>,
-}
-
-/// `epic-map`'s arguments.
-#[derive(Args)]
-pub struct EpicMapArgs {
-    #[arg(long)]
-    pub(super) run: PathBuf,
-    #[arg(long)]
-    cycle: u8,
-    /// `to-judge.json` of the cycle's folder with every question answered.
-    #[arg(long)]
-    judged: PathBuf,
 }
 
 /// The files of a cycle's folder.
@@ -341,7 +328,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         let blocked = map.ledger.summary().blocked;
         if blocked != 0 {
             return Err(format!(
-                "the map of cycle {cycle} is not complete: {blocked} obligation(s) are blocked, and this cycle would not ask for them again. Examine them, and run `epic-map` of that cycle again"
+                "the map of cycle {cycle} is damaged: {blocked} obligation(s) are blocked, and no such map is taken"
             ));
         }
         for one in map.interfaces.all() {
@@ -542,7 +529,7 @@ fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing
                 gone.push(missing(&change.pr, why));
             }
         }
-        gone.extend(patches(dir, snapshot, pinned, true)?);
+        gone.extend(patches(dir, snapshot, (pinned, &git), true)?);
     }
     texts(dir, snapshot)?;
     Ok(gone)
@@ -554,7 +541,7 @@ fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing
 fn patches(
     dir: &Path,
     snapshot: &Snapshot,
-    pinned: &Pinned,
+    (pinned, git): (&Pinned, &BareGit<'_>),
     keep: bool,
 ) -> Result<Vec<Missing>, String> {
     let name = pinned.tree();
@@ -583,8 +570,11 @@ fn patches(
     }
     for edit in snapshot.later.iter().filter(|it| it.tree == name) {
         let commit = edit.commit.as_str();
-        let file = format!("later-{commit}.patch");
-        write(file, commit, &format!("{commit}^"), commit)?;
+        // Of a commit that can't be read the diff says so.
+        let parents = git.parents(commit).unwrap_or_default();
+        let first = parents.into_iter().next();
+        let parent = first.unwrap_or_else(|| format!("{commit}^"));
+        write(edit.patch(), commit, &parent, commit)?;
     }
     Ok(gone)
 }
@@ -596,19 +586,6 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
         let file = format!("{}.md", file_name(&source.reference));
         write_atomic(&dir.join("sources").join(file), &text)?;
     }
-    let mut all = String::from("# Criteria\n");
-    for criterion in &snapshot.criteria {
-        let mut sources = snapshot.gathered.sources.iter();
-        let source = sources.find(|it| it.reference == criterion.source);
-        let body = source.map_or("", |it| it.body.as_str());
-        let _ = write!(
-            all,
-            "\n## {}\n\n{}\n",
-            criterion.id,
-            lines_of(body, criterion)
-        );
-    }
-    write_atomic(&dir.join("criteria.md"), &all)?;
     let inventory = inventory(snapshot, "");
     let mut items = String::new();
     for item in inventory.items() {
@@ -986,8 +963,9 @@ impl Freeze<'_> {
         snapshot.touches = touches.collect();
         let mut gone = read.missing;
         for pinned in &snapshot.revisions {
-            if trees.contains_key(&pinned.tree()) {
-                gone.extend(patches(self.dir, &snapshot, pinned, false)?);
+            if let Some(bare) = trees.get(&pinned.tree()) {
+                let git = BareGit::open(bare)?;
+                gone.extend(patches(self.dir, &snapshot, (pinned, &git), false)?);
             }
         }
         texts(self.dir, &snapshot)?;
@@ -1141,37 +1119,4 @@ impl Freeze<'_> {
             }
         }
     }
-}
-
-/// `epic-map`: check the judgment on a cycle's snapshot, and write its map.
-///
-/// # Errors
-/// Refuses protocol 2, a cycle without a snapshot, and a judgment that leaves
-/// something out, names something twice, or names what isn't there.
-pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    if landed::of_run(&run)?.is_none() {
-        return Err("an epic of protocol 2 has no map".to_owned());
-    }
-    let dir = cycle_dir(&run, args.cycle);
-    let at = place(&run.epic(), args.cycle);
-    let (snapshot, id) = saved(&dir, &at, &relocating::moves(&run)?)?
-        .ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
-    let name = args.judged.display();
-    let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
-    let map = judged_map(&text, &snapshot, &id, &dir.join(TREES))
-        .map_err(|why| format!("{name}: {}", bounded(&why)))?;
-    as_read(&dir, &map)?;
-    let text = record::write(&map)?;
-    write_atomic(&dir.join(MAP), &text)?;
-    let mut lines: Vec<String> = map
-        .areas
-        .iter()
-        .map(|area| format!("area {} {} {}", area.name, area.paths.len(), area.title))
-        .collect();
-    let summary = map.ledger.summary();
-    lines.push(format!("obligations {summary}"));
-    let complete = whole(snapshot.is_complete() && summary.is_complete());
-    lines.push(format!("map {} {complete}", Digest::of(&text)));
-    Ok(Outcome::ok(lines))
 }

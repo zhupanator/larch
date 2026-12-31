@@ -12,7 +12,7 @@ mod review_engine_discovering_tests {
     };
     use larch_core::{
         implement_epic::epic_snapshot::{
-            Carried, Handed, Touched, TreePath,
+            Carried, Handed, LaterEdit, Touched, TreePath,
             map::{Drawn, Interface, Judged, Kind, Map},
         },
         review_engine::{
@@ -93,6 +93,20 @@ mod review_engine_discovering_tests {
             let changes = epic.folder.path().join("cycle-1/changes");
             fs::create_dir_all(&changes).expect("changes");
             fs::write(changes.join(change.patch()), "+two\n").expect("patch");
+            // Somebody else changed the epic's line in the second area since.
+            let later = LaterEdit {
+                tree: TREE.to_owned(),
+                commit: Commit::new(&"e".repeat(40)).expect("commit"),
+                relation: "edits".to_owned(),
+                pr: None,
+                same_lines: vec![change.pr.clone()],
+                paths: vec![Touched {
+                    path: path(2),
+                    lines: 1,
+                }],
+            };
+            fs::write(changes.join(later.patch()), "-two\n").expect("patch");
+            epic.snapshot.later = vec![later];
             epic.snapshot.gathered.carried = carried;
             epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
 
@@ -343,6 +357,19 @@ mod review_engine_discovering_tests {
             assert_eq!(brief.contains("## Your focus"), !generic, "{call}");
             let whole = call.assignment == assignment("whole");
             assert_eq!(brief.contains("two owners"), whole, "{call}");
+            // The later edit goes to those who read its file, as somebody else's.
+            let later = format!("epic/changes/later-{}.patch", "e".repeat(40));
+            let reads = whole || !generic || call.assignment == assignment("area-2");
+            assert_eq!(brief.contains(&later), reads, "{call}\n{brief}");
+            assert_eq!(stage.join(&later).exists(), reads, "{call}");
+            let changes = file(stage, "epic/changes.md");
+            for part in [
+                "not the epic's work",
+                "edits, removes lines of a/app#11",
+                &later,
+            ] {
+                assert!(changes.contains(part), "{part}\n{changes}");
+            }
             let assigned = file(stage, "assigned.md");
             assert_eq!(assigned.contains("part2/a.rs`: 100"), {
                 !generic || call.assignment == assignment("area-2")

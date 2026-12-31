@@ -11,12 +11,16 @@ mod broken_epic_tests {
         whole_epic::whole_epic_tests::{Plot, Whole, found},
         whole_run::panel::Call,
     };
-    use crate::implement_epic_commands::{
-        Run,
-        binding::{Pace, set_test_pace},
-        handles::expand,
-        ledger::LEDGER,
-        progress,
+    use crate::{
+        implement_epic_commands::{
+            Run,
+            binding::{Pace, set_test_pace},
+            epic_snapshot::of_cycle,
+            handles::expand,
+            ledger::LEDGER,
+            progress,
+        },
+        review_engine_commands::driving::CONVERSATION,
     };
     use larch_core::implement_epic::{
         forge::{Closer, ForgeKind},
@@ -90,13 +94,13 @@ mod broken_epic_tests {
         }
 
         /// Another session goes on, by its run and handle: those of the one that did.
-        fn in_session(&mut self, (run, handle): (Run, String)) -> (Run, String) {
+        pub fn in_session(&mut self, (run, handle): (Run, String)) -> (Run, String) {
             let run = replace(&mut self.host.run, run);
             (run, replace(&mut self.handle, handle))
         }
 
         /// The session breaks off without a word, and the next one takes the epic over.
-        fn takes_over(&mut self) {
+        pub fn takes_over(&mut self) {
             let ended = self.ends();
             assert!(ended[0].contains("\tbroken\t"), "{ended:?}");
             self.follows();
@@ -315,6 +319,88 @@ mod broken_epic_tests {
         away(20);
         whole.goes_to_its_end();
         whole.did(&[("search 1-1 ", 7)]);
+    }
+
+    /// Whether a reviewer of the epic began a conversation, and `why` by its record.
+    fn is_begun(whole: &Whole, why: &str) -> bool {
+        let mut dirs = vec![whole.host.looped.scratch()];
+        let mut is_begun = false;
+        while let Some(dir) = dirs.pop() {
+            for one in fs::read_dir(&dir).expect("a folder") {
+                let at = one.expect("one").path();
+                if at.is_dir() && !at.is_symlink() {
+                    dirs.push(at);
+                } else if at.ends_with(CONVERSATION) {
+                    let text = fs::read_to_string(&at).expect("a conversation");
+                    let kept: serde_json::Value = serde_json::from_str(&text).expect("it");
+                    let all = kept["body"]["generations"].as_array().expect("some");
+                    is_begun |= all.iter().any(|it| it["began"] == why);
+                }
+            }
+        }
+        is_begun
+    }
+
+    /// The default branch gets another history with the same files, so that no commit on
+    /// it is the child's landing any more.
+    fn rewritten(whole: &Whole) {
+        let project = names(whole.kind).app;
+        let at = whole.at().join(project);
+        let served = at.join("served.git");
+        let from = served.display().to_string();
+        git(&at, &["clone", "-q", &from, "rewritten"]);
+        let other = at.join("rewritten");
+        git(&other, &["commit", "-q", "--amend", "-m", "Again"]);
+        git(&other, &["push", "-q", "origin", "HEAD:again"]);
+        let head = git(&other, &["rev-parse", "HEAD"]);
+        git(&served, &["update-ref", "refs/heads/main", &head]);
+        let mut state = whole.host.looped.world.forge.state();
+        let main = state.branches.get_mut(&format!("{project}:main"));
+        main.expect("main").head = head;
+        drop(state);
+    }
+
+    /// The epic's evidence has gaps, and its sessions break off: Sonnet reads nothing of
+    /// the child, no commit is known for its landing, and Astra is gone when the repair
+    /// is checked, so that Opus begins a new conversation in its place.
+    fn with_gaps(kind: ForgeKind) {
+        let mut whole = one(kind, &["1-1"]);
+        set_test_pace(Some(Pace::fake(Host::now())));
+        whole.machine.panel.script("sonnet", &[Call::Fail; 6]);
+        whole.stops_at("after s1:land-1");
+        whole.takes_over();
+        whole.stops_at("@cycle-1:epic-snapshot-1");
+        rewritten(&whole);
+        whole.stops_at("after @cycle-1:epic-snapshot-1");
+        whole.takes_over();
+        whole.stops_at("@cycle-1:grand-check-1");
+        let frozen = of_cycle(&whole.host.run, 1).expect("read");
+        let frozen = frozen.expect("a whole snapshot").0.gathered;
+        let sure = &frozen.changes[0].sure;
+        assert!(sure.starts_with("unknown: "), "{sure}");
+        // What Sonnet didn't read of the child is examined in the epic's review.
+        assert_eq!(frozen.carried.len(), 1, "{:?}", frozen.carried);
+        assert!(!is_begun(&whole, "stand-in"));
+        whole.machine.panel.script("codex", &[Call::Fail; 20]);
+        whole.goes_to_its_end();
+        assert!(is_begun(&whole, "stand-in"));
+        whole.did(&[
+            ("search s1 codex", 1),
+            ("search s1 ", 1),
+            ("land s1", 1),
+            ("check @repairs-1 claude", 2),
+        ]);
+        whole.did(&REPAIRED);
+    }
+
+    #[test]
+    fn an_epic_with_gaps_in_its_evidence_closes_on_github() {
+        with_gaps(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_epic_with_gaps_in_its_evidence_closes_on_gitlab() {
+        with_gaps(ForgeKind::GitLab);
     }
 
     /// Somebody else's commit lands on the default branch.

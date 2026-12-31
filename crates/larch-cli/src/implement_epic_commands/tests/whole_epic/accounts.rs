@@ -2,23 +2,29 @@
 //! 4 of #10465, and that nothing outside was done twice.
 #[cfg(test)]
 mod accounts_tests {
-    use super::super::whole_epic_tests::Whole;
+    use super::super::whole_epic_tests::{Find, Whole, found};
     use crate::{
-        implement_epic_commands::ledger::{RUN_TSV, read_pairs},
+        implement_epic_commands::{
+            binding::with_forge,
+            cost_table::{Scope, inputs, spent},
+            ledger::{RUN_TSV, read_pairs},
+        },
         review_engine_commands::driving::CONVERSATION,
     };
     use larch_core::{
         implement_epic::{
+            cost::Amount,
             forge::Comment,
+            records::CostRow,
             requests::{ACTION, counts},
             table::StepState,
         },
         read_optional_text,
-        review_engine::{call::CallId, conversation::Call},
+        review_engine::{call::CallId, conversation::Call, costs::ExecutionKey},
     };
     use serde_json::Value;
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         fmt::Debug,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -87,6 +93,103 @@ mod accounts_tests {
             // A later session looks again at what no checkpoint held.
             each_once("the job ran", &self.jobs.borrow());
             self.reviewers_answer_once();
+            self.costs_add_up();
+            self.findings_have_an_end();
+        }
+
+        /// Item 6 of #9576: each launch of a reviewer is charged once, whichever
+        /// session made it, an attempt after a failed one is another, and the phases of the
+        /// epic come to what all was charged.
+        fn costs_add_up(&self) {
+            let run = &self.host.run;
+            let table = run.table().expect("table");
+            let (inputs, spent) = with_forge(&run.epic(), async |forge, _| {
+                let inputs = inputs(forge, run, &Scope::All).await?;
+                Ok((inputs, spent(forge, run, &table).await?))
+            })
+            .expect("the costs");
+            let rows: Vec<&CostRow> = inputs.sessions.iter().flat_map(|it| &it.rows).collect();
+            let of = |row: &&CostRow| ExecutionKey::parse(&row.key);
+            let launches: Vec<ExecutionKey> = rows.iter().filter_map(of).collect();
+            let named: Vec<String> = launches.iter().map(ToString::to_string).collect();
+            each_once("charged", &named);
+            assert_eq!(
+                launches.len(),
+                self.machine.panel.reads().len(),
+                "{named:#?}"
+            );
+            // An attempt has one launch, and the attempts of a duty follow each other.
+            let mut duties: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            for key in &launches {
+                let duty = format!("{:?} {}", key.unit, key.of);
+                duties.entry(duty).or_default().push(key.attempt);
+            }
+            for (duty, mut attempts) in duties {
+                attempts.sort_unstable();
+                let last = u32::try_from(attempts.len()).expect("a number");
+                assert_eq!(attempts, (1..=last).collect::<Vec<_>>(), "{duty}");
+            }
+            let charged: Amount = rows.iter().map(|it| it.cost).sum();
+            assert_eq!(spent.total(), charged, "{spent:?}");
+        }
+
+        /// Item 6 of #9576: the summary counts each defect that the judge of the epic's own
+        /// review kept, and tells its end. No text names one that the judge discarded, but for
+        /// the records of the review itself.
+        fn findings_have_an_end(&self) {
+            let summary = fs::read_to_string(self.host.run.dir.join("summary.md"));
+            let summary = summary.expect("the summary");
+            let plot = self.plot.lock().expect("the plot");
+            let (finds, unsorted) = (plot.finds.clone(), plot.unsorted.clone());
+            // A check that fails must not leave it locked.
+            drop(plot);
+            let is_judged = |it: &&Find| !unsorted.contains(&it.at);
+            let (gone, kept): (Vec<&Find>, Vec<&Find>) =
+                (finds.iter()).partition(|it| is_judged(it) && it.judged.starts_with("DISCARD"));
+            let mut rounds: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+            for one in kept {
+                let Some((cycle, round)) = one.at.split_once('-') else {
+                    // A child's: see `reviews_come_before_landings`.
+                    continue;
+                };
+                *rounds.entry((cycle, round)).or_default() += 1;
+                let id = format!(" C{cycle}-R{round}-F");
+                let is_it = |it: &&str| {
+                    let is_named = it.contains(&format!("\"{}\"", one.title));
+                    it.contains(&id) && (is_named || one.private && it.contains(" (private): "))
+                };
+                let ends: Vec<&str> = summary.lines().filter(is_it).collect();
+                assert_ne!(ends, Vec::<&str>::new(), "{} in {summary}", one.title);
+                for end in ends {
+                    let is_known = end.contains("; checked: ") || end.contains("; it stays, ");
+                    assert!(is_known, "{end}");
+                }
+            }
+            for ((cycle, round), count) in rounds {
+                let start = format!("- cycle {cycle}, round {round}: C");
+                let line = summary.lines().find_map(|it| it.strip_prefix(&start));
+                let (counts, _) = line.expect("the round").split_once(" = ").expect("its sum");
+                let (critical, blocking) = counts.split_once(" B").expect("two counts");
+                let number = |it: &str| it.parse::<usize>().expect("a number");
+                assert_eq!(number(critical) + number(blocking), count, "{summary}");
+            }
+            let state = self.host.looped.world.forge.state();
+            let mut texts = vec![summary];
+            for issue in state.issues.values() {
+                texts.extend([issue.title.clone(), issue.body.clone()]);
+                texts.extend(issue.comments.iter().map(body));
+            }
+            for change in state.changes.values() {
+                texts.extend([change.title.clone(), change.description.clone()]);
+                texts.extend(change.comments.iter().map(body));
+            }
+            drop(state);
+            // The records of a review hold all of it: a later session goes on from them.
+            texts.retain(|it| !it.contains("-->\nRecords of the review: "));
+            for one in gone {
+                let told = texts.iter().find(|it| it.contains(one.title));
+                assert_eq!(told, None, "{} was discarded", one.title);
+            }
         }
 
         /// No reviewer that has answered is asked the same again, by whichever session: each
@@ -184,6 +287,7 @@ mod accounts_tests {
                     (ACTION, "confirm" | "start" | "wake" | "stop")
                     | ("session", "host" | "judgment" | "wait")
                     | ("owner" | "driver", "repair" | "position" | "judgment")
+                    | ("red-main agent", "repair")
                     // A look of an agent that nobody can wake.
                     | ("owner's wait", "wait") => {}
                     _ => panic!("woken for {line}"),
@@ -310,6 +414,13 @@ mod accounts_tests {
             self.plot.lock().expect("the plot").answers += 1;
             fails("an answer");
             self.plot.lock().expect("the plot").answers -= 1;
+
+            // And a defect whose end nobody is told.
+            let lost = found("1-1", "It has no end", "lib/shop.ex:1");
+            self.plot.lock().expect("the plot").finds.push(lost);
+            let checked = catch_unwind(AssertUnwindSafe(|| self.findings_have_an_end()));
+            assert!(checked.is_err(), "a defect has no end, and nobody saw it");
+            self.plot.lock().expect("the plot").finds.pop();
             self.accounts();
         }
     }

@@ -8,6 +8,7 @@
 
 use super::{
     Outcome, Run, Verb, WaitingAddArgs,
+    authorizing::{Authorized, authorize},
     binding::Pace,
     granting::{read_ledger, rewrite},
     issuing::occurrence,
@@ -22,7 +23,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence},
-    forge::{ChangeState, Mergeability, RunForge},
+    forge::{ChangeState, Failure, Mergeability, RunForge},
     grants::{Grant, Granted, granted_answer},
     operator_answers::{
         Answered, Bound, Carry, Lift, RUN_BOUND, lift_suffix, not_carried_suffix, run_binds,
@@ -474,24 +475,34 @@ pub(super) async fn is_unmet(
         let bound = bound.asked(&asked);
         Ok((bound.map(|it| (it.pr.clone(), it.head.clone())), is_there))
     };
-    if row.kind != WaitingKind::Approval {
-        return Ok(row.holds.iter().all(|it| own.contains(&it)) && !answered(row)?.1);
-    }
-    let pr = &row.reference;
-    let Ok((step, head)) = agreed_head(&run.table()?, &row.holds, pr) else {
-        return Ok(true);
-    };
-    let at = (pr.clone(), head.clone());
-    let lifts = Evidence::<Lift>::read(&run.dir)?;
-    if lifts.of(pr).is_ok_and(|it| it.head == head) {
+    let (bound, is_answered) = answered(row)?;
+    if is_answered {
         return Ok(false);
     }
+    // A question for a lift is about an approval too.
+    let pr = match &bound {
+        Some((pr, _)) => pr,
+        None if row.kind == WaitingKind::Approval => &row.reference,
+        None => return Ok(row.holds.iter().all(|it| own.contains(&it))),
+    };
+    let table = run.table()?;
+    let agreed = agreed_head(&table, &row.holds, pr).ok();
+    let agreed = agreed.and_then(|(name, head)| Some((table.get(&name)?, head)));
+    let Some((step, head)) = agreed else {
+        return Ok(true);
+    };
+    match authorize(forge, run, step, pr, &head).await {
+        Authorized::Yes(_) => return Ok(false),
+        Authorized::Unread(why) => return Err(format!("{pr}: {why}")),
+        Authorized::No(_) | Authorized::NotCarried(_) => {}
+    }
+    let at = (pr.clone(), head.clone());
     for other in &run.waiting()? {
         if answered(other)? == (Some(at.clone()), true) {
             return Ok(false);
         }
     }
-    let carried = newest_carry(run, &step, pr)?;
+    let carried = newest_carry(run, &step.name, pr)?;
     let stays = |it: &Carry| it.to != head || it.not_carried.is_none();
     if let Some(dir) = &dir
         && carried.is_none_or(|(it, _)| stays(&it))
@@ -503,7 +514,13 @@ pub(super) async fn is_unmet(
     {
         return Ok(false);
     }
-    Ok(!approved_at(forge, pr, &head).await)
+    // Unlike `approved_at`: what can't be read decides nothing.
+    let unread = |why: Failure| format!("{pr}: {why}");
+    if forge.approval_owed(pr).await.map_err(unread)? {
+        return Ok(true);
+    }
+    let now = forge.read_change(pr).await.map_err(unread)?;
+    Ok(now.state != ChangeState::Open || now.head != head)
 }
 
 /// Release `step` alone from `pr`'s approval row in `rows`, if there is one:

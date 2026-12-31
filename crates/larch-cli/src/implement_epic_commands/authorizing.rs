@@ -31,6 +31,8 @@ pub(super) enum Authorized {
     Yes(Authorization),
     /// Nothing authorizes it, and why.
     No(String),
+    /// Whether the operator's lift carries to the head could not be read.
+    Unread(String),
     /// The operator's lift was given at another head and `lift-carry` says
     /// it does not carry: the carry record, or why none was written.
     NotCarried(String),
@@ -39,6 +41,7 @@ pub(super) enum Authorized {
 /// Why the operator's lift authorizes nothing.
 enum Refused {
     No(String),
+    Unread(String),
     NotCarried(String),
 }
 
@@ -54,6 +57,7 @@ pub(super) async fn authorize(
         Ok(authorization) => Authorized::Yes(authorization),
         Err(Refused::NotCarried(record)) => Authorized::NotCarried(record),
         Err(Refused::No(why)) => Authorized::No(why),
+        Err(Refused::Unread(why)) => Authorized::Unread(why),
     }
 }
 
@@ -123,7 +127,7 @@ async fn carried(
         Some((carry, path)) => (carry, Some(path)),
         None => lift_carry::carry(forge, run, &step.name, pr, from, to)
             .await
-            .map_err(|why| Refused::No(format!("lift-carry failed: {why}")))?,
+            .map_err(|why| Refused::Unread(format!("lift-carry failed: {why}")))?,
     };
     carry.not_carried.map_or(Ok(()), |why| {
         Err(Refused::NotCarried(

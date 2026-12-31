@@ -41,7 +41,8 @@ use larch_core::{
         found::{FoundKind, labels_for},
         going_on::{Action, Harm as Left, LateChecked},
         grand_driver::{Asked, Standing},
-        grand_review::{Finding, named, operation},
+        grand_review::{self, Finding, named, operation},
+        landed::Sure,
         ops::Op,
         phases::{Phase, Position},
         repair_children::repaired_by,
@@ -52,7 +53,7 @@ use larch_core::{
             touches,
         },
         settings::Settings,
-        table::{Step, StepState, WaitingRow},
+        table::{Step, StepState, WaitingRow, reference_step},
     },
     read_optional_text,
     review_engine::{
@@ -656,7 +657,9 @@ impl Job<'_> {
             let tree = tree_name(of.project(), &of.branch);
             paths.push(match &of.paths.names {
                 Some(names) => Some(names.iter().map(|it| format!("{tree}/{it}")).collect()),
-                None if of.paths.count == 0 => Some(Vec::new()),
+                None if of.paths.count == 0 && !matches!(of.sure, Sure::Unknown(_)) => {
+                    Some(Vec::new())
+                }
                 None => {
                     let pr = std::slice::from_ref(&one.pr);
                     let read = in_git(|| epic_check::touched(&landed, frozen, &one.step, pr));
@@ -914,6 +917,15 @@ impl Job<'_> {
         // All that landed since it was chosen, so its own change too, whatever was
         // checked meanwhile.
         let frozen = self.freeze_anew(&place, &own.read)?;
+        let all = state.series.iter().flatten().flat_map(|it| &it.operations);
+        let others = all.filter(|it| it.number != number && it.choice != Choice::Document);
+        let mut beside = Vec::new();
+        for one in others {
+            let landed = self.prs_of(&steps_of(self.run, one.number)?)?;
+            beside.extend(one.prs.iter().cloned().chain(landed));
+        }
+        beside.sort_unstable();
+        beside.dedup();
         let steps = steps_of(self.run, number)?;
         let works = steps.iter().flat_map(|step| {
             let own = step.mr.iter().filter(|it| prs.contains(it));
@@ -929,6 +941,7 @@ impl Job<'_> {
             targets: own.targets.clone(),
             criteria: self.criteria(),
             left,
+            beside,
         };
         save(&dir, OWING, &owing)?;
         Ok((owing, frozen))
@@ -1084,15 +1097,19 @@ impl Job<'_> {
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
+        let steps = steps_of(self.run, operation.number)?;
         let Some(handed) = operation.children(&self.epic, &self.reviewed())? else {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(steps));
         };
+        if steps.len() > handed.findings.len() {
+            // One of its projects became private since, and has no child any more.
+            return Ok(Some(steps));
+        }
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
             projects: &self.projects(),
         };
-        let steps = steps_of(self.run, operation.number)?;
         if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));
         }
@@ -1115,10 +1132,17 @@ impl Job<'_> {
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<(), String> {
+        let place = grand_review::operation(&self.epic, operation.number);
+        if let Some(owing) = written::<Owing>(&self.dir(&place).join(OWING))? {
+            // Its check began, with all that it landed.
+            let owing = renamed(&owing, &self.moves)?;
+            carried.ready.push((operation.number, owing.prs));
+            return Ok(());
+        }
         let Some(steps) = self.children(forge, operation, carried).await? else {
             return Ok(());
         };
-        let merged = self.taken_back(forge, &steps, carried).await?;
+        let merged = self.taken_back(forge, (&steps, false), carried).await?;
         let steps = steps_of(self.run, operation.number)?;
         if steps.iter().any(|it| !it.state.is_finished()) {
             return Ok(());
@@ -1161,23 +1185,34 @@ impl Job<'_> {
 
     /// End each of `steps` that can't go on without a person, and see that no PR of a
     /// dropped one lands any more, whoever dropped it. Gives those of their PRs that
-    /// merged. A step of which everything merged goes on to its landing.
+    /// merged. A step of which everything merged goes on to its landing. One that waits
+    /// for a dropped one never starts, so it ends too. With `all` each of them ends.
     async fn taken_back(
         &self,
         forge: &dyn RunForge,
-        steps: &[Step],
+        (steps, all): (&[Step], bool),
         carried: &mut Carried,
     ) -> Result<Vec<String>, String> {
         let names: Vec<&String> = steps.iter().map(|it| &it.name).collect();
         let mut landed = Vec::new();
-        for step in steps {
+        let mut gone: BTreeSet<&str> = BTreeSet::new();
+        // What waits comes after what it waits for.
+        let mut left: Vec<&Step> = steps.iter().collect();
+        while !left.is_empty() {
+            let waits = |it: &&Step| {
+                let mut on = it.blocked_by.iter().map(|it| reference_step(it).0);
+                on.any(|on| left.iter().any(|it| it.name == on))
+            };
+            let next = left.iter().position(|it| !waits(it)).unwrap_or(0);
+            let step = left.remove(next);
             let is_dropped = step.state == StepState::Dropped;
             if step.state.is_finished() && !is_dropped {
                 continue;
             }
             let mut rows = self.run.waiting()?;
             rows.retain(|row| row.holds.contains(&step.name));
-            let mut is_barred = is_dropped;
+            let mut on = step.blocked_by.iter().map(|it| reference_step(it).0);
+            let mut is_barred = all || is_dropped || on.any(|on| gone.contains(on));
             for row in &rows {
                 is_barred = is_barred || lifting::is_unmet(forge, self.run, row, &names).await?;
             }
@@ -1206,6 +1241,7 @@ impl Job<'_> {
                 carried.lines.extend(done.lines);
             }
             landed.extend(merged);
+            gone.insert(&step.name);
             let only = |row: &&WaitingRow| row.holds.iter().all(|it| names.contains(&it));
             for row in rows.iter().filter(only) {
                 let why = "the resolution went on to its next choice";
@@ -1244,6 +1280,15 @@ impl Job<'_> {
                 there,
             };
             if private {
+                // Nothing public follows any more.
+                let own = |it: &&Step| repaired_by(it).iter().any(|it| it.project == project);
+                let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+                self.taken_back(forge, (&own, true), carried).await?;
+                if let Some(kept) = there(Means::Private) {
+                    writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));
+                    writes.push(kept);
+                    continue;
+                }
                 writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));
                 writes.push(write(
                     Means::Private,

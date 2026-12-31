@@ -928,7 +928,9 @@ mod resolution_tests {
             targets: vec![open("H")],
             criteria: Vec::new(),
             left: vec![left],
+            beside: vec!["acme/app#102".to_owned()],
         };
+        assert!(owing.note().contains("acme/app#102"));
         let due = owing.repairs().expect("repairs").due;
         assert_eq!(due.len(), 2);
         assert!(owing.note().contains("`left-1`"), "{}", owing.note());
@@ -971,6 +973,10 @@ mod resolution_tests {
         let [
             Event::Found { harm, change: None },
             Event::Checked { regressions, .. },
+            Event::Found {
+                harm: unknown,
+                change: None,
+            },
         ] = &events[..]
         else {
             panic!("{events:?}");
@@ -978,10 +984,9 @@ mod resolution_tests {
         assert_eq!(harm.open[0].key().1, "acme/web");
         let keys: Vec<_> = regressions.iter().map(Open::key).collect();
         let keys: Vec<(&str, &str)> = keys.iter().map(|(it, of)| (it.as_str(), *of)).collect();
-        assert_eq!(
-            keys,
-            [("R", "acme/web"), ("N", APP), ("s1.no-remainder", APP)]
-        );
+        assert_eq!(keys, [("R", "acme/web"), ("N", APP)]);
+        // That nobody knows something is told of, and is no harm of the remedy.
+        assert_eq!(unknown.open[0].key().0.as_str(), "s1.no-remainder");
         // No project is told the words that are for all of them.
         assert!(!regressions[0].unworded && regressions[1].unworded);
         for event in events {

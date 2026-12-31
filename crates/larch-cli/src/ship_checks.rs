@@ -235,19 +235,14 @@ pub fn demanded_list(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
         }
         why
     })?;
-    let later = tmpdir.join(DEMANDED_MERGE_LIST);
-    let lists = if later.exists() {
-        vec![list, later]
-    } else {
-        vec![list]
-    };
-    // Told now, a check that can't start costs no push.
-    for list in lists {
-        for demand in list_in(&list)?.checks {
-            starts(repo_root, tmpdir, &demand, &list).map_err(|why| {
-                format!("{}: `{}`: {why}", list.display(), demand.words.join(" "))
-            })?;
-        }
+    startable(tmpdir, repo_root, &list)
+}
+
+/// Whether `checks run` starts each check of `list`.
+fn startable(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), String> {
+    for demand in list_in(list)?.checks {
+        starts(repo_root, tmpdir, &demand, list)
+            .map_err(|why| format!("{}: `{}`: {why}", list.display(), demand.words.join(" ")))?;
     }
     Ok(())
 }
@@ -281,7 +276,7 @@ pub fn demanded_merge_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold
     if !list.exists() {
         return Ok(());
     }
-    demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
+    startable(tmpdir, repo_root, &list).map_err(Hold::List)?;
     run_list(tmpdir, repo_root, &list)
 }
 
@@ -596,15 +591,18 @@ pub mod tests {
         });
         let hold = demanded_merge_checks(&tmpdir, &repo);
         assert!(matches!(hold, Err(Hold::Failed { .. })), "{hold:?}");
-        // One that can't start is told before the first push.
+        // One that can't start is told at its own time.
         let text = fs::read_to_string(&later).expect("list");
         fs::create_dir(repo.join("api")).expect("api");
         let below = text.replace("]}]}", r#"], "directory": "api"}]}"#);
         fs::write(&later, below).expect("list");
+        demanded_list(&tmpdir, &repo).expect("nothing holds the push");
+        let hold = demanded_merge_checks(&tmpdir, &repo);
+        assert!(matches!(hold, Err(Hold::List(why)) if why.contains("make test")));
+        fs::rename(&later, &list).expect("before the push");
         let why = demanded_list(&tmpdir, &repo).expect_err("make below the top");
         assert!(why.contains("make test"), "{why}");
-        fs::write(&later, &text).expect("list");
-        fs::rename(&later, &list).expect("before the push again");
+        fs::write(&list, &text).expect("list");
         // What it leaves behind would stop the driver's next look at the checkout.
         fs::write(repo.join("coverage.xml"), "").expect("left over");
         assert!(matches!(ends(0, true), Err(Hold::Failed { .. })));

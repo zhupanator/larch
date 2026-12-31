@@ -612,6 +612,10 @@ fn run_merge_loop(
                         &context.tmpdir,
                     )
                     .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
+                } else if reason == "no-ci-checks-observed" {
+                    // Without CI the driver goes no further, and a person merges.
+                    demanded_merge_checks(&context.tmpdir, repo_root)
+                        .map_err(|hold| held(context, hold))?;
                 }
                 if reason == "fix-attempts-exhausted" {
                     patch_needs_user(context, reason, reason, "ci-initial")?;
@@ -2548,7 +2552,20 @@ mod tests {
     /// beside CI ends with `check`, after that answer if it `is_slow`. The end has the
     /// commands that ran too, and whether the check is still owed.
     fn beside_ci(action: &'static str, check: i32, is_slow: bool) -> (ShipResult, String, bool) {
+        run_beside_ci(action, check, is_slow, "")
+    }
+
+    /// The same with `merge_list` as the list of what is due before the merge.
+    fn run_beside_ci(
+        action: &'static str,
+        check: i32,
+        is_slow: bool,
+        merge_list: &str,
+    ) -> (ShipResult, String, bool) {
         let (root, context) = fixture();
+        if !merge_list.is_empty() {
+            fs::write(context.tmpdir.join("demanded-merge.json"), merge_list).expect("list");
+        }
         let repo = made_up(root.path(), None);
         owe_check(&context.tmpdir).expect("owed");
         fs::create_dir(context.tmpdir.join("bgjob")).expect("jobs");
@@ -2568,6 +2585,10 @@ mod tests {
                     }
                     output(check, "STATUS=fail a fault\n")
                 }
+                "run" => {
+                    ran(&value(arguments, "--tmpdir"), 2);
+                    output(2, "1 failed\n")
+                }
                 "wait" => {
                     answered.send(()).expect("the check");
                     output(0, &format!("ACTION={action}\n{CI_FIELDS}"))
@@ -2581,7 +2602,7 @@ mod tests {
         let end = *result(end);
         assert_eq!(state_value(&context, "BAIL_REASON"), end.needs_user_reason);
         let is_kept = context.tmpdir.join(STEP6_RESULT).exists();
-        assert_eq!(is_kept, end.needs_user_reason.is_empty());
+        assert_eq!(is_kept, end.needs_user_reason != CHECK_REASON);
         let asked = asked.lock().expect("log").clone();
         (end, asked, check_is_owed(&context.tmpdir))
     }
@@ -2607,6 +2628,16 @@ mod tests {
         assert_eq!(end.needs_user_reason, "");
         assert_eq!(asked, "run-relevant wait main-health ");
         assert!(!is_owed);
+    }
+
+    #[test]
+    fn what_is_due_before_the_merge_runs_with_ci_and_without() {
+        for action in ["merge", "bail"] {
+            let list = r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#;
+            let (end, asked, _) = run_beside_ci(action, 0, false, list);
+            assert_eq!(end.needs_user_reason, DEMANDED_FAILED_REASON);
+            assert_eq!(asked, "run-relevant wait run ");
+        }
     }
 
     #[test]

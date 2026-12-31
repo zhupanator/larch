@@ -136,6 +136,7 @@ pub mod reports;
 pub mod requests;
 pub mod reread;
 pub mod reviewed;
+pub mod reviewer_admission;
 pub mod rounds;
 pub mod rows;
 pub mod rules;

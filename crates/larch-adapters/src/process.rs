@@ -280,6 +280,13 @@ impl TokioProcessRunner {
         ));
     }
 
+    fn spawned(&self, child: OwnedChild) -> OwnedChild {
+        if let Some(pid) = child.child.id().and_then(|pid| i32::try_from(pid).ok()) {
+            self.observer.spawned(pid);
+        }
+        child
+    }
+
     async fn run_owned(
         &self,
         request: ProcessRequest,
@@ -459,7 +466,7 @@ impl TokioProcessRunner {
     ) -> Result<ProcessOutput, ProcessError> {
         self.observe(ProcessEventKind::Started, &request, None);
         let mut child = match spawn_child(&request, launch) {
-            Ok(child) => child,
+            Ok(child) => self.spawned(child),
             Err(error) => {
                 self.observe(ProcessEventKind::Failed, &request, None);
                 return Err(process_io_error(
@@ -575,7 +582,7 @@ impl TokioProcessRunner {
         let launch = self.admit(&request, cancellation).await?;
         self.observe(ProcessEventKind::Started, &request, None);
         let mut child = match spawn_child_with_files(&request, &launch, &routing) {
-            Ok(child) => child,
+            Ok(child) => self.spawned(child),
             Err(error) => {
                 self.observe(ProcessEventKind::Failed, &request, None);
                 return Err(process_io_error(
@@ -994,7 +1001,23 @@ fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
     Some(OsString::from_vec(path).into())
 }
 
+/// Whether `path` can be a whole answer of the kernel. A look-up of the name that
+/// fails is no error to the kernel: the path is then empty, or lacks its first
+/// directories.
+#[cfg(target_os = "macos")]
+fn darwin_whole_path(path: &Path) -> bool {
+    let mut parts = path.components();
+    let root = parts.next() == Some(std::path::Component::RootDir);
+    root && parts
+        .next()
+        .is_none_or(|first| Path::new("/").join(first).symlink_metadata().is_ok())
+}
+
 /// The working directories from one kernel call, `read`, for each process.
+///
+/// A path that isn't whole counts as unread, so the scan is `None` when a process
+/// keeps one. That is rare: in 60 scans of a Mac with 540 processes none had one,
+/// and a process whose directory was deleted keeps its old path (#10178).
 ///
 /// `lsof -d cwd` gives the same list, but reads all that each process has open:
 /// it took seconds, and several at once slowed each other past any useful time
@@ -1004,8 +1027,9 @@ fn darwin_working_directories(
     read: impl Fn(i32) -> Option<std::path::PathBuf>,
 ) -> Option<Vec<std::path::PathBuf>> {
     let own = std::process::id();
+    let read = |pid| read(pid).filter(|path| darwin_whole_path(path));
     let others = darwin_read_processes(read)?.into_iter();
-    let paths = others.filter(|(pid, path)| *pid != own && !path.as_os_str().is_empty());
+    let paths = others.filter(|(pid, _)| *pid != own);
     Some(paths.map(|(_, path)| path).collect())
 }
 
@@ -1990,11 +2014,15 @@ mod tests {
     };
 
     #[derive(Default)]
-    struct RecordingObserver(Mutex<Vec<ProcessEvent>>);
+    struct RecordingObserver(Mutex<Vec<ProcessEvent>>, Mutex<Vec<i32>>);
 
     impl ProcessObserver for RecordingObserver {
         fn observe(&self, event: ProcessEvent) {
             self.0.lock().expect("observer lock").push(event);
+        }
+
+        fn spawned(&self, pid: i32) {
+            self.1.lock().expect("observer lock").push(pid);
         }
     }
 
@@ -2030,6 +2058,8 @@ mod tests {
         };
         assert_eq!(event_kinds.0, Some(ProcessEventKind::Started));
         assert_eq!(event_kinds.1, Some(ProcessEventKind::Exited));
+        let spawned = observer.1.lock().expect("observer lock").clone();
+        assert!(matches!(spawned[..], [pid] if pid > 0), "{spawned:?}");
     }
 
     #[test]
@@ -3107,26 +3137,29 @@ mod tests {
             .spawn()
             .expect("sleep");
         let pid = i32::try_from(child.id()).expect("pid");
-        // The scan when the first `failures` reads of the child fail.
-        let scan = |failures: usize| {
+        // The scan when the first `failures` reads of the child give `answer`.
+        let scan = |failures: usize, answer: Option<&str>| {
             let reads = std::cell::Cell::new(0);
             darwin_working_directories(|read| {
                 if read == pid {
                     reads.set(reads.get() + 1);
                     if reads.get() <= failures {
-                        return None;
+                        return answer.map(Into::into);
                     }
                 }
                 darwin_working_directory(read)
             })
         };
-        let once = scan(1);
-        let always = scan(usize::MAX);
+        // The kernel's own error, no path, and one without its first directories.
+        let answers = [None, Some(""), Some("/no-such-directory-of-the-root/src")];
+        let scans = answers.map(|answer| (scan(1, answer), scan(usize::MAX, answer)));
         child.kill().expect("kill");
         child.wait().expect("wait");
-        assert!(once.expect("read again").contains(&dir));
-        assert_eq!(always, None);
-        assert!(scan(usize::MAX).is_some());
+        for (answer, (once, always)) in answers.iter().zip(scans) {
+            assert!(once.expect("read again").contains(&dir), "{answer:?}");
+            assert_eq!(always, None, "{answer:?}");
+        }
+        assert!(scan(usize::MAX, None).is_some());
     }
 
     #[test]

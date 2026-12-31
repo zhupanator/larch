@@ -26,6 +26,7 @@ mod closing_tests {
             defect: item(name),
             severity: Severity::Critical,
             findings: vec!["acme/app C1-R1-F1".parse().expect("reference")],
+            private: false,
             why: "nobody has repaired it".to_owned(),
         }
     }

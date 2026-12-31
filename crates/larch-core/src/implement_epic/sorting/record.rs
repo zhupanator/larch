@@ -474,9 +474,7 @@ impl Filing {
         check_evidence(what, &words.evidence, true)?;
         let mut said = vec![words.title.as_str(), &words.failure];
         said.extend((words.evidence.iter()).flat_map(|it| [it.reference.as_str(), &it.shows]));
-        if projects.iter().any(|it| it != own) {
-            stays_in(what, own, (&said, &words.evidence), projects)?;
-        }
+        stays_in(what, own, (&said, &words.evidence), projects)?;
         let private = self.private || is_private(&said.join("\n"), []);
         let lines = shown(&words.evidence).collect();
         let (texts, line) = fitted(vec![words.failure.clone()], lines)?;
@@ -493,10 +491,14 @@ fn shown(evidence: &[Evidence]) -> impl Iterator<Item = String> {
     (evidence.iter()).map(|it| format!("{}: {}", it.reference, it.shows))
 }
 
+/// The words of a claim's place, one for each file that it names.
+fn words(at: &str) -> impl Iterator<Item = &str> {
+    at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'))
+}
+
 /// The files that a claim lies in, `at` as it says so, without a tree's name.
 fn files(at: &str) -> impl Iterator<Item = String> {
-    let words = at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'));
-    words.flat_map(|word| {
+    words(at).flat_map(|word| {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
     })
@@ -559,9 +561,16 @@ fn project_of_claims(inventory: &claims::Inventory, claims: &[&claims::Claim]) -
     let read: Option<BTreeSet<String>> = inventory.revisions.iter().map(project_read).collect();
     let read = read?;
     let only = read.first().filter(|_| read.len() == 1);
-    let mut all = (claims.iter()).map(|it| project_in(&it.at).or_else(|| only.cloned()));
-    let own = all.next()?.filter(|it| read.contains(it))?;
-    all.all(|it| it.as_ref() == Some(&own)).then_some(own)
+    let mut all = BTreeSet::new();
+    for claim in claims {
+        let mut named: BTreeSet<String> = words(&claim.at).filter_map(project_in).collect();
+        if named.is_empty() {
+            named.insert(only?.clone());
+        }
+        all.append(&mut named);
+    }
+    let own = all.pop_first()?;
+    (all.is_empty() && read.contains(&own)).then_some(own)
 }
 
 /// What the judge of protocol 3 sent to be filed (#9553).

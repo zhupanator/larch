@@ -440,11 +440,13 @@ mod filing_tests {
         let epic = in_one_project(ForgeKind::GitHub);
         let tree = ["a~app@main".to_owned()];
         let check = "one".to_owned();
+        let repairs = |check: &str| Unit::Repairs {
+            cycle: 1,
+            check: check.to_owned(),
+        };
         let units = [
-            Unit::Repairs {
-                cycle: 1,
-                check: check.clone(),
-            },
+            repairs("F1"),
+            repairs("f1"),
             Unit::Resolution {
                 check: check.clone(),
             },
@@ -492,6 +494,8 @@ mod filing_tests {
         for (line, part) in asked.iter().zip(["R1-B001a", "R1-B001b"]) {
             assert!(line.starts_with(&format!("word 1 {part}: ")), "{line}");
         }
+        let foreign = [worded("R1-B001a", "it stops", "a~client@main/src/a.rs:2")];
+        assert!(send(&epic, &inventory, Some(&settlement), &foreign).is_err());
         let words = [
             worded("R1-B001a", "the reader stops", "src/a.rs:2"),
             worded("R1-B001b", "the writer stops", "src/a.rs:2"),
@@ -536,14 +540,41 @@ mod filing_tests {
             let hole = [worded("B001", "a credential is printed", &own)];
             let told = send(&epic, &one, None, &hole);
             let withheld = "private 1 B001: about security, so not filed";
-            assert_eq!(told, Ok(vec![withheld.to_owned()]));
-            assert_eq!(issues(&epic), count);
+            let withheld = Ok(vec![withheld.to_owned()]);
+            assert_eq!(told, withheld);
+            // Milder words don't make it public.
             let words = [worded("B001", "a wait", &own)];
+            assert_eq!(send(&epic, &one, None, &words), withheld);
+            assert_eq!(issues(&epic), count);
+
+            let one = child(
+                &epic,
+                "s1",
+                &[
+                    ("src/a.rs:1", "small", Decision::DiscardMinor),
+                    ("src/a.rs:2", secret, FILE),
+                ],
+            );
+            let words = [worded("B002", "a wait", &own)];
             let issue = filed(&send(&epic, &one, None, &words).expect("filed")[0]);
             let body = epic.world.forge.state().issues[&issue].body.clone();
             assert!(body.contains("a wait when a page is empty"), "{body}");
             assert!(body.contains("it returns early"), "{body}");
             assert!(!body.contains(secret), "{body}");
+
+            // An issue shown for the report's title counts, whatever the words.
+            let like = format!("{}#60", n.app);
+            epic.world.forge.add_issue(&like, "a slow start", "");
+            let three = [
+                ("src/z.rs:1", "small", Decision::DiscardMinor),
+                ("src/z.rs:1", "smaller", Decision::DiscardMinor),
+                ("src/z.rs:2", "a slow start", FILE),
+            ];
+            let mut words = worded("B003", "it starts late", &own);
+            words.at = vec![like.clone()];
+            words.same = Some(like.clone());
+            let told = send(&epic, &child(&epic, "s1", &three), None, &[words]);
+            assert_eq!(told, Ok(vec![format!("same 1 B003 {like}")]));
         }
     }
 
@@ -557,6 +588,11 @@ mod filing_tests {
             ("a~app@main/src/a.rs:1", "a credential is printed", FILE),
             ("a~web@main/src/a.rs:2", "it reads too much", FILE),
             ("the epic's goal", "nobody says when", FILE),
+            (
+                "a~app@main/src/a.rs:3 and a~lib@main/src/b.rs:7",
+                "both wait",
+                FILE,
+            ),
         ];
         let told = send(&epic, &grand(&epic, &claims), None, &[]).expect("told");
         assert_eq!(
@@ -565,6 +601,7 @@ mod filing_tests {
                 "private 1 B001: about security, so not filed",
                 "private 1 B002: not one project's alone, so not filed",
                 "private 1 B003: not one project's alone, so not filed",
+                "private 1 B004: not one project's alone, so not filed",
             ]
         );
         assert_eq!(issues(&epic), count);

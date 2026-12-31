@@ -23,7 +23,7 @@ use larch_core::{
         claims::Inventory,
         discussion::{Earlier, Sources},
         settled::Settlement,
-        subject::Unit,
+        subject::{Digest, Unit},
     },
 };
 use std::{
@@ -36,6 +36,12 @@ use std::{
 /// Where a run keeps the rows of what the epic's own review sent to be filed: a
 /// file for each cycle and each check.
 const FILED: &str = "filed";
+
+/// What a row has in an issue's place when the session agent's words told that
+/// the defect is about security. Other words don't change that.
+const PRIVATE: &str = "private";
+
+const SECURITY: &str = "about security";
 
 /// What the session agent says of a filing that waits for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,7 +73,11 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
     // No step has such a name.
     let of_epic = |name: &str, what: &str| Review {
         name: format!("@{name}"),
-        rows: run.dir.join(FILED).join(format!("{name}.tsv")),
+        // Two checks may differ in the case of a letter alone.
+        rows: run
+            .dir
+            .join(FILED)
+            .join(format!("{name}-{}.tsv", &Digest::of(name).as_str()[..12])),
         found: format!(
             "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
         ),
@@ -167,7 +177,12 @@ pub async fn file_judged(
     let mut lines = Vec::new();
     for one in &due.filings {
         let Some(project) = one.project.as_ref().filter(|_| !one.private) else {
-            lines.push(withheld(one));
+            let why = if one.private {
+                SECURITY
+            } else {
+                "not one project's alone"
+            };
+            lines.push(withheld(&one.older, why));
             continue;
         };
         if !there.contains_key(project) {
@@ -181,13 +196,8 @@ pub async fn file_judged(
 }
 
 /// The line of a filing that goes to no forge.
-fn withheld(one: &Filing) -> String {
-    let why = if one.private {
-        "about security"
-    } else {
-        "not one project's alone"
-    };
-    let Older { round, claim, .. } = &one.older;
+fn withheld(older: &Older, why: &str) -> String {
+    let Older { round, claim, .. } = older;
     format!("private {round} {}: {why}, so not filed", claim.id)
 }
 
@@ -257,6 +267,9 @@ async fn file_one(
     let mut rows = read_optional_file(&review.rows)?;
     let (round, id) = (one.older.round, &one.older.claim.id);
     if let Some(issue) = row(&rows, &one.older) {
+        if issue == PRIVATE {
+            return Ok(vec![withheld(&one.older, SECURITY)]);
+        }
         return Ok(vec![format!("kept {round} {id} {issue}")]);
     }
     let marker = one.older.marker(&run.epic(), &review.name);
@@ -267,10 +280,14 @@ async fn file_one(
     let words = looked.and_then(|it| it.words.as_ref());
     let own = words.map_or_else(|| Ok(one.clone()), |it| one.worded(it, projects))?;
     if own.private {
-        return Ok(vec![withheld(&own)]);
+        record_row(&review.rows, &mut rows, &one.older, PRIVATE)?;
+        return Ok(vec![withheld(&one.older, SECURITY)]);
     }
     let (title, body) = issue(&own.older, &review.found, &marker)?;
-    let candidates = candidates(forge, run, review, (&own, &title, &marker), there).await?;
+    // An issue that was shown for the review's title may be told as the same.
+    let (reported, _) = issue(&one.older, &review.found, &marker)?;
+    let titles = [title.as_str(), &reported];
+    let candidates = candidates(forge, run, review, (one, &titles, &marker), there).await?;
     let (seen, same) = looked.map_or((&[][..], None), |it| (it.at.as_slice(), it.same.as_ref()));
     if let Some(same) = same {
         if !candidates.iter().any(|it| it.reference == *same) {
@@ -310,14 +327,14 @@ async fn file_one(
     Ok(vec![format!("filed\t{issue}\t{url}")])
 }
 
-/// The issues `there` that may be the defect: those with its title, those that
-/// name a file it lies in, and every other that a review of this epic filed or
+/// The issues `there` that may be the defect: those with one of its `titles`,
+/// those that name a file it lies in, and every other that a review of this epic filed or
 /// took for its defect. The judge of its own round told that round's apart.
 async fn candidates<'a>(
     forge: &dyn RunForge,
     run: &Run,
     review: &Review,
-    (one, title, marker): (&Filing, &str, &str),
+    (one, titles, marker): (&Filing, &[&str], &str),
     there: &'a There,
 ) -> Result<Vec<&'a Issue>, String> {
     let account = forge.current_user().await.map_err(|why| why.to_string())?;
@@ -341,7 +358,7 @@ async fn candidates<'a>(
         {
             return !own_round.is_some_and(|own| mark.starts_with(&format!("{own} ")));
         }
-        issue.title == title
+        titles.contains(&issue.title.as_str())
             || (one.files)
                 .iter()
                 .any(|it| issue.body.contains(it) || issue.title.contains(it))

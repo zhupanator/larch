@@ -160,7 +160,8 @@ impl Local {
 }
 
 /// Refuse `texts` and `evidence` that are of another of the `projects` than
-/// `own`, whose people are told `what`.
+/// `own`, whose people are told `what`. In an epic of one project a place that
+/// names no tree is that one's.
 pub(crate) fn stays_in(
     what: &str,
     own: &str,
@@ -174,9 +175,11 @@ pub(crate) fn stays_in(
             ));
         }
     }
+    let several = projects.iter().any(|it| it != own);
     for one in evidence {
         let of = project_in(&one.reference);
-        if of.as_deref() != Some(own) && (of.is_some() || one.kind == EvidenceKind::Code) {
+        let nowhere = of.is_none() && !(several && one.kind == EvidenceKind::Code);
+        if !nowhere && of.as_deref() != Some(own) {
             return Err(format!(
                 "{what}: evidence {} is not in this project's tree",
                 quoted(&one.reference)

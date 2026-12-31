@@ -144,12 +144,12 @@ pub(super) fn settle(run: &Run, dir: &Path, text: &str) -> Result<(), String> {
     let (request, _) = short::body(text)?;
     let path = dir.join(SETTLED);
     // One recorded again is the newest once more.
-    let mut kept: String = read_optional_text(&path)?
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.split('\t').next() != Some(&request))
-        .map(|line| format!("{line}\n"))
-        .collect();
+    let mut kept = String::new();
+    for line in read_optional_text(&path)?.unwrap_or_default().lines() {
+        if line.split('\t').next() != Some(&request) {
+            let _ = writeln!(kept, "{line}");
+        }
+    }
     let _ = writeln!(
         kept,
         "{request}\t{}\t{}\t{}",

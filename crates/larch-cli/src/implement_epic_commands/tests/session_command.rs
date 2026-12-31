@@ -800,7 +800,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         // The owner's result before it isn't missing, also after a cut.
         let kept = || outcomes::read(&dir).expect("outcome").expect("kept");
         let lines = kept().lines;
-        assert!(!lines.is_empty());
+        assert_ne!(lines, Vec::<String>::new());
         host.run.write("session-told", "").expect("cut");
         assert_eq!(host.next(), "judge a:land-1");
         assert_eq!(kept().lines, lines);

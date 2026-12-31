@@ -618,9 +618,7 @@ impl RedRound {
                     }
                     self.unchecked.push(stopped);
                     if job.faults.is_empty() {
-                        if job.read {
-                            self.stopped.push(job);
-                        }
+                        self.stopped.push(job);
                         return;
                     }
                 }

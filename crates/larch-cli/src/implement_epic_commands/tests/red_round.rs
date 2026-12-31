@@ -966,6 +966,37 @@ mod red_round_tests {
     }
 
     #[test]
+    fn a_stopped_jobs_log_is_asked_for_until_it_is_there() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let look = |lint, late| {
+                let stopped = job(12, "stopped", CheckState::Done(Conclusion::Cancelled));
+                red.at(
+                    RED,
+                    vec![stopped, job(13, "lint", lint), job(14, "late", late)],
+                );
+                red.red(3, RED).code
+            };
+            let ended = CheckState::Done(Conclusion::Failure);
+            assert_eq!(look(CheckState::Running, CheckState::Running), 3);
+            assert!(red.text("red-3.md").contains("no log: "));
+            red.log(13, &one("t::x", "boom"));
+            assert_eq!(look(ended, CheckState::Running), 3);
+            let text = "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\nFAIL\tm/a\t0.1s\n";
+            red.log(12, text);
+            assert_eq!(look(ended, CheckState::Done(Conclusion::Success)), 0);
+            let text = red.text("findings-3.md");
+            for part in [
+                "TestA",
+                "output in red-3-12-1.log",
+                "logs of 1 failed job are",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_red_of_the_infrastructure_alone_is_no_round() {
         for kind in FORGES {
             let red = Red::new(kind);

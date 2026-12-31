@@ -357,7 +357,7 @@ mod epic_snapshot_tests {
         // An issue that nobody can read, until somebody says that it is none.
         assert!(value(&lines, "missing ").starts_with(&format!("{app}#77: ")));
         let words = ["epic-snapshot", "--cycle", "1", "--without"];
-        let words = format!("{} {app}#77=gone", words.join(" "));
+        let words = format!("{} {app}#77 gone", words.join(" "));
         let lines = review.epic.verb(&words).expect("a snapshot");
         assert_eq!(value(&lines, "left-out "), format!("{app}#77: gone"));
         assert!(

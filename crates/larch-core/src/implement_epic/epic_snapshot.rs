@@ -13,7 +13,7 @@
 pub mod map;
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
 
 use super::{
     forge::ForgeKind,

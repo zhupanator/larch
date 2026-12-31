@@ -33,7 +33,7 @@ use larch_core::{
         lift_carry::CarryGit as _,
         table::{StateTable, StepState, project_of},
     },
-    is_controlling_epic_title,
+    is_controlling_epic_title, read_optional_text,
     review_engine::{
         left::Left,
         record::{self, Record},
@@ -60,8 +60,8 @@ pub struct EpicSnapshotArgs {
     #[arg(long)]
     left: Vec<PathBuf>,
     /// An issue that the epic or a child names and that is no source of its
-    /// requirements, as `<reference>=<why>`.
-    #[arg(long)]
+    /// requirements, and why.
+    #[arg(long, num_args = 2, value_names = ["ISSUE", "WHY"])]
     without: Vec<String>,
 }
 
@@ -96,17 +96,9 @@ fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
     folder(run).join(format!("cycle-{cycle}"))
 }
 
-fn text_of(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
 /// The record at `path` of `place`.
 fn kept<T: Record<Id = Place>>(path: &Path, place: &Place) -> Result<Option<T>, String> {
-    let text = text_of(path)?;
+    let text = read_optional_text(path)?;
     record::read(&path.display().to_string(), text.as_deref(), place).map_err(|why| why.to_string())
 }
 
@@ -117,10 +109,10 @@ fn kept<T: Record<Id = Place>>(path: &Path, place: &Place) -> Result<Option<T>, 
 /// One that is damaged, or not the one that its id names.
 fn saved(dir: &Path, place: &Place) -> Result<Option<(Snapshot, Digest)>, String> {
     let path = dir.join(SNAPSHOT);
-    let Some(id) = text_of(&dir.join(SNAPSHOT_ID))? else {
+    let Some(id) = read_optional_text(&dir.join(SNAPSHOT_ID))? else {
         return Ok(None);
     };
-    let Some(text) = text_of(&path)? else {
+    let Some(text) = read_optional_text(&path)? else {
         return Err(format!("{} is gone, and its id is there", path.display()));
     };
     let found = Digest::of(&text);
@@ -325,21 +317,18 @@ const fn whole(complete: bool) -> &'static str {
 
 /// The issues that `--without` leaves out, each with its reason.
 fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
-    let one = |text: &String| {
-        let parts = text
-            .split_once('=')
-            .map(|(name, why)| (name.trim(), why.trim()));
-        parts
-            .filter(|(name, why)| {
-                (project_of(name).is_some() || is_group_epic(name)) && !why.is_empty()
+    let one = |pair: &[String]| match pair {
+        [name, why]
+            if (project_of(name).is_some() || is_group_epic(name)) && !why.trim().is_empty() =>
+        {
+            Ok(LeftOut {
+                reference: name.clone(),
+                why: why.clone(),
             })
-            .map(|(name, why)| LeftOut {
-                reference: name.to_owned(),
-                why: why.to_owned(),
-            })
-            .ok_or_else(|| format!("`{text}` is no `<reference>=<why>`"))
+        }
+        _ => Err(format!("--without {pair:?} is no issue and reason")),
     };
-    args.without.iter().map(one).collect()
+    args.without.chunks(2).map(one).collect()
 }
 
 /// What the reviews in the `--left` files hand on.
@@ -348,7 +337,7 @@ fn lefts(run: &Run, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String> {
     let mut all = Vec::new();
     for path in &args.left {
         let name = path.display().to_string();
-        let text = text_of(path)?.ok_or_else(|| format!("{name} is not there"))?;
+        let text = read_optional_text(path)?.ok_or_else(|| format!("{name} is not there"))?;
         let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
         let of_epic = match &left.place.unit {
             Unit::Child { step } => table.get(step).is_some(),
@@ -974,7 +963,7 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
     let (snapshot, id) =
         saved(&dir, &at)?.ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
     let name = args.judged.display();
-    let text = text_of(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
+    let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
     let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
     let map = Map::of(&snapshot, &id, judged).map_err(|why| format!("{name}: {why}"))?;
     let trees = dir.join(TREES);

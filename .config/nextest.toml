@@ -15,3 +15,10 @@ filter = '''test(/^(clean_install|implement_epic_installation|implement_epic_sto
   | test(/::a_hundred_dependency_only_verdicts_produce_every_result_and_one_success_sentinel$/)
   | test(/::three_takers_racing_a_dead_holders_lock_leave_it_to_one$/)'''
 priority = 50
+
+# Half a minute of work each, in one thread. Beside fifteen others on 4 processors one
+# goes on long after them, so few run beside it.
+[[profile.default.overrides]]
+filter = 'test(/::every_cycle_finds_something_on_/)'
+priority = 100
+threads-required = 13

@@ -1504,10 +1504,7 @@ mod tests {
         }
 
         fn files(&self, commit: &str) -> BTreeMap<String, String> {
-            self.0
-                .get(commit)
-                .map(|made| made.files.clone())
-                .unwrap_or_default()
+            self.0.get(commit).map_or_default(|made| made.files.clone())
         }
 
         fn made(&self, commit: &str) -> Result<&Made, String> {
@@ -1567,7 +1564,7 @@ mod tests {
             let at = |tree: &str| {
                 let mut all = self.0.values();
                 let made = all.find(|it| digest(&format!("{:?}", it.files)) == tree);
-                made.map(|it| it.files.clone()).unwrap_or_default()
+                made.map_or_default(|it| it.files.clone())
             };
             let (old, new) = (at(old), at(new));
             let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();

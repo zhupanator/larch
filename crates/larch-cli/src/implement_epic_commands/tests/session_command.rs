@@ -1478,9 +1478,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 .any(|it| it.starts_with("open judge red-main unasked"))
         );
         // The call as it is given.
-        let (name, value) = names_it.split_once('=').expect("a variable");
-        assert_eq!((name, value), (ENV_LARCH_CLAUDE_PID, "\"$PPID\""));
-        set_test_var(name, &FAKE_DAEMON_PID.to_string());
+        assert_eq!(names_it, "LARCH_CLAUDE_PID=\"$PPID\"");
+        set_test_var(ENV_LARCH_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
         let lines = host.call(&[]);
         assert_eq!(lines[0], "action wait -");
         assert!(!lines.iter().any(|it| it.contains("red-main")), "{lines:?}");
@@ -1504,12 +1503,21 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs(), [job(1)]);
         host.end_job(&job(1), 1);
+        *host.no_job.borrow_mut() = Some("no session owner");
         let lines = host.call(&[]);
         assert_eq!(lines[0], "action judge a");
         assert!(
             lines[1].ends_with(&format!(": see {}", &job(1)[2..])),
             "{lines:?}"
         );
+        // It can't be made again: that is told once too, and tried at each look.
+        let lines = host.call(&[]);
+        assert!(lines[1].ends_with("could not be started: no session owner"));
+        *host.no_job.borrow_mut() = Some("no session owner");
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        let open = lines.iter().filter(|it| it.starts_with("open judge a "));
+        assert_eq!(open.count(), 2);
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs(), [job(1), job(2)]);
         host.end_job(&job(2), 1);

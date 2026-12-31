@@ -1994,8 +1994,9 @@ impl Driver<'_> {
             // Once the session has looked at a failure, the check is made once more.
             let again =
                 state != "red" && failures < FAILED_STARTS && self.told()?.contains(&act.key);
+            // It stays told until the check runs again.
+            view.acts.push(act);
             if !again {
-                view.acts.push(act);
                 return Ok(Checking::default());
             }
         }
@@ -2021,6 +2022,9 @@ impl Driver<'_> {
             let why = format!("{line} could not be started: {why}");
             view.acts.push(Act::judge(step, &why));
             return Ok(Checking::default());
+        }
+        if fails {
+            view.acts.pop();
         }
         Ok(Checking {
             began: true,

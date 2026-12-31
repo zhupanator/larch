@@ -9,7 +9,7 @@ mod red_epic_tests {
     };
     use crate::{implement_epic_commands::bindings::set_test_var, red_main_commands::TEST_ENTER};
     use larch_core::{
-        ENV_CLAUDE_PID,
+        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
         implement_epic::forge::ForgeKind,
         red_main::enter::{Entered, Entry},
     };
@@ -67,8 +67,8 @@ mod red_epic_tests {
         let before: Vec<&str> = calls.map(|(before, _)| before).collect();
         assert_eq!(before.len(), 1, "one call of `session`");
         for given in before[0].split_whitespace() {
-            let (name, value) = given.split_once('=').expect("a variable");
-            set_test_var(name, &value.trim_matches('"').replace("$PPID", &pid));
+            assert_eq!(given, "LARCH_CLAUDE_PID=\"$PPID\"");
+            set_test_var(ENV_LARCH_CLAUDE_PID, &pid);
         }
     }
 

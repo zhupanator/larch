@@ -99,7 +99,7 @@ pub(super) fn fixer_brief(
     let taken = u32::try_from(taken).unwrap_or(u32::MAX);
     if taken >= FIXERS_A_ROUND {
         return Err(format!(
-            "round {number} has had {FIXERS_A_ROUND} fixers: no third fixer starts; correct a refused answers file yourself, from the fixer's hand-back and the branches' git log"
+            "round {number} has had {FIXERS_A_ROUND} fixers: no third fixer starts; correct an answers file that fails its check yourself, from the fixer's hand-back and the branches' git log"
         ));
     }
     if template.contains("{{attempt}}") {

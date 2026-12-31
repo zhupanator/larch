@@ -65,7 +65,7 @@ pub fn rule(args: &RuleArgs) -> Verb {
 
 /// The refusal of a rule the description's redaction would change: the run
 /// would obey other words than the operator's.
-pub const NEEDS_PUBLIC_WORDING: &str = "rule needs public wording: the epic can't show this entry as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: ask the operator for wording that can be published";
+pub const NEEDS_PUBLIC_WORDING: &str = "rule needs public wording: the epic can't show this entry as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: ask the operator for wording that can be published";
 
 /// Write `entry` into `epic`'s description under the epic's write lock.
 ///
@@ -199,7 +199,7 @@ async fn tries(forge: &dyn RunForge, epic: &str, change: &Change<'_>) -> Result<
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         check_shared_description_write(&before, &body, DescriptionWriter::ImplementEpic)
-            .map_err(|reason| format!("the body write is refused: {reason}"))?;
+            .map_err(larch_core::implement_epic::blocks::unwritten)?;
         sent = true;
         match forge.write_epic_body(epic, &before, &body).await {
             Ok(()) => {

@@ -303,10 +303,7 @@ pub fn apply(
     if protocol::waits_for_parts(protocol) && closes {
         // A split's issue stays open until every part has merged (#9165).
         if !left.is_empty() {
-            return Err(format!(
-                "close refused: parts {} not merged",
-                left.join(",")
-            ));
+            return Err(format!("close: parts {} not merged", left.join(",")));
         }
     }
     let step = copy.get_mut(name)?;

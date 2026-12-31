@@ -343,6 +343,30 @@ mod protocol_tests {
         }
     }
 
+    /// #10524: protocol 3's owner gets its calls whole, that of the wait for CI too.
+    #[test]
+    fn the_calls_in_the_owners_brief_are_ones_that_larch_takes() {
+        use clap::Parser;
+        let brief = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/implement-epic/references/v3/owner.md"
+        );
+        let brief = fs::read_to_string(brief).expect("the brief");
+        let start = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ";
+        let of_epic = |line: &&str| line.starts_with("implement-epic ");
+        let calls: Vec<String> = (brief.lines())
+            .filter_map(|line| line.strip_prefix(start))
+            .filter(of_epic)
+            .map(|line| line.replace("<n>", "2"))
+            // A placeholder is one word.
+            .map(|line| line.replace(" commit>", "-commit>"))
+            .collect();
+        assert!(calls.iter().any(|call| call.contains(" ci-wait ")));
+        for call in calls {
+            Line::try_parse_from(call.split(' ')).unwrap_or_else(|error| panic!("{call}: {error}"));
+        }
+    }
+
     #[test]
     fn protocols_and_records_meet_on_github() {
         records_meet(ForgeKind::GitHub);

@@ -11,6 +11,21 @@ mod protocol_tests {
         path::{Path, PathBuf},
     };
 
+    /// #9577: with several protocols to choose from, no number is advised that
+    /// no record names.
+    #[test]
+    fn a_lost_pin_is_no_guess() {
+        let advice = |newest| {
+            let version = "99.1.0".to_owned();
+            Runs { newest, version }.pin_refused("the loop", "is missing")
+        };
+        assert!(advice(2).contains("or `2` if no record names one"));
+        let several = advice(3);
+        assert!(several.contains("the number of the protocol that the epic's state names"));
+        assert!(several.contains("don't guess between 2 and 3"), "{several}");
+        assert!(!several.contains("or `2`"), "{several}");
+    }
+
     /// Every question's answer under protocols 1, 2 and 3.
     #[test]
     fn each_question_has_its_answer_under_each_protocol() {

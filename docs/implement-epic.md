@@ -442,7 +442,8 @@ As soon as a step merges, every clone and every build artifact made while implem
 An epic has a protocol number, and so have its loop and its runs. Protocol 2 is the only one that larch runs. Protocol 1 was larch 58's, and what is left of it is refused ([Epics run by larch 58](#9-epics-run-by-larch-58)). Protocol 3 is being built and only larch's own tests can run it ([Protocol 3](#protocol-3)).
 
 - **Pinned to the epic (#9548).** An epic keeps the protocol it was begun with to its end, whatever larch is installed later. Its state block names it (`Protocol: 2`), from the first checkpoint on. Until then the loop's pin holds it, so a loop that stopped before its first checkpoint goes on with its own protocol. An epic with neither takes the active protocol, 2. When it was filed, or planned, says nothing.
-- **They agree.** The state block, the loop's pin and the run name the same protocol. `loop-start`, `start-run` and `checkpoint` refuse two that differ, before they change anything, with `<one> is of protocol <a> and <other> of protocol <b>: nothing was changed by this larch, <version>. …`. Find out which of the two was changed and put it back.
+- **They agree.** The state block, the loop's pin and the run name the same protocol. `loop-start`, `start-run` and `checkpoint` refuse two that differ, before they change anything, with `<one> is of protocol <a> and <other> of protocol <b>: nothing was changed by this larch, <version>. …`. Find out which of the two was changed and put it back. Only runs of the epic's own loop count: a run of an epic with the same reference on another host may share the scratch directory (#9577).
+- **A lost pin.** The refusal of a run or a loop whose `protocol` file is lost or damaged says where the number still stands. Where no record names it, a larch that runs several protocols advises no number: a guess could change the epic's protocol.
 - **A protocol this larch doesn't run** is refused with `<what> is of protocol <n>, and this larch, <version>, runs protocol 2 alone: nothing was changed. Go on with it in a larch that runs protocol <n>`. For protocol 1 it also names the last larch that runs it. A state block whose `Protocol:` line holds no number is refused as unknown. Neither is ever taken for an epic with no state.
 - **The installation is checked apart.** That two releases run the same protocol lets no loop change its installation ([The installation a run keeps](#the-installation-a-run-keeps)).
 - **The loop's pin.** `loop-start` decides the loop's protocol before it writes anything else into the loop directory. A `protocol` file with the one line `2` pins it; any other content is refused, and so is a loop that had a session and lost the file. [Epics run by larch 58](#9-epics-run-by-larch-58) has more on them. A new loop is always pinned to 2 (`LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused, see [Configuration](#configuration)): it writes `2` to `protocol` once its session brief is found, before taking a session number, so a `loop-start` refused for want of that brief leaves no pin. The pin never changes afterwards, whatever the setting or the installed larch says. Which loop directory a start takes is in [The loop's ledger](#the-loops-ledger).
@@ -457,6 +458,7 @@ An epic has a protocol number, and so have its loop and its runs. Protocol 2 is 
 
 Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does, keeps where the epic stands (#9548) and [what it landed](#what-landed) (#9561), has [one command for the session](#the-session-command), and [binds each result and each checkpoint](#what-a-result-and-a-checkpoint-are-bound-to) to what they answer (#9740).
 
+- **What a start needs (#9577).** Before `loop-start` asks, pays for or changes anything, it checks that the installation holds the brief, the assignment and the price of every role, the judge's among them, and that each is the one its executable was built with. It also probes the reviewers and looks for the driver's transcript. The refusal names everything that is missing at once. The list is `crates/larch-core/src/implement_epic/start_texts.rs`: a new brief has to be added there, and a test says so.
 - **The phase.** The state block has three more lines above its tables: `Phase: <phase> cycle <c> round <r>`, `Outstanding: <references, or none>` and `Run: <run> on <machine>`. The phases are `children`, `grand-review`, `repairs`, `resolution` and `closing`. Cycle and round are 0 with the children, and 1 to 3 after them. They stay in the block's head when its tables [overflow](#size-and-overflow-parts). A block without one of the lines is damaged and refused.
 - **Moves.** `Position::next` in `crates/larch-core/src/implement_epic/phases.rs` lists the legal ones: `children` to the first round of cycle 1, a round to the next one, to `repairs`, or to `resolution` when it leaves nothing to repair, `repairs` to the first round of the next cycle or to `resolution`, and `resolution` to `closing`. A checkpoint writes the phase as it is or one move on. It refuses any other move, naming both, and writes nothing.
 - **Who writes it.** Only `checkpoint`, from the run's `progress` file, which `start-run` takes from the state block. The run is named after the session that began the epic, and each later session keeps that name. A checkpoint of another run is refused.
@@ -999,6 +1001,40 @@ A step's head is immutable once agreed. To move it, take the step back to `revie
 - `skill`: one run of the skill its note names, by one agent ([Skill step rules](#skill-step-rules)).
 
 `set <step> kind=<kind>` changes the kind of a step with no PR and no review: it is `todo` or `doing`, with no PR, head, review or rounds. Of any other step the kind can only become `issue`; another is refused. A `skill` step whose heads are PR states takes them in this order: `set <step> head=- kind=issue head=<SHAs>`. The kind frees no PR of its review ([the gate](#the-reviewed-gate)), and a `land` that waits ends `blocked the step changed` when it or the issue changes meanwhile.
+
+### An epic filed by hand
+
+`/epic` files an epic with all that a run needs. One filed with plain `gh`, or in the browser, needs the same:
+
+1. **The epic**: an open issue whose title starts with `[EPIC]`. On GitLab it is a group epic. Its text has
+   - a plan table with the columns `Step`, `Status`, `Issue`, `Blocked by` and `What`, one row for each child. `Blocked by` names steps, and `-` means none. Say below it why each blocker is one, which steps only merge in an order, and `Skill steps: none` when no child is the run of a skill;
+   - an `## Exit` list: what holds once all children are done. The final review checks each item. Without the list the whole text counts as one item.
+2. **Each child**: an open issue in the repository its pull request goes to. The title starts with `[LEAF OF <epic>]`, the first line is `This is a leaf of epic #<epic>. Read the epic in full before acting.`, and an `## Acceptance` list says what its result has to show.
+3. **The links**: each child is a sub-issue of the epic, since the run counts and closes those. One that waits for another is also `blocked by` it. The run keeps to the links and to the table.
+
+```markdown
+## Plan
+
+| Step | Status | Issue | Blocked by | What |
+|---|---|---|---|---|
+| s1 | Todo | #12 | - | Report a span of days |
+| s2 | Todo | #13 | s1 | Compare a span with the one before |
+
+s2 needs the function of s1 that picks the entries of a span.
+
+Skill steps: none
+
+## Exit
+
+1. `--since` and `--until` limit the report to a span of days.
+2. `--compare` shows the difference to the span before.
+```
+
+With the epic as #11, `gh` files a child with its links in one call:
+
+```bash
+gh issue create --title "[LEAF OF 11] Compare a span with the one before" --body-file s2.md --parent 11 --blocked-by 12
+```
 
 ### Plan drafting
 
@@ -2142,7 +2178,7 @@ cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, n
 **How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
 
 - The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
-- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows and gets it with its snapshot, or the resolution does.
+- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows, whose snapshot carries it with the reason of the checker, or the resolution gets it.
 - Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
 - The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
 - What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.
@@ -2331,6 +2367,17 @@ Inactive (#9738). The same `review-first` takes a child's review from its search
 - **A red CI and a failed check** join the round's repairs, by larch's own records: a red round whose jobs have ended, a red that a landing met, and a demanded check that failed. Each counts only where the PR still has the head it failed at. Failures of one name stand under one heading, each with its head, or its directory. One that comes after the request was made makes a new request, with everything in it. An answer to the older one is then refused, unless its push has already replaced the head that failed: a push to another PR of the step replaces nothing there. A failure is done with once its head is replaced, or once the answer leaves that very record as it is. A repair that its check refuses is asked for as before. Where the job is red again there and is left, the new failure is asked by itself. An infrastructure failure asks for no repair.
 - **How it ends.** `agreed round <n>` with exit 0. The PRs are then where the review left them, or proven the same change. The reviewer has confirmed [the demanded checks](#protocol-3s-landing-gate), none that was left to CI failed there, and what the review left is on the PR. Each call looks again. `blocked <why>` with exit 1 is a review that ended and can't be landed on yet, for what the landing gate would say. `no review: <why>` with exit 2 has no independent reviewer's answer. It is no disagreement.
 - **After a restart.** The same call goes on, also in the next session: it takes over every round, and the discussion, also where the first call has an answer. No answer on record is paid for again. A launch whose end nobody knows is `uncertain`, whichever call it was, and only `--spent` makes it again.
+
+#### The review beside CI under protocol 3
+
+Inactive (#9738). The code is `advancing/beside.rs`. Under protocol 3 `advance` starts the review at the push, and waits for CI at the same time.
+
+- **When it is due.** The recorded hand-back says `more` with `next: first review` or `next: round <n> check`: the owner has pushed, or answered what the review asked. `owner-turn --account` writes `transfer.json` itself, from the hand-back and the account, once each PR is open at the head that the hand-back names. A PR of the step that is merged already, at the head that the state has, holds up nothing: only the others are waited for and checked again.
+- **What it does.** Every 5 s it looks whether a job of the review still works, and calls `review-first` when none does. Each PR's CI is waited for beside that, a red one until none of its jobs runs. A red run is read whole and posted, and a conflict is kept with the target's commit in `conflict-<n>.json`. Both are on record before the review asks for a repair, so one request has them all. A rerun at the same head that fails in other jobs is a red round of its own, and asks for these alone. One that is green is kept in `passed-ci`, and what failed there before is done with.
+- **Slow jobs.** Those that CI names go into the note of the next check of repairs. They count whether `advance` saw them or `owner-turn`, before the check begins. No search starts again for them.
+- **How it ends.** When the owner is to answer, it hands back `more` with `next: round <n> triage: <request>` or `next: round <n> fix: <request>` and owes the request, though CI may still run. When the review has ended and CI is green, it hands back `agreed`. A red run or a conflict that the owner left is no agreement: it ends in `stuck red-ci …` or `stuck conflict …`, and the next `advance` agrees without a new review once CI is green. A job of the review that failed is handed back with what it said. An infrastructure failure and a job that waits for a person let the review finish first, and then end it in place of `agreed`. `agreed` has the figures of the review's records: its rounds, who answered, the items repaired and the others. No independent reviewer is `stuck no-reviewer`, and a missing login is `infra`.
+- **The jobs go on.** The negotiator is called while the owner writes its positions. So a recorded `more` stops every job of the step but those of the review, whose names begin with `first-`.
+- **At the owner's turn.** `owner-turn` looks at CI once and at the review, and starts no job. `ci <pr> <head>: …` tells of a red run, or of jobs still to end, and says when a push has to wait for them. A check that waits for an approval, or that never came, holds up no push. An infrastructure failure is told and not kept, since `advance` has it run again. The lines `review request`, `review evidence`, `review answer` and `review accepts` are those of `review-first`. The owner runs it before each push, so a red that comes while it repairs is in the same push.
 
 ### Protocol 3's reviewers
 

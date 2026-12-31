@@ -208,6 +208,32 @@ pub fn with_forge<T>(
     }
 }
 
+/// [`with_forge`] for an operation that calls [`blocking`].
+///
+/// # Errors
+/// As [`with_forge`].
+pub fn with_blocking_forge<T>(
+    epic: &str,
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
+) -> Result<T, String> {
+    #[cfg(test)]
+    if let Some(forge) = TEST_FORGE.with(|slot| slot.borrow().clone()) {
+        // Only a runtime with workers lets its thread block.
+        return on_test_runtime(
+            larch_adapters::runtime::LarchRuntime::new(),
+            forge.as_ref(),
+            operation,
+        );
+    }
+    with_forge(epic, operation)
+}
+
+/// Do `work` within an operation of [`with_blocking_forge`], though it blocks or
+/// opens the forge itself. What else the operation waits for goes on afterwards.
+pub fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    tokio::task::block_in_place(work)
+}
+
 #[cfg(test)]
 fn on_test_forge<T>(
     forge: &dyn RunForge,
@@ -215,8 +241,17 @@ fn on_test_forge<T>(
 ) -> Result<T, String> {
     // One thread, not a worker for each core: a whole run calls hundreds of
     // verbs (#9491).
-    let runtime = larch_adapters::runtime::LarchRuntime::current_thread()
-        .map_err(|error| error.to_string())?;
+    let runtime = larch_adapters::runtime::LarchRuntime::current_thread();
+    on_test_runtime(runtime, forge, operation)
+}
+
+#[cfg(test)]
+fn on_test_runtime<T>(
+    runtime: std::io::Result<larch_adapters::runtime::LarchRuntime>,
+    forge: &dyn RunForge,
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
+) -> Result<T, String> {
+    let runtime = runtime.map_err(|error| error.to_string())?;
     let pace = Pace::fake(1_000_000);
     runtime.block_on(async { operation(forge, &pace).await })
 }

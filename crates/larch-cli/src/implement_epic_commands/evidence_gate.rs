@@ -64,6 +64,8 @@ use std::{
 const EVIDENCE: &str = "review-landing.json";
 /// How the file of a red that a landing met begins; its round follows.
 const LANDING_RED: &str = "landing-red-";
+/// How the file of a conflict that larch met begins; its round follows.
+const CONFLICT: &str = "conflict-";
 /// The directory of a step's checks, in the step directory.
 const CHECKS: &str = "checks";
 
@@ -889,6 +891,60 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
     write_atomic(&dir.join(file), &(text + "\n"))
 }
 
+/// A conflict of a PR with its target that larch met.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Met {
+    pub pr: String,
+    pub head: String,
+    /// The target's commit.
+    pub with: String,
+}
+
+/// Keep the conflict that `round` is of, as `pr` and its target are now.
+///
+/// # Errors
+/// Names a PR or a target that can't be read, and a file that can't be written.
+pub(super) async fn keep_conflict(
+    forge: &dyn RunForge,
+    dir: &Path,
+    round: u32,
+    pr: &str,
+) -> Result<(), String> {
+    let change = forge.read_change(pr).await;
+    let change = change.map_err(|failure| failure.to_string())?;
+    let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
+    let target = forge.branch(project, &change.base).await;
+    let target = target.map_err(|failure| failure.to_string())?;
+    let target = target.ok_or_else(|| format!("the target of {pr} is gone: {}", change.base))?;
+    let met = Met {
+        pr: pr.to_owned(),
+        head: change.head,
+        with: target.head,
+    };
+    let text = serde_json::to_string_pretty(&met).map_err(|error| error.to_string())?;
+    let file = format!("{CONFLICT}{round}.json");
+    write_atomic(&dir.join(file), &(text + "\n"))
+}
+
+/// The conflicts on record at one of `heads`, each with its round, the newest first.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn conflicts(dir: &Path, heads: &[&str]) -> Result<Vec<(u32, Met)>, String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut found = Vec::new();
+    for round in rounds_in(&names, CONFLICT) {
+        let file = format!("{CONFLICT}{round}.json");
+        let text = read_optional(&dir.join(&file))?.unwrap_or_default();
+        let met: Met = serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+        if heads.contains(&met.head.as_str()) {
+            found.push((round, met));
+        }
+    }
+    Ok(found)
+}
+
 /// What larch saw fail in the step: its PRs' CI, on their heads and at a landing,
 /// and its checks, each the newest first.
 ///
@@ -940,11 +996,19 @@ pub(super) struct Fault {
 pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String> {
     let mut found: Vec<Fault> = Vec::new();
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut runs = BTreeSet::new();
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
             continue;
         };
+        // A rerun at a head takes the place of the run before.
+        if !runs.insert((round.subject.clone(), round.head.clone())) {
+            continue;
+        }
         if round.end == End::Open || round.is_infra() || !heads.contains(&round.head.as_str()) {
+            continue;
+        }
+        if red_round::has_passed(dir, &round)? {
             continue;
         }
         for job in round.jobs {

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod one_owner_tests {
     use super::super::{
+        left_jobs::left_jobs_tests::leave,
         names,
         recovering::recovering_tests::{Says, first},
         session_command::session_command_tests::{Host, verb},
@@ -152,6 +153,23 @@ mod one_owner_tests {
     #[test]
     fn one_agent_does_every_round_where_it_waits_in_its_turn_on_gitlab() {
         one_identity(ForgeKind::GitLab, "waits");
+    }
+
+    /// #9738: the review goes on while its owner answers. A hand-back ends the
+    /// owner's other jobs.
+    #[test]
+    fn a_hand_back_leaves_the_review_at_work() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        let dir = host.step_dir("a");
+        let registry = dir.join("registry");
+        set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
+        let _left = ["first-1-2", "ci-1"].map(|job| leave(&dir, &registry, job));
+        answer(&host, "wakes", "round 1 check");
+        host.next();
+        let log = fs::read_to_string(dir.join("log.md")).expect("log");
+        assert!(log.contains("stopped ci-1: "), "{log}");
+        assert!(!log.contains("stopped first-1-2"), "{log}");
     }
 
     fn red_at(head: &str) -> Due {

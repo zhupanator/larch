@@ -162,6 +162,17 @@ impl<'a> Records<'a> {
         Ok(all)
     }
 
+    /// The check of the repairs of `cycle`, once it is done.
+    ///
+    /// # Errors
+    /// A record that can't be read or is another epic's.
+    pub fn verified(&self, cycle: u8) -> Result<Option<Verified>, String> {
+        let place = check_place(self.epic, cycle);
+        let done = written::<Verified>(&self.dir(&place).join(OUTCOME))?;
+        done.map(|it| renamed(&it, self.moved(&it.place, &place)?))
+            .transpose()
+    }
+
     fn settled(
         &self,
         place: &Place,

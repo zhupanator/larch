@@ -7,7 +7,7 @@
 //! redacted when it was read.
 
 use super::{
-    ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional},
+    ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional, word},
     forge::{JobStep, StepEnd},
     settings::limits,
     settle,
@@ -744,6 +744,21 @@ impl RedRound {
             "round {} is of {} at {}, not of {subject} at {head}: a red at another head takes a round of its own",
             self.round, self.subject, self.head
         ))
+    }
+
+    /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
+    /// the same head has jobs of its own. A wait prints an id as one word, so two that
+    /// differ in white space alone are told apart by their pages.
+    #[must_use]
+    pub fn has(&self, failed: &[(String, String)]) -> bool {
+        let others = self.repeats.iter().chain(&self.unchecked);
+        let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
+        failed.iter().all(|(id, url)| {
+            let url = clean(url);
+            let is =
+                |job: &Job| word(&job.id) == word(id) && (job.url.is_empty() || job.url == url);
+            self.logged().any(is) || pages.contains(&url.as_str())
+        })
     }
 
     /// The faults by what one repair may end, the largest group first, behind the

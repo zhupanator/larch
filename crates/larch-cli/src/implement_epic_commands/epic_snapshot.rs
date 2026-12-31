@@ -21,6 +21,8 @@ use super::{
 use crate::review_engine_commands::{
     driving::written,
     grand::{MAP, TO_JUDGE, as_read, judged_map},
+    keeping::REVIEWS,
+    records::Records,
 };
 use clap::Args;
 use larch_core::{
@@ -29,11 +31,12 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria, file_name,
-            is_elsewhere, is_group_epic, is_source, later_edits,
+            found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
+        going_on::Harm,
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
         table::{StateTable, Step, StepKind, StepState, project_of},
@@ -360,6 +363,14 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             item.demands = renamed(&item.demands, &moves)?;
         }
     }
+    let folder = folder(&run);
+    let records = Records {
+        folder: &folder,
+        root: &folder.join(REVIEWS),
+        moves: &moves,
+        epic: &epic,
+    };
+    let checked = records.verified(args.cycle.saturating_sub(1))?;
     // The commits that were read stay those of the cycle.
     let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {
@@ -372,6 +383,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         pinned: known.transpose()?,
         moves: &moves,
         left,
+        harms: checked.map_or_else(Vec::new, |it| it.left),
         without: without(args)?,
     };
     let read = with_forge(&epic, async |forge, _| freeze.read(forge, &landed).await)?;
@@ -608,6 +620,9 @@ struct Freeze<'a> {
     moves: &'a Moves,
     /// What the last cycle hands on.
     left: Vec<Carried>,
+    /// What the check of the last cycle's repairs found wrong in what their reviews
+    /// left.
+    harms: Vec<Harm>,
     without: Vec<LeftOut>,
 }
 
@@ -916,6 +931,7 @@ impl Freeze<'_> {
         let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
         all.carried.extend(rest);
         all.carried.extend(self.left.iter().cloned());
+        found_wrong(&mut all.carried, &self.harms);
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {

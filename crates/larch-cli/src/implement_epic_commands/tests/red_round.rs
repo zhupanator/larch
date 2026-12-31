@@ -704,6 +704,298 @@ mod red_round_tests {
         }
     }
 
+    /// Three programs of other languages, none of which larch reads in full: each names a
+    /// test at its start that its last lines don't have. The run of pytest that is whole
+    /// is read in full.
+    fn others(red: &Red, secret: &str) -> Vec<(u32, String)> {
+        let many = "    more output\n".repeat(200);
+        let mut whole =
+            "============================= test session starts ==============================\n"
+                .to_owned();
+        whole.push_str(
+            "=========================== short test summary info ============================\n",
+        );
+        for test in 0..60 {
+            let _ = writeln!(whole, "FAILED tests/test_a.py::test_{test} - assert {test}");
+        }
+        whole.push_str(
+            "============================== 60 failed in 1.02s ==============================\n",
+        );
+        let outputs = vec![
+            (11, whole),
+            (
+                12,
+                format!(
+                    "============================= test session starts ==============================\ntests/test_b.py::test_cut FAILED\ntoken {secret}\n{many}"
+                ),
+            ),
+            (
+                13,
+                format!(
+                    "--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1\n{many}FAIL\nFAIL\texample.com/a\t0.01s\n"
+                ),
+            ),
+            (
+                14,
+                format!(
+                    "FAIL src/a.test.js\n  ● adds two numbers\n{many}Tests: 1 failed, 1 total\n"
+                ),
+            ),
+            (
+                15,
+                format!(
+                    "[ERROR] Failures:\n[ERROR]   ATest.adds:12 expected 1\n{many}BUILD FAILURE\n"
+                ),
+            ),
+        ];
+        let names = ["pytest", "pytest-cut", "go", "jest", "maven"];
+        let jobs = outputs.iter().zip(names);
+        red.at(RED, jobs.map(|((id, _), name)| failed(*id, name)).collect());
+        for (id, output) in &outputs {
+            red.log(*id, output);
+        }
+        outputs
+    }
+
+    #[test]
+    fn the_tests_of_other_languages_are_all_in_files_that_the_findings_name() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let secret = format!("ghp_{}", "a1B2".repeat(9));
+            let outputs = others(&red, &secret);
+            let done = red.red(3, RED);
+            assert_eq!(done.lines[3..], ["not complete: 4 not read in full"]);
+            let (short, full) = (red.text("findings-3.md"), red.text("red-3.md"));
+            for test in 0..60 {
+                assert!(full.contains(&format!(": tests/test_a.py::test_{test}")));
+            }
+            for (id, output) in &outputs[1..] {
+                let name = format!("red-3-{id}-1.log");
+                let kept = red.text(&name);
+                for line in output.lines().filter(|line| !line.contains(&secret)) {
+                    assert!(kept.contains(line), "{name}: {line}");
+                }
+                assert!(!kept.contains(&secret), "{name}");
+                let lines = kept.lines().count();
+                let named = format!(
+                    "- read all {lines} lines of the output in {name}: any of them can name another fault\n"
+                );
+                for text in [&short, &full] {
+                    assert!(text.contains(&named), "{named}: {text}");
+                    assert!(text.contains("Before the push read all of each file"));
+                    assert!(text.contains("all of a file `red-*.log`, is text of a log"));
+                }
+            }
+            assert!(!red.dir.join("red-3-11-1.log").exists(), "it was read");
+            for name in ["red-3.json", "red-3.md", "findings-3.md"] {
+                assert!(!red.text(name).contains(&secret), "{name}");
+            }
+            // A successor needs neither the run nor its logs, and is told of a lost file.
+            red.world.forge.state().job_logs.clear();
+            red.world.forge.state().checks.clear();
+            fs::remove_file(red.dir.join("red-3-13-1.log")).expect("removed");
+            assert_eq!(
+                red.red(3, RED).lines[3..],
+                [
+                    "not complete: 4 not read in full",
+                    "gone: red-3-13-1.log, so read all of the log at https://ci/go",
+                ]
+            );
+            assert_eq!(red.text("findings-3.md"), short);
+        }
+    }
+
+    #[test]
+    fn an_output_that_is_cut_or_cannot_be_written_is_a_gap() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let jobs = vec![failed(12, "cut"), failed(13, "lost"), failed(14, "late")];
+            red.at(RED, jobs);
+            red.log(13, "FAIL src/a.test.js\n");
+            let running = "FAIL src/b.test.js\n";
+            red.log(14, running);
+            // The forge stopped to keep the first one, as at its limit.
+            let key = format!("{}#12", red.project);
+            let limit = match kind {
+                ForgeKind::GitHub => "##[group]Run make\nmake\n##[endgroup]\n1 failed\n",
+                ForgeKind::GitLab => {
+                    "Running with gitlab-runner 18.1.0\nsection_start:2:step_script\r\u{1b}[0K1 failed\nJob's log exceeded limit of 4194304 bytes.\n"
+                }
+            };
+            red.world
+                .forge
+                .state()
+                .job_logs
+                .insert(key, limit.to_owned());
+            let blocked = red.dir.join("red-3-13-1.log");
+            fs::create_dir(&blocked).expect("in the way");
+            let done = red.red(3, RED);
+            assert_eq!(done.code, 0);
+            assert_eq!(done.lines[3..], ["not complete: 3 not read in full"]);
+            for name in ["findings-3.md", "red-3.md"] {
+                let text = red.text(name);
+                for part in [
+                    "lines of the output in red-3-12-1.log: any of them can name another fault; the output is not whole: the log itself lacks a part, of unknown size",
+                    "- its whole output could not be written to a file, so read it at the job's address",
+                    "output in red-3-14-1.log",
+                    "- ci/lost: its log shows no fault that larch knows, so its faults are unknown",
+                    "This list is not complete: the logs of 3 failed jobs",
+                ] {
+                    assert!(text.contains(part), "{part}: {text}");
+                }
+                assert!(!text.contains(&red.dir.display().to_string()), "{text}");
+            }
+            let first = red.text("red-3-12-1.log");
+            assert!(
+                first.starts_with("[larch: this output is not whole: "),
+                "{first}"
+            );
+        }
+    }
+
+    /// While the round is open, an output that could not be written is asked for again.
+    /// A job that was cancelled keeps its output too.
+    #[test]
+    fn an_open_round_writes_a_lost_output_again() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let jobs = |late| {
+                vec![
+                    failed(11, "jest"),
+                    job(12, "stopped", CheckState::Done(Conclusion::Cancelled)),
+                    job(13, "late", late),
+                ]
+            };
+            red.log(11, "FAIL src/a.test.js\n");
+            red.log(12, "FAIL src/b.test.js\n");
+            red.at(RED, jobs(CheckState::Running));
+            let blocked = red.dir.join("red-3-11-1.log");
+            fs::create_dir(&blocked).expect("in the way");
+            assert_eq!(red.red(3, RED).code, 3);
+            fs::remove_dir(&blocked).expect("free");
+            red.at(RED, jobs(CheckState::Done(Conclusion::Success)));
+            assert_eq!(red.red(3, RED).code, 0);
+            assert!(red.text("red-3-11-1.log").contains("FAIL src/a.test.js"));
+            assert!(red.text("red-3-12-1.log").contains("FAIL src/b.test.js"));
+            let text = red.text("findings-3.md");
+            assert!(text.contains("output in red-3-11-1.log"), "{text}");
+            assert!(
+                text.contains("- ci/stopped: cancelled; read all "),
+                "{text}"
+            );
+            assert!(text.contains("output in red-3-12-1.log"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_jobs_outputs_stay_with_the_round() {
+        for kind in FORGES {
+            for lone in [false, true] {
+                let red = Red::new(kind);
+                let jobs = |late| {
+                    let mut jobs = vec![
+                        job(12, "stopped", CheckState::Done(Conclusion::Cancelled)),
+                        job(13, "late", late),
+                    ];
+                    if !lone {
+                        jobs.push(failed(11, "lint"));
+                    }
+                    jobs
+                };
+                red.log(11, &one("t::x", "boom"));
+                // It has a fault, and larch doesn't know how many there are.
+                red.log(
+                    12,
+                    "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\nFAIL\tm/a\t0.1s\n",
+                );
+                red.at(RED, jobs(CheckState::Running));
+                let name = "red-3-12-1.log";
+                let blocked = red.dir.join(name);
+                fs::create_dir(&blocked).expect("in the way");
+                let open = red.red(3, RED);
+                assert_eq!(open.code, 3);
+                let text = open.lines.join("\n");
+                assert!(text.contains("the logs of 1 failed job are not"), "{text}");
+                assert!(text.contains("could not be written to a file"), "{text}");
+                fs::remove_dir(&blocked).expect("free");
+                // Written now, and named by each later call, which reads no log again.
+                for late in [CheckState::Running, CheckState::Done(Conclusion::Success)] {
+                    red.at(RED, jobs(late));
+                    red.red(3, RED);
+                    // The forge may have the log no longer.
+                    red.world.forge.state().job_logs.clear();
+                    red.log(11, &one("t::x", "boom"));
+                    assert!(red.text(name).contains("TestA"));
+                    for file in ["red-3.md", "red-3.json"] {
+                        assert!(red.text(file).contains(name), "{file}");
+                    }
+                }
+                let text = red.text("findings-3.md");
+                assert!(text.contains(&format!("output in {name}")), "{text}");
+                let done = red.red(3, RED);
+                let gap = "not complete: 1 not read in full".to_owned();
+                assert!(done.lines.contains(&gap), "{:?}", done.lines);
+                fs::remove_file(&blocked).expect("gone");
+                let lines = red.red(3, RED).lines;
+                let last = lines.last().expect("a line");
+                assert!(last.starts_with(&format!("gone: {name}, ")), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn stopped_jobs_without_a_known_fault_keep_their_files() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let jobs = |late| {
+                vec![
+                    job(12, "stopped", CheckState::Done(Conclusion::Cancelled)),
+                    job(13, "late", late),
+                ]
+            };
+            red.log(12, "FAIL src/b.test.js\n");
+            for late in [CheckState::Running, CheckState::Done(Conclusion::Success)] {
+                red.at(RED, jobs(late));
+                red.red(3, RED);
+                let text = red.text("red-3.md");
+                assert!(text.contains("output in red-3-12-1.log"), "{text}");
+                assert!(text.contains("the logs of 1 failed job are not"), "{text}");
+            }
+            assert!(red.text("findings-3.md").contains("red-3-12-1.log"));
+        }
+    }
+
+    #[test]
+    fn a_stopped_jobs_log_is_asked_for_until_it_is_there() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let look = |lint, late| {
+                let stopped = job(12, "stopped", CheckState::Done(Conclusion::Cancelled));
+                red.at(
+                    RED,
+                    vec![stopped, job(13, "lint", lint), job(14, "late", late)],
+                );
+                red.red(3, RED).code
+            };
+            let ended = CheckState::Done(Conclusion::Failure);
+            assert_eq!(look(CheckState::Running, CheckState::Running), 3);
+            assert!(red.text("red-3.md").contains("no log: "));
+            red.log(13, &one("t::x", "boom"));
+            assert_eq!(look(ended, CheckState::Running), 3);
+            let text = "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\nFAIL\tm/a\t0.1s\n";
+            red.log(12, text);
+            assert_eq!(look(ended, CheckState::Done(Conclusion::Success)), 0);
+            let text = red.text("findings-3.md");
+            for part in [
+                "TestA",
+                "output in red-3-12-1.log",
+                "logs of 1 failed job are",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+        }
+    }
+
     #[test]
     fn a_red_of_the_infrastructure_alone_is_no_round() {
         for kind in FORGES {
@@ -722,6 +1014,18 @@ mod red_round_tests {
             assert_eq!(red.red(3, RED).lines, done.lines, "the same again");
             assert!(!red.dir.join("findings-3.md").exists());
             assert_eq!(done.lines[1..], ["not complete: 1 not read in full"]);
+
+            // Its log is there, and nothing of it is known.
+            red.log(11, "the runner went away\n");
+            red.at(THIRD, vec![lost.clone()]);
+            let done = red.red(5, THIRD);
+            assert_eq!(done.lines[1..], ["not complete: 1 not read in full"]);
+            assert!(red.text("red-5.md").contains("output in red-5-11-1.log"));
+            fs::remove_file(red.dir.join("red-5-11-1.log")).expect("gone");
+            let gone = red.red(5, THIRD).lines;
+            assert!(gone[0].starts_with("infra https://"), "{gone:?}");
+            assert!(gone[2].starts_with("gone: red-5-11-1.log, "), "{gone:?}");
+            red.world.forge.state().job_logs.clear();
 
             // Its log is missing beside a job whose log is there.
             red.at(NEXT, vec![lost, failed(12, "lint")]);

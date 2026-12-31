@@ -64,7 +64,7 @@ pub(super) fn read(dir: &Path) -> Result<Option<Unfinished>, String> {
     } else {
         RECORDED
     };
-    let receipts = fs::read_to_string(dir.join(ends)).unwrap_or_default();
+    let receipts = read_optional_file(&dir.join(ends))?;
     Ok((!kept.finished_by(last_record(&receipts).as_ref())).then_some(kept))
 }
 
@@ -196,7 +196,7 @@ fn partial(run: &Run, row: &Step) -> Result<Option<Partial>, String> {
     let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let written = modified(&file)?;
     let digest = digest(&bytes);
-    let receipts = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    let receipts = read_optional_file(&dir.join(RECORDED))?;
     if last_record(&receipts).is_some_and(|last| last.replays(&digest, written)) {
         return Ok(None);
     }

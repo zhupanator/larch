@@ -1105,12 +1105,12 @@ pub async fn reformat_settle_checked(
             let (why, note) = match &other {
                 Verdict::Differs { paths, .. } => (
                     format!("check differs in {}", paths.join(", ")),
-                    reformat::paths_note(paths),
+                    reformat::paths_note(&step.note, paths),
                 ),
-                Verdict::Full(why) => (why.clone(), reformat::failed_note(why)),
+                Verdict::Full(why) => (why.clone(), reformat::failed_note(&step.note, why)),
                 _ => {
                     let why = "no green CI".to_owned();
-                    let note = reformat::failed_note(&why);
+                    let note = reformat::failed_note(&step.note, &why);
                     (why, note)
                 }
             };

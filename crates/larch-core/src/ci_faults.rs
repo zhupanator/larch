@@ -4,6 +4,7 @@
 
 use crate::{BgjobError, private_atomic_write, redact, redact_output_line};
 use regex::{Captures, Regex};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -67,7 +68,8 @@ pub struct UnreadStep {
 }
 
 /// How much of a step's output [`UnreadStep::keep`] has written.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct KeptOutput {
     /// The lines of the output in the file.
     pub lines: usize,

@@ -8,7 +8,7 @@ mod elsewhere_tests {
         continuation_replay::continuation_replay_tests::{checkpoint, end, session_two},
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
-        names, reviewed_at, unowed,
+        names, no_receipt, reviewed_at, unowed,
     };
     use crate::implement_epic_commands::{
         CleanArgs, Outcome, Run, StepArgs, StepOnlyArgs,
@@ -1533,12 +1533,12 @@ mod elsewhere_tests {
             fixture.trees('d', same);
             fixture.merge(7, 'd');
             let receipt = fixture.dir("s1").join("recorded.tsv");
-            fs::create_dir(&receipt).expect("no receipt");
+            no_receipt(&receipt);
             fixture
                 .record("s1", "merged", &[7], 'a')
                 .map(drop)
                 .expect_err("no receipt");
-            fs::remove_dir(&receipt).expect("receipt");
+            fs::remove_file(&receipt).expect("receipt");
             fixture.deny("read_change", true);
             let recorded = lines(fixture.record("s1", "merged", &[7], 'a'));
             let next = if same { "next merged" } else { "next agreed" };

@@ -15,7 +15,7 @@ mod continuation_read_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use std::{fs, path::Path};
+    use std::{collections::BTreeMap, fs, path::Path};
 
     const EPIC: &str = "acme/tools#9";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -305,13 +305,18 @@ mod continuation_read_tests {
         let temp = tempfile::tempdir().expect("tmp");
         let root = fs::canonicalize(temp.path()).expect("root");
         let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
-        let files = ["a/findings-1.md", "findings-2.md", "z/findings-3.md"];
+        let files = [
+            "a/findings-1.md",
+            "findings-2.md",
+            "red-2-7-1.log",
+            "z/findings-3.md",
+        ];
         for rel in files {
             put(&r1.dir.join("steps/s3"), rel, rel);
         }
         let whole = continuation(&[format!("{}/r1/steps/s3", root.display())]);
         // In the way: of the list, of the first copy, of the last copy.
-        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 3, 0), ("z", 3, 2)]
+        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 4, 0), ("z", 4, 3)]
             .into_iter()
             .enumerate()
         {
@@ -367,7 +372,7 @@ mod continuation_read_tests {
         );
         let list = read_carried(&own).expect("list").names;
         assert_eq!(list.first().map(String::as_str), Some("findings-9.md"));
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
     }
 
     #[test]
@@ -404,6 +409,56 @@ mod continuation_read_tests {
         .expect_err("epic");
         assert!(refused.contains("acme/tools&8"), "{refused}");
         assert!(!r2.dir.join("steps/s3").exists());
+    }
+
+    /// #10483: a receipt that can't be read is not left out, or cut to what can be.
+    #[test]
+    fn an_unreadable_receipt_is_not_carried_as_none() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Review);
+        let r2 = run_dir(&root, "r2", EPIC, StepState::Review);
+        let s3 = r1.dir.join("steps/s3");
+        put(&s3, "handback.md", &handback());
+        put(&r1.dir, "epic.md", "body\n");
+        fs::write(s3.join("recorded.tsv"), b"abc/1\xff\n").expect("damaged");
+        let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        let all = |dir: &Path| {
+            let mut left = vec![dir.to_owned()];
+            let mut found = BTreeMap::new();
+            while let Some(path) = left.pop() {
+                if path.is_dir() {
+                    let entries = fs::read_dir(&path).expect("dir");
+                    left.extend(entries.map(|entry| entry.expect("entry").path()));
+                } else {
+                    found.insert(path.clone(), fs::read(&path).expect("file"));
+                }
+            }
+            found
+        };
+        // With the mark of a larch that keeps its recordings, and without.
+        for kept in [false, true] {
+            if kept {
+                put(&r1.dir, "recordings-kept", "1\n");
+            }
+            let before = all(&r2.dir);
+            let why = read(&r2, &text).expect_err("damaged");
+            assert!(why.contains("r1/steps/s3/recorded.tsv: "), "{why}");
+            assert_eq!(all(&r2.dir), before);
+        }
+
+        // The run's own, beside files that it lacks.
+        fs::remove_file(s3.join("recorded.tsv")).expect("mended");
+        put(&s3, "notes.md", "note\n");
+        put(&r2.dir, "recordings-kept", "1\n");
+        let own = r2.dir.join("steps/s3");
+        fs::create_dir_all(&own).expect("own");
+        fs::write(own.join("recorded.tsv"), b"abc/1\xff\n").expect("damaged");
+        let before = all(&r2.dir);
+        let why = read(&r2, &text).expect_err("its own");
+        assert!(why.contains("r2/steps/s3/recorded.tsv: "), "{why}");
+        assert_eq!(all(&r2.dir), before);
+        assert!(!own.join("notes.md").exists());
     }
 
     #[test]

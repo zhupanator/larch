@@ -5,9 +5,11 @@
 //! work where one is, or when the review has ended and CI is green. What CI shows
 //! first is on record before the review asks, so one push repairs both.
 
-use super::{Ending, Halt, Operation, SLOW_FILE, again, aside, asked, free, kept};
+use super::{
+    Ending, Halt, Operation, SLOW_FILE, again, asked, ci_words, keep_transfer, to_the_end,
+};
 use crate::implement_epic_commands::{
-    CiWaitArgs, ReviewFirstArgs, Run,
+    ReviewFirstArgs, Run,
     binding::{Pace, blocking, with_blocking_forge, with_forge},
     cleaning::clones_of,
     evidence_gate::{conflicts, keep_conflict},
@@ -27,7 +29,7 @@ use crate::implement_epic_commands::{
 use crate::review_engine_commands::child_rounds::Child;
 use larch_adapters::GixRepository;
 use larch_core::implement_epic::{
-    advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
+    advance::Transfer,
     brief::{Phase, RoundWork},
     ci::{CheckState, CiVerdict},
     conflict_round::{Record, conflict_findings},
@@ -96,25 +98,12 @@ async fn ended(
     (pr, head): (&str, &str),
     (forge, pace): (&dyn RunForge, &Pace),
 ) -> Result<Result<CiResult, CiStop>, String> {
-    let mut words = CiWaitArgs {
-        run: run.dir.clone(),
-        pr: pr.to_owned(),
-        head: head.to_owned(),
-        start: false,
-        ended: false,
-        step: Some(step.to_owned()),
-    };
+    let words = ci_words(run, step, (pr, head));
     let waited = ci_waited(run, &words, forge, pace).await?;
-    let runs = |line: &String| line.starts_with("running ");
-    if let Ok(result) = &waited
-        && result.verdict == CiVerdict::Red
-        && result.lines.iter().any(runs)
-    {
-        words.ended = true;
-        words.step = None;
-        return ci_waited(run, &words, forge, pace).await;
+    match to_the_end(&words, &waited) {
+        Some(words) => ci_waited(run, &words, forge, pace).await,
+        None => Ok(waited),
     }
-    Ok(waited)
 }
 
 /// What the operation knows of the step beside its records.
@@ -418,11 +407,7 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     let (owner, _) = newest_owner(dir, step)?;
     let name = run.dir.file_name().unwrap_or_default().to_string_lossy();
     let made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
-    let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
-    if had.is_some_and(|had| had.end.is_some() && had.transfer == made) {
-        aside(dir, ADVANCE_FILE, &free(dir, "advance-ended", ".json")?)?;
-    }
-    super::write_record(dir, TRANSFER_FILE, &made)
+    keep_transfer(dir, &made)
 }
 
 /// What the review of `step` asks its owner now, with what CI shows at `prs`, each

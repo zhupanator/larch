@@ -813,7 +813,7 @@ When set to `true`, `/implement` Step 17 prints the full per-step token/timing t
 
 ### `LARCH_CLEANUP_RETENTION_DAYS`
 
-Retention window for `/clean-larch` age-based session directory pruning. Default: `7` (positive integer days). `/clean-larch` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions.
+Retention window for `/clean-larch` age-based session directory pruning. Default: `7` (positive integer days). `/clean-larch` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions. On macOS it follows the system's own link from `/tmp` to `/private/tmp`.
 
 ### CI-fix model policy
 

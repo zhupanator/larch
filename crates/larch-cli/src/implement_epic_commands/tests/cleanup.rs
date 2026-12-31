@@ -24,7 +24,7 @@ mod cleanup_tests {
         unfinished::{Identity, KEPT_HERE, begin},
     };
     use larch_core::{
-        HeldFile,
+        ExternalProcessRunner, HeldFile, ProcessCancellation, ProcessFuture, ProcessRequest,
         implement_epic::{
             ci::Conclusion,
             forge::{ChangeState, ForgeKind},
@@ -33,7 +33,9 @@ mod cleanup_tests {
             table::{StateTable, Step, StepKind, StepState, render_list},
         },
     };
-    use larch_test_support::{CallHook, OnTerm, RecordedGit, git, recorded_merge};
+    use larch_test_support::{
+        CallHook, OnTerm, ProcessOutputBuilder, RecordedGit, git, recorded_merge,
+    };
     use std::{
         collections::BTreeMap,
         fmt::Write as _,
@@ -1654,6 +1656,43 @@ mod cleanup_tests {
         assert_removed(&cleaned, &built);
         assert!(!dir.join("leftover/built-1").exists());
         assert!(!cleaned.iter().any(|line| line.starts_with("kept ")));
+    }
+
+    /// A git whose own diff misses each change of a file, as it does when neither
+    /// the length nor the second of the file tells it (#10218).
+    struct Unseeing;
+
+    impl ExternalProcessRunner for Unseeing {
+        fn run<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+        ) -> ProcessFuture<'a> {
+            let words = request.arguments();
+            if words.iter().any(|word| word == "diff")
+                && words.iter().any(|word| word == "--name-only")
+            {
+                let ended = Ok(ProcessOutputBuilder::success().build());
+                return Box::pin(std::future::ready(ended));
+            }
+            Box::pin(async move { RecordedGit::new(GROUP).run(request, cancellation).await })
+        }
+    }
+
+    /// #10178: what larch's own look at the files shows counts too.
+    #[test]
+    fn a_change_that_gits_diff_misses_is_no_clean_clone() {
+        let (world, dir) = merged_world();
+        set_test_programs(Arc::new(Unseeing));
+        let clone = repo_in(&dir, "s1");
+        fs::write(clone.join("a.txt"), "one\n").expect("file");
+        commit(&clone, "one");
+        git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        fs::write(clone.join("a.txt"), "two\n").expect("file");
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        let back = unpacked(&world, &cleaned, &clone, "uncommitted changes");
+        let saved = fs::read_to_string(back.join("a.txt")).expect("the change");
+        assert_eq!(saved, "two\n");
     }
 
     /// With no index, nothing shows what git tracks in `target`.

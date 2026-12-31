@@ -7,7 +7,7 @@
 //! records always give the same next step, so a stopped discussion goes on
 //! where it was.
 
-use super::driving::{Brought, Ended, Work, drive, load, save, text};
+use super::driving::{Brought, Ended, Work, drive, keep, load, save, text};
 use crate::{
     implement_epic_commands::round_files::write_durable,
     run_and_debug_commands::review::held_in_turn,
@@ -58,7 +58,10 @@ pub enum Negotiated {
     /// Neither gave one. Without an independent negotiator there is no review
     /// and no agreement (contract 13).
     Nobody(String),
+    /// The next three spend no attempt: the same call again goes on.
     Stopped,
+    SignedOut,
+    NotLaunched(String),
     /// This call may have run and been paid for, and left no reply.
     Uncertain(Box<CallId>),
 }
@@ -260,10 +263,12 @@ impl<'a> Held<'a> {
         let stand_in = seat.stand_in.as_ref().zip(with.stand_in);
         let shown = earlier(&given, exchange);
         let table = Table::new(&self.discussion, self.inventory, &shown)?;
-        let mut out: Option<StandsFor> = (shown.iter())
-            .filter_map(|it| it.positions.stands_for.as_ref())
-            .find(|it| it.role == seat.role)
-            .cloned();
+        // Why its stand-in has taken over, for the rest of the discussion.
+        let left = format!("stand-in-for-{}.txt", seat.role);
+        let mut out = text(&self.dir.join(&left))?.map(|why| StandsFor {
+            role: seat.role.clone(),
+            why,
+        });
         let mut taken: Vec<Positions> = Vec::new();
         for request in table.requests(with.role, exchange)? {
             loop {
@@ -292,17 +297,21 @@ impl<'a> Held<'a> {
                     runs_on,
                     bound: bound.as_str(),
                     files: &|launch, refused| files(&request, with.review, launch, refused),
-                    read: &|reply| table.take(&request, (by, out.clone()), &reply.answer),
+                    read: &|reply| {
+                        let stands_for = out.clone().filter(|_| reply.call.stands_for.is_some());
+                        table.take(&request, (&reply.call.reviewer, stands_for), &reply.answer)
+                    },
                     lost_counts: with.lost_counts,
                 };
                 let ended = drive(&work, &mut |chosen, stage| {
                     let brought = launch(&call, chosen, stage)?;
                     Ok(match unchanged(&stage.join(REQUEST), &request) {
                         Ok(()) => brought,
-                        Err(why) => Brought {
+                        Err(why) if brought.ran == Ran::Answered => Brought {
                             ran: Ran::Failed { why },
                             ..brought
                         },
+                        Err(_) => brought,
                     })
                 })?;
                 match ended {
@@ -311,6 +320,7 @@ impl<'a> Held<'a> {
                         break;
                     }
                     Ended::Failed(why) if out.is_none() => {
+                        keep(self.dir, &left, why.as_bytes())?;
                         out = Some(StandsFor {
                             role: seat.role.clone(),
                             why,
@@ -318,6 +328,8 @@ impl<'a> Held<'a> {
                     }
                     Ended::Failed(why) => return Ok(Negotiated::Nobody(why)),
                     Ended::Stopped => return Ok(Negotiated::Stopped),
+                    Ended::SignedOut => return Ok(Negotiated::SignedOut),
+                    Ended::NotLaunched(why) => return Ok(Negotiated::NotLaunched(why)),
                     Ended::Uncertain(call) => return Ok(Negotiated::Uncertain(call)),
                 }
             }

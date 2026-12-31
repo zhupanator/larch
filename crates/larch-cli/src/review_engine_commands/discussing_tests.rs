@@ -234,6 +234,15 @@ mod review_engine_discussing_tests {
         }
     }
 
+    fn failed(why: &str) -> Brought {
+        Brought {
+            ran: Ran::Failed {
+                why: why.to_owned(),
+            },
+            ..brought(String::new())
+        }
+    }
+
     fn repair(item: u32) -> String {
         format!(
             "## R1-B{item:03}. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code src/a.rs:3: it drops the tail\n"
@@ -383,7 +392,7 @@ mod review_engine_discussing_tests {
         round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
         let ended = round.negotiate(&|call, _, request| {
             if call.reviewer.as_str() == ASTRA && call.part == 2 {
-                return Err("no answer".to_owned());
+                return Ok(failed("no answer"));
             }
             Ok(all_repairs(request))
         });
@@ -425,7 +434,7 @@ mod review_engine_discussing_tests {
         let round = Round::new(1, 100_000);
         round.asks();
         round.owner(1, &repair(1)).expect("taken");
-        let ended = round.negotiate(&|_, _, _| Err("out".to_owned()));
+        let ended = round.negotiate(&|_, _, _| Ok(failed("out")));
         assert_eq!(ended, Ok(Negotiated::Nobody("out".to_owned())));
         assert_eq!(round.calls().len(), 4, "two attempts each");
         assert_eq!(round.asks(), (1, false, true));
@@ -448,6 +457,8 @@ mod review_engine_discussing_tests {
             })
         });
         assert_eq!(ended, Ok(Negotiated::Stopped));
+        let refused = round.negotiate(&|_, _, _| Err("no room".to_owned()));
+        assert_eq!(refused, Ok(Negotiated::NotLaunched("no room".to_owned())));
         assert_eq!(round.asks(), (1, true, true));
         assert!(
             !round
@@ -460,6 +471,32 @@ mod review_engine_discussing_tests {
         let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
         assert_eq!(ended, Ok(Negotiated::Answered));
         assert_eq!(round.calls(), [format!("{ASTRA} Position 2 s1")]);
+        assert_eq!(round.settled().items.len(), 2);
+    }
+
+    /// A stand-in that was stopped goes on with its reason on record.
+    #[test]
+    fn a_stopped_stand_in_goes_on() {
+        let round = Round::new(2, 1);
+        round.asks();
+        let ended = round.negotiate(&|call, _, request| {
+            Ok(match (call.reviewer.as_str(), call.part) {
+                (ASTRA, _) => failed("no answer"),
+                (_, 1) => all_repairs(request),
+                _ => Brought {
+                    ran: Ran::Stopped,
+                    ..brought(String::new())
+                },
+            })
+        });
+        assert_eq!(ended, Ok(Negotiated::Stopped));
+        round.calls();
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        assert_eq!(round.calls(), [format!("{STAND_IN} Position 2 s1")]);
+        let kept = fs::read_to_string(round.dir().join(format!("positions-1-{STAND_IN}.json")));
+        assert!(kept.expect("kept").contains("no answer"));
+        round.owner(1, &(repair(1) + &repair(2))).expect("taken");
         assert_eq!(round.settled().items.len(), 2);
     }
 

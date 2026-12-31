@@ -1863,6 +1863,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "grand-review",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-grand-check",
+        "implement-epic",
+        "grand-check",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-shared-note",
         "implement-epic",
         "shared-note",

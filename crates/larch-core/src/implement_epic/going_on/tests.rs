@@ -151,6 +151,7 @@ mod going_on_tests {
                     })
                     .collect(),
                 new: New::default(),
+                left: Vec::new(),
             };
             change(&mut verified);
             assert_eq!(verified.check(), Ok(()));
@@ -660,6 +661,35 @@ mod going_on_tests {
         };
         assert_eq!(checked.check(), Ok(()));
         played.late_checked.push(checked);
+        assert_eq!(played.harms(), [harm]);
+    }
+
+    #[test]
+    fn what_a_repair_left_goes_to_the_next_cycle_or_the_resolution() {
+        let harm = Harm {
+            private: false,
+            defect: ItemId::new("b1.repair.1").expect("item"),
+            severity: Severity::Blocking,
+            findings: Vec::new(),
+            why: "nobody checked it".to_owned(),
+        };
+        let mut played = Played::new();
+        played.round(0, 1);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        played.verify(&[], |it| it.left.push(harm.clone()));
+        assert_eq!(played.due(), [Action::Freeze { cycle: 2 }]);
+        assert!(
+            played
+                .last()
+                .ends_with("another cycle: serious and still open: 1")
+        );
+        // The search of that cycle has it from its snapshot.
+        played.freeze().round(0, 1);
+        played.child("b2", &["C2-R1-F1"], StepState::Done);
+        played.verify(&[], |it| it.new = New::default());
+        assert_eq!(played.harms(), []);
+        played.ended = Some(played.course().position);
+        played.verified[1].left.push(harm.clone());
         assert_eq!(played.harms(), [harm]);
     }
 

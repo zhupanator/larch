@@ -1,0 +1,447 @@
+//! `grand-check` and what is due in an epic's final review (#9567), over real
+//! repositories and a fake forge, with the review's calls played by the test.
+#[cfg(test)]
+mod epic_check_tests {
+    use super::super::{
+        block_on, epic_snapshot::epic_snapshot_tests::Review as Landed, landed::landed_tests::Epic,
+    };
+    use crate::{
+        implement_epic_commands::{
+            GrandReviewArgs, Verb,
+            binding::Pace,
+            epic_check::{Work, check_at, course, freeze, works},
+            epic_driver::{dir, open, position, review_at, stand_file, take},
+            epic_snapshot::{folder, of_cycle},
+            programs::set_test_programs,
+            progress,
+        },
+        review_engine_commands::{
+            grand::{Calls, TO_JUDGE},
+            grand_tests::review_engine_grand_tests::{a_round, judged, positions, runs_on, wants},
+            keeping_tests::review_engine_keeping_tests::ledger,
+            verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks, wanted},
+        },
+    };
+    use larch_core::{
+        implement_epic::{
+            epic_snapshot::{
+                Pinned,
+                map::{Answer, Judged},
+            },
+            forge::ForgeKind,
+            going_on::{Action, check_place},
+            grand_driver::asked_in,
+            phases::{Phase, Position},
+            settings::Settings,
+            table::{Step, StepKind, StepState},
+        },
+        review_engine::{
+            call::Duty,
+            evidence::unit_name,
+            ledger::Status,
+            record::write,
+            subject::{Digest, Revision, Unit},
+        },
+    };
+    use larch_test_support::{RecordedGit, git};
+    use std::{
+        fs,
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    const APP: &str = "a/app";
+
+    /// An epic whose one child landed, in its final review.
+    struct Reviewed {
+        epic: Epic,
+        /// Whether the checkers find the condition of each repair met.
+        holds: bool,
+        /// The claim that they raise, or nothing.
+        new: &'static str,
+        /// The calls so far.
+        launched: Mutex<Vec<String>>,
+    }
+
+    impl Reviewed {
+        /// The first cycle's snapshot is frozen, and its round is due.
+        fn new() -> Self {
+            let epic = Epic::new(ForgeKind::GitHub);
+            set_test_programs(Arc::new(RecordedGit::new("epic_check")));
+            let body = "What it is.\n\n## Acceptance\n\n1. All of it.\n";
+            let mut state = epic.looped.world.forge.state();
+            for issue in state.issues.values_mut() {
+                body.clone_into(&mut issue.body);
+            }
+            drop(state);
+            let made = Self {
+                epic,
+                holds: true,
+                new: "",
+                launched: Mutex::default(),
+            };
+            made.lands("s1", 11, "one\ntwo\n");
+            made.epic
+                .verb("epic-snapshot --cycle 1")
+                .expect("a snapshot");
+            made.epic.verb("checkpoint").expect("a first checkpoint");
+            made.moved(Phase::GrandReview, (1, 1));
+            made
+        }
+
+        /// PR `number` of the step `name`, a new one unless it is there, lands `text`
+        /// as `src/a.rs`. Nothing has recorded it yet.
+        fn lands(&self, name: &str, number: u32, text: &str) {
+            self.epic.squashed(APP, number, &[("src/a.rs", text)]);
+            let mut row = self.epic.step(name, StepKind::Issue, &[number]);
+            row.state = StepState::Done;
+            let mut steps = self.epic.run.table().expect("table").steps;
+            if let Some(there) = steps.iter_mut().find(|it| it.name == name) {
+                (there.mr, there.head, there.state) = (row.mr, row.head, row.state);
+            } else {
+                steps.push(row);
+            }
+            self.epic.save(steps);
+        }
+
+        fn moved(&self, phase: Phase, (cycle, round): (u8, u8)) {
+            let run = &self.epic.run;
+            let mut now = progress::of_run(run).expect("read").expect("one");
+            now.position = Position {
+                phase,
+                cycle,
+                round,
+            };
+            run.write("progress", &now.render()).expect("moved");
+            self.epic.verb("checkpoint").expect("a checkpoint");
+        }
+
+        fn args(&self) -> GrandReviewArgs {
+            GrandReviewArgs {
+                run: self.epic.run.dir.clone(),
+                lost: Vec::new(),
+            }
+        }
+
+        /// `grand-review`, whose reviewer finds something if it `finds_one`.
+        fn review(&self, finds_one: bool) -> Vec<String> {
+            let done = review_at(
+                &self.args(),
+                &|review, begin, lost, tell| {
+                    a_round(review, (begin, lost), tell, (&self.launched, finds_one))
+                },
+                &Pace::fake(1_000_000),
+                &Settings::default(),
+            );
+            done.expect("grand-review").lines
+        }
+
+        fn check(&self) -> Verb {
+            // A test's epic is of one thread.
+            let (holds, new) = (self.holds, self.new);
+            let main = self.epic.repo(APP).join("src/a.rs");
+            let launched = &self.launched;
+            check_at(
+                &self.args(),
+                &|trees, begin, lost, act| {
+                    act(&Calls {
+                        runs_on: &runs_on,
+                        holds: &|_| Ok(true),
+                        ledger: ledger(),
+                        lost,
+                        begin,
+                        launch: &|call, _, stage| {
+                            let one = format!("{} {:?}", call.reviewer, call.duty);
+                            launched.lock().expect("launched").push(one);
+                            if call.duty != Duty::Check {
+                                return Ok(agrees(call, stage));
+                            }
+                            let code = trees(call)?.join("a~app@main/src/a.rs");
+                            let read = |path: &Path| fs::read_to_string(path).expect("code");
+                            assert_eq!(read(&code), read(&main));
+                            Ok(checks(stage, |_| holds, new))
+                        },
+                    });
+                    Ok(())
+                },
+                &Pace::fake(1_000_000),
+                &Settings::default(),
+            )
+        }
+
+        fn checked(&self) -> Vec<String> {
+            self.check().expect("grand-check").lines
+        }
+
+        /// The driver answers all that is open in `cycle`. The names of it.
+        fn answers(&self, cycle: u8) -> Vec<String> {
+            let run = &self.epic.run;
+            let mut names = Vec::new();
+            for due in open(run, &dir(run, cycle)).expect("read") {
+                let (of, asked) = asked_in(&due).expect("a question");
+                let file = folder(run).join(&asked.file);
+                let request = fs::read_to_string(file).expect("request");
+                let is_round = of.starts_with("round-");
+                let answer = match asked.name.as_str() {
+                    "map" => {
+                        let snapshot = of_cycle(run, cycle).expect("read");
+                        let (snapshot, id) = snapshot.expect("a snapshot");
+                        let map = judged(&snapshot, &id, Status::Satisfied);
+                        let mut map: Judged = serde_json::from_str(&map).expect("a map");
+                        if cycle > 1 {
+                            map.interfaces = Answer::None("it touches none".to_owned());
+                        }
+                        serde_json::to_string(&map).expect("text")
+                    }
+                    "repairs" => {
+                        let finding = if is_round { "C1-R1-F1" } else { "C1-V-F1" };
+                        let group = format!(
+                            "## 1 in {APP}\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: {finding}\nchanges: src/a.rs\n"
+                        );
+                        positions(&request, &group)
+                    }
+                    "choice" if is_round => positions(&request, "## C1-R1-B001. as 2\n"),
+                    "choice" => positions(&request, "## closing-late-1-R1-B001. as 2\n"),
+                    _ if is_round => positions(&request, &wants("driver")),
+                    _ => wanted(&request, "driver"),
+                };
+                let name = format!("{of}/{}", asked.name);
+                take(run, cycle, &name, &answer).expect("taken");
+                names.push(name);
+            }
+            names
+        }
+
+        /// Take the work of `go` on until it is done, with the driver's answers. What
+        /// it was asked.
+        fn to_the_end(&self, cycle: u8, go: impl Fn() -> Vec<String>) -> Vec<String> {
+            let mut asked = Vec::new();
+            for _ in 0..8 {
+                let lines = go();
+                if lines.contains(&"done".to_owned()) {
+                    return asked;
+                }
+                let names = self.answers(cycle);
+                assert!(!names.is_empty(), "{lines:?}");
+                asked.extend(names);
+            }
+            panic!("it never ends");
+        }
+
+        /// The first round confirmed a defect, and its repair landed.
+        fn repaired(&self) -> Step {
+            self.to_the_end(1, || self.review(true));
+            let repair = self.last(2).name;
+            assert_eq!(self.due(), [Action::Search { cycle: 1, round: 2 }]);
+            self.moved(Phase::GrandReview, (1, 2));
+            self.to_the_end(1, || self.review(false));
+            assert_eq!(self.due(), [Action::Wait(vec![repair.clone()])]);
+            self.moved(Phase::Repairs, (1, 2));
+            assert_eq!(works(&self.epic.run), Ok(Vec::new()));
+            self.lands(&repair, 12, "one\nthree\n");
+            self.launched();
+            self.last(2)
+        }
+
+        /// The repair that was filed last, of the epic's `count` steps.
+        fn last(&self, count: usize) -> Step {
+            let steps = self.epic.run.table().expect("table").steps;
+            assert_eq!(steps.len(), count);
+            let repairs = steps.into_iter().filter(|it| it.name.starts_with('b'));
+            repairs.max_by_key(|it| it.name.clone()).expect("a repair")
+        }
+
+        fn due(&self) -> Vec<Action> {
+            course(&self.epic.run).expect("a course").due
+        }
+
+        fn launched(&self) -> Vec<String> {
+            let mut all = std::mem::take(&mut *self.launched.lock().expect("launched"));
+            all.sort();
+            all
+        }
+    }
+
+    /// Acceptance 3, 5 and 7 of #9567: the merged result is checked once by both
+    /// generic reviewers, against what was agreed. What follows is computed, and a
+    /// job that is made again pays for nothing.
+    #[test]
+    fn the_repairs_of_a_cycle_are_checked_where_they_landed() {
+        let epic = Reviewed::new();
+        let why = epic.check().expect_err("it still searches");
+        assert!(why.contains("before a cycle's search is over"), "{why}");
+        let repair = epic.repaired();
+        assert_eq!(epic.due(), [Action::Verify { cycle: 1 }]);
+        // The job records the landing first, which nothing did yet.
+        assert!(epic.epic.landed().get(&repair.mr[0]).is_none());
+        assert_eq!(epic.to_the_end(1, || epic.checked()), Vec::<String>::new());
+        assert!(epic.epic.landed().get(&repair.mr[0]).is_some());
+        assert_eq!(epic.launched(), ["epic-generic Check", "epic-peer Check"]);
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+        let said = course(&epic.epic.run).expect("a course").decided;
+        let line = &said.last().expect("a line").1;
+        let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);
+        for line in [
+            "round 1: C1 B0 = 12, another round",
+            "round 2: C0 B0 = 0, enough",
+        ] {
+            assert_eq!(log.matches(line).count(), 1, "{log}");
+        }
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+        for reason in [
+            "repairs 1, critical 1, boundaries changed by 1, conditions not met 0",
+            "a critical defect was repaired",
+            "changed a shared boundary",
+        ] {
+            assert!(line.contains(reason), "{line}");
+        }
+        // A stop came between the record of the check and its posts.
+        let run = &epic.epic.run;
+        assert_eq!(works(run), Ok(Vec::new()));
+        let stand = stand_file(&unit_name(&check_place(&run.epic(), 1).unit));
+        fs::remove_file(dir(run, 1).join(stand)).expect("where it stands");
+        assert_eq!(works(run), Ok(vec![Work::Repairs]));
+        assert_eq!(epic.checked(), ["done"]);
+        assert_eq!(works(run), Ok(Vec::new()));
+        assert_eq!(epic.launched(), Vec::<String>::new());
+    }
+
+    /// Acceptance 7, 8 and 9: a repair that fell short is a finding of the check. The
+    /// next cycle searches while it is filed again, and neither waits.
+    #[test]
+    fn a_failed_repair_is_filed_beside_the_next_round() {
+        let mut epic = Reviewed::new();
+        epic.repaired();
+        epic.holds = false;
+        epic.to_the_end(1, || epic.checked());
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+
+        // The second cycle reads the same as the first here.
+        let run = epic.epic.run.clone();
+        let (mut snapshot, _) = of_cycle(&run, 1).expect("read").expect("a snapshot");
+        snapshot.place.unit = Unit::Epic { cycle: 2 };
+        let text = write(&snapshot).expect("text");
+        let two = folder(&run).join("cycle-2");
+        fs::create_dir_all(two.join("trees")).expect("folder");
+        fs::write(two.join("snapshot.json"), &text).expect("snapshot");
+        let id = Digest::of(&text);
+        fs::write(two.join("snapshot.id"), format!("{id}\n")).expect("id");
+        let questions = serde_json::to_string(&Judged::open(&snapshot, &id)).expect("text");
+        fs::write(two.join(TO_JUDGE), questions).expect("questions");
+        let tree = two.join("trees/a~app@main");
+        let from = epic.epic.repo(APP).display().to_string();
+        git(&two, &["clone", "-q", &from, &tree.display().to_string()]);
+        let head = snapshot.revisions[0].head.to_string();
+        git(&tree, &["checkout", "-q", "--detach", &head]);
+        epic.moved(Phase::GrandReview, (2, 1));
+        let place = check_place(&run.epic(), 1);
+        let search = Action::Search { cycle: 2, round: 1 };
+        assert_eq!(epic.due(), [Action::Repair(place), search]);
+        assert_eq!(epic.review(false), ["asked map"]);
+        let names = epic.answers(2);
+        assert_eq!(names, ["file-@repairs-1.repairs-1/repairs", "round-1/map"]);
+        epic.last(2);
+        assert!(epic.review(false).contains(&"done".to_owned()));
+        let again = epic.last(3);
+        assert_eq!(epic.due(), [Action::Wait(vec![again.name.clone()])]);
+
+        // The first cycle's map alone has the interface that this repair changes.
+        epic.moved(Phase::Repairs, (2, 1));
+        epic.lands(&again.name, 14, "one\nfour\n");
+        epic.holds = true;
+        epic.to_the_end(2, || epic.checked());
+        let said = course(&run).expect("a course").decided;
+        let line = &said.last().expect("a line").1;
+        assert!(line.contains("boundaries changed by 1"), "{line}");
+    }
+
+    /// Acceptance 9 and 10: what lands once the last cycle is over gets its check by
+    /// the generic reviewer, in the closing too, and a defect of it is left to the
+    /// resolution.
+    #[test]
+    fn late_work_is_checked_in_the_closing() {
+        let mut epic = Reviewed::new();
+        epic.to_the_end(1, || epic.review(false));
+        for phase in [Phase::Resolution, Phase::Closing] {
+            epic.moved(phase, (1, 1));
+        }
+        assert_eq!(epic.due(), [Action::Resolve(Vec::new())]);
+        epic.lands("late", 13, "one\nlate\n");
+        let prs = vec!["a/app#13".to_owned()];
+        // Known before its landing is on record.
+        assert_eq!(epic.due(), [Action::CheckLate(prs.clone())]);
+        let work = Work::Late { number: 1, prs };
+        assert_eq!(works(&epic.epic.run), Ok(vec![work]));
+        assert_eq!(position(&epic.epic.run), Ok(None));
+        epic.launched();
+        // Nobody is asked about a change that the forge doesn't show.
+        let forge = &epic.epic.looped.world.forge;
+        let change = forge.state().changes.remove("a/app#13");
+        let lines = epic.checked().join("\n");
+        assert!(lines.contains("nobody can check a/app#13"), "{lines}");
+        assert_eq!(epic.launched(), Vec::<String>::new());
+        let mut state = forge.state();
+        state
+            .changes
+            .insert("a/app#13".to_owned(), change.expect("the PR"));
+        drop(state);
+
+        (epic.new, epic.holds) = (LOCK, false);
+        epic.checked();
+        assert!(position(&epic.epic.run).expect("read").is_some());
+        let asked = epic.to_the_end(1, || epic.checked());
+        assert_eq!(position(&epic.epic.run), Ok(None));
+        assert_ne!(asked.len(), 0);
+        for one in asked {
+            assert!(one.starts_with("@closing.late-1/"), "{one}");
+        }
+        let mut launched = epic.launched();
+        launched.retain(|it| it.ends_with(" Check"));
+        assert_eq!(launched, ["epic-generic Check"]);
+        let due = epic.due();
+        let [Action::Resolve(harms)] = due.as_slice() else {
+            panic!("{due:?}");
+        };
+        // Nobody knows what the review of the late child left, and that isn't well.
+        let harms: Vec<&str> = harms.iter().map(|it| it.defect.as_str()).collect();
+        assert_eq!(harms, ["late.no-remainder", "closing-late-1-R1-B001"]);
+        assert_eq!(epic.checked(), ["done"]);
+    }
+
+    /// Every project is frozen where the forge shows it, and stays so in its folder.
+    fn a_check_reads_every_project(kind: ForgeKind) {
+        let mut review = Landed::landed(kind);
+        set_test_programs(Arc::new(RecordedGit::new("epic_check")));
+        let before = review.snapshot(1).revisions;
+        let before: Vec<Revision> = before.iter().map(Pinned::revision).collect();
+        let (app, lib) = review.projects();
+        review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+        let run = &review.epic.run;
+        let frozen = |name: &str| {
+            let forge = review.epic.looped.world.dyn_forge();
+            block_on(freeze(forge, run, &run.dir.join(name), &before)).expect("frozen")
+        };
+        let one = frozen("one");
+        let main = [app, lib].map(|it| review.epic.git(it, &["rev-parse", "main"]));
+        let heads: Vec<&str> = one.revisions.iter().map(|it| it.head.as_str()).collect();
+        assert_eq!(heads, main);
+        assert!(one.changes[0].own.contains("+e5"), "{}", one.changes[0].own);
+        assert_eq!(one.changes[1].files, []);
+        for revision in &one.revisions {
+            assert!(one.trees.join(&revision.of).is_dir());
+        }
+        review.epic.on_main(app, "later", &[("a.txt", "later\n")]);
+        assert_eq!(frozen("one").revisions, one.revisions);
+        assert_ne!(frozen("two").revisions, one.revisions);
+    }
+
+    #[test]
+    fn a_check_reads_every_project_on_github() {
+        a_check_reads_every_project(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_check_reads_every_project_on_gitlab() {
+        a_check_reads_every_project(ForgeKind::GitLab);
+    }
+}

@@ -35,6 +35,7 @@ mod cost_table;
 mod deadlines;
 mod dry_run;
 mod elsewhere;
+mod epic_check;
 mod epic_homes;
 mod epic_locks;
 mod epic_snapshot;

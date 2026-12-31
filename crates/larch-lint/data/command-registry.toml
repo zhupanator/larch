@@ -7472,6 +7472,15 @@ clean_install_test = "clean-install-implement-epic-grand-review"
 
 [[commands]]
 domain = "implement-epic"
+verb = "grand-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9567
+migration_issue = 9567
+clean_install_test = "clean-install-implement-epic-grand-check"
+
+[[commands]]
+domain = "implement-epic"
 verb = "forms"
 machine_stdout = false
 owner = "rust"

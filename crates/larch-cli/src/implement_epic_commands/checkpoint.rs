@@ -58,7 +58,7 @@ use larch_core::implement_epic::{
     withheld_words::{self, Hidden},
 };
 use larch_core::is_public_comment_of;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 fn compact(now: &str) -> String {
@@ -684,6 +684,16 @@ pub(super) fn session_start(run: &Run) -> Result<(String, String), String> {
     Ok((key, started))
 }
 
+/// An epic's new description, made of the one it had.
+pub(super) struct Composed {
+    pub(super) body: String,
+    /// The same with every word in its state and continuation.
+    whole: String,
+    /// The plan's changes.
+    pub(super) changes: Vec<String>,
+    notes: String,
+}
+
 /// The new body: the three blocks rewritten, everything else kept.
 async fn compose_body(
     forge: &dyn RunForge,
@@ -691,7 +701,7 @@ async fn compose_body(
     body: &str,
     epic_closed: bool,
     writer: Option<&str>,
-) -> Result<(String, Vec<String>, String), String> {
+) -> Result<Composed, String> {
     // A block that can't be read stops this before the run's files change.
     blocks::read_state(body, &super::bindings::runs())?;
     super::unfinished::persist(run)?;
@@ -744,12 +754,12 @@ pub(super) async fn composed(
     body: &str,
     (epic_closed, writer): (bool, Option<&str>),
     known: &BTreeMap<String, String>,
-) -> Result<(String, Vec<String>, String), String> {
+) -> Result<Composed, String> {
     let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let mut readers = Readers::new(forge, run.epic());
-    let hidden = readers.hidden(&state.table).await;
+    let hidden = readers.hidden(&state).await;
     let marks = readers::marks(run, &hidden)?;
     let shown = withheld_words::published(&state, &hidden, &marks);
     let mut what = blocks::known_what(body);
@@ -799,7 +809,7 @@ pub(super) async fn composed(
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
-    let whole = readers::whole(run.dir.parent(), body);
+    let mut whole = readers::whole(run.dir.parent(), body);
     let before =
         blocks::read_state(&whole, &super::bindings::runs())?.map_or_default(|state| state.table);
     changes.extend(larch_core::implement_epic::shared_notes::changes(
@@ -808,9 +818,13 @@ pub(super) async fn composed(
     ));
     let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
     updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
+    let version = &Identity::running().version;
+    let own = blocks::render_blocks(&state, protocol, version, writer, &what, &titles);
+    whole = blocks::write_block(&whole, "state", Some(&own.state))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
+        whole = blocks::write_block(&whole, "continuation", None)?;
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
@@ -820,6 +834,7 @@ pub(super) async fn composed(
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
+        whole = blocks::write_block(&whole, "continuation", Some(&continuation))?;
         "continuation written".to_owned()
     };
     // This session's, or another's that stays.
@@ -829,11 +844,12 @@ pub(super) async fn composed(
         let text = marks.words(text.trim());
         updated = blocks::write_block(&updated, "continuation", Some(&text))?;
     }
-    Ok((
-        updated,
+    Ok(Composed {
+        body: updated,
+        whole,
         changes,
-        format!("{continuation_line}\nplan-rows {}", rows.len()),
-    ))
+        notes: format!("{continuation_line}\nplan-rows {}", rows.len()),
+    })
 }
 
 /// Write one session comment as one publication, editing its parts in place.
@@ -939,12 +955,25 @@ async fn timeline(readers: &mut Readers<'_>, run: &Run, hidden: &Hidden) -> Resu
         return Ok(Err(fault));
     }
     let table = run.table()?;
+    // What holds a hidden step too, or is an item that not everyone can read.
+    let mut held = BTreeSet::new();
+    for (label, log) in &logs.parts {
+        let refs = withheld_words::held_refs(log);
+        held.extend(readers.closed(&refs).await);
+        held.extend(
+            refs.into_iter()
+                .filter(|of| hidden.is(label) || hidden.asks(of, std::slice::from_ref(label))),
+        );
+    }
     for (label, log) in &mut logs.parts {
         if hidden.is(label) {
             *log = withheld_words::log(log);
-        } else if !names_paths(readers, table.get(label), log).await {
+            continue;
+        }
+        if !names_paths(readers, table.get(label), log).await {
             *log = withheld_paths::withheld(log);
         }
+        *log = withheld_words::shown_log(log, hidden, &held);
     }
     let mut text = logs.text();
     if !tables.is_empty() {
@@ -1564,8 +1593,12 @@ async fn write_tries(
         blocks::read_state(&unfolded, &super::bindings::runs())?;
         revision::check(run, &unfolded)?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
-        let (composed, changes, notes) =
-            compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
+        let Composed {
+            body: composed,
+            whole,
+            changes,
+            notes,
+        } = compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
         // Made public first: the parts' hashes and the body's size are those
         // of the text the forge keeps.
         let composed = blocks::public_body(&composed)?;
@@ -1578,6 +1611,7 @@ async fn write_tries(
         };
         publishing(run, &settles, [&body, &composed])?;
         revision::writing(run, &composed)?;
+        readers::publishing(run, &unfolded, &composed, &whole)?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
@@ -1623,6 +1657,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
         run.write("epic.md", body)?;
     }
     run.note_saved(body)?;
+    readers::confirmed(run, body)?;
     revision::bind(run, body)?;
     run.write(
         "checkpointed",
@@ -1694,7 +1729,7 @@ pub async fn checkpoint_with(
         costs(run, &settings, transcripts, told, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let mut readers = Readers::new(forge, epic.clone());
-    let hidden = readers.hidden(&run.table()?).await;
+    let hidden = readers.hidden(&readers::named(run)?).await;
     let timeline_text = timeline(&mut readers, run, &hidden).await?;
     // One that can't be read refuses before the body is written.
     run.read_kept(PLAN_NOTE)?;

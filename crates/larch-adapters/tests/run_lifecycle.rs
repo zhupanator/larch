@@ -1090,6 +1090,36 @@ async fn an_archive_holds_a_late_entry_as_redacted_as_the_rest() {
     assert_eq!(published.scrub_violations, 2);
 }
 
+/// A run directory of `/implement-epic` lies beside the log of the run, and
+/// what it keeps for itself is in no archive and no cache.
+#[tokio::test]
+async fn an_archive_holds_nothing_of_the_epic_run_beside_it() {
+    let harness = Harness::new();
+    let store = MemoryStore::default();
+    let source = standalone_source(&harness, "beside", "payload\n");
+    let run = source.with_file_name("implement-epic").join("o-r-1-s1");
+    fs::create_dir_all(&run).unwrap();
+    for name in ["as-published.json", "words.key"] {
+        fs::write(run.join(name), "kept here\n").unwrap();
+    }
+    let published = publish_standalone(&harness, &store, "review", "beside", Some(&source)).await;
+    let object_key = format!(
+        "{}/{}",
+        harness.enabled.storage().unwrap().prefix(),
+        published.remote_key
+    );
+    let mut expanded = Vec::new();
+    GzDecoder::new(store.object(&object_key).as_slice())
+        .read_to_end(&mut expanded)
+        .unwrap();
+    let expanded = String::from_utf8_lossy(&expanded);
+    assert!(expanded.contains("payload.txt"));
+    for name in ["as-published", "words.key", "kept here"] {
+        assert!(!expanded.contains(name), "{name}");
+    }
+    assert!(!published.cache_dir.join("implement-epic").exists());
+}
+
 #[tokio::test]
 async fn direct_staging_publication_scrubs_before_creating_the_pending_archive() {
     let harness = Harness::new();

@@ -16,8 +16,10 @@
 //! old text stays as `<name>@<n>` for the finished steps that name it.
 
 use super::lift::{note_parts, note_without, with_note};
-use super::table::{StateTable, Step, one_line};
-use super::{already_done, elsewhere, is_token, owed_check, unreviewed::Accepted};
+use super::table::{StateTable, Step, StepKind, one_line};
+use super::{
+    already_done, elsewhere, is_token, owed_check, unreviewed::Accepted, withheld_words::marks_in,
+};
 use crate::redact_issue_description_outbound;
 use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
@@ -375,6 +377,16 @@ pub fn reworded(
 /// # Errors
 /// Says why it is held.
 pub fn whole(step: &Step) -> Result<(), String> {
+    if step.kind == StepKind::Skill
+        && step
+            .skill_note()
+            .is_some_and(|note| !marks_in(note).is_empty())
+    {
+        return Err(format!(
+            "`{}` is held, since this machine lacks its skill's name and arguments: set its note to `skill: <name> [<args>]`",
+            step.name
+        ));
+    }
     step.note_fault.as_ref().map_or(Ok(()), |why| {
         Err(format!(
             "`{}` is held, since its note can't be made whole: {why}",

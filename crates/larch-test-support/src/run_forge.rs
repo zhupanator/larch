@@ -83,6 +83,8 @@ pub struct FakeIssue {
     pub resolution: Option<Resolution>,
     /// When it was closed, in Unix seconds.
     pub closed_at: Option<i64>,
+    /// GitLab: a confidential issue.
+    pub members_only: bool,
 }
 
 /// One fake PR or MR.
@@ -615,6 +617,7 @@ impl FakeRunForge {
                 clone_url: format!("https://forge.test/{project}.git"),
                 squash: SquashPolicy::DefaultOff,
                 public_files: true,
+                public_items: true,
             },
         );
     }
@@ -996,6 +999,7 @@ impl FakeRunForge {
                 (true, Some(ChildStatus::Done)) | (false, _) => Some(Resolution::Completed),
                 (true, _) => None,
             }),
+            members_only: issue.members_only,
         }
     }
 
@@ -1696,6 +1700,7 @@ impl RunForge for FakeRunForge {
                 url: String::new(),
                 author: None,
                 resolution: None,
+                members_only: false,
             })
         };
         let item = state.issues.get(issue);

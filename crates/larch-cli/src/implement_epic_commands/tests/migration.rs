@@ -122,6 +122,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                     edits_unreadable: false,
                     resolution: None,
                     closed_at: None,
+                    members_only: false,
                 },
             );
         }

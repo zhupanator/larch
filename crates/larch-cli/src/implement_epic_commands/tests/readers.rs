@@ -201,9 +201,9 @@ mod readers_tests {
         }
     }
 
-    /// The next session of this machine has every word again. One of another
-    /// machine goes on with the marks, which it is told of once, writes them
-    /// back as they were, and leaves the words to be found here.
+    /// The next session of this machine has every word again. One that finds no
+    /// record of them goes on with the marks, which it is told of once, and
+    /// writes them back as they were.
     #[test]
     fn the_next_session_has_the_words_where_they_were_written() {
         for kind in KINDS {
@@ -211,10 +211,28 @@ mod readers_tests {
                 let world = world(kind, protocol, Some(false));
                 let run = first(&world);
                 write(&world, &run);
+                let (next, said) = start(&world, "here", 2, protocol);
+                assert!(
+                    !said.iter().any(|line| line.starts_with("words-missing")),
+                    "{said:?}"
+                );
+                assert_eq!(
+                    next.table().expect("table").steps,
+                    run.table().expect("table").steps
+                );
+                assert_eq!(next.waiting().expect("rows"), run.waiting().expect("rows"));
+                assert_eq!(
+                    next.read("continuation-epic.md").trim(),
+                    CONTINUATION.trim()
+                );
+                write(&world, &next);
+                let shown = epic(&world);
+                assert!(!shown.contains(PRIVATE), "{shown}");
+
                 let marks = marks_in(&body(&world));
                 assert_eq!(marks.len(), if kind == ForgeKind::GitHub { 5 } else { 6 });
 
-                let (away, said) = start(&world, "away", 2, protocol);
+                let (away, said) = start(&world, "away", 3, protocol);
                 let told: Vec<&String> = said
                     .iter()
                     .filter(|line| line.starts_with("words-missing"))
@@ -229,56 +247,181 @@ mod readers_tests {
                 assert!(table.steps[0].keeps_commits());
                 write(&world, &away);
                 assert_eq!(marks_in(&body(&world)), marks);
-
-                let (next, said) = start(&world, "here", 3, protocol);
-                assert!(
-                    !said.iter().any(|line| line.starts_with("words-missing")),
-                    "{said:?}"
-                );
-                assert_eq!(
-                    next.table().expect("table").steps,
-                    run.table().expect("table").steps
-                );
-                assert_eq!(next.waiting().expect("rows"), run.waiting().expect("rows"));
-                assert_eq!(
-                    next.read("continuation-epic.md").trim(),
-                    CONTINUATION.trim()
-                );
-                let before = world.forge.state().issues[&world.run.epic()].comments.len();
-                write(&world, &next);
-                let shown = epic(&world);
-                assert!(!shown.contains(PRIVATE), "{shown}");
-                assert!(!shown[..].contains("shared note"), "{before}: {shown}");
+                assert!(!epic(&world).contains(PRIVATE));
             }
         }
     }
 
-    /// A question settled since the last checkpoint is in no table of its run:
-    /// the loop's own record of questions has its words.
+    /// What the run wrote since its last checkpoint takes no word from the next
+    /// session: it has them as the epic does, also after a checkpoint that was
+    /// cut short before or after its write.
     #[test]
-    fn a_question_settled_since_is_found_in_the_loops_record() {
+    fn the_next_session_has_the_words_as_the_epic_has_them() {
+        for kind in KINDS {
+            for sent in [None, Some(false), Some(true)] {
+                let world = world(kind, 3, Some(false));
+                let run = first(&world);
+                write(&world, &run);
+                let (steps, asked) = (
+                    run.table().expect("table").steps,
+                    run.waiting().expect("rows"),
+                );
+                let had = body(&world);
+                let mut table = run.table().expect("table");
+                table.steps[0].note = "hush anew".to_owned();
+                run.save_table(&table).expect("table");
+                run.save_waiting(&[]).expect("settled");
+                run.write(
+                    "continue.md",
+                    &CONTINUATION.replace("hush first", "hush other"),
+                )
+                .expect("continuation");
+                let mut expected = (steps, asked, CONTINUATION.to_owned());
+                if let Some(sent) = sent {
+                    let before = fs::read(run.dir.join("as-published.json")).expect("kept");
+                    write(&world, &run);
+                    let after = fs::read(run.dir.join("as-published.json")).expect("kept");
+                    // Cut short, the run has both, and the epic one of them.
+                    let two = |text: &[u8]| -> Vec<(String, String)> {
+                        serde_json::from_slice(text).expect("kept")
+                    };
+                    let both = [two(&before), two(&after)].concat();
+                    let text = serde_json::to_string(&both).expect("text");
+                    run.write("as-published.json", &text).expect("both");
+                    if sent {
+                        expected = (
+                            table.steps,
+                            Vec::new(),
+                            CONTINUATION.replace("hush first", "hush other"),
+                        );
+                    } else {
+                        let mut state = world.forge.state();
+                        state.issues.get_mut(&world.run.epic()).expect("epic").body = had;
+                        drop(state);
+                    }
+                }
+                let (next, said) = start(&world, "here", 2, 3);
+                assert!(
+                    !said.iter().any(|line| line.starts_with("words-missing")),
+                    "{said:?}"
+                );
+                assert_eq!(next.table().expect("table").steps, expected.0);
+                assert_eq!(next.waiting().expect("rows"), expected.1);
+                assert_eq!(next.read("continuation-epic.md").trim(), expected.2.trim());
+            }
+        }
+    }
+
+    /// A mark in another place than where the run published it gives no words,
+    /// and neither does one whose record is gone or can't be read.
+    #[test]
+    fn a_mark_gives_words_only_where_it_was_published() {
+        for kind in KINDS {
+            for edit in [true, false] {
+                let world = world(kind, 3, Some(false));
+                let run = first(&world);
+                if edit {
+                    let mut state = world.forge.state();
+                    state
+                        .settings
+                        .get_mut(names(kind).app)
+                        .expect("app")
+                        .public_files = true;
+                }
+                write(&world, &run);
+                let kept = fs::metadata(run.dir.join("as-published.json")).expect("kept");
+                assert_eq!(kept.permissions().mode() & 0o777, 0o600);
+                if edit {
+                    let text = body(&world);
+                    let mark = text
+                        .split_once("[words withheld ")
+                        .and_then(|(_, rest)| rest.split_once(']'))
+                        .map(|(id, _)| format!("[words withheld {id}]"))
+                        .expect("a mark");
+                    assert!(text.contains("open words"), "{text}");
+                    let mut state = world.forge.state();
+                    state.issues.get_mut(&world.run.epic()).expect("epic").body =
+                        text.replace("open words", &mark);
+                } else {
+                    run.write("as-published.json", "[[\"cut").expect("broken");
+                }
+                let (next, said) = start(&world, "here", 2, 3);
+                let told = said.iter().filter(|line| line.starts_with("words-missing"));
+                assert_eq!(told.count(), 1, "{said:?}");
+                let table = next.table().expect("table");
+                assert!(!table.steps[1].note.contains(PRIVATE), "{table:?}");
+                write(&world, &next);
+                let shown = epic(&world);
+                assert!(!shown.contains(PRIVATE), "{shown}");
+            }
+        }
+    }
+
+    /// GitLab can keep a public project's issues, its merge requests or one
+    /// issue to its members. GitHub has no such setting.
+    #[test]
+    fn a_step_whose_issue_not_everyone_can_read_is_withheld() {
+        for (kind, items, single) in [
+            (ForgeKind::GitLab, false, false),
+            (ForgeKind::GitLab, true, true),
+        ] {
+            let world = world(kind, 3, Some(true));
+            let lib = names(kind).lib;
+            let mut state = world.forge.state();
+            state.settings.get_mut(lib).expect("lib").public_items = items;
+            let issue = state.issues.get_mut(&format!("{lib}#2")).expect("issue");
+            issue.members_only = single;
+            drop(state);
+            write(&world, &first(&world));
+            let shown = epic(&world);
+            assert!(!shown.contains(PRIVATE), "{items} {single}: {shown}");
+            assert!(shown.contains("open words"), "{shown}");
+        }
+    }
+
+    /// What waits on a person or an issue is as private as that is, also where
+    /// it holds a step that everyone can read, and in that step's log.
+    #[test]
+    fn what_waits_for_a_private_item_is_withheld_with_its_log() {
         for kind in KINDS {
             let world = world(kind, 3, Some(false));
             let run = first(&world);
-            write(&world, &run);
-            let looped = world.scratch().join("here/loop");
-            fs::create_dir_all(&looped).expect("loop");
-            run.write("run.tsv", &format!("loop\t{}\n", looped.display()))
-                .expect("run.tsv");
-            let asked = run.waiting().expect("rows");
+            let app = names(kind).app;
+            let mut state = world.forge.state();
+            state.settings.get_mut(app).expect("app").public_files = true;
+            drop(state);
+            let decision = format!("{}#9", names(kind).lib);
+            let row = |kind, reference: &str, holds: &[&str]| WaitingRow {
+                kind,
+                reference: reference.to_owned(),
+                holds: holds.iter().map(|&step| step.to_owned()).collect(),
+                since: "2026-12-14T10:00:00Z".to_owned(),
+                why: "hush".to_owned(),
+            };
+            run.save_waiting(&[
+                row(WaitingKind::Person, "s1", &["s2"]),
+                row(WaitingKind::Decision, &decision, &["s2"]),
+                row(WaitingKind::Question, "q2", &["s2", "s1"]),
+            ])
+            .expect("rows");
+            let time = "- 2026-12-14T10:04:00Z";
             fs::write(
-                looped.join("questions.tsv"),
+                run.step_dir("s2").expect("dir").join("log.md"),
                 format!(
-                    "ref\tsince\tkind\tholds\trun\tquestion\nq1\t{}\tquestion\ts1\t{}\t{}\n",
-                    asked[0].since,
-                    run.dir.display(),
-                    asked[0].why
+                    "{time} note: open log\n{time} escalate: held for s1: hush\n\
+                     {time} escalate: held for {decision}: hush\n{time} ask: q2 holds s2,s1: hush\n\
+                     {time} answer: q2 holds s2,s1: hush\n"
                 ),
             )
-            .expect("questions");
-            run.save_waiting(&[]).expect("settled");
-            let (next, said) = start(&world, "here", 2, 3);
-            assert_eq!(next.waiting().expect("rows"), asked, "{said:?}");
+            .expect("log");
+            write(&world, &run);
+            let shown = epic(&world);
+            assert!(!shown.contains(PRIVATE), "{shown}");
+            assert!(shown.contains("note: open log"), "{shown}");
+            assert!(
+                shown.contains("ask: q2 holds s2,s1: words withheld"),
+                "{shown}"
+            );
         }
     }
 }

@@ -15,7 +15,9 @@ use super::{
     finding::judged::{in_dir, of_epic},
     issuing, landed,
     lifting::loop_dir,
-    progress, recovering, repair_children, revision, session_requests,
+    progress,
+    readers::{self, Readers},
+    recovering, repair_children, revision, session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -36,7 +38,7 @@ use larch_core::{
         resolution::Account,
         table::{StateTable, WaitingRow, project_of},
         timeline::Entry,
-        unreviewed, utc_now,
+        unreviewed, utc_now, withheld_words,
     },
     read_optional_text,
 };
@@ -247,9 +249,14 @@ pub(super) async fn finish(
         times: closing::times(&entries, now).filter(|_| whole),
         spent: spent.as_ref().map_err(String::as_str),
     };
+    // The words that not everyone can read stay in the copy of this machine.
+    let state = readers::named(run)?;
+    let hidden = Readers::new(forge, epic.clone()).hidden(&state).await;
+    let shown = withheld_words::published(&state, &hidden, &readers::marks(run, &hidden)?);
     let of = |said: Option<&str>| {
+        let table = said.map_or(&shown.table, |_| &table);
         let text = closing::summary(said, review, figures);
-        let text = owed_check::reported(&table, &unreviewed::reported(&table, &text));
+        let text = owed_check::reported(table, &unreviewed::reported(table, &text));
         let text = capped::reported(&sessions, whole, &session_requests::reported(run, text)?);
         Ok::<_, String>(affected.summary(&view, children.len(), &text))
     };

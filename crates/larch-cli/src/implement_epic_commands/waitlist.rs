@@ -22,8 +22,9 @@ use larch_core::implement_epic::{
         StateTable, StepKind, StepState, WaitingKind, WaitingRow, list, one_line, parse_list,
         render_list,
     },
-    utc_now,
+    unreviewed, utc_now,
     waiting::{self, AddedTwo, Change, Request},
+    withheld_words,
 };
 use std::{fs, io::ErrorKind, path::Path};
 
@@ -142,6 +143,26 @@ fn add_once(run: &Run, holds: &[String], why: &str) -> Result<AddedTwo, String> 
     ask_once_locked(run, &lock, holds, why)
 }
 
+/// Give a listed question of `settle-merged` about the step that `asked` is
+/// about the words of `asked`, when this machine lacks its own: they were made
+/// from the forge, and are read there again. No answer to the old words counts.
+fn ask_anew(run: &Run, holds: &[String], asked: &str) -> Result<(), String> {
+    let Some(step) = unreviewed::asks_of(asked) else {
+        return Ok(());
+    };
+    let mut rows = run.waiting()?;
+    let Some(row) = rows.iter_mut().find(|row| {
+        unreviewed::asked(row) == Some(step)
+            && row.holds == holds
+            && !withheld_words::marks_in(&row.why).is_empty()
+    }) else {
+        return Ok(());
+    };
+    asked.clone_into(&mut row.why);
+    record_add(run, &Numbering::take(run)?, row)?;
+    run.save_waiting(&rows)
+}
+
 /// [`ask_once`] for a caller that holds the state lock, and what its add
 /// did.
 ///
@@ -156,6 +177,7 @@ pub(super) fn ask_once_locked(
     let asked = one_line(why);
     let dir = loop_dir(run);
     let mut listed = None;
+    ask_anew(run, holds, &asked)?;
     for row in run.waiting()? {
         if row.kind != WaitingKind::Question || !shown_as(&asked, &row.why) {
             continue;

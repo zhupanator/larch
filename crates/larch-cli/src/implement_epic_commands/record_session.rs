@@ -13,7 +13,7 @@ use super::{
     lifting::loop_dir,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
-    readers::Readers,
+    readers::{self, Readers},
     recovering::run_gone,
     watching::{
         agent_files, calls_of, check_transcript, prices_of, recorded_agents, session_dir_of,
@@ -318,14 +318,14 @@ async fn hidden_words(
     run: Option<&Run>,
     epic: &str,
 ) -> Result<Hidden, String> {
-    let table = if let Some(run) = run {
-        run.table()?
+    let state = if let Some(run) = run {
+        readers::named(run)?
     } else {
         let view = (forge.read_epic(epic).await).map_err(|error| error.to_string())?;
         let body = parts::unfold(forge, epic, &view.body).await?;
-        blocks::read_state(&body, &runs())?.map_or_default(|state| state.table)
+        blocks::read_state(&body, &runs())?.unwrap_or_default()
     };
-    Ok(Readers::new(forge, epic.to_owned()).hidden(&table).await)
+    Ok(Readers::new(forge, epic.to_owned()).hidden(&state).await)
 }
 
 /// The protocol of the session `key` and the names of its steps, which keep a

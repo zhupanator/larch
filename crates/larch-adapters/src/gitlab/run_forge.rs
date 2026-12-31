@@ -912,6 +912,7 @@ impl<'a> GitLabRunForge<'a> {
             url: item.web_url,
             author: item.author.as_ref().map(account),
             resolution,
+            members_only: item.confidential != Some(false),
         })
     }
 
@@ -2090,6 +2091,19 @@ fn public_files(project: &larch_core::gitlab::GitLabProject) -> bool {
         && project.repository_access_level.as_deref() == Some("enabled")
 }
 
+/// Whether GitLab says that anyone can read the project's issues and merge
+/// requests: a public project can keep either to its members.
+fn public_items(project: &larch_core::gitlab::GitLabProject) -> bool {
+    let levels = [
+        &project.issues_access_level,
+        &project.merge_requests_access_level,
+    ];
+    project.visibility.as_deref() == Some("public")
+        && levels
+            .into_iter()
+            .all(|level| level.as_deref() == Some("enabled"))
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -2664,6 +2678,7 @@ impl GitLabRunForge<'_> {
                 url: issue.web_url,
                 author: issue.author.as_ref().map(account),
                 resolution: None,
+                members_only: issue.confidential != Some(false),
             })
             .collect())
     }
@@ -3200,6 +3215,7 @@ impl GitLabRunForge<'_> {
             clone_url: format!("{}/{project_path}.git", self.origin()),
             squash: squash_policy(settings.squash_option.as_ref()),
             public_files: public_files(&settings),
+            public_items: public_items(&settings),
         })
     }
 

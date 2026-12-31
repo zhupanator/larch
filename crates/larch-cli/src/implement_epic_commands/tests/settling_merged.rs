@@ -332,6 +332,27 @@ mod settling_merged_tests {
         }
     }
 
+    /// A question whose words this machine lacks is asked in full again under
+    /// its own number, and an answer to the old ones doesn't count.
+    #[test]
+    fn a_question_without_its_words_gets_them_from_the_forge() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            lines(fixture.settle());
+            let mut rows = fixture.run.waiting().expect("waiting");
+            let own = rows[0].why.clone();
+            "settle-merged s1: [words withheld 0123456789abcdef]".clone_into(&mut rows[0].why);
+            fixture.run.save_waiting(&rows).expect("rows");
+            let asked = lines(fixture.settle());
+            assert_eq!(asked[0], "waiting q1 kept", "{asked:?}");
+            let rows = fixture.run.waiting().expect("waiting");
+            assert_eq!((rows.len(), &rows[0].why), (1, &own));
+            fixture.answer("q1", YES);
+            lines(fixture.settle());
+            assert_eq!(fixture.row("s1").state, StepState::Done);
+        }
+    }
+
     /// Nothing but the exact words, given to the question of these very facts.
     #[test]
     fn no_other_answer_ends_the_step() {

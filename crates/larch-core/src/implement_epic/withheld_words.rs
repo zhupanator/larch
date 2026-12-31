@@ -4,21 +4,23 @@
 //! text, which a person or an agent wrote or which came from the project,
 //! gives way to a mark: `[words withheld <id>]`. The words themselves stay in
 //! the run's own files. The id is keyed by the run, so it tells nothing of the
-//! words, and a later session on the same machine finds them by it
-//! ([`restored`]); on another machine the mark stays as it is.
+//! words, and the same words keep their mark from checkpoint to checkpoint.
 //!
 //! The published copy of a state, a log and each comment are all made here.
 
 use super::{
     already_done,
     blocks::DurableState,
-    cost::{AGENTS_HEADER, SESSION_HEADER},
-    elsewhere, is_token, owed_check, parse_utc,
+    capped, closing,
+    cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
+    elsewhere, is_token,
+    landed::Landed,
+    owed_check, parse_utc,
     records::parse_anomalies,
     remainder_record, repair_children,
     reports::SkillSteps,
     shared_notes, split, sync,
-    table::{WaitingRow, is_issue_ref, reference_parts},
+    table::{is_issue_ref, reference_parts},
     timeline::{Form as _, PHASES_2, Start, Text, parse},
     unreviewed::{self, Accepted},
     waiting::question_number,
@@ -26,14 +28,12 @@ use super::{
 };
 use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
-};
+use std::{collections::BTreeSet, fmt::Write as _};
 
 /// What stands for free words where no session reads them back.
 pub const WITHHELD: &str = "words withheld";
+/// What each mark and each stand-in for a branch has in it.
+pub const HELD: &str = "withheld";
 /// The plan's What of such a step.
 pub const WHAT: &str = "withheld: not everyone who reads this epic can read the step's project";
 /// The characters of an id.
@@ -47,29 +47,33 @@ const ACTED_ON: [&str; 5] = [
     "around the merge",
 ];
 
+/// The branches whose names tell nothing.
+const PLAIN_BRANCHES: [&str; 2] = ["main", "master"];
+
 /// Whose words the epic doesn't show: none's, or everyone's but the steps
 /// whose projects all its readers can read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Hidden {
     any: bool,
     shown: BTreeSet<String>,
+    /// The projects, issues and PRs that they can't all read.
+    closed: BTreeSet<String>,
 }
 
 impl Hidden {
-    /// Every step's.
-    #[must_use]
-    pub const fn all() -> Self {
-        Self {
-            any: true,
-            shown: BTreeSet::new(),
-        }
-    }
-
     /// By whether the epic's readers can read each step's projects; `None` for
     /// a step that names no project, which is as hidden as any other is.
+    /// `closed` are the projects and items that they can't read.
     #[must_use]
-    pub fn of<'a>(steps: impl IntoIterator<Item = (&'a str, Option<bool>)>) -> Self {
-        let mut hidden = Self::default();
+    pub fn of<'a>(
+        steps: impl IntoIterator<Item = (&'a str, Option<bool>)>,
+        closed: BTreeSet<String>,
+    ) -> Self {
+        let mut hidden = Self {
+            any: !closed.is_empty(),
+            closed,
+            ..Self::default()
+        };
         for (step, readable) in steps {
             match readable {
                 Some(true) => {
@@ -93,35 +97,37 @@ impl Hidden {
     pub fn is(&self, step: &str) -> bool {
         self.any && !self.shown.contains(step)
     }
+
+    /// Whether what a waiting row or a line holding `holds` says of `reference`
+    /// is withheld: one that holds no step is of the session.
+    #[must_use]
+    pub fn asks(&self, reference: &str, holds: &[String]) -> bool {
+        self.any
+            && (holds.is_empty()
+                || holds.iter().any(|step| self.is(step))
+                || self.closed.contains(reference)
+                || is_token(reference)
+                    && question_number(reference).is_none()
+                    && self.is(reference))
+    }
 }
 
-/// The marks of one run, and the words that each made one stands for.
+/// The marks of one run.
 #[derive(Debug)]
 pub struct Marks {
     key: String,
-    made: RefCell<BTreeMap<String, String>>,
 }
 
 impl Marks {
     /// Those made with the run's `key`.
     #[must_use]
     pub const fn new(key: String) -> Self {
-        Self {
-            key,
-            made: RefCell::new(BTreeMap::new()),
-        }
-    }
-
-    /// The words of each mark made, by id.
-    #[must_use]
-    pub fn into_words(self) -> BTreeMap<String, String> {
-        self.made.into_inner()
+        Self { key }
     }
 
     fn id(&self, text: &str) -> String {
         let mut id = hex_lower(&Sha256::digest(format!("{}\n{text}", self.key).as_bytes()));
         id.truncate(ID);
-        self.made.borrow_mut().insert(id.clone(), text.to_owned());
         id
     }
 
@@ -212,11 +218,29 @@ impl Marks {
         if why == "-" || elsewhere::is_question(why) || sync::is_any_closed_early_question(why) {
             return why.to_owned();
         }
-        let head = unreviewed::asks_of(why)
-            .and_then(|_| why.find(": "))
-            .map_or(0, |at| at + 2);
+        let head = if unreviewed::asks_of(why).is_some() || why.starts_with(LIFT_WITHDRAWN) {
+            why.find(": ").map_or(0, |at| at + 2)
+        } else {
+            broken_session(why).map_or(0, str::len)
+        };
         format!("{}{}", &why[..head], self.words(&why[head..]))
     }
+}
+
+/// How the why of a withdrawn lift begins.
+pub const LIFT_WITHDRAWN: &str = "lift withdrawn:";
+
+/// The head of the question about a session that broke off:
+/// `Session <n> (<id>) broke off, `.
+#[must_use]
+pub fn broken_session(why: &str) -> Option<&str> {
+    const END: &str = ") broke off, ";
+    let head = &why[..why.find(END)? + END.len()];
+    let (number, id) = head
+        .strip_prefix("Session ")?
+        .strip_suffix(END)?
+        .split_once(" (")?;
+    (number.parse::<u32>().is_ok() && is_token(id)).then_some(head)
 }
 
 fn are_steps(text: &str) -> bool {
@@ -249,11 +273,14 @@ fn mark_at(text: &str) -> Option<(usize, &str)> {
             .is_some_and(|count| count.parse::<usize>().is_ok())
     };
     let id = rest.split(": ").next()?;
-    let whole = id.len() == ID
-        && id
+    ((what == "words" || counted(what)) && is_id(id)).then_some((inner.len() + 1, id))
+}
+
+fn is_id(text: &str) -> bool {
+    text.len() == ID
+        && text
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
-    ((what == "words" || counted(what)) && whole).then_some((inner.len() + 1, id))
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// Whether `text` is one mark and nothing else.
@@ -271,27 +298,6 @@ pub fn marks_in(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `text` with the words back in place of each mark that `words` knows.
-#[must_use]
-pub fn restored(text: &str, words: &BTreeMap<String, String>) -> String {
-    let mut whole = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('[') {
-        let (before, from) = rest.split_at(at);
-        whole.push_str(before);
-        let known = mark_at(from).and_then(|(length, id)| Some((length, words.get(id)?)));
-        let length = if let Some((length, words)) = known {
-            whole.push_str(words);
-            length
-        } else {
-            whole.push('[');
-            1
-        };
-        rest = &from[length..];
-    }
-    whole + rest
-}
-
 /// `state` as the epic shows it.
 #[must_use]
 pub fn published(state: &DurableState, hidden: &Hidden, marks: &Marks) -> DurableState {
@@ -305,16 +311,91 @@ pub fn published(state: &DurableState, hidden: &Hidden, marks: &Marks) -> Durabl
         |text| marks.note(text),
     );
     for row in &mut shown.waiting {
-        if withholds(hidden, row) {
+        if hidden.asks(&row.reference, &row.holds) {
             row.why = marks.why(&row.why);
         }
+    }
+    if let Some(landed) = &mut shown.landed {
+        withhold_landed(landed, hidden, marks);
     }
     shown
 }
 
-/// Whether `row` is of a step whose words are withheld, or of no step.
-fn withholds(hidden: &Hidden, row: &WaitingRow) -> bool {
-    hidden.any() && (row.holds.is_empty() || row.holds.iter().any(|step| hidden.is(step)))
+/// What `landed` says of a closed project, without the names of its branches
+/// and the digests of its texts. One branch has one name in all of the tables.
+fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
+    let withhold = |project: &str, branch: &mut String| {
+        let plain = PLAIN_BRANCHES.contains(&branch.as_str())
+            || matches!(branch.as_str(), "" | "-")
+            || branch.strip_prefix(BRANCH).is_some_and(is_id);
+        if hidden.closed.contains(project) && !plain {
+            *branch = format!("{BRANCH}{}", marks.id(branch));
+        }
+    };
+    for target in &mut landed.targets {
+        withhold(&target.project, &mut target.branch);
+    }
+    for landing in &mut landed.landings {
+        let project = landing.project().to_owned();
+        withhold(&project, &mut landing.branch);
+        if hidden.closed.contains(&project) {
+            landing.text = None;
+            landing.paths.names = None;
+            "-".clone_into(&mut landing.paths.digest);
+        }
+    }
+    for later in &mut landed.later {
+        withhold(&later.project, &mut later.branch);
+    }
+}
+
+/// How the name begins that stands for a withheld branch.
+const BRANCH: &str = "withheld-";
+
+/// The steps, issues and PRs that the `held for <ref>` lines of `log` name.
+#[must_use]
+pub fn held_refs(log: &str) -> BTreeSet<String> {
+    log.lines()
+        .filter_map(|line| line.split_once(" escalate: held for ")?.1.split_once(": "))
+        .map(|(reference, _)| reference.to_owned())
+        .collect()
+}
+
+/// The log of a step whose words are shown. What it tells of a question or a
+/// hold that is also of a hidden step, or of one of `held`, is withheld.
+#[must_use]
+pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String {
+    let withheld = |line: &str| {
+        let rest = line.strip_prefix("- ")?.split_once(' ')?.1;
+        let (phase, said) = rest.split_once(": ")?;
+        Some(match phase {
+            "ask" | "answer" => {
+                let Some((reference, rest)) = said.split_once(" holds ") else {
+                    return Some(hidden.any());
+                };
+                let steps = rest.split([':', ';']).next()?;
+                let steps: Vec<String> = steps
+                    .split(',')
+                    .map(|step| step.trim().to_owned())
+                    .collect();
+                hidden.asks(reference, &steps)
+            }
+            "escalate" => {
+                let (reference, _) = said.strip_prefix("held for ")?.split_once(": ")?;
+                held.contains(reference)
+            }
+            _ => false,
+        })
+    };
+    own.split_inclusive('\n')
+        .map(|line| {
+            if withheld(line).unwrap_or(false) {
+                log(line)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
 }
 
 /// The log of such a step as the timeline shows it: each line's time, phase and
@@ -385,11 +466,16 @@ fn formed(form: Text, said: &str) -> String {
             it.jobs = [format!("{} checks withheld", it.jobs.len())].into();
             it.to_string()
         }
+        Text::Pipeline(mut it) => {
+            if let Some(ci) = it.ci.as_mut().filter(|ci| ci.url != "-") {
+                "withheld".clone_into(&mut ci.url);
+            }
+            it.to_string()
+        }
         Text::Rows(_)
         | Text::Conflict(_)
         | Text::Start(_)
         | Text::Wait(_)
-        | Text::Pipeline(_)
         | Text::Review(_)
         | Text::Triage(_)
         | Text::Discuss(_)
@@ -420,6 +506,14 @@ fn unformed(phase: &str, said: &str) -> String {
         } else {
             format!("{first} {WITHHELD}")
         };
+    }
+    let is_capped = |said| {
+        capped::noted(said).is_some_and(|(project, steps)| {
+            project.contains('/') && !project.contains(char::is_whitespace) && are_steps(steps)
+        })
+    };
+    if phase == "note" && (closing::told(said).is_some() || is_capped(said)) {
+        return said.to_owned();
     }
     let held = said
         .strip_prefix("held for ")
@@ -484,11 +578,12 @@ pub fn anomalies(text: &str) -> String {
     shown
 }
 
-/// The costs' comment: an agent's description stays where it is larch's own,
-/// and the session's note goes.
+/// The costs' comment: an agent's description stays where it is larch's own.
+/// The session's note goes, and what a figure lacks but for its item.
 #[must_use]
 pub fn costs(text: &str) -> String {
     let mut free: Option<usize> = None;
+    let mut is_note = false;
     let mut shown = String::with_capacity(text.len());
     for line in text.lines() {
         let column = [(AGENTS_HEADER, "description"), (SESSION_HEADER, "note")]
@@ -497,11 +592,22 @@ pub fn costs(text: &str) -> String {
             .and_then(|(header, name)| header.split('\t').position(|cell| cell == name));
         if column.is_some() || line.is_empty() {
             free = column;
+            is_note = line == SESSION_HEADER;
+        } else if let Some((item, _)) = parse_missing_line(line) {
+            shown.push_str(&missing_line(&item, WITHHELD));
+            shown.push('\n');
+            continue;
+        } else if let Some((head, _)) = line
+            .split_once(" can't tell: ")
+            .filter(|(head, _)| head.starts_with("tripwire "))
+        {
+            let _ = writeln!(shown, "{head} can't tell: {WITHHELD}");
+            continue;
         } else if let Some(cell) = free {
             let mut cells: Vec<&str> = line.split('\t').collect();
             if let Some(cell) = cells.get_mut(cell)
-                && !matches!(*cell, "-" | "loop driver")
-                && !is_own_description(cell)
+                && *cell != "-"
+                && (is_note || *cell != "loop driver" && !is_own_description(cell))
             {
                 *cell = WITHHELD;
             }
@@ -529,9 +635,10 @@ mod tests {
     use super::*;
     use crate::implement_epic::{
         blocks::render_state_for,
+        landed::{How, Landing, Paths, Sure, Target},
         reports::HANDBACK_COLUMNS,
-        shared_notes::{define, rewritten},
-        table::{StateTable, Step, StepKind, StepState, WaitingKind},
+        shared_notes::define,
+        table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
         timeline::parse_timeline_for,
     };
 
@@ -539,15 +646,65 @@ mod tests {
         Marks::new("0123".to_owned())
     }
 
-    /// `note` with each mark as `*`, and as its marks give it back.
-    fn shown(note: &str) -> (String, String) {
+    /// The first step's project is closed, and the third's is not.
+    fn hidden() -> Hidden {
+        Hidden::of(
+            [("s1", Some(false)), ("s2", None), ("s3", Some(true))],
+            ["o/lib", "o/lib#9"].map(str::to_owned).into(),
+        )
+    }
+
+    fn landed() -> Landed {
+        let target = |project: &str, branch: &str| Target {
+            project: project.to_owned(),
+            branch: branch.to_owned(),
+            start: "a".repeat(40),
+            by: "step s1".to_owned(),
+            seen: "a".repeat(40),
+        };
+        Landed {
+            targets: vec![
+                target("o/lib", "secret-branch"),
+                target("o/lib", "main"),
+                target("o/app", "open-branch"),
+            ],
+            landings: vec![Landing {
+                pr: "o/lib!4".to_owned(),
+                step: "s1".to_owned(),
+                branch: "secret-branch".to_owned(),
+                how: How::Unseen,
+                reviewed: None,
+                head: None,
+                before: None,
+                last: None,
+                sure: Sure::Unknown("unread".to_owned()),
+                within: None,
+                identity: None,
+                undo: None,
+                paths: Paths {
+                    count: 1,
+                    digest: "secret0digest".to_owned(),
+                    names: None,
+                },
+                text: Some("secret1digest".to_owned()),
+                left: Vec::new(),
+            }],
+            later: Vec::new(),
+        }
+    }
+
+    /// `note` with each mark as `*`.
+    fn shown(note: &str) -> String {
         let marks = marks();
         let text = marks.note(note);
         assert_eq!(marks.note(&text), text, "made again");
-        let ids = marks_in(&text);
-        let words = marks.into_words();
-        let stars = ids.into_iter().map(|id| (id, "*".to_owned())).collect();
-        (restored(&text, &stars), restored(&text, &words))
+        let (mut stars, mut rest) = (String::new(), text.as_str());
+        while let Some(at) = rest.find('[') {
+            let (length, _) = mark_at(&rest[at..]).expect("a mark");
+            stars = stars + &rest[..at] + "*";
+            rest = &rest[at + length..];
+        }
+        stars + rest
     }
 
     #[test]
@@ -567,7 +724,7 @@ mod tests {
             "split: part 1 of the split posted on o/lib#2; parts s1,s1b; left: parts s1b"
                 .to_owned(),
         ] {
-            assert_eq!(shown(&record), (record.clone(), record));
+            assert_eq!(shown(&record), record);
         }
         for (note, kept) in [
             ("fix the parser", "*"),
@@ -581,7 +738,7 @@ mod tests {
             ("repairs the parser", "*"),
             ("holds: the door", "*"),
         ] {
-            assert_eq!(shown(note), (kept.to_owned(), note.to_owned()));
+            assert_eq!(shown(note), kept);
         }
         let text = marks().note("reformat paths: a.rs, b c.rs");
         assert!(
@@ -594,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn a_published_state_goes_on_naming_shared_notes_and_reads_back_whole() {
+    fn a_published_state_goes_on_naming_shared_notes() {
         let step = |name: &str| Step::new(name, StepKind::Issue, Some("o/lib#2"));
         let mut table = StateTable::new(vec![step("s1"), step("s2"), step("s3")]);
         table.protocol = 2;
@@ -625,10 +782,15 @@ mod tests {
                 row("q3", &["s3"], "open?"),
                 row("q4", &["s1"], &closed),
                 row("q5", &["s1"], "settle-merged s1: its secret"),
+                row("q6", &["s1"], "Session 2 (a-1) broke off, and secret"),
+                row("o/lib#9", &["s3"], "secret decision"),
+                row("s1", &["s3"], "secret call"),
+                row("o/lib!4", &["s1"], "lift withdrawn: secret"),
             ],
+            landed: Some(landed()),
             ..DurableState::default()
         };
-        let hidden = Hidden::of([("s1", Some(false)), ("s2", None), ("s3", Some(true))]);
+        let hidden = hidden();
         let marks = marks();
         let public = published(&state, &hidden, &marks);
         let text = render_state_for(&public, 2);
@@ -640,6 +802,10 @@ mod tests {
             "open?",
             &closed,
             "settle-merged s1: [",
+            "Session 2 (a-1) broke off, [",
+            "lift withdrawn: [",
+            "\tmain\t",
+            "\topen-branch\t",
         ] {
             assert!(text.contains(kept), "{kept}: {text}");
         }
@@ -650,9 +816,20 @@ mod tests {
                 .iter()
                 .all(|step| step.note_fault.is_none())
         );
-        let words = marks.into_words();
-        let back = rewritten(&text, |line| restored(line, &words));
-        assert_eq!(back, render_state_for(&state, 2));
+        // One branch has one name, which stands again as it is.
+        let branches = |state: &DurableState| -> Vec<String> {
+            let landed = state.landed.as_ref().expect("landed");
+            let targets = landed.targets.iter().map(|it| it.branch.clone());
+            targets
+                .chain(landed.landings.iter().map(|it| it.branch.clone()))
+                .collect()
+        };
+        let names = branches(&public);
+        assert!(
+            names[0].starts_with(BRANCH) && names[0] == names[3],
+            "{names:?}"
+        );
+        assert_eq!(published(&public, &hidden, &marks), public);
         assert_eq!(published(&state, &Hidden::default(), &self::marks()), state);
     }
 
@@ -665,7 +842,11 @@ mod tests {
             "triage: 1 accepted 2 contested 0".to_owned(),
             format!("merged: o/lib#4 {sha}"),
             "end: agreed".to_owned(),
+            "note: the epic is now at grand-review C1-R1".to_owned(),
+            "note: parallel o/lib holds s1,s2".to_owned(),
+            format!("pipeline: none - - - {sha}"),
         ];
+        let pipeline = format!("pipeline: green success https://x.test/secret/9 61 {sha}");
         let changed = [
             ("risk: hard secret", "risk: hard words withheld".to_owned()),
             (
@@ -693,6 +874,14 @@ mod tests {
                 "note: words withheld".to_owned(),
             ),
             ("handback: secret", "handback: words withheld".to_owned()),
+            (
+                "note: parallel secret holds s1",
+                "note: words withheld".to_owned(),
+            ),
+            (
+                &pipeline,
+                format!("pipeline: green success withheld 61 {sha}"),
+            ),
             (
                 "end: escalate secret",
                 "end: escalate words withheld".to_owned(),
@@ -728,6 +917,40 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_log_withholds_what_is_of_a_hidden_step_too() {
+        let time = "- 2026-12-14T10:00:00Z";
+        let held = held_refs(&format!(
+            "{time} escalate: held for o/lib#9: secret\n{time} note: held for o/lib#8: x\n"
+        ));
+        assert_eq!(held, ["o/lib#9".to_owned()].into());
+        for (own, public) in [
+            ("note: open", "note: open"),
+            ("ask: q1 holds s3: open?", "ask: q1 holds s3: open?"),
+            (
+                "ask: q2 holds s3,s1: secret?",
+                "ask: q2 holds s3,s1: words withheld",
+            ),
+            (
+                "answer: q2 holds s3,s1: secret",
+                "answer: q2 holds s3,s1: words withheld",
+            ),
+            (
+                "escalate: held for o/lib#9: secret",
+                "escalate: held for o/lib#9: words withheld",
+            ),
+            (
+                "escalate: held for o/app#9: open",
+                "escalate: held for o/app#9: open",
+            ),
+        ] {
+            assert_eq!(
+                shown_log(&format!("{time} {own}\n"), &hidden(), &held),
+                format!("{time} {public}\n")
+            );
+        }
+    }
+
+    #[test]
     fn the_session_comments_keep_figures_and_references() {
         assert_eq!(
             anomalies(
@@ -745,17 +968,18 @@ mod tests {
             cells[place.expect("column")] = description;
             cells.join("\t")
         };
-        let text = |agent: &str, note: &str| {
+        let text = |agent: &str, note: &str, lack: &str| {
             let session = vec!["2"; SESSION_HEADER.split('\t').count() - 1].join("\t");
             format!(
-                "table agents\n{AGENTS_HEADER}\n{}\n{}\n\ntable session\n{SESSION_HEADER}\n{session}\t{note}\n\ncontext 1 ok\n",
+                "table agents\n{AGENTS_HEADER}\n{}\n{}\n\ntable session\n{SESSION_HEADER}\n{session}\t{note}\n\ncontext 1 ok\nmissing s1 {lack}\ntripwire $5 can't tell: {lack}\n",
                 row("s1 own"),
                 row(agent),
             )
         };
+        let withheld = text(WITHHELD, WITHHELD, WITHHELD);
         assert_eq!(
-            costs(&text("look at secret", "secret")),
-            text(WITHHELD, WITHHELD)
+            costs(&text("look at secret", "secret own", "secret")),
+            withheld
         );
         let mut steps = SkillSteps::default();
         for step in ["s1", "s2"] {
@@ -765,7 +989,7 @@ mod tests {
             "o/lib#4,o/lib#5".clone_into(&mut row[4]);
             steps.handbacks.push(row);
         }
-        let hidden = Hidden::of([("s1", Some(false)), ("s2", Some(true))]);
+        let hidden = Hidden::of([("s1", Some(false)), ("s2", Some(true))], BTreeSet::new());
         let public = tables(&steps, &hidden).handbacks;
         assert_eq!(public[0][3..5], ["withheld", "o/lib#4,o/lib#5"]);
         assert_eq!(public[1], steps.handbacks[1]);

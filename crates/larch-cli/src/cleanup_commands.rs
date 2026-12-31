@@ -9,7 +9,7 @@
 use crate::child_process::run_host_utility;
 use larch_adapters::{
     PathIntent, SessionSetupOwnerObserver, SessionSetupOwnerProbe, SystemProcessIdentityHost,
-    TemporaryRoot, lock_session_activity, progress_state, read_utf8,
+    TemporaryRoot, lock_session_activity, probe_working_directories, progress_state, read_utf8,
     recover_uncommitted_session_setups, remove_session_tmpdir,
 };
 use larch_core::{
@@ -21,15 +21,18 @@ use std::{
     env,
     ffi::OsString,
     fs, io,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 const DEFAULT_RETENTION_DAYS: u64 = 7;
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_ACTIVITY_ENTRIES: usize = 10_000;
+/// The most entries that a sweep names as kept.
+const MAX_KEPT_NAMES: usize = 20;
 const TMP_FALLBACK: &str = "/tmp";
 const TEST_PAUSE_BEFORE_REMOVAL: &str = "LARCH_TEST_CLEANUP_PAUSE_BEFORE_REMOVAL";
 const TEST_REMOVAL_PAUSE_MARKER: &str = ".larch-cleanup-removal-paused";
@@ -154,24 +157,70 @@ fn temporary_roots() -> Vec<PathBuf> {
 
 /// The temporary directory and `/tmp`, or a test's root alone.
 fn temporary_roots_of(test_root: Option<OsString>, tmpdir: Option<OsString>) -> Vec<PathBuf> {
+    let (roots, skipped) = temporary_roots_with(test_root, tmpdir, Path::new(TMP_FALLBACK));
+    for (root, why) in skipped {
+        let why = why.replace(char::is_control, " ");
+        eprintln!("Warning: skipped the temporary root {root:?}: {why}.");
+    }
+    roots
+}
+
+/// The roots to sweep, with `fixed` for `/tmp`, and those that are skipped, each
+/// with the reason.
+fn temporary_roots_with(
+    test_root: Option<OsString>,
+    tmpdir: Option<OsString>,
+    fixed: &Path,
+) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     if let Some(root) = test_root.filter(|value| !value.is_empty()) {
-        return canonical_directory(&PathBuf::from(root))
-            .into_iter()
-            .collect();
+        return (
+            canonical_directory(&PathBuf::from(root))
+                .into_iter()
+                .collect(),
+            Vec::new(),
+        );
     }
     let mut roots = BTreeSet::new();
-    for raw in [
-        tmpdir.filter(|value| !value.is_empty()),
-        Some(OsString::from(TMP_FALLBACK)),
-    ]
-    .into_iter()
-    .flatten()
+    let mut skipped = Vec::new();
+    // `TMPDIR` may name the fixed root too, which is then resolved once.
+    let tmpdir = tmpdir
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path != fixed);
+    for (raw, path) in tmpdir
+        .map(|path| (path.clone(), path))
+        .into_iter()
+        .chain([(fixed.to_path_buf(), behind_fixed_link(fixed))])
     {
-        if let Some(root) = canonical_directory(&PathBuf::from(raw)) {
-            roots.insert(root);
+        let resolved = absolute_path(&path)
+            .ok_or_else(|| "the current directory can't be read".to_owned())
+            .and_then(|path| {
+                TemporaryRoot::resolve(Some(&path)).map_err(|error| error.to_string())
+            });
+        match resolved {
+            Ok(root) => {
+                roots.insert(root.path().to_owned());
+            }
+            Err(why) => skipped.push((raw, why)),
         }
     }
-    roots.into_iter().collect()
+    (roots.into_iter().collect(), skipped)
+}
+
+/// Where the fixed root `/tmp` is. macOS makes it a link to `private/tmp` beside
+/// it: that one link is followed. Any other stays a link, which is refused.
+fn behind_fixed_link(fixed: &Path) -> PathBuf {
+    let private = fixed.with_file_name("private").join("tmp");
+    match fs::read_link(fixed) {
+        Ok(target)
+            if fixed
+                .parent()
+                .is_some_and(|root| root.join(&target) == private) =>
+        {
+            private
+        }
+        _ => fixed.to_path_buf(),
+    }
 }
 
 fn canonical_directory(path: &Path) -> Option<PathBuf> {
@@ -329,9 +378,10 @@ fn sweep_cache_root(
         retention,
         active,
         |_| true,
-        false,
+        None,
         "cache cleanup",
     )
+    .removed
 }
 
 fn sweep_temporary_root(
@@ -340,48 +390,123 @@ fn sweep_temporary_root(
     retention: u64,
     active: &ActiveSessions,
 ) -> usize {
+    let user = nix::unistd::geteuid().as_raw();
+    let swept = swept_temporary_root(root, pointer_root, retention, active, user);
+    for (path, why) in swept.kept.iter().take(MAX_KEPT_NAMES) {
+        let why = why.replace(char::is_control, " ");
+        eprintln!("Warning: kept {path:?}: {why}.");
+    }
+    if let Some(more @ 1..) = swept.kept.len().checked_sub(MAX_KEPT_NAMES) {
+        eprintln!("Warning: kept {more} more in {root:?}.");
+    }
+    swept.removed
+}
+
+/// [`sweep_temporary_root`] of what belongs to `user`.
+fn swept_temporary_root(
+    root: &Path,
+    pointer_root: &Path,
+    retention: u64,
+    active: &ActiveSessions,
+    user: u32,
+) -> Swept {
     sweep_root(
         root,
         pointer_root,
         retention,
         active,
         matches_temporary_pattern,
-        true,
+        Some(user),
         "tmp-root cleanup",
     )
 }
 
+/// What a sweep of one root did.
+#[derive(Default)]
+struct Swept {
+    removed: usize,
+    /// Old entries with a name of larch's that may still be somebody's, and why.
+    kept: Vec<(PathBuf, String)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where this test says that processes work, in place of the machine's.
+    static TEST_PLACES: std::cell::RefCell<Option<Option<Vec<PathBuf>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Where all processes work, this one too, or `None` when that can't be told.
+fn working_directories() -> Option<Vec<PathBuf>> {
+    #[cfg(test)]
+    if let Some(places) = TEST_PLACES.with(|places| places.borrow().clone()) {
+        return places;
+    }
+    let mut places = probe_working_directories()?;
+    places.extend(env::current_dir());
+    Some(places)
+}
+
+/// Where the processes work, as last read.
+#[derive(Default)]
+struct Workplaces(Option<(Instant, Option<Vec<PathBuf>>)>);
+
+impl Workplaces {
+    /// Why the directory `path` may be in use by a process: one works in it, or
+    /// that can't be told. A sweep can take minutes, so an answer counts for a
+    /// second.
+    fn use_of(&mut self, path: &Path) -> Option<&'static str> {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(read, _)| read.elapsed() >= Duration::from_secs(1))
+        {
+            self.0 = Some((Instant::now(), working_directories()));
+        }
+        match self.0.as_ref().and_then(|(_, places)| places.as_ref()) {
+            None => Some("whether a process works in it can't be told"),
+            Some(places) => places
+                .iter()
+                .any(|place| place.starts_with(path))
+                .then_some("a process works in it"),
+        }
+    }
+}
+
+/// Sweep `root`: a temporary one of what belongs to `user`, or the cache.
 fn sweep_root(
     root: &Path,
     pointer_root: &Path,
     retention: u64,
     active: &ActiveSessions,
     accepted: impl Fn(&str) -> bool,
-    remove_files: bool,
+    user: Option<u32>,
     label: &str,
-) -> usize {
+) -> Swept {
+    let temporary = user.is_some();
+    let mut swept = Swept::default();
     if active.uncertain {
-        return 0;
+        return swept;
     }
     let Some(canonical_root) = canonical_directory(root) else {
-        return 0;
+        return swept;
     };
     let Ok(root_guard) = TemporaryRoot::resolve(Some(&canonical_root)) else {
         eprintln!(
             "Warning: failed to validate '{root}'; skipping {label}.",
             root = root.display()
         );
-        return 0;
+        return swept;
     };
     let Ok(entries) = fs::read_dir(root_guard.path()) else {
         eprintln!(
             "Warning: failed to enumerate '{}'; skipping {label}.",
             root_guard.path().display()
         );
-        return 0;
+        return swept;
     };
     let cutoff = cutoff(retention);
-    let mut removed = 0;
+    let mut workplaces = Workplaces::default();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
@@ -394,14 +519,26 @@ fn sweep_root(
         if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
             continue;
         }
-        if metadata.is_file() && !remove_files {
+        if metadata.is_file() && !temporary {
             continue;
         }
         if !older_than(&metadata, cutoff) {
             continue;
         }
-        if metadata.is_dir() && has_recent_activity(&path, cutoff).unwrap_or(true) {
+        if user.is_some_and(|user| metadata.uid() != user) {
+            let why = "it belongs to another user".to_owned();
+            swept.kept.push((path, why));
             continue;
+        }
+        if metadata.is_dir() {
+            match look_into(&path, cutoff, temporary) {
+                Look::Old => {}
+                Look::Fresh => continue,
+                Look::Unsure(why) => {
+                    swept.kept.push((path, why));
+                    continue;
+                }
+            }
         }
         if !test_pause_before_removal(pointer_root) {
             continue;
@@ -421,10 +558,19 @@ fn sweep_root(
         };
         if refreshed_metadata.file_type().is_symlink()
             || !(refreshed_metadata.is_file() || refreshed_metadata.is_dir())
-            || (refreshed_metadata.is_file() && !remove_files)
+            || (refreshed_metadata.is_file() && !temporary)
             || !older_than(&refreshed_metadata, cutoff)
-            || (refreshed_metadata.is_dir() && has_recent_activity(&path, cutoff).unwrap_or(true))
+            || user.is_some_and(|user| refreshed_metadata.uid() != user)
+            || (refreshed_metadata.is_dir()
+                && !matches!(look_into(&path, cutoff, temporary), Look::Old))
         {
+            continue;
+        }
+        if temporary
+            && refreshed_metadata.is_dir()
+            && let Some(why) = workplaces.use_of(&path)
+        {
+            swept.kept.push((path, why.to_owned()));
             continue;
         }
         let Ok(confined) = root_guard.confine(&path, PathIntent::Cleanup) else {
@@ -433,16 +579,18 @@ fn sweep_root(
         if confined.revalidate().is_err() {
             continue;
         }
-        let removed_this = if refreshed_metadata.is_dir() {
-            remove_directory(confined.path()).is_ok()
+        let removed = if refreshed_metadata.is_dir() {
+            remove_directory(confined.path())
         } else {
-            fs::remove_file(confined.path()).is_ok()
+            fs::remove_file(confined.path()).map_err(|error| error.to_string())
         };
-        if removed_this && fs::symlink_metadata(&path).is_err() {
-            removed += 1;
+        match removed {
+            Ok(()) if fs::symlink_metadata(&path).is_err() => swept.removed += 1,
+            Ok(()) => {}
+            Err(why) => swept.kept.push((path, why)),
         }
     }
-    removed
+    swept
 }
 
 #[cfg(test)]
@@ -461,11 +609,17 @@ fn remove_directory(directory: &Path) -> Result<(), String> {
     remove_session_tmpdir(directory)
 }
 
+/// Whether `path` is the directory of a live session, or has one below it.
 fn active_contains(active: &ActiveSessions, path: &Path) -> bool {
     if !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return false;
     }
-    canonical_directory(path).is_none_or(|path| active.directories.contains(&path))
+    canonical_directory(path).is_none_or(|path| {
+        active
+            .directories
+            .iter()
+            .any(|live| live.starts_with(&path))
+    })
 }
 
 /// Pause after selecting an eligible directory but before taking the activity
@@ -503,21 +657,41 @@ fn older_than(metadata: &fs::Metadata, cutoff: SystemTime) -> bool {
     metadata.modified().is_ok_and(|modified| modified < cutoff)
 }
 
-/// Return `Ok(true)` when a bounded nested scan finds fresh activity.
-fn has_recent_activity(path: &Path, cutoff: SystemTime) -> Result<bool, io::Error> {
+/// What a bounded look into a directory finds.
+enum Look {
+    /// Nothing in it is newer than the cutoff.
+    Old,
+    Fresh,
+    /// It may still be needed, for this reason.
+    Unsure(String),
+}
+
+/// Look into `path`. With `temporary` a git repository makes it unsure: a clone
+/// with a name of larch's may be a person's, and hold work.
+fn look_into(path: &Path, cutoff: SystemTime, temporary: bool) -> Look {
+    look_through(path, cutoff, temporary)
+        .unwrap_or_else(|error| Look::Unsure(format!("it can't be read: {error}")))
+}
+
+fn look_through(path: &Path, cutoff: SystemTime, temporary: bool) -> Result<Look, io::Error> {
+    let mut unsure = None;
     let mut pending = vec![(path.to_path_buf(), 0_usize)];
     let mut scanned = 0;
     while let Some((current, depth)) = pending.pop() {
         scanned += 1;
         if scanned > MAX_ACTIVITY_ENTRIES {
-            return Ok(true);
+            return Ok(Look::Unsure(format!(
+                "more than {MAX_ACTIVITY_ENTRIES} entries are in it"
+            )));
         }
         let metadata = fs::symlink_metadata(&current)?;
         if metadata.file_type().is_symlink() {
-            return Ok(true);
+            unsure = Some("a symbolic link is in it");
+        } else if temporary && current.file_name().is_some_and(|name| name == ".git") {
+            unsure = Some("a git repository is in it");
         }
         if metadata.modified().is_ok_and(|modified| modified >= cutoff) {
-            return Ok(true);
+            return Ok(Look::Fresh);
         }
         if depth == 5 || !metadata.is_dir() {
             continue;
@@ -526,7 +700,7 @@ fn has_recent_activity(path: &Path, cutoff: SystemTime) -> Result<bool, io::Erro
             pending.push((child?.path(), depth + 1));
         }
     }
-    Ok(false)
+    Ok(unsure.map_or(Look::Old, |why| Look::Unsure(why.to_owned())))
 }
 
 fn matches_temporary_pattern(name: &str) -> bool {
@@ -662,10 +836,13 @@ mod tests {
     use super::{
         ActiveSessions, active_session_directories, matches_temporary_pattern, read_env_key,
         reap_design_links, reap_implement_pointers, sweep_cache_root, sweep_temporary_root,
-        temporary_roots_of, wildcard_match,
+        swept_temporary_root, temporary_roots_of, temporary_roots_with, wildcard_match,
     };
     use std::{
+        collections::BTreeMap,
         fs,
+        os::unix::fs::symlink,
+        path::{Path, PathBuf},
         time::{Duration, SystemTime},
     };
 
@@ -689,7 +866,204 @@ mod tests {
             temporary_roots_of(given(&path.join("none")), given(&tmpdir)),
             [] as [std::path::PathBuf; 0]
         );
-        assert!(temporary_roots_of(None, given(&tmpdir)).contains(&tmpdir));
+        let (roots, skipped) = temporary_roots_with(None, given(&tmpdir), &test);
+        assert_eq!((roots, skipped), (vec![test, tmpdir], vec![]));
+    }
+
+    /// #10178: macOS has `/tmp` as a link to `private/tmp`. The place of `/tmp` is
+    /// passed in, so the real one is never swept here.
+    #[test]
+    fn the_fixed_root_is_found_behind_its_own_link_and_no_other() {
+        let directory = tempfile::tempdir().expect("roots");
+        let top = fs::canonicalize(directory.path()).expect("roots");
+        let (fixed, private) = (top.join("tmp"), top.join("private/tmp"));
+        fs::create_dir_all(&private).expect("root");
+        fs::create_dir(top.join("mine")).expect("root");
+        let with = |tmpdir: Option<&Path>| {
+            let tmpdir = tmpdir.map(|path| path.as_os_str().to_owned());
+            let (roots, skipped) = temporary_roots_with(None, tmpdir, &fixed);
+            let skipped: Vec<PathBuf> = skipped
+                .into_iter()
+                .map(|(path, why)| {
+                    assert!(!why.is_empty());
+                    path
+                })
+                .collect();
+            (roots, skipped)
+        };
+        for target in [Path::new("private/tmp"), &private] {
+            symlink(target, &fixed).expect("link");
+            for tmpdir in [None, Some(fixed.as_path()), Some(&private)] {
+                assert_eq!(with(tmpdir), (vec![private.clone()], vec![]));
+            }
+            // One made with the link in its path is found, as Claude Code's.
+            let below = fixed.join("below");
+            fs::create_dir_all(&below).expect("root");
+            assert_eq!(
+                with(Some(&below)),
+                (vec![private.clone(), private.join("below")], vec![])
+            );
+            fs::remove_file(&fixed).expect("link");
+        }
+        // Any other link is refused as before, and named.
+        for target in ["mine", "private", "private/../mine", "nowhere"] {
+            symlink(target, &fixed).expect("link");
+            assert_eq!(with(None), (vec![], vec![fixed.clone()]), "{target}");
+            fs::remove_file(&fixed).expect("link");
+        }
+        let link = top.join("link");
+        symlink(&private, &link).expect("link");
+        fs::create_dir(&fixed).expect("root");
+        assert_eq!(with(Some(&link)), (vec![fixed.clone()], vec![link]));
+        // So is a link in the place of what the fixed root leads to.
+        fs::remove_dir(&fixed).expect("root");
+        fs::rename(&private, top.join("moved")).expect("root");
+        symlink(top.join("moved"), &private).expect("link");
+        symlink("private/tmp", &fixed).expect("link");
+        assert_eq!(with(None), (vec![], vec![fixed.clone()]));
+    }
+
+    /// Date all in `path` and it back.
+    fn age_all(path: &Path) {
+        if path.is_symlink() {
+            use nix::sys::{stat, time::TimeSpec};
+            let old = TimeSpec::new(1_700_000_000, 0);
+            let link = stat::UtimensatFlags::NoFollowSymlink;
+            stat::utimensat(nix::fcntl::AT_FDCWD, path, &old, &old, link).expect("date");
+            return;
+        }
+        if path.is_dir() {
+            for entry in fs::read_dir(path).expect("folder") {
+                age_all(&entry.expect("entry").path());
+            }
+        }
+        age(path);
+    }
+
+    /// #10178: what lies in a `/tmp` that no sweep has reached before. Of the old
+    /// entries with a name of larch's, those that may be somebody's stay.
+    #[test]
+    fn a_sweep_behind_the_fixed_link_spares_what_may_be_in_use() {
+        let directory = tempfile::tempdir().expect("roots");
+        let top = fs::canonicalize(directory.path()).expect("roots");
+        let (fixed, temporary) = (top.join("tmp"), top.join("private/tmp"));
+        let (registry, pointers) = (top.join("registry"), top.join("pointers"));
+        for path in [&temporary, &registry, &pointers] {
+            fs::create_dir_all(path).expect("folder");
+        }
+        symlink("private/tmp", &fixed).expect("link");
+        super::TEST_REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry));
+        let made = |name: &str| {
+            let path = temporary.join(name);
+            fs::create_dir_all(path.join("in")).expect("folder");
+            fs::write(path.join("in/file"), "text").expect("file");
+            path
+        };
+        // Larch's own, old and unused.
+        for name in ["claude-implement-old", "larch-old", "larch-registry-x"] {
+            made(name);
+        }
+        fs::write(temporary.join("larch-old.log"), "text").expect("file");
+        // Sessions that live: by the path with the link in it, and below a folder.
+        made("claude-implement-live");
+        made("larch-outer");
+        for (pid, live) in [(1, "claude-implement-live"), (2, "larch-outer/in")] {
+            fs::write(
+                pointers.join(format!("current-implement-env-{pid}.sh")),
+                format!("IMPLEMENT_TMPDIR={}\n", fixed.join(live).display()),
+            )
+            .expect("pointer");
+        }
+        // A background job is registered below this one.
+        let row = format!("TMPDIR={}\n", made("larch-job").join("gone").display());
+        fs::write(top.join("registry/run-step.env"), row).expect("row");
+        // Others' folders, which no name of larch's covers.
+        for name in ["claude-502", "implement-epic-locks.502", ".tmpAbc", "notes"] {
+            made(name);
+        }
+        // Names of larch's on what may be a person's.
+        fs::create_dir(made("larch-clone").join("in/.git")).expect("folder");
+        fs::write(made("larch-worktree").join(".git"), "gitdir: /x").expect("file");
+        symlink("/nowhere", made("larch-linked").join("in/link")).expect("link");
+        symlink(&top, temporary.join("larch-link")).expect("link");
+        let used = made("larch-used").join("in");
+        age_all(&temporary);
+        fs::write(made("larch-fresh").join("in/file"), "new").expect("file");
+        age(&temporary.join("larch-fresh"));
+
+        // What the kernel tells of the processes is tested in larch-adapters.
+        let places = |places| super::TEST_PLACES.with(|slot| *slot.borrow_mut() = Some(places));
+        places(Some(vec![PathBuf::from("/"), used.clone()]));
+        let before = names(&temporary);
+        let active = active_session_directories(&pointers);
+        assert!(!active.uncertain);
+        let (roots, _) = temporary_roots_with(None, None, &fixed);
+        assert_eq!(roots, [temporary.as_path()]);
+        let user = nix::unistd::geteuid().as_raw();
+        let swept = swept_temporary_root(&roots[0], &pointers, 1, &active, user);
+
+        let left = names(&temporary);
+        let gone: Vec<_> = before.iter().filter(|name| !left.contains(name)).collect();
+        assert_eq!(
+            gone,
+            [
+                "claude-implement-old",
+                "larch-old",
+                "larch-old.log",
+                "larch-registry-x"
+            ]
+        );
+        assert_eq!(swept.removed, 4);
+        let mut kept: BTreeMap<_, _> = swept
+            .kept
+            .iter()
+            .map(|(path, why)| (path.file_name().expect("name").to_str(), why.as_str()))
+            .collect();
+        let job = kept.remove(&Some("larch-job")).expect("the job's");
+        assert!(job.contains("run-step.env: "), "{job}");
+        assert_eq!(
+            kept,
+            BTreeMap::from([
+                (Some("larch-clone"), "a git repository is in it"),
+                (Some("larch-linked"), "a symbolic link is in it"),
+                (Some("larch-used"), "a process works in it"),
+                (Some("larch-worktree"), "a git repository is in it"),
+            ])
+        );
+
+        // With no list of the processes nothing goes.
+        places(None);
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user);
+        assert_eq!((swept.removed, names(&temporary)), (0, left.clone()));
+
+        // The process ended, so its folder goes, but not with another user's sweep.
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user + 1);
+        assert_eq!((swept.removed, names(&temporary)), (0, left));
+        assert!(
+            swept
+                .kept
+                .iter()
+                .all(|(_, why)| why == "it belongs to another user")
+        );
+        places(Some(vec![PathBuf::from("/")]));
+        let swept = swept_temporary_root(&temporary, &pointers, 1, &active, user);
+        assert!(!used.exists());
+        assert_eq!((swept.removed, swept.kept.len()), (1, 4));
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .expect("folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .collect();
+        names.sort();
+        names
     }
 
     fn age(path: &std::path::Path) {

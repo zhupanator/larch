@@ -749,7 +749,7 @@ mod epic_locks_tests {
         let c = StandIn::new();
         fs::write(
             loops.locks().looping,
-            format!("{}\tThu Jan  1 00:00:00 2001\t/elsewhere\tmark\n", c.pid()),
+            format!("{}\tMon Jan  1 00:00:00 2001\t/elsewhere\tmark\n", c.pid()),
         )
         .expect("reused");
         loops.start("three", a.pid()).expect("reused pid");
@@ -1099,16 +1099,23 @@ mod epic_locks_tests {
         assert_eq!(locks.looping, dir.join(format!("{name}.loop")));
     }
 
-    /// A gone holder and a live one, judged without `ps`.
-    struct Fixed;
+    /// The processes 7, alive, and 9, gone, judged without `ps`.
+    struct Fixed {
+        start: &'static str,
+        birth: Option<&'static str>,
+    }
 
     impl Processes for Fixed {
         fn alive(&self, pid: u32) -> bool {
             pid != 9
         }
 
+        fn birth(&self, _: u32) -> Option<String> {
+            self.birth.map(str::to_owned)
+        }
+
         fn start_time(&self, _: u32) -> Option<String> {
-            Some("now".to_owned())
+            Some(self.start.to_owned())
         }
 
         fn parent(&self, _: u32) -> Option<u32> {
@@ -1120,28 +1127,54 @@ mod epic_locks_tests {
         }
     }
 
+    /// #10178: the time zone changes between writing the lock and reading it.
     #[test]
-    fn the_loop_holder_is_judged_by_pid_and_start() {
-        use crate::implement_epic_commands::locks::{LoopHolder, loop_holder};
+    fn the_loop_holder_is_judged_by_pid_and_start_in_any_time_zone() {
+        use crate::implement_epic_commands::locks::{LoopHolder, loop_holder, loop_line};
+        let dir = Path::new("/d");
         let live = LoopHolder::Live {
             pid: 7,
             dir: "/d".to_owned(),
         };
-        assert_eq!(loop_holder(None, 5, &Fixed), LoopHolder::Free);
-        assert_eq!(loop_holder(Some("now"), 5, &Fixed), LoopHolder::Unknown);
-        assert_eq!(loop_holder(Some("7\tnow\t/d\tm\n"), 5, &Fixed), live);
-        assert_eq!(loop_holder(Some("7\t-\t/d\tm\n"), 5, &Fixed), live);
-        assert_eq!(
-            loop_holder(Some("7\tthen\t/d\tm\n"), 5, &Fixed),
-            LoopHolder::Free
-        );
-        assert_eq!(
-            loop_holder(Some("7\tnow\t/d\tm\n"), 7, &Fixed),
-            LoopHolder::Free
-        );
-        assert_eq!(
-            loop_holder(Some("9\tnow\t/d\tm\n"), 5, &Fixed),
-            LoopHolder::Free
-        );
+        let born = "darwin:1798668845:7";
+        let processes = |start, birth| Fixed { start, birth };
+        let here = processes("Wed Dec 30 22:14:05 2026", Some(born));
+        let moved = processes("Thu Dec 31 07:14:05 2026", Some(born));
+        let line = loop_line(7, Some(born), dir, "m");
+        assert_eq!(line, format!("7\t-\t/d\tstarted {born}\tm\n"));
+        let older = "7\tWed Dec 30 22:14:05 2026\t/d\tm\n";
+        for line in [&line, older, "7\t-\t/d\tm\n"] {
+            for now in [&here, &moved, &processes("Wed Dec 30 22:14:05 2026", None)] {
+                assert_eq!(loop_holder(Some(line), 5, now), live, "{line}");
+            }
+            assert_eq!(loop_holder(Some(line), 7, &here), LoopHolder::Free);
+            let gone = line.replacen('7', "9", 1);
+            assert_eq!(loop_holder(Some(&gone), 5, &here), LoopHolder::Free);
+        }
+        // Another process has the number, born in the same second even.
+        let other = processes("Wed Dec 30 22:14:05 2026", Some("darwin:1798668845:8"));
+        assert_eq!(loop_holder(Some(&line), 5, &other), LoopHolder::Free);
+        let later = processes("Wed Dec 30 22:16:41 2026", Some("darwin:1798669001:0"));
+        assert_eq!(loop_holder(Some(older), 5, &later), LoopHolder::Free);
+
+        assert_eq!(loop_holder(None, 5, &here), LoopHolder::Free);
+        assert_eq!(loop_holder(Some("now"), 5, &here), LoopHolder::Unknown);
+    }
+
+    /// The machine's own answers: a lock of a living process is held, and the
+    /// same lock after its number went to another process is free.
+    #[test]
+    fn a_loop_lock_holds_the_birth_of_its_process() {
+        use crate::implement_epic_commands::locks::{LoopHolder, loop_holder, loop_line};
+        let own = std::process::id();
+        let processes = SystemProcesses::new();
+        let birth = processes.birth(own).expect("a birth");
+        let line = loop_line(own, Some(&birth), Path::new("/d"), "m");
+        let held = |line: &str| loop_holder(Some(line), 1, &processes) != LoopHolder::Free;
+        assert!(held(&line), "{line}");
+        let (kept, last) = birth.rsplit_once(':').expect("a birth");
+        let last: u64 = last.parse().expect("a number");
+        let other = format!("{kept}:{}", if last == 0 { 1 } else { last - 1 });
+        assert!(!held(&line.replace(&birth, &other)), "{other}");
     }
 }

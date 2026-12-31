@@ -24,6 +24,7 @@ use std::{
     ffi::OsStr,
     fs::{self, OpenOptions},
     io::{Read as _, Write as _},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -401,8 +402,9 @@ pub fn commit_uncommitted_session_setup(
 ///
 /// Recovery is deliberately marker-based rather than age-based: a crash should
 /// be recoverable on the next cleanup pass, while a still-live setup must never
-/// be consumed. Invalid markers, symlinked entries, unsafe roots, and owners
-/// whose liveness cannot be disproven are retained fail-closed.
+/// be consumed. Invalid markers, symlinked entries, unsafe roots, directories
+/// of another user, and owners whose liveness cannot be disproven are retained
+/// fail-closed.
 #[must_use]
 pub fn recover_uncommitted_session_setups(
     root: &TemporaryRoot,
@@ -437,7 +439,7 @@ fn recover_uncommitted_session_setups_with(
         let Ok(confined) = root.confine(&candidate, PathIntent::Cleanup) else {
             continue;
         };
-        if confined.revalidate().is_err() {
+        if confined.revalidate().is_err() || !is_own(&candidate) {
             continue;
         }
         if remove(confined.path()).is_ok() && fs::symlink_metadata(&candidate).is_err() {
@@ -445,6 +447,12 @@ fn recover_uncommitted_session_setups_with(
         }
     }
     removed
+}
+
+/// Whether `path` belongs to the user of this process: `/tmp` is shared.
+fn is_own(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
 }
 
 fn confined_session_directory(

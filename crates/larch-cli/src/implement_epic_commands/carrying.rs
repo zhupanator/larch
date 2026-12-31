@@ -579,6 +579,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         }
     }
     lines.extend(ahead(&run, &steps)?);
+    lines.extend(super::instructions::entry_lines(&run, &text)?);
     Ok(Outcome::ok(lines))
 }
 

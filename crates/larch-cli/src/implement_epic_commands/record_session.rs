@@ -9,7 +9,8 @@ use super::{
     check_pin,
     checkpoint::{update_from, write_comments},
     installation::loop_dirs,
-    ledger::ledger,
+    ledger::{ledger, session_runs},
+    lifting::loop_dir,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
     watching::{
@@ -342,17 +343,18 @@ async fn protocol_and_steps(
 /// # Errors
 /// Fails when no agent is described `session <session>` in `transcript`'s
 /// session and no costs comment is there.
-fn price_session(
-    run: Option<&Run>,
+fn price_session<'a>(
+    runs: impl Iterator<Item = &'a Run>,
     steps: &[String],
     files: &[AgentFile],
     pricing: &Pricing,
     (session, recorded, earlier): (u32, &[String], Option<&Costs>),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
+    let runs: Vec<&Run> = runs.collect();
     let all = read_agents_in(files, pricing, steps);
     let rows = earlier.map_or(&[][..], |costs| &costs.rows);
-    let mut members = session_kept(&all, session, recorded, rows, run.is_none());
+    let mut members = session_kept(&all, session, recorded, rows, runs.is_empty());
     if let Err(why) = check_priced(&members.rows) {
         return Ok(Err(why));
     }
@@ -370,7 +372,7 @@ fn price_session(
             .gaps
             .push(format!("the agent `session {session}` has no files"));
     }
-    if let Some(run) = run {
+    for run in &runs {
         match cli_costs(run, pricing) {
             Ok(cli) => {
                 members.rows.extend(cli.rows);
@@ -382,7 +384,7 @@ fn price_session(
             Err(why) => return Ok(Err(why)),
         }
     }
-    if run.is_none() {
+    if runs.is_empty() {
         let missing = earlier.into_iter().flat_map(|costs| &costs.missing);
         members.gaps.extend(
             missing
@@ -402,6 +404,9 @@ fn spent_shown(members: &Members) -> String {
         spent.lacking()
     })
 }
+
+/// The start of the line of a session recorded late.
+const RECORDED_LATE: &str = "recorded-late ";
 
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
     check_note(&args.note)?;
@@ -429,80 +434,143 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
-    let ran = moving::ran(&epic, run.as_ref(), &key)?;
+    let late = Late {
+        epic: epic.clone(),
+        session: args.session,
+        key,
+        run,
+        transcript: args.transcript.clone(),
+        note: args.note.clone(),
+        keeps_note: false,
+    };
+    with_forge(&epic, async |forge, pace| {
+        record(forge, pace.now_millis(), &late).await
+    })
+}
+
+/// A session to record late.
+pub struct Late {
+    pub epic: String,
+    pub session: u32,
+    pub key: String,
+    /// Its run directory, the newest of several.
+    pub run: Option<Run>,
+    /// Its loop driver's transcript, when neither its run nor its binding
+    /// names one.
+    pub transcript: Option<PathBuf>,
+    pub note: String,
+    /// Whether the note of a session already recorded late stands.
+    pub keeps_note: bool,
+}
+
+/// The other run directories of the session of `run`, whose panel calls are the
+/// session's too: a `start-run` run again makes a further one.
+///
+/// # Errors
+/// Names a run root that can't be read.
+fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
+    let Some(dir) = loop_dir(run).filter(|dir| dir.is_dir()) else {
+        return Ok(Vec::new());
+    };
+    let (session, key) = run.session();
+    let own = fs::canonicalize(&run.dir).ok();
+    Ok(session_runs(&dir, &run.epic(), session, &key)?
+        .into_iter()
+        .filter(|dir| fs::canonicalize(dir).ok() != own)
+        .map(|dir| Run { dir })
+        .collect())
+}
+
+/// Record the session `late` at `now` (Unix milliseconds).
+///
+/// # Errors
+/// As `record-session` refuses, with the epic unchanged.
+pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
+    let Late {
+        epic,
+        session,
+        key,
+        run,
+        ..
+    } = late;
+    let ran = moving::ran(epic, run.as_ref(), key)?;
     let anomalies = run
         .as_ref()
         .map(|run| update_from(run, "anomalies.md"))
         .transpose()?
         .flatten();
     let draining = run.as_ref().map_or_default(|run| run.read("draining"));
-    let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
+    let others = run.as_ref().map_or_else(|| Ok(Vec::new()), other_runs)?;
+    let transcript = find_transcript(run.as_ref(), key, epic, late.transcript.as_deref())?;
     let (files, mut gaps) = agent_files(&session_dir_of(&transcript));
-    let recorded = recorded_agents(&key, &epic, &mut gaps);
+    let recorded = recorded_agents(key, epic, &mut gaps);
     let transcript_id = transcript
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(transcript_id)
         .map(str::to_owned);
-    with_forge(&epic, async |forge, pace| {
-        let told = protocol_and_steps(forge, run.as_ref(), &epic, &key).await?;
-        let (protocol, steps) = match told {
-            Ok(told) => told,
-            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
-        };
-        let table = prices_of(protocol, &Run::settings()?)?;
-        let read_date = table.read_date().to_owned();
-        let pricing = Pricing::Table(table);
-        let comments = session_comments(forge, &epic).await?;
-        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
-        let kept = earlier.as_ref().map(|(costs, _)| costs);
-        let mut members = match price_session(
-            run.as_ref(),
-            &steps,
-            &files,
-            &pricing,
-            (args.session, &recorded, kept),
-            &transcript,
-        )? {
-            Ok(members) => members,
-            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
-        };
-        members.gaps.extend(gaps.iter().cloned());
-        let driver = match recorded_late(
-            run.as_ref(),
-            &epic,
-            args.session,
-            &key,
-            &transcript,
-            &pricing,
-            pace.now_millis(),
-        ) {
-            Ok(driver) => driver,
-            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
-        };
-        let priced = Priced {
-            members,
-            driver,
-            read_date,
-            transcript_id,
-        };
-        let patch = patch_of(&ran, earlier.as_ref(), &key)?;
-        let text = compose(
-            &key,
-            args.session,
-            &priced,
-            earlier.as_ref(),
-            &draining,
-            &args.note,
-            patch.as_deref(),
-        );
-        write_comments(forge, &epic, "costs", &key, &text).await?;
-        // The loop driver's cut is recorded once its comment is written.
-        priced.driver.record()?;
-        if let Some(anomalies) = &anomalies {
-            write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
-        }
-        let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));
-        Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))
-    })
+    let told = protocol_and_steps(forge, run.as_ref(), epic, key).await?;
+    let (protocol, steps) = match told {
+        Ok(told) => told,
+        Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+    };
+    let table = prices_of(protocol, &Run::settings()?)?;
+    let read_date = table.read_date().to_owned();
+    let pricing = Pricing::Table(table);
+    let comments = session_comments(forge, epic).await?;
+    let (earlier, unread) = earlier_costs(&comments, key, run.is_some())?;
+    let kept = earlier.as_ref().map(|(costs, _)| costs);
+    let mut members = match price_session(
+        run.iter().chain(&others),
+        &steps,
+        &files,
+        &pricing,
+        (*session, &recorded, kept),
+        &transcript,
+    )? {
+        Ok(members) => members,
+        Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+    };
+    members.gaps.extend(gaps.iter().cloned());
+    let driver = match recorded_late(
+        run.as_ref(),
+        epic,
+        *session,
+        key,
+        &transcript,
+        &pricing,
+        now,
+    ) {
+        Ok(driver) => driver,
+        Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+    };
+    let priced = Priced {
+        members,
+        driver,
+        read_date,
+        transcript_id,
+    };
+    let had = earlier.as_ref().and_then(|(costs, text)| {
+        let late = text.lines().any(|line| line.starts_with(RECORDED_LATE));
+        costs.session_row(key)?.get("note").filter(|_| late)
+    });
+    let note = had.filter(|_| late.keeps_note).unwrap_or(&late.note);
+    let patch = patch_of(&ran, earlier.as_ref(), key)?;
+    let text = compose(
+        key,
+        *session,
+        &priced,
+        earlier.as_ref(),
+        &draining,
+        note,
+        patch.as_deref(),
+    );
+    write_comments(forge, epic, "costs", key, &text).await?;
+    // The loop driver's cut is recorded once its comment is written.
+    priced.driver.record()?;
+    if let Some(anomalies) = &anomalies {
+        write_comments(forge, epic, "anomalies", key, anomalies).await?;
+    }
+    let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));
+    Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))
 }

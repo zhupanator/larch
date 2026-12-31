@@ -698,6 +698,11 @@ fn session_two(acts: &mut Acts, continuation: &str) -> Vec<String> {
         format!("continuation {}/continued.md", session.run),
         "{read:?}"
     );
+    assert!(
+        read.contains(&"entry 1 owed Run `next`.".to_owned()),
+        "{read:?}"
+    );
+    session.verb("continuation-mark", &["--entry", "1", "--done", "it ran"]);
     loop {
         match acts.pass(&session).as_str() {
             "go" => {}

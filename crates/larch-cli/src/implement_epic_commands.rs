@@ -31,11 +31,13 @@ mod granting;
 pub mod handles;
 pub mod installation;
 mod installation_refusal;
+mod instructions;
 mod issuing;
 mod job_answer;
 mod land_check;
 mod landing;
 mod landing_left;
+mod late_costs;
 mod ledger;
 mod leftover;
 mod lift_carry;
@@ -408,6 +410,10 @@ pub enum ImplementEpicCommand {
     /// `ahead` hand-backs (section 1, The session agent).
     #[command(name = "continuation-read")]
     ContinuationRead(ContinuationReadArgs),
+    /// Keep what became of an entry of the continuation the run read: that its
+    /// action is about to begin, or how it was done (#9791).
+    #[command(name = "continuation-mark")]
+    ContinuationMark(ContinuationMarkArgs),
     /// Close the epic when everything is done and write the summary (section 1, The session agent).
     Finish(FileArgs),
     /// Start the next session of the loop (section 7, The loop driver).
@@ -795,6 +801,21 @@ pub struct ContinuationReadArgs {
     run: PathBuf,
     #[arg(long)]
     file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct ContinuationMarkArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The entry's number, as `continuation-read` prints it.
+    #[arg(long)]
+    entry: usize,
+    /// Its action is about to begin.
+    #[arg(long, required_unless_present = "done", conflicts_with = "done")]
+    begun: bool,
+    /// How it was done.
+    #[arg(long)]
+    done: Option<String>,
 }
 
 #[derive(Args)]
@@ -2105,6 +2126,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Continuation(FileArgs { run, .. })
         | C::Finish(FileArgs { run, .. })
         | C::ContinuationRead(ContinuationReadArgs { run, .. })
+        | C::ContinuationMark(ContinuationMarkArgs { run, .. })
         | C::MergeTarget(MergeTargetArgs { run, .. })
         | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
@@ -2147,6 +2169,12 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     }
 }
 
+/// `next`: the scheduler's lines, those of a red default branch first.
+fn next_steps(run: &Run) -> Verb {
+    let enter = &crate::red_main_commands::enter_for_epic;
+    red_main::before_steps(run, steps::next(run)?, enter)
+}
+
 fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
     use ImplementEpicCommand as C;
     match command {
@@ -2159,11 +2187,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
-        C::Next(args) => {
-            let run = Run::open(&args.run)?;
-            let enter = &crate::red_main_commands::enter_for_epic;
-            red_main::before_steps(&run, steps::next(&run)?, enter)
-        }
+        C::Next(args) => next_steps(&Run::open(&args.run)?),
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),
@@ -2224,6 +2248,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
+        C::ContinuationMark(args) => instructions::mark(&args),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),

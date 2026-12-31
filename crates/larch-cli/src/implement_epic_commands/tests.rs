@@ -7,6 +7,7 @@ mod approvals_lift;
 mod approvals_read;
 mod approvals_restore;
 mod attempts;
+mod broken_session;
 mod caps;
 mod checks;
 mod checks_after;

@@ -36,6 +36,20 @@ pub const fn attempts(call: &CallId) -> u32 {
     }
 }
 
+/// Why one is [`Missed`] that had no attempt left at a work before it began. Nobody
+/// waits for it: it isn't out.
+pub const SPENT: &str = "it has no attempt left at this";
+
+/// Which of its [`ATTEMPTS`] the attempt number `attempt` is. The numbers go on
+/// where an outage gave a reviewer new ones.
+#[must_use]
+pub const fn attempt_of(attempt: u32) -> u32 {
+    match attempt % ATTEMPTS {
+        0 if attempt > 0 => ATTEMPTS,
+        left => left,
+    }
+}
+
 /// Whose conversation, and of which review. No round is in it: a review has
 /// one over all its rounds, and the checks of a cycle's repairs go on in the
 /// one that searched the cycle.
@@ -141,6 +155,20 @@ pub struct Missed {
     /// The first attempt at the work, launched or not.
     pub call: CallId,
     pub why: String,
+    /// Set once a review waited because nobody who may do this work could be called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outage: Option<Outage>,
+}
+
+/// That a review waits for a reviewer. It uses up no attempt for good.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outage {
+    /// `YYYY-MM-DDTHH:MM:SSZ`.
+    pub since: String,
+    /// The number of [`Conversation::calls`] from which on its attempts count, once
+    /// it has new ones. `None` while it waits for them.
+    pub renewed: Option<usize>,
 }
 
 /// One session.
@@ -439,7 +467,7 @@ impl Conversation {
     ///
     /// # Errors
     /// A call of another conversation, an attempt that is not the next or is
-    /// past [`ATTEMPTS`], one beside a planned call of the same
+    /// past those that its reviewer has, one beside a planned call of the same
     /// reviewer, and any while another reviewer's at the same work waits for its
     /// login.
     pub fn plan(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
@@ -474,7 +502,7 @@ impl Conversation {
         if own.iter().any(|call| call.id == *id) {
             return barred.map_or_else(|| self.again_planned(id, on), Err);
         }
-        let attempts = attempts(id);
+        let attempts = self.limit(id, ATTEMPTS);
         if id.attempt > attempts {
             return Err(format!("{id} is past the {attempts} attempts"));
         }
@@ -699,12 +727,79 @@ impl Conversation {
         if ConversationId::of(call) != self.id {
             return Err(format!("{call} is no call of {}", self.id));
         }
+        let before = self.missed.iter().find(|it| it.call == *call);
+        let outage = before.and_then(|it| it.outage.clone());
         self.missed.retain(|it| it.call != *call);
         self.missed.push(Missed {
             call: call.clone(),
             why: why.to_owned(),
+            // It is out again, or still.
+            outage: outage.map(|it| Outage {
+                renewed: None,
+                ..it
+            }),
         });
         Ok(())
+    }
+
+    /// Who is out at work that has no answer, and has no new attempts at it. A judge
+    /// is never waited for: its claims go on undecided (contract 7).
+    #[must_use]
+    pub fn outages(&self) -> Vec<&Missed> {
+        let waits = |it: &&Missed| {
+            !matches!(it.call.duty, Duty::Sort | Duty::Join)
+                && it.why != SPENT
+                && (it.outage.as_ref()).is_none_or(|outage| outage.renewed.is_none())
+                && self.answered_by(&it.call).is_none()
+        };
+        self.missed.iter().filter(waits).collect()
+    }
+
+    /// Record at the time `at` that the review waits for the reviewers in `out`, some
+    /// of [`Self::outages`]. One that waited before does so since then.
+    pub fn wait_for(&mut self, out: &[CallId], at: &str) {
+        for one in self.missed.iter_mut().filter(|it| out.contains(&it.call)) {
+            one.outage.get_or_insert_with(|| Outage {
+                since: at.to_owned(),
+                renewed: None,
+            });
+        }
+    }
+
+    /// Give each reviewer that the review waits for its attempts again.
+    pub fn renew(&mut self) {
+        let waits: Vec<CallId> = (self.outages().into_iter())
+            .filter(|it| it.outage.is_some())
+            .map(|it| it.call.clone())
+            .collect();
+        for one in self.missed.iter_mut().filter(|it| waits.contains(&it.call)) {
+            if let Some(outage) = &mut one.outage {
+                outage.renewed = Some(self.calls.len());
+            }
+        }
+    }
+
+    /// Whether the reviewer of `id` was out at that work and has new attempts.
+    #[must_use]
+    pub fn is_renewed(&self, id: &CallId) -> bool {
+        self.renewed(id).is_some()
+    }
+
+    fn renewed(&self, id: &CallId) -> Option<usize> {
+        (self.missed.iter())
+            .find(|it| it.call.reviewer == id.reviewer && same_work(&it.call, id))
+            .and_then(|it| it.outage.as_ref()?.renewed)
+    }
+
+    /// The number of the last attempt that the reviewer of `id` has at that work, by
+    /// `most` where fewer than its [`attempts`] are left. Those from before an outage
+    /// don't count.
+    #[must_use]
+    pub fn limit(&self, id: &CallId, most: u32) -> u32 {
+        let before = &self.calls[..self.renewed(id).unwrap_or(0)];
+        let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
+        let before = before.iter().filter(own).count();
+        attempts(id).min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
     }
 
     /// Why the answer of the attempt before `id` could not be read, if that is
@@ -1005,6 +1100,12 @@ impl Record for Conversation {
             filled(&one.call.to_string(), "reason", &one.why)?;
             if ConversationId::of(&one.call) != self.id {
                 return Err(format!("{} is no call of it", one.call));
+            }
+            if let Some(outage) = &one.outage
+                && (parse_utc(&outage.since).is_none()
+                    || outage.renewed.is_some_and(|from| from > self.calls.len()))
+            {
+                return Err(format!("the outage at {} is damaged", one.call));
             }
         }
         for call in &self.awaits {

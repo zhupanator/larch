@@ -10,12 +10,15 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
+        whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
+        binding::{Pace, set_test_pace},
         bindings::{set_test_processes, test_processes},
         evidence_gate::TEST_DEMANDS,
+        outage::Waiting,
         remainders::place,
         review_first::{
             dispatch::{Effects, NO_JOB},
@@ -32,7 +35,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     use larch_core::implement_epic::{
         advance::HEADINGS, ci::Conclusion, forge::ForgeKind, requests::How, table::StepState,
     };
-    use larch_core::review_engine::remainder::read_remainder;
+    use larch_core::review_engine::{remainder::read_remainder, subject::Party};
     use larch_test_support::{CallHook, FakePipeline, git};
     use std::{
         cell::Cell,
@@ -99,6 +102,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         pub fn new(kind: ForgeKind) -> Self {
             let host = Host::new(kind, &[("s1", "")]);
             let child = Child::changed(kind, host.looped.clone(), host.run.clone());
+            set_test_pace(Some(Pace::fake(1_000_000)));
             Self {
                 host: host.begun(),
                 child,
@@ -627,5 +631,132 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(whole.host.how("s1"), [Some(How::Result)]);
             assert_eq!(whole.child.machine.panel.reads().len(), 3);
         }
+    }
+
+    /// Astra and its stand-in are out for the next `looks`.
+    fn away(whole: &Whole, looks: usize) {
+        for program in ["codex", "claude"] {
+            let fails = vec![Call::Fail; 2 * looks];
+            whole.child.machine.panel.script(program, &fails);
+        }
+    }
+
+    /// How often the operator was told in this session that the review waits.
+    fn told(whole: &Whole) -> usize {
+        let text = whole.host.run.read_kept("anomalies.md").expect("read");
+        let place = "Where: the review of step s1, reviewers out since ";
+        let log = whole.host.run.read_kept("steps/s1/log.md").expect("read");
+        let told = text.matches(place).count();
+        let carried = whole.host.run.read_kept("carried-log-s1.md").expect("read");
+        let notes = |log: &str| log.matches(" waits since ").count();
+        assert_eq!(notes(&log) - notes(&carried), told, "{log}");
+        told
+    }
+
+    /// #10608: nobody who may review is there for several looks at the first review and
+    /// at the confirmation. The child lands in its round, and its owner hears nothing.
+    #[test]
+    fn a_child_waits_for_its_reviewers() {
+        for kind in KINDS {
+            let whole = Whole::new(kind);
+            let head = whole.child.head();
+            away(&whole, 3);
+            for program in ["codex", "sonnet"] {
+                whole.child.finds_nothing(program, &head);
+            }
+            away(&whole, 2);
+            whole.confirms();
+            whole.opened();
+            assert_eq!(whole.on(), "judge s1");
+            assert_eq!(whole.state(), StepState::Merged);
+            assert_eq!(whole.turns(), ["start s1.1"]);
+            assert_eq!(whole.child.machine.panel.reads().len(), 4 * 5 + 3);
+            assert_eq!(whole.host.run.table().expect("table").steps[0].rounds, 1);
+            // Each of the two outages is told once.
+            assert_eq!(told(&whole), 2);
+        }
+    }
+
+    /// #10608: the same where the reviewers are out at a check of the owner's repair.
+    #[test]
+    fn a_check_of_repairs_waits_for_its_reviewers() {
+        for kind in KINDS {
+            let whole = Whole::new(kind);
+            disputed(&whole.child);
+            let pr = whole.opened();
+            let mut next = whole.on();
+            while next.starts_with("wake ") {
+                if next == "wake s1.4" {
+                    away(&whole, 3);
+                }
+                whole.owner_answers(&next, &pr);
+                next = whole.on();
+            }
+            assert_eq!(next, "judge s1");
+            assert_eq!(whole.state(), StepState::Merged);
+            assert_eq!(whole.turns().len(), 4);
+            assert_eq!(whole.child.machine.panel.reads().len(), 2 + 5 + 12);
+            assert_eq!(told(&whole), 1);
+        }
+    }
+
+    /// #10608: a job that stopped between the two notices leaves the missing one alone to
+    /// the next.
+    #[test]
+    fn each_notice_of_an_outage_is_given_once() {
+        let whole = Whole::new(ForgeKind::GitHub);
+        let run = &whole.host.run;
+        let waiting = Waiting {
+            run,
+            key: "s1",
+            what: "the review of step s1",
+            pace: &Pace::fake(1_000_000),
+            conversations: &|| Ok(Vec::new()),
+            holds: &|_| true,
+            stirs: &|| Ok(false),
+        };
+        let tell = || {
+            let who = [Party::new("child-generic").expect("a party")];
+            (waiting.tell(&who, "2026-12-31T10:00:00Z")).expect("told");
+            assert_eq!(told(&whole), 1);
+        };
+        tell();
+        tell();
+        for file in ["anomalies.md", "steps/s1/log.md"] {
+            fs::remove_file(run.path(file)).expect("removed");
+            tell();
+        }
+    }
+
+    /// #10608: the session winds down in the outage, and the next one goes on. Sonnet,
+    /// which has answered, isn't asked again.
+    #[test]
+    fn the_next_session_goes_on_with_a_childs_outage() {
+        let mut whole = Whole::new(ForgeKind::GitLab);
+        let head = whole.child.head();
+        let draining = whole.host.run.path("draining");
+        set_test_pace(Some(Pace::fake_then(1_000_000, move |_| {
+            fs::write(&draining, "").expect("draining");
+        })));
+        away(&whole, 2);
+        for program in ["codex", "sonnet"] {
+            whole.child.finds_nothing(program, &head);
+        }
+        whole.confirms();
+        whole.opened();
+        assert_eq!(whole.child.machine.panel.reads().len(), 4 + 1);
+        whole.breaks(2);
+        set_test_pace(Some(Pace::fake(1_000_900)));
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(whole.child.machine.panel.reads().len(), 8 + 3);
+        assert_eq!(whole.turns(), ["start s1.1"]);
+        assert_eq!(told(&whole), 1);
+        let log = whole.host.run.read_kept("steps/s1/log.md").expect("read");
+        assert_eq!(
+            log.matches(" waits since ").count(),
+            2,
+            "one a session: {log}"
+        );
     }
 }

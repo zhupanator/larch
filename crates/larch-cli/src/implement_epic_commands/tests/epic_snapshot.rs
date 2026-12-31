@@ -9,7 +9,7 @@ mod epic_snapshot_tests {
             epic_snapshot::{
                 Role, Snapshot,
                 map::{Answer, Interface, Judged, Kind, Map, Match},
-                place, tree_name,
+                place, renamed, tree_name,
             },
             forge::{Branch, ForgeKind},
             table::{Step, StepKind},
@@ -17,11 +17,15 @@ mod epic_snapshot_tests {
         review_engine::{
             left::{Left, Open},
             record,
-            subject::{ItemId, Severity},
+            subject::{Digest, ItemId, Severity},
         },
     };
     use larch_test_support::{RecordedGit, git};
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
 
     const BODY: &str = "What it is.\n\n## Exit\n\n1. All of it.\n2. Fast.\n";
 
@@ -41,7 +45,7 @@ mod epic_snapshot_tests {
             // GitHub numbers a PR as an issue; on GitLab they are apart.
             let prose = match kind {
                 ForgeKind::GitHub => "Only prose, after #9 and #11.\n",
-                ForgeKind::GitLab => "Only prose, after #9 and !11, for &7.\n",
+                ForgeKind::GitLab => "Only prose, after #9 and !11, for &7, in step#3.\n",
             };
             for (issue, body) in [
                 (format!("{app}#2"), "## Acceptance\n\n1. One.\n2. Two.\n"),
@@ -67,6 +71,11 @@ mod epic_snapshot_tests {
                     .world
                     .forge
                     .add_issue(&other, "Another", "Its aim.\n");
+                // An epic within the epic is a child too.
+                let nested = other.replace("&7", "&8");
+                let forge = &review.epic.looped.world.forge;
+                forge.add_issue(&nested, "Nested", "## Acceptance\n\n- Nested.\n");
+                review.issue(&nested, |it| it.parent = Some(review.epic.run.epic()));
             }
             review.issue(&review.epic.run.epic(), |it| BODY.clone_into(&mut it.body));
             review
@@ -160,6 +169,45 @@ mod epic_snapshot_tests {
             state.settings.get_mut(project).expect("project").clone_url = url;
         }
 
+        /// Cycle 1, and what it `left`, as they were written before the epic's
+        /// repository moved to its name of now. They keep their ids.
+        fn made_before_a_move(&self, left: &Path) {
+            let app = self.epic.app();
+            let old = "x/old";
+            let back = [(app.to_owned(), old.to_owned())];
+            let run = &self.epic.run;
+            let folder = epic_snapshot::folder(run);
+            let dir = folder.join("cycle-1");
+            let at = place(&run.epic(), 1);
+            let snapshot = renamed(&self.snapshot(1), &back).expect("the old names");
+            let text = record::write(&snapshot).expect("a snapshot");
+            let id = Digest::of(&text);
+            fs::write(dir.join("snapshot.json"), &text).expect("snapshot");
+            fs::write(dir.join("snapshot.id"), format!("{id}\n")).expect("id");
+            let map = fs::read_to_string(dir.join("map.json")).expect("map");
+            let map: Map = record::read("it", Some(&map), &at)
+                .expect("a map")
+                .expect("one");
+            let mut map = renamed(&map, &back).expect("the old names");
+            map.snapshot = id.clone();
+            fs::write(dir.join("map.json"), record::write(&map).expect("a map")).expect("map");
+            let grown = folder.join("grown.json");
+            for file in [&grown, left] {
+                let text = fs::read_to_string(file).expect("a record");
+                fs::write(
+                    file,
+                    text.replace(&format!("{app}#1\""), &format!("{old}#1\"")),
+                )
+                .expect("a record");
+            }
+            let line = format!("/loops/old\t{old}\t{app}\t7\tdone\n");
+            let shared = folder.parent().expect("the loop");
+            fs::write(shared.join("relocations.tsv"), line).expect("a move");
+            let lines = self.freeze(1, "");
+            assert_eq!(value(&lines, "snapshot "), format!("{id} complete"));
+            assert!(dir.join("trees").join(tree_name(old, "main")).is_dir());
+        }
+
         fn break_off(&self, project: &str) {
             self.url(project, "/nonexistent/lib".to_owned());
         }
@@ -207,13 +255,18 @@ mod epic_snapshot_tests {
             format!("{}/lib.txt", trees[1]),
         ];
         assert_eq!(paths, expected);
-        assert_eq!(snapshot.criteria.len(), 6);
+        let nested = usize::from(kind == ForgeKind::GitLab);
+        assert_eq!(snapshot.criteria.len(), 6 + nested);
+        assert_eq!(snapshot.gathered.children.len(), 3 + nested);
         let referred = snapshot.gathered.sources.iter();
         let referred = referred.filter(|it| it.role == Role::Reference);
         assert_eq!(referred.count(), 1);
         let control = snapshot.gathered.sources.iter();
         let control = control.filter(|it| it.role == Role::Control).count();
         assert_eq!(control, usize::from(kind == ForgeKind::GitLab));
+        // A word with a number is told, and holds nothing up.
+        let words = lines.iter().filter(|it| it.contains("/step#3: ")).count();
+        assert_eq!(words, nested);
         let map = review.judge(1, none());
         assert_eq!(map.areas.len(), 1);
 
@@ -222,9 +275,13 @@ mod epic_snapshot_tests {
         let dir = review.dir(1);
         fs::remove_dir_all(dir.join("trees")).expect("trees");
         fs::remove_dir_all(dir.join("changes")).expect("patches");
+        let questions = dir.join("to-judge.json");
+        let asked = fs::read_to_string(&questions).expect("questions");
+        fs::remove_file(&questions).expect("questions");
         let lines = review.freeze(1, "");
         assert_eq!(value(&lines, "snapshot "), id);
         assert_eq!(review.snapshot(1), snapshot);
+        assert_eq!(fs::read_to_string(&questions).expect("again"), asked);
         for (tree, head) in trees.iter().zip([&at_app, &at_lib]) {
             let there = git(&dir.join("trees").join(tree), &["rev-parse", "HEAD"]);
             assert_eq!(there, *head);
@@ -302,8 +359,9 @@ mod epic_snapshot_tests {
         let first = review.snapshot(1);
         assert!(!first.is_complete());
 
-        // It can be read again, and another PR landed meanwhile.
+        // It can be read again, and somebody's edit and another PR landed meanwhile.
         review.mend(lib);
+        review.epic.on_main(app, "other", &[("src/one.txt", "z\n")]);
         review.land(app, 2, 14, &[("late.txt", "e4\n")]);
         let lines = review.freeze(1, "");
         let late = format!(
@@ -317,6 +375,7 @@ mod epic_snapshot_tests {
         );
         let whole = review.snapshot(1);
         assert_eq!(whole.revisions, first.revisions);
+        assert_eq!(whole.later, []);
         let main = whole.revision(app, "main").expect("main");
         let release = whole.revision(app, "release").expect("release");
         assert_eq!(
@@ -422,11 +481,15 @@ mod epic_snapshot_tests {
         };
         let file = review.dir(1).join("left.json");
         fs::write(&file, record::write(&left).expect("a record")).expect("left");
+        review.made_before_a_move(&file);
         review.freeze(2, &format!(" --left {}", file.display()));
         let second = review.snapshot(2);
         let carried = second.gathered.carried.iter().map(|it| it.id.to_string());
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
+        // The others can still answer what the epic's end asks.
+        let earlier: Vec<&str> = second.earlier.iter().map(|it| it.name.as_str()).collect();
+        assert_eq!(earlier, [format!("{app}#2"), format!("{lib}#4")]);
         let changes = &second.gathered.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].pr, review.epic.pr(app, 15));

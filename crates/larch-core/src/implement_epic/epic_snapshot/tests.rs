@@ -144,6 +144,7 @@ mod epic_snapshot_tests {
                 named: 1,
             },
             gathered,
+            earlier: Vec::new(),
             left_out: Vec::new(),
             later: Vec::new(),
             touches: Vec::new(),
@@ -248,16 +249,71 @@ After the list.
             ["a/app#2:whole"]
         );
         assert_eq!(of(Role::Child, ""), ["a/app#2:whole"]);
+        // Each list counts, also one further in than the last.
+        let two = "## Acceptance\n- x\n\nAnd:\n\n  - y\n    - nested\n  - z\n";
+        assert_eq!(of(Role::Child, two).len(), 3);
         assert_eq!(of(Role::Reference, "## Acceptance\n- x\n"), [""; 0]);
     }
 
     #[test]
     fn only_the_prose_of_a_text_names_issues() {
         let text = "See #4 and `#5`, a ` b/lib#6.\n```\n#7\n```\nThen a/app#4.";
-        assert_eq!(named_in(text, &["a/app"], None), ["a/app#4", "b/lib#6"]);
+        let of = |text: &str, group| named_in(text, &["a/app"], group, "gl.test");
+        assert_eq!(of(text, None), ["a/app#4", "b/lib#6"]);
         let text = "Of &3 and (g/sub&4), `&5`, 2>&1, https://gl.test/groups/g/-/epics/6.";
-        assert_eq!(named_in(text, &[], None), [""; 0]);
-        assert_eq!(named_in(text, &[], Some("g")), ["g&3", "g/sub&4", "g&6"]);
+        assert_eq!(of(text, None), [""; 0]);
+        assert_eq!(of(text, Some("g")), ["g&3", "g/sub&4", "g&6"]);
+        let text = "Of https://GL.test/g/p/-/work_items/5#note_1, a/.github#6 and ../docs#7.";
+        assert_eq!(of(text, Some("g")), ["g/p#5", "a/.github#6"]);
+        let text = "Of lib#5, step#3 and lib#5; not `no#1`, a/b#2 or x#0.";
+        assert_eq!(siblings_in(text, "g/sub"), ["g/sub/lib#5", "g/sub/step#3"]);
+    }
+
+    /// A record from before a repository moved compares with new ones, and what was
+    /// read is not touched.
+    #[test]
+    fn a_record_is_read_under_the_present_names() {
+        let mut old = snapshot();
+        let body = "## Acceptance\n\n1. As a/app#9 says.\n".to_owned();
+        old.gathered.sources[1] = Source::new(Role::Child, "a/app#2", "", "Title", body);
+        old.criteria = criteria(&old.gathered.sources);
+        let moves = [("a/app", "b/mid"), ("b/mid", "b/new")];
+        let moves = moves.map(|(from, to)| (from.to_owned(), to.to_owned()));
+        let now = renamed(&old, &moves).expect("a snapshot");
+        record::write(&now).expect("a whole one");
+        assert_eq!(now.place, place("b/new#1", 1));
+        assert_eq!(now.revisions[0].tree(), "b~new@main");
+        assert_eq!(now.revisions[1], old.revisions[1]);
+        assert_eq!(now.gathered.changes[0].pr, "b/new#11");
+        let first = now.paths().into_keys().next().cloned();
+        assert_eq!(first, Some(path("a~lib@main/lib.go")));
+        let bodies = |it: &Snapshot| -> Vec<String> {
+            let all = it.gathered.sources.iter();
+            all.map(|it| it.body.clone()).collect()
+        };
+        assert_eq!(bodies(&now), bodies(&old));
+        assert_eq!(renamed(&now, &moves).expect("again"), now);
+    }
+
+    /// An issue of another forge keeps its host: one of the same name here is
+    /// another issue.
+    #[test]
+    fn an_issue_of_another_forge_is_named_by_its_page() {
+        let pages = [
+            "https://other.test/a/app/issues/4",
+            "https://other.test/groups/g/-/epics/6",
+        ];
+        let text = format!("See [it]({}), {}. And #4.", pages[0], pages[1]);
+        let named = named_in(&text, &["a/app"], Some("g"), "gl.test");
+        assert_eq!(named, ["a/app#4", pages[0], pages[1]]);
+        assert!(pages.iter().all(|it| is_source(it) && is_elsewhere(it)));
+        assert!(!is_group_epic("https://other.test/a&5/b/issues/4"));
+        assert!(is_source("a/.github#6") && !is_elsewhere("a/.github#6"));
+        assert!(
+            !["a#1", "../a#1", "a/b#0", "a/b", "a/b#x"]
+                .iter()
+                .any(|it| is_source(it))
+        );
     }
 
     /// Acceptance 6: one id for the same, another for a changed source, and a lost
@@ -382,6 +438,62 @@ After the list.
         assert!(why.contains("old.go"), "{why}");
     }
 
+    /// An interface is also where the side lies that nobody changed.
+    #[test]
+    fn an_unchanged_consumer_puts_an_interface_in_its_area() {
+        let snapshot = snapshot();
+        let id = id_of(&snapshot);
+        let mut judged = judged(&snapshot);
+        let Answer::Found(interfaces) = &mut judged.interfaces else {
+            panic!("an interface");
+        };
+        interfaces[0].consumers = found(path("a~lib@main/old.go"));
+        let mut map = Map::of(&snapshot, &id, judged).expect("a map");
+        assert_eq!(map.areas[1].interfaces, ["run"]);
+        map.areas[1].interfaces.clear();
+        let why = map.check(&snapshot, &id).expect_err("left out");
+        assert!(why.contains("leaves out run"), "{why}");
+    }
+
+    /// Two projects, and the larger is parted off: it has its paths.
+    #[test]
+    fn a_project_that_is_parted_off_keeps_its_paths() {
+        let mut two = snapshot();
+        let one = |pr: &str, step: &str, child: &str, file: &str, lines: usize| {
+            change(&landing(pr, step, 1), child, "", &[(file, lines)])
+        };
+        two.gathered.changes = vec![
+            one("a/app#11", "s1", "a/app#2", "a.rs", 2_000),
+            one("a/lib#11", "s3", "a/lib#4", "lib.go", 3_000),
+        ];
+        let mut open = judged(&two);
+        open.interfaces = Answer::None("no PR names one".to_owned());
+        open.areas = Judged::open(&two, &id_of(&two)).areas;
+        let map = Map::of(&two, &id_of(&two), open).expect("a map");
+        let paths: Vec<&[TreePath]> = map.areas.iter().map(|it| it.paths.as_slice()).collect();
+        assert_eq!(
+            paths,
+            [[path("a~app@main/a.rs")], [path("a~lib@main/lib.go")]]
+        );
+    }
+
+    /// A child that an earlier cycle read can answer a criterion of the epic's end.
+    #[test]
+    fn an_earlier_child_can_answer() {
+        let mut snapshot = snapshot();
+        let mut judged = judged(&snapshot);
+        let first = judged.criteria.values_mut().next().expect("one");
+        first.children = found("a/old#8".to_owned());
+        let why = Map::of(&snapshot, &id_of(&snapshot), judged.clone()).expect_err("unknown");
+        assert!(why.contains("no child"), "{why}");
+        snapshot.earlier.push(child("a/old#8", "s0"));
+        judged.snapshot = id_of(&snapshot);
+        let map = Map::of(&snapshot, &id_of(&snapshot), judged).expect("a map");
+        assert_eq!(map.children.len(), 3, "it is not read anew");
+        snapshot.earlier.push(child("a/app#2", "s1"));
+        assert!(record::write(&snapshot).is_err(), "there twice");
+    }
+
     #[test]
     fn an_interface_that_a_pr_names_can_be_none() {
         let snapshot = snapshot();
@@ -440,6 +552,9 @@ After the list.
         open.interfaces = Answer::None("no PR names one".to_owned());
         open.areas = Judged::open(&large, &id_of(&large)).areas;
         assert_eq!(open.areas.len(), map::AREAS);
+        // As proposed, each area has something.
+        let drawn = Map::of(&large, &id_of(&large), open.clone()).expect("a map");
+        assert!(drawn.areas.iter().all(|it| !it.paths.is_empty()));
         Map::of(&large, &id_of(&large), open.clone()).expect("each path has an area");
         let one = open.areas[0].clone();
         open.areas.push(Drawn {

@@ -2371,6 +2371,16 @@ impl GitLabRunForge<'_> {
         Ok(issues)
     }
 
+    async fn nested_epics(&self, epic: &str) -> Result<Vec<String>, Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        let children = GitLabEpicForge::new(self.client)
+            .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
+            .await
+            .map_err(other)?;
+        let nested = children.nested_epics.iter();
+        Ok(nested.map(ToString::to_string).collect())
+    }
+
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {
         let (group, iid) = epic_parts(epic)?;
         let (project, child) = issue_parts(issue)?;

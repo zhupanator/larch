@@ -14,7 +14,7 @@ use super::{
     lifting::loop_dir,
     programs::programs,
     recording::{RecordLock, StateLock},
-    remainders,
+    relocating, remainders,
     review_cli::ReviewClone,
     write_atomic,
 };
@@ -25,11 +25,11 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
             Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
-            is_group_epic, later_edits,
+            is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map},
-            named_in, place, unknown_rest,
+            named_in, place, renamed, siblings_in, unknown_rest,
         },
-        forge::{EpicView, ForgeKind, Issue, RunForge},
+        forge::{EpicView, FailureKind, ForgeKind, Issue, RunForge},
         landed::{Landed, LandedGit as _},
         lift_carry::CarryGit as _,
         table::{StateTable, StepKind, StepState, project_of},
@@ -82,6 +82,8 @@ pub struct EpicMapArgs {
 const SNAPSHOT: &str = "snapshot.json";
 const SNAPSHOT_ID: &str = "snapshot.id";
 const TO_JUDGE: &str = "to-judge.json";
+/// The lines of the freeze.
+const SAID: &str = "said.txt";
 const MAP: &str = "map.json";
 const TREES: &str = "trees";
 /// Beside the cycles: what the landings brought so far.
@@ -97,10 +99,27 @@ fn cycle_dir(run: &Run, cycle: u8) -> PathBuf {
     folder(run).join(format!("cycle-{cycle}"))
 }
 
-/// The record at `path` of `place`.
-fn kept<T: Record<Id = Place>>(path: &Path, place: &Place) -> Result<Option<T>, String> {
-    let text = read_optional_text(path)?;
-    record::read(&path.display().to_string(), text.as_deref(), place).map_err(|why| why.to_string())
+/// The changes of name of the epic's repositories.
+type Moves = [(String, String)];
+
+/// The record at `path` of `place`, as it was written: before one of `moves` it may
+/// name the epic as it was then.
+fn kept<T: Record<Id = Place>>(
+    path: &Path,
+    place: &Place,
+    moves: &Moves,
+) -> Result<Option<T>, String> {
+    let Some(text) = read_optional_text(path)? else {
+        return Ok(None);
+    };
+    let name = path.display().to_string();
+    let record: T = record::take(&name, &text).map_err(|why| why.to_string())?;
+    let found = renamed(&record.id(), moves)?;
+    if found == *place {
+        Ok(Some(record))
+    } else {
+        Err(format!("{name} is of {found}, not of {place}"))
+    }
 }
 
 /// The snapshot recorded in `dir`, with its id. One whose id was not written
@@ -108,7 +127,7 @@ fn kept<T: Record<Id = Place>>(path: &Path, place: &Place) -> Result<Option<T>, 
 ///
 /// # Errors
 /// One that is damaged, or not the one that its id names.
-fn saved(dir: &Path, place: &Place) -> Result<Option<(Snapshot, Digest)>, String> {
+fn saved(dir: &Path, place: &Place, moves: &Moves) -> Result<Option<(Snapshot, Digest)>, String> {
     let path = dir.join(SNAPSHOT);
     let Some(id) = read_optional_text(&dir.join(SNAPSHOT_ID))? else {
         return Ok(None);
@@ -121,7 +140,7 @@ fn saved(dir: &Path, place: &Place) -> Result<Option<(Snapshot, Digest)>, String
         let path = path.display();
         return Err(format!("{path} is not the snapshot {}", id.trim()));
     }
-    Ok(kept(&path, place)?.map(|snapshot| (snapshot, found)))
+    Ok(kept(&path, place, moves)?.map(|snapshot| (snapshot, found)))
 }
 
 /// Record `snapshot`, and then its id: a stop between them leaves none.
@@ -219,10 +238,14 @@ pub(super) async fn grow(
     let _lock = StateLock::take(run, "grown")?;
     let path = folder(run).join(GROWN);
     let place = place(&epic, 1);
-    let mut grown = kept(&path, &place)?.unwrap_or_else(|| Grown {
-        place,
-        gathered: Gathered::default(),
-    });
+    let moves = relocating::moves(run)?;
+    let mut grown = match kept::<Grown>(&path, &place, &moves)? {
+        Some(grown) => renamed(&grown, &moves)?,
+        None => Grown {
+            place,
+            gathered: Gathered::default(),
+        },
+    };
     grown.gathered.take(brought);
     write_atomic(&path, &record::write(&grown)?)?;
     Ok(lines)
@@ -245,21 +268,23 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     let dir = cycle_dir(&run, args.cycle);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let _lock = RecordLock::take(dir.join("lock"), "snapshot", &args.cycle.to_string())?;
+    let moves = relocating::moves(&run)?;
     let mut earlier = Vec::new();
     let mut interfaces: BTreeMap<String, Interface> = BTreeMap::new();
     for cycle in 1..args.cycle {
         let (dir, at) = (cycle_dir(&run, cycle), place(&epic, cycle));
-        let (snapshot, id) = saved(&dir, &at)?
+        let (snapshot, id) = saved(&dir, &at, &moves)?
             .filter(|(snapshot, _)| snapshot.is_complete())
             .ok_or_else(|| format!("cycle {cycle} has no complete snapshot"))?;
-        let map: Map =
-            kept(&dir.join(MAP), &at)?.ok_or_else(|| format!("cycle {cycle} has no map"))?;
+        let map: Map = kept(&dir.join(MAP), &at, &moves)?
+            .ok_or_else(|| format!("cycle {cycle} has no map"))?;
         map.check(&snapshot, &id)?;
-        let all = map.interfaces.all().iter().cloned();
-        interfaces.extend(all.map(|one| (one.name.clone(), one)));
-        earlier.push(snapshot);
+        for one in map.interfaces.all() {
+            interfaces.insert(one.name.clone(), renamed(one, &moves)?);
+        }
+        earlier.push(renamed(&snapshot, &moves)?);
     }
-    let known = saved(&dir, &at)?;
+    let known = saved(&dir, &at, &moves)?;
     if let Some((snapshot, id)) = &known
         && snapshot.is_complete()
     {
@@ -269,16 +294,21 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             ));
         }
         let clones = with_forge(&epic, async |forge, _| {
-            Ok(clones(
-                forge,
-                snapshot.revisions.iter().map(|it| it.project.as_str()),
-            )
-            .await)
+            let projects = snapshot.revisions.iter().map(|it| it.project.as_str());
+            Ok(clones(forge, projects, &moves).await)
         })?;
         let missing = landed::in_git(|| again(&dir, snapshot, &clones))?;
-        return Ok(Outcome::ok(answer(&dir, Vec::new(), &missing, id)));
+        if !dir.join(TO_JUDGE).exists() {
+            ask(&dir, snapshot, id)?;
+        }
+        // The freeze may have been stopped before it could say them.
+        let said = read_optional_text(&dir.join(SAID))?.unwrap_or_default();
+        let lines = said.lines().map(str::to_owned).collect();
+        return Ok(Outcome::ok(answer(&dir, lines, &missing, id)));
     }
-    let left = last_left(&epic, args)?;
+    let left = last_left(&epic, args, &moves)?;
+    // The commits that were read stay those of the cycle.
+    let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {
         run: &run,
         table: run.table()?,
@@ -286,21 +316,28 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         dir: &dir,
         earlier: &earlier,
         interfaces,
-        // The commits that were read stay those of the cycle.
-        pinned: known.map(|(snapshot, _)| snapshot.revisions),
+        pinned: known.transpose()?,
+        moves: &moves,
         left,
         without: without(args)?,
     };
     let read = with_forge(&epic, async |forge, _| freeze.read(forge, &landed).await)?;
     let (snapshot, mut lines, missing) = landed::in_git(|| freeze.complete(read))?;
-    let id = save(&dir, &snapshot)?;
-    let open = serde_json::to_string_pretty(&Judged::open(&snapshot, &id));
-    let open = open.map_err(|error| error.to_string())?;
-    write_atomic(&dir.join(TO_JUDGE), &(open + "\n"))?;
     for one in &snapshot.left_out {
         lines.push(format!("left-out {}: {}", one.reference, one.why));
     }
+    // These first: with its id, a snapshot is finished.
+    write_atomic(&dir.join(SAID), &(lines.join("\n") + "\n"))?;
+    ask(&dir, &snapshot, &Digest::of(&record::write(&snapshot)?))?;
+    let id = save(&dir, &snapshot)?;
     Ok(Outcome::ok(answer(&dir, lines, &missing, &id)))
+}
+
+/// Write what is to be judged of `snapshot`, whose id is `id`.
+fn ask(dir: &Path, snapshot: &Snapshot, id: &Digest) -> Result<(), String> {
+    let open = serde_json::to_string_pretty(&Judged::open(snapshot, id));
+    let open = open.map_err(|error| error.to_string())?;
+    write_atomic(&dir.join(TO_JUDGE), &(open + "\n"))
 }
 
 /// The lines of an answer. Its last one says whether the snapshot is whole.
@@ -319,14 +356,10 @@ const fn whole(complete: bool) -> &'static str {
 /// The issues that `--without` leaves out, each with its reason.
 fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
     let one = |pair: &[String]| match pair {
-        [name, why]
-            if (project_of(name).is_some() || is_group_epic(name)) && !why.trim().is_empty() =>
-        {
-            Ok(LeftOut {
-                reference: name.clone(),
-                why: why.clone(),
-            })
-        }
+        [name, why] if is_source(name) && !why.trim().is_empty() => Ok(LeftOut {
+            reference: name.clone(),
+            why: why.clone(),
+        }),
         _ => Err(format!("--without {pair:?} is no issue and reason")),
     };
     args.without.chunks(2).map(one).collect()
@@ -336,7 +369,7 @@ fn without(args: &EpicSnapshotArgs) -> Result<Vec<LeftOut>, String> {
 ///
 /// # Errors
 /// A later cycle without one, and a record that is damaged or another's.
-fn last_left(epic: &str, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String> {
+fn last_left(epic: &str, args: &EpicSnapshotArgs, moves: &Moves) -> Result<Vec<Carried>, String> {
     let Some(path) = &args.left else {
         if args.cycle == 1 {
             return Ok(Vec::new());
@@ -348,22 +381,33 @@ fn last_left(epic: &str, args: &EpicSnapshotArgs) -> Result<Vec<Carried>, String
     let text = read_optional_text(path)?.ok_or_else(|| format!("{name} is not there"))?;
     let left: Left = record::take(&name, &text).map_err(|why| why.to_string())?;
     let last = matches!(left.place.unit, Unit::Epic { cycle } if cycle + 1 == args.cycle);
-    if !last || left.place.subject != epic {
+    if !last || renamed(&left.place.subject, moves)? != epic {
         let place = &left.place;
         return Err(format!("{name}: {place} hands nothing on to this cycle"));
     }
     carried_from(&left)
 }
 
-/// Where to clone each project from, or why nobody knows.
-type Clones = BTreeMap<String, Result<String, String>>;
+/// Where to clone each project from, with its present name, or why nobody knows.
+type Clones = BTreeMap<String, Result<(String, String), String>>;
 
-async fn clones<'a>(forge: &dyn RunForge, projects: impl Iterator<Item = &'a str>) -> Clones {
+async fn clones<'a>(
+    forge: &dyn RunForge,
+    projects: impl Iterator<Item = &'a str>,
+    moves: &Moves,
+) -> Clones {
     let mut all = Clones::new();
     for project in projects {
         if !all.contains_key(project) {
-            let settings = forge.settings(project).await;
-            let url = settings.map(|it| it.clone_url).map_err(|it| it.to_string());
+            let now = moves.iter().fold(
+                project,
+                |name, (from, to)| {
+                    if name == from { to } else { name }
+                },
+            );
+            let settings = forge.settings(now).await;
+            let url = settings.map(|it| (it.clone_url, now.to_owned()));
+            let url = url.map_err(|it| it.to_string());
             all.insert(project.to_owned(), url);
         }
     }
@@ -372,11 +416,10 @@ async fn clones<'a>(forge: &dyn RunForge, projects: impl Iterator<Item = &'a str
 
 /// The frozen tree of `pinned` beneath `dir`, there already or made.
 fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
-    let project = pinned.project.as_str();
-    let url = match clones.get(project) {
-        Some(Ok(url)) => Ok(url.as_str()),
-        Some(Err(why)) => Err(why.as_str()),
-        None => Err("its settings were not read"),
+    let (url, project) = match clones.get(&pinned.project) {
+        Some(Ok((url, now))) => (Ok(url.as_str()), now.as_str()),
+        Some(Err(why)) => (Err(why.as_str()), pinned.project.as_str()),
+        None => (Err("its settings were not read"), pinned.project.as_str()),
     };
     let to = dir.join(TREES).join(pinned.tree());
     Bare::checked_out((url, project), &to, pinned.head.as_str())
@@ -504,6 +547,7 @@ struct Freeze<'a> {
     interfaces: BTreeMap<String, Interface>,
     /// The commits of an incomplete snapshot of the cycle.
     pinned: Option<Vec<Pinned>>,
+    moves: &'a Moves,
     /// What the last cycle hands on.
     left: Vec<Carried>,
     without: Vec<LeftOut>,
@@ -570,7 +614,7 @@ impl Freeze<'_> {
         self.targets(forge, &mut read).await?;
         self.remainders(forge, &mut read).await?;
         let projects = read.revisions.iter().map(|it| it.project.as_str());
-        read.clones = clones(forge, projects).await;
+        read.clones = clones(forge, projects, self.moves).await;
         Ok(read)
     }
 
@@ -595,6 +639,22 @@ impl Freeze<'_> {
             }
         }
         read.listed = children.len();
+        // GitLab lists the epics within it apart.
+        match forge.nested_epics(epic).await {
+            Ok(nested) => {
+                for name in nested {
+                    read.listed += 1;
+                    match forge.read_epic(&name).await {
+                        Ok(view) => children.push(of_epic(Role::Child, &name, &view)),
+                        Err(error) => read.missing.push(missing(name, error.to_string())),
+                    }
+                }
+            }
+            Err(error) => {
+                let what = format!("the epics in {epic}");
+                read.missing.push(missing(what, error.to_string()));
+            }
+        }
         let mut asked: BTreeSet<&str> = BTreeSet::new();
         for step in &self.table.steps {
             let Some(issue) = step.issue.as_deref() else {
@@ -625,6 +685,8 @@ impl Freeze<'_> {
         let all = std::iter::once(&self.at.subject).chain(issues);
         let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
         let mut names: Vec<String> = Vec::new();
+        // Those that may be a word and a number.
+        let mut unsure: BTreeSet<String> = BTreeSet::new();
         for source in &read.sources {
             if source.role == Role::Earlier {
                 continue;
@@ -632,7 +694,16 @@ impl Freeze<'_> {
             let own = project_of(&source.reference).into_iter();
             let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
             let text = format!("{}\n\n{}", source.title, source.body);
-            for name in named_in(&text, &projects, group_of(forge, &source.reference)) {
+            let group = group_of(forge, &source.reference);
+            let siblings = group.map_or_else(Vec::new, |group| siblings_in(&text, group));
+            let mut found = named_in(&text, &projects, group, &read.host);
+            for name in &siblings {
+                if !found.contains(name) {
+                    unsure.insert(name.clone());
+                }
+            }
+            found.extend(siblings);
+            for name in found {
                 let there = read.sources.iter().map(|it| &it.reference).chain(&names);
                 let mut there = there.chain(read.missing.iter().map(|it| &it.what));
                 if !there.any(|it| it.eq_ignore_ascii_case(&name)) {
@@ -664,6 +735,12 @@ impl Freeze<'_> {
                 read.left_out.push(is_pr(name));
                 continue;
             }
+            if is_elsewhere(&name) {
+                read.named += 1;
+                let why = "it is on another forge than the epic";
+                read.missing.push(missing(name, why));
+                continue;
+            }
             if is_group_epic(&name) {
                 read.named += 1;
                 match forge.read_epic(&name).await {
@@ -688,6 +765,14 @@ impl Freeze<'_> {
                     };
                     read.named += 1;
                     read.sources.push(source(role, &name, &issue));
+                }
+                // GitLab says the same of what isn't there and of what is closed to
+                // the account, so the line names it.
+                Err(error) if error.kind == FailureKind::NotFound && unsure.contains(&name) => {
+                    read.left_out.push(LeftOut {
+                        why: "the group has no such issue, or the account can't read it".to_owned(),
+                        reference: name,
+                    });
                 }
                 Err(error) => {
                     read.named += 1;
@@ -805,6 +890,13 @@ impl Freeze<'_> {
         all.carried.extend(rest);
         all.carried.extend(self.left.iter().cloned());
         self.children(&mut all);
+        let mut earlier: Vec<Child> = Vec::new();
+        for name in self.earlier.iter().flat_map(Snapshot::children) {
+            let mut known = all.children.iter().chain(&earlier);
+            if !known.any(|it| it.name == name.name) {
+                earlier.push(child(&self.table, &name.name));
+            }
+        }
         let later = self.later(&mut read, &trees, &mut all)?;
         let mut snapshot = Snapshot {
             place: self.at.clone(),
@@ -813,6 +905,7 @@ impl Freeze<'_> {
             criteria: criteria(&all.sources),
             revisions: read.revisions,
             gathered: all,
+            earlier,
             collected: Collected {
                 children: read.listed,
                 named: read.named,
@@ -840,8 +933,9 @@ impl Freeze<'_> {
         texts(self.dir, &snapshot)?;
         snapshot.missing.clone_from(&gone);
         let path = folder(self.run).join(GROWN);
-        let grown: Option<Grown> = kept(&path, &place(&self.at.subject, 1))?;
+        let grown: Option<Grown> = kept(&path, &place(&self.at.subject, 1), self.moves)?;
         let grown = grown.map_or_else(Gathered::default, |it| it.gathered);
+        let grown = renamed(&grown, self.moves)?;
         let mut lines = read.lines;
         for line in snapshot.gathered.differences(&grown, self.earlier) {
             if !lines.contains(&line) {
@@ -915,14 +1009,9 @@ impl Freeze<'_> {
             let known = self.earlier.iter().flat_map(|it| &it.later);
             let known: BTreeSet<(&String, &Commit)> =
                 known.map(|it| (&it.tree, &it.commit)).collect();
-            let on = (pinned.project.as_str(), pinned.branch.as_str());
-            for edit in later_edits(&git, &read.look.landed, on, &changes)? {
-                if !known.contains(&(&edit.tree, &edit.commit))
-                    && git.is_ancestor(edit.commit.as_str(), pinned.head.as_str())?
-                {
-                    later.push(edit);
-                }
-            }
+            let edits = later_edits(&git, &read.look.landed, pinned, &changes)?;
+            let is_new = |edit: &LaterEdit| !known.contains(&(&edit.tree, &edit.commit));
+            later.extend(edits.into_iter().filter(is_new));
         }
         Ok(later)
     }
@@ -1000,8 +1089,8 @@ pub(super) fn map_verb(args: &EpicMapArgs) -> Verb {
     }
     let dir = cycle_dir(&run, args.cycle);
     let at = place(&run.epic(), args.cycle);
-    let (snapshot, id) =
-        saved(&dir, &at)?.ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
+    let (snapshot, id) = saved(&dir, &at, &relocating::moves(&run)?)?
+        .ok_or_else(|| format!("cycle {} has no snapshot", args.cycle))?;
     let name = args.judged.display();
     let text = read_optional_text(&args.judged)?.ok_or_else(|| format!("{name} is not there"))?;
     let judged: Judged = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;

@@ -128,16 +128,29 @@ pub struct Drawn {
 }
 
 impl Drawn {
-    /// The length of the longest of its beginnings of `path`.
     fn holds(&self, path: &TreePath) -> Option<usize> {
-        let begins = |start: &&String| {
-            let start = start.trim_end_matches('/');
-            path.as_str()
-                .strip_prefix(start)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        self.within.iter().filter(begins).map(String::len).max()
+        longest(&self.within, path)
     }
+}
+
+/// The length of the longest beginning of `path` in `within`.
+fn longest(within: &[String], path: &TreePath) -> Option<usize> {
+    let starts = within.iter().map(|start| start.trim_end_matches('/'));
+    let begins = |start: &&str| {
+        path.as_str()
+            .strip_prefix(start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    starts.filter(begins).map(str::len).max()
+}
+
+/// Which of `areas` holds `path`. Of two that name the same, it is the last: a
+/// part is drawn after the whole.
+fn home(areas: &[Area], path: &TreePath) -> Option<usize> {
+    let held = areas.iter().enumerate();
+    held.filter_map(|(at, area)| Some((longest(&area.within, path)?, at)))
+        .max()
+        .map(|(_, at)| at)
 }
 
 /// What the driver judges, and nothing that a program can tell.
@@ -293,6 +306,8 @@ pub struct Area {
     pub name: Assignment,
     pub title: String,
     pub by: By,
+    /// The trees, folders and files that it was drawn with.
+    pub within: Vec<String>,
     /// Its changed paths.
     pub paths: Vec<TreePath>,
     /// Those of its paths, and one between two areas in both.
@@ -364,11 +379,7 @@ impl Map {
             snapshot.criteria.iter().map(|it| it.id.as_str()),
             self.requirements.iter().map(|it| it.id.as_str()),
         )?;
-        let known: BTreeSet<&str> = gathered
-            .children
-            .iter()
-            .map(|it| it.name.as_str())
-            .collect();
+        let known: BTreeSet<&str> = snapshot.children().map(|it| it.name.as_str()).collect();
         for one in &self.requirements {
             let children = one.answer.children.all();
             if let Some(child) = children.iter().find(|it| !known.contains(it.as_str())) {
@@ -439,15 +450,16 @@ impl Map {
             said.into_iter(),
             told.into_iter(),
         )?;
-        for area in &self.areas {
+        for (at, area) in self.areas.iter().enumerate() {
             let listed: BTreeSet<&str> = area.interfaces.iter().map(String::as_str).collect();
             if let Some(name) = listed.iter().find(|name| !names.contains(*name)) {
                 return Err(format!("area {}: `{name}` is no interface", area.name));
             }
             let own: BTreeSet<&TreePath> = area.paths.iter().collect();
             for one in interfaces {
-                if one.paths().any(|path| own.contains(path)) && !listed.contains(one.name.as_str())
-                {
+                let is_here =
+                    |path: &TreePath| own.contains(path) || home(&self.areas, path) == Some(at);
+                if one.paths().any(is_here) && !listed.contains(one.name.as_str()) {
                     return Err(format!("area {} leaves out {}", area.name, one.name));
                 }
             }
@@ -607,6 +619,7 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
             name: drawn.name.clone(),
             title: drawn.title.clone(),
             by: By::Judgment,
+            within: drawn.within.clone(),
             paths: Vec::new(),
             interfaces: Vec::new(),
             carried: Vec::new(),
@@ -615,18 +628,10 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
     if areas.is_empty() {
         return Err("it draws no area".to_owned());
     }
-    let home = |path: &TreePath| {
-        let held = judged.areas.iter().enumerate();
-        // Of two that name the same, the first.
-        held.rev()
-            .filter_map(|(at, drawn)| Some((drawn.holds(path)?, at)))
-            .max_by_key(|(length, _)| *length)
-            .map(|(_, at)| at)
-    };
     let mut outside: Vec<&str> = Vec::new();
     let mut at_home: BTreeMap<&TreePath, usize> = BTreeMap::new();
     for path in snapshot.paths().into_keys() {
-        match home(path) {
+        match home(&areas, path) {
             Some(at) => {
                 areas[at].paths.push(path.clone());
                 at_home.insert(path, at);
@@ -638,12 +643,11 @@ fn areas(snapshot: &Snapshot, judged: &Judged) -> Result<Vec<Area>, String> {
         return Err(format!("no area holds {}", some("changed path", &outside)));
     }
     for one in judged.interfaces.all() {
-        let mut own: BTreeSet<usize> = one
-            .paths()
-            .filter_map(|path| at_home.get(path).copied())
-            .collect();
+        // A side that nobody changed counts too.
+        let sides = one.paths().filter_map(|path| home(&areas, path));
+        let mut own: BTreeSet<usize> = sides.collect();
         if own.is_empty() {
-            own.insert(one.paths().find_map(home).unwrap_or_default());
+            own.insert(0);
         }
         for at in own {
             areas[at].interfaces.push(one.name.clone());

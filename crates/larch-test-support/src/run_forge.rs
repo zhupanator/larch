@@ -1514,9 +1514,20 @@ impl RunForge for FakeRunForge {
         boxed(Ok(state
             .issues
             .iter()
+            .filter(|(name, _)| !name.contains('&'))
             .filter(|(_, issue)| issue.parent.as_deref() == Some(epic))
             .map(|(reference, issue)| Self::issue_view(reference, issue))
             .collect()))
+    }
+
+    fn nested_epics<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("nested_epics").map(|()| {
+            let state = self.state();
+            let nested = state.issues.iter().filter(|(name, issue)| {
+                name.contains('&') && issue.parent.as_deref() == Some(epic)
+            });
+            nested.map(|(name, _)| name.clone()).collect()
+        }))
     }
 
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {

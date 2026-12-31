@@ -18,8 +18,8 @@ mod tests;
 use super::{
     forge::ForgeKind,
     landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
+    relocation::rename_project,
     staging::issues_named,
-    table::project_of,
 };
 use crate::{
     review_engine::{
@@ -30,8 +30,9 @@ use crate::{
     text::balanced_fence_line_indices,
 };
 use map::Interface;
-use regex::Regex;
-use serde::{Deserialize, Serialize};
+use regex::{Captures, Regex};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -244,8 +245,8 @@ fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)>
             found.push(([at + 1, at + 1], vec![line]));
             open = true;
         } else if open && blank && margin.is_some_and(|it| indent <= it) && !fenced.contains(&at) {
-            // Prose after the list.
-            open = false;
+            // Prose after the list: another one can follow, wherever it stands.
+            (margin, open) = (None, false);
         } else if open && let Some((span, text)) = found.last_mut() {
             text.extend(&lines[span[1]..=at]);
             span[1] = at + 1;
@@ -313,10 +314,14 @@ static EPIC: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a constant pattern")
 });
 
-/// The issues that `text`, of an issue of `projects`' first, names outside its
-/// code. On GitLab, where the text is one of `group`, the epics too.
-#[must_use]
-pub fn named_in(text: &str, projects: &[&str], group: Option<&str>) -> Vec<String> {
+/// The page of an issue or an epic, with its host.
+static PAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"https?://([^/\s]+)/[^\s()<>\[\]]*?/(?:issues|work_items|epics)/[1-9][0-9]*\b")
+        .expect("a constant pattern")
+});
+
+/// `text` without its code.
+fn prose(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let fenced = balanced_fence_line_indices(&lines);
     let mut prose = String::new();
@@ -334,7 +339,52 @@ pub fn named_in(text: &str, projects: &[&str], group: Option<&str>) -> Vec<Strin
         }
         prose.push('\n');
     }
+    prose
+}
+
+/// A project's issue by the project's own name, without its group.
+static SIBLING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\s(\[,;])([A-Za-z0-9_][A-Za-z0-9._-]*)#([1-9][0-9]*)\b")
+        .expect("a constant pattern")
+});
+
+/// The issues that `text`, of GitLab's `group`, may name as `<project>#<n>` of the
+/// same group. A word with a number, as `step#3`, looks the same: only the forge
+/// can tell.
+#[must_use]
+pub fn siblings_in(text: &str, group: &str) -> Vec<String> {
+    let prose = prose(text);
+    let mut names = Vec::new();
+    for found in SIBLING.captures_iter(&prose) {
+        let name = format!("{group}/{}#{}", &found[1], &found[2]);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The issues that `text`, of an issue of `projects`' first, names outside its
+/// code. On GitLab, where the text is one of `group`, the epics too. One of
+/// another forge than that at `host` is named by its page.
+#[must_use]
+pub fn named_in(text: &str, projects: &[&str], group: Option<&str>, host: &str) -> Vec<String> {
+    let mut elsewhere: Vec<String> = Vec::new();
+    let prose = prose(text);
+    let prose = PAGE.replace_all(&prose, |found: &Captures<'_>| {
+        let page = found[0].to_owned();
+        let at = found[1].to_lowercase();
+        if at.strip_prefix("www.").unwrap_or(&at) == host.to_lowercase() {
+            return page;
+        }
+        if !elsewhere.contains(&page) {
+            elsewhere.push(page);
+        }
+        " ".to_owned()
+    });
     let mut names = issues_named(&prose, projects);
+    // `../docs#3` is a link to a file.
+    names.retain(|name| is_issue(name));
     if let Some(own) = group {
         for found in EPIC.captures_iter(&prose) {
             let part = |at: usize| found.get(at).map(|it| it.as_str());
@@ -346,13 +396,40 @@ pub fn named_in(text: &str, projects: &[&str], group: Option<&str>) -> Vec<Strin
             }
         }
     }
+    names.extend(elsewhere);
     names
+}
+
+/// Whether `reference` names an issue: `<project>#<n>`. A project's name can
+/// begin with a dot, as `.github` does.
+fn is_issue(reference: &str) -> bool {
+    let of_project = |(project, number): (&str, &str)| {
+        let whole =
+            |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_whitespace);
+        number.parse::<u64>().is_ok_and(|number| number > 0)
+            && project.contains('/')
+            && project.split('/').all(whole)
+    };
+    reference.rsplit_once('#').is_some_and(of_project)
+}
+
+/// Whether `reference` names an issue or an epic, of this forge or, by its page,
+/// of another.
+#[must_use]
+pub fn is_source(reference: &str) -> bool {
+    is_issue(reference) || is_group_epic(reference) || is_elsewhere(reference)
+}
+
+/// Whether `reference` is the page of an issue of another forge.
+#[must_use]
+pub fn is_elsewhere(reference: &str) -> bool {
+    PAGE.is_match(reference)
 }
 
 /// Whether `reference` names a GitLab epic.
 #[must_use]
 pub fn is_group_epic(reference: &str) -> bool {
-    reference.contains('&')
+    !is_elsewhere(reference) && reference.contains('&')
 }
 
 /// An interface as the text of a PR says it: an item beneath a heading on
@@ -527,18 +604,23 @@ pub struct LaterEdit {
     pub paths: Vec<Touched>,
 }
 
-/// The later commits on `tree`, a target of `project`, that `landed` relates to
-/// the epic's `changes`.
+/// The later commits up to the head of `pinned` that `landed` relates to the
+/// epic's `changes`.
 ///
 /// # Errors
 /// A commit that can't be read.
 pub fn later_edits(
     git: &impl LandedGit,
     landed: &Landed,
-    (project, branch): (&str, &str),
+    pinned: &Pinned,
     changes: &[Change],
 ) -> Result<Vec<LaterEdit>, String> {
-    let tree = tree_name(project, branch);
+    let tree = pinned.tree();
+    // A commit that isn't in the clone isn't in the branch.
+    let is_read = |commit: &str| {
+        git.is_ancestor(commit, pinned.head.as_str())
+            .unwrap_or(false)
+    };
     let own: Vec<&Change> = changes
         .iter()
         .filter(|change| change.tree == tree)
@@ -547,6 +629,7 @@ pub fn later_edits(
     for change in &own {
         if let (Some(before), Some(last)) = (&change.before, &change.last)
             && !change.paths.is_empty()
+            && is_read(last.as_str())
         {
             let files = git.changes(before.as_str(), last.as_str())?;
             added.push((change, lines_of(&files, '+')));
@@ -561,7 +644,11 @@ pub fn later_edits(
                 .as_ref()
                 .is_some_and(|last| last.as_str() == later.commit)
         });
-        if (later.project.as_str(), later.branch.as_str()) != (project, branch) || of_epic {
+        let on = (later.project.as_str(), later.branch.as_str());
+        if on != (pinned.project.as_str(), pinned.branch.as_str())
+            || of_epic
+            || !is_read(&later.commit)
+        {
             continue;
         }
         let parents = git.parents(&later.commit)?;
@@ -872,6 +959,45 @@ impl Gathered {
     }
 }
 
+/// `record` with each project of `moves`, from its old name to its new one in
+/// their order, under the name that it has now.
+///
+/// What was read stays as it is: a source's title and text, its page, and the
+/// reasons that somebody gave. So it is for comparing with new records: the record
+/// itself, whose id others name, is never rewritten.
+///
+/// # Errors
+/// A record that isn't one with the other names.
+pub fn renamed<T: Serialize + DeserializeOwned>(
+    record: &T,
+    moves: &[(String, String)],
+) -> Result<T, String> {
+    let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    rename(&mut value, moves);
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+fn rename(value: &mut Value, moves: &[(String, String)]) {
+    match value {
+        Value::String(text) => {
+            for (from, to) in moves {
+                let [old, new] = [from, to].map(|name| tree_name(name, ""));
+                *text = text.strip_prefix(&old).map_or_else(
+                    || rename_project(text, from, to),
+                    |rest| format!("{new}{rest}"),
+                );
+            }
+        }
+        Value::Array(all) => all.iter_mut().for_each(|one| rename(one, moves)),
+        Value::Object(all) => {
+            let as_read = |key: &str| matches!(key, "title" | "body" | "url" | "why" | "text");
+            let all = all.iter_mut().filter(|(key, _)| !as_read(key));
+            all.for_each(|(_, one)| rename(one, moves));
+        }
+        _ => {}
+    }
+}
+
 /// What the landings brought one by one while the epic ran.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -915,6 +1041,9 @@ pub struct Snapshot {
     pub host: String,
     pub revisions: Vec<Pinned>,
     pub gathered: Gathered,
+    /// The other children that earlier cycles read. Nothing of theirs is read
+    /// anew, and they can still answer a criterion.
+    pub earlier: Vec<Child>,
     pub collected: Collected,
     pub left_out: Vec<LeftOut>,
     /// The inventory that [`criteria`] gives of the sources.
@@ -958,6 +1087,11 @@ impl Snapshot {
         all
     }
 
+    /// Every child that can answer a criterion.
+    pub fn children(&self) -> impl Iterator<Item = &Child> {
+        self.gathered.children.iter().chain(&self.earlier)
+    }
+
     fn of_role(&self, role: Role) -> usize {
         self.gathered
             .sources
@@ -990,7 +1124,7 @@ impl Record for Snapshot {
         let trees = self.revisions.iter().map(|it| it.tree().to_lowercase());
         distinct("a target branch", trees)?;
         distinct("a source", gathered.sources.iter().map(|it| &it.reference))?;
-        distinct("a child", gathered.children.iter().map(|it| &it.name))?;
+        distinct("a child", self.children().map(|it| &it.name))?;
         distinct("a PR", gathered.changes.iter().map(|it| &it.pr))?;
         distinct("a carried item", gathered.carried.iter().map(|it| &it.id))?;
         distinct(
@@ -998,8 +1132,7 @@ impl Record for Snapshot {
             self.touches.iter().map(|it| &it.name),
         )?;
         for source in &gathered.sources {
-            let is_issue = project_of(&source.reference).is_some();
-            if !(is_issue || is_group_epic(&source.reference) || source.role == Role::Epic) {
+            if !is_source(&source.reference) && source.role != Role::Epic {
                 return Err(format!("`{}` is no issue", source.reference));
             }
             if source.digest != Source::digest_of(&source.title, &source.body) {

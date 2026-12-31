@@ -21,7 +21,7 @@ use super::table::{
     parse_moved_for, parse_waiting_for, reference_step, render_found_for, render_moved,
     render_waiting,
 };
-use crate::{DescriptionWriter, check_shared_description_write};
+use crate::{DescriptionWriter, check_shared_description_write, without_epic_proposal};
 use std::collections::BTreeMap;
 use std::{fmt::Write as _, num::NonZeroU8};
 
@@ -63,7 +63,8 @@ pub fn read_block(body: &str, name: &str) -> Option<String> {
     Some(lines[start + 1..stop].concat())
 }
 
-/// `body` as its authors wrote it: without the blocks that larch keeps in it.
+/// `body` as its authors wrote it: without the blocks that larch keeps in it, the
+/// record of `/epic` included.
 #[must_use]
 pub fn without_blocks(body: &str) -> String {
     let mut text = body.to_owned();
@@ -73,7 +74,7 @@ pub fn without_blocks(body: &str) -> String {
             text = [lines[..start].concat(), lines[stop + 1..].concat()].concat();
         }
     }
-    text
+    without_epic_proposal(&text)
 }
 
 /// Replace, insert, or (with `None`) remove one block.

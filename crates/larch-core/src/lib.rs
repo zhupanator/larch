@@ -437,6 +437,7 @@ pub use issue::{
     IMPLEMENT_EPIC_MARKER_PREFIX, MALFORMED_EPIC_DESCRIPTION, NESTED_DESCRIPTION_BLOCKS,
     check_shared_description_write, compose_gitlab_epic_description, description_blocks,
     epic_proposal_block, has_implement_epic_marker, with_epic_proposal_block,
+    without_epic_proposal,
 };
 pub use issue::{
     MAX_TRIAGE_EVIDENCE_BYTES, MAX_TRIAGE_PROBE_BYTES, TRIAGE_MARKER_END, TRIAGE_MARKER_START,

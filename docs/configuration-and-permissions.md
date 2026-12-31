@@ -91,6 +91,10 @@ The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forw
 
 Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, all `larch:`-prefixed entries sort **before** `Skill(research)` and `Skill(review)` (whose first letters are `r` and `r`). Sort the whole block with `sort -u` to verify if you extend it. This section reflects currently-documented Claude Code behavior; consult the upstream docs above if matching semantics change in a future release.
 
+## The reviewers of `/implement-epic`
+
+`LARCH_IMPLEMENT_EPIC_REVIEWERS` and `LARCH_IMPLEMENT_EPIC_PRICES` each name a file that replaces a shipped table of protocol 2: which model reviews, and what a call costs. Protocol 3, which is inactive, has two tables of its own, `panel.tsv` and `panel-prices.tsv` in `skills/implement-epic/`. No setting replaces them: a run keeps those of the installation it started with. See [Reviewers](implement-epic.md#reviewers), [Protocol 3's reviewers](implement-epic.md#protocol-3s-reviewers) and [Prices](implement-epic.md#prices).
+
 ## Permission of `checks run`
 
 `/implement-epic` starts its step owners as the agent type `larch:epic-owner` and their fixers as `larch:epic-fixer`, at medium effort. An `Agent(...)` permission rule that names allowed types must allow both and `general-purpose`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, outranks the effort the launch asks for. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` must stay 3 or more, since a fixer is the third layer below the operator's session.

@@ -97,7 +97,7 @@ pub fn affected(
 
 /// The packages of the workspace, from the manifests in `crates/`. Each names
 /// a workspace package it depends on at the start of a line.
-fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+pub fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     let mut packages = Vec::new();
     let entries = fs::read_dir(root.join("crates")).map_err(|error| error.to_string())?;
     for entry in entries {

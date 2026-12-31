@@ -15,7 +15,7 @@ use std::{
 
 use larch_adapters::UNCOMMITTED_SESSION_SETUP_MARKER;
 use larch_core::{KvDocument, ParseOptions};
-use larch_test_support::write_program;
+use larch_test_support::{CLEANUP_TMP_ROOT, assert_cleanup_stays_in, write_program};
 use tempfile::TempDir;
 
 const PUBLICATION_PAUSE_MARKER: &str = ".larch-session-setup-publication-paused";
@@ -86,6 +86,7 @@ fn larch_command(root: &Path) -> Command {
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("HOME", root.join("home"))
         .env("TMPDIR", root.join("tmp"))
+        .env(CLEANUP_TMP_ROOT, root.join("tmp"))
         .env("PATH", "")
         .env_remove("CLAUDE_PLUGIN_ROOT")
         .env_remove("CLAUDE_PROJECT_DIR")
@@ -104,9 +105,24 @@ fn larch_command(root: &Path) -> Command {
     command
 }
 
+/// `cleanup run`, which can delete nothing outside the sandbox.
+fn cleanup_command(root: &Path) -> Command {
+    let mut command = larch_command(root);
+    assert_cleanup_stays_in(&command, root);
+    command.args(["cleanup", "run"]);
+    command
+}
+
+/// The sandbox's `HOME` hides the pointers of a developer's live sessions, so a
+/// sweep of the real `/tmp` would delete them (#9944).
+#[test]
+fn a_cleanup_of_the_sandbox_reaches_no_other_directory() {
+    let sandbox = Sandbox::new();
+    assert_cleanup_stays_in(&larch_command(&sandbox.root), &sandbox.root);
+}
+
 fn run_cleanup(root: &Path) -> Output {
-    larch_command(root)
-        .args(["cleanup", "run"])
+    cleanup_command(root)
         .output()
         .expect("run cleanup")
 }
@@ -889,8 +905,7 @@ fn cleanup_rechecks_current_pointers_after_selection_before_recursive_removal() 
     fs::create_dir_all(&pointer_sessions).expect("pointer root");
     age_path(&candidate);
 
-    let cleanup = larch_command(&sandbox.root)
-        .args(["cleanup", "run"])
+    let cleanup = cleanup_command(&sandbox.root)
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
         .env("LARCH_TEST_CLEANUP_PAUSE_BEFORE_REMOVAL", "true")
         .stdout(Stdio::piped())
@@ -966,8 +981,7 @@ fn pointer_publication_holds_the_deletion_lease_until_cleanup_can_recheck() {
     let pointer_marker = pointer_sessions.join(POINTER_PUBLICATION_PAUSE_MARKER);
     wait_for_path(&pointer_marker, "pointer publication barrier");
 
-    let cleanup = larch_command(&sandbox.root)
-        .args(["cleanup", "run"])
+    let cleanup = cleanup_command(&sandbox.root)
         .env("LARCH_CLEANUP_RETENTION_DAYS", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

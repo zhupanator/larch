@@ -11,6 +11,7 @@ const _: &str = env!(
 mod accounts;
 mod audit_panel;
 mod cargo_workspace;
+mod cleanup_roots;
 mod clock;
 mod design;
 mod environment;
@@ -42,6 +43,7 @@ mod vendor;
 pub use accounts::{ClaudeProject, Invented};
 pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, codex_answers};
 pub use cargo_workspace::{stored_cargo_metadata, write_cargo_workspace};
+pub use cleanup_roots::{CLEANUP_TMP_ROOT, assert_cleanup_stays_in};
 pub use clock::TestClock;
 pub use design::{
     DesignFixture, DesignSession, DesignSessionBuilder, DesignSessionState, DesignStdoutField,

@@ -48,15 +48,22 @@ pub fn transferred(kind: ForgeKind) -> Harness {
 mod transferred_tests {
     use super::super::{
         super::{
-            lifts_landing::lifts_landing_tests::owe_pr,
+            check, lifts_landing::lifts_landing_tests::owe_pr,
             lifts_landing::lifts_landing_tests::owe_project, names,
         },
-        baseline::baseline_tests::{advanced, opened, pass},
+        baseline::baseline_tests::{advanced, handed_over, opened, pass},
         play::{Owner, Session},
         served::{commit, commit_at, git, push},
     };
-    use larch_core::implement_epic::forge::{Branch, ForgeKind};
-    use std::{fs, path::PathBuf};
+    use crate::implement_epic_commands::bindings::{TEST_NEWEST_PROTOCOL, set_test_var};
+    use larch_core::implement_epic::{
+        ci::{Check, Conclusion},
+        forge::{Branch, ForgeKind},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -99,6 +106,60 @@ mod transferred_tests {
                 assert_eq!(merges(session, owner.pr), 0);
                 let next = pass(session);
                 assert!(!next.contains(&"land s1".to_owned()), "{next:?}");
+            });
+        }
+    }
+
+    /// #10500: a transferred push that turns red under protocol 3 is a round with
+    /// every fault, posted, that an owner repairs.
+    #[test]
+    fn a_red_transferred_push_is_a_whole_red_round() {
+        for kind in FORGES {
+            opened(kind, false, |owner, head| {
+                let session = owner.session;
+                let world = &session.harness.world;
+                // The run and the loop that it is of.
+                let protocol = |protocol: &str| {
+                    let runs = Path::new(&session.run).parent().expect("runs");
+                    for dir in fs::read_dir(runs).expect("runs") {
+                        let file = dir.expect("a directory").path().join("protocol");
+                        if file.exists() {
+                            fs::write(file, format!("{protocol}\n")).expect("protocol");
+                        }
+                    }
+                };
+                let failed = |id: &str, name| Check {
+                    job: id.to_owned(),
+                    ..check(name, Conclusion::Failure)
+                };
+                let project = names(kind).app;
+                let checks = vec![failed("11", "unit"), failed("12", "lint")];
+                world.forge.script_checks(project, head, vec![checks]);
+                let log = "error[E0425]: cannot find function `gone`\n   --> src/b.rs:9:5\n\nerror: could not compile `b`\n";
+                let key = format!("{project}#11");
+                world.forge.state().job_logs.insert(key, log.to_owned());
+                handed_over(owner, head);
+                // Of protocol 3 for this one command, whose part it is.
+                set_test_var(TEST_NEWEST_PROTOCOL, "3");
+                protocol("3");
+                session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
+                protocol("2");
+                set_test_var(TEST_NEWEST_PROTOCOL, "2");
+                let dir = session.step_dir("s1");
+                let text = |name: &str| fs::read_to_string(dir.join(name)).expect(name);
+                let handback = text("handback.md");
+                assert!(handback.contains("round 1 fix"), "{handback}");
+                let found = text("findings-1.md");
+                for part in ["cannot find function `gone`", "the log of ci/lint"] {
+                    assert!(found.contains(part), "{part}: {found}");
+                }
+                assert!(text("red-1.json").contains(head));
+                let posted = world.forge.state().changes[owner.pr].comments.clone();
+                assert!(
+                    posted
+                        .iter()
+                        .any(|it| it.body.contains("the red group r1-g1"))
+                );
             });
         }
     }

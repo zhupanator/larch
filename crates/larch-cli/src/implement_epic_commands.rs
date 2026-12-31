@@ -59,6 +59,7 @@ mod record_session;
 mod recording;
 mod recovering;
 mod red_main;
+mod red_round;
 mod relocating;
 mod removing;
 mod replying;

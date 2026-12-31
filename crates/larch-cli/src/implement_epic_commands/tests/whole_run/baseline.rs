@@ -96,6 +96,17 @@ pub mod baseline_tests {
     /// The owner transfers its push (#9828), and the session takes the step
     /// through CI and the first review and records what that came to.
     pub fn advanced(owner: &Owner, head: &str) {
+        handed_over(owner, head);
+        let session = owner.session;
+        session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
+        let line = "advanced s1: run `record --step s1`";
+        assert_eq!(session.verb("watch", &[]), [line]);
+        session.verb("record", &["--step", "s1"]);
+        session.checkpoint();
+    }
+
+    /// The owner transfers its push, and the session is to advance it.
+    pub fn handed_over(owner: &Owner, head: &str) {
         let (session, pr) = (owner.session, owner.pr);
         context_at(owner, 160_000);
         owner.verb("context", &[]);
@@ -112,11 +123,6 @@ pub mod baseline_tests {
         session.record_handback("s1");
         returned(session.harness, "s1");
         assert_eq!(pass(session), ["advance s1", "go"]);
-        session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
-        let line = "advanced s1: run `record --step s1`";
-        assert_eq!(session.verb("watch", &[]), [line]);
-        session.verb("record", &["--step", "s1"]);
-        session.checkpoint();
     }
 
     /// A step whose owner transfers its push, with a clean first review: the

@@ -18,7 +18,10 @@ use super::{
 };
 use crate::implement_epic::sorting::Route;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// Most characters of the items in one call, so that a reviewer has room for
 /// its answer.
@@ -249,12 +252,14 @@ impl<'a> Table<'a> {
     /// The role that `positions` were taken for.
     fn role(&self, positions: &Positions) -> Result<&'a Party, String> {
         let by = &positions.by;
-        let role = match &positions.stands_for {
-            None => self.discussion.roles().find(|role| *role == by),
-            Some(other) => (self.discussion.others.iter())
-                .find(|seat| seat.role == other.role && seat.stand_in.as_ref() == Some(by))
-                .map(|seat| &seat.role),
-        };
+        let role = positions.stands_for.as_ref().map_or_else(
+            || self.discussion.roles().find(|role| *role == by),
+            |other| {
+                (self.discussion.others.iter())
+                    .find(|seat| seat.role == other.role && seat.stand_in.as_ref() == Some(by))
+                    .map(|seat| &seat.role)
+            },
+        );
         role.ok_or_else(|| format!("{by} takes no position here"))
     }
 
@@ -771,17 +776,15 @@ impl<'a> Table<'a> {
                 let counts = if seen { !answered } else { decisive };
                 counts.then_some((side.role, &refutation.evidence))
             });
-            match refuting {
-                Some((role, evidence)) => reasons.push(format!(
-                    "{role}'s evidence refutes the graver view: {} {}",
-                    evidence.kind.word(),
-                    evidence.reference
-                )),
-                None => {
-                    reasons.push("the graver view stands, since no evidence refutes it".to_owned());
-                    return (level, reasons);
-                }
-            }
+            let Some((role, evidence)) = refuting else {
+                reasons.push("the graver view stands, since no evidence refutes it".to_owned());
+                return (level, reasons);
+            };
+            reasons.push(format!(
+                "{role}'s evidence refutes the graver view: {} {}",
+                evidence.kind.word(),
+                evidence.reference
+            ));
         }
         (lowest, reasons)
     }
@@ -795,16 +798,18 @@ impl<'a> Table<'a> {
                 .iter()
                 .filter_map(|(_, it)| Some((it, it.refutation.as_ref()?)))
         };
-        match &side.position.refutation {
-            Some(last) => {
+        side.position.refutation.as_ref().map_or_else(
+            || {
+                before()
+                    .find(|(it, _)| Asks::of(&it.view) == side.asks)
+                    .map(|(_, refutation)| (refutation, true))
+            },
+            |last| {
                 let named = |it: &Evidence| (it.kind, it.reference.clone());
                 let seen = before().any(|(_, it)| named(&it.evidence) == named(&last.evidence));
                 Some((last, seen))
-            }
-            None => before()
-                .find(|(it, _)| Asks::of(&it.view) == side.asks)
-                .map(|(_, refutation)| (refutation, true)),
-        }
+            },
+        )
     }
 
     /// The condition that a repair has to meet: the one they agree on, or a text
@@ -837,12 +842,13 @@ impl<'a> Table<'a> {
         let mut cases: Vec<String> = Vec::new();
         for (role, _, one) in &all {
             if let Required::Text(text) = &one.required {
-                required.push_str(&format!("\n- {text}"));
+                let _ = write!(required, "\n- {text}");
             }
             if let Some(contract) = one.contract.as_ref().filter(|_| apart) {
-                required.push_str(&format!(
+                let _ = write!(
+                    required,
                     "\n- {role} holds that a documented contract has to change: {contract}. It changes only where no compatible repair removes the failure."
-                ));
+                );
             }
             let own = if one.cases.is_empty() {
                 std::slice::from_ref(&one.failure)

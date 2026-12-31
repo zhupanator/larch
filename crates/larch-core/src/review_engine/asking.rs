@@ -140,7 +140,7 @@ impl Table<'_> {
         }
         let shown: Vec<(ItemId, Vec<&ItemId>, String)> = match exchange {
             1 => (self.kept.iter())
-                .map(|it| (it.id.clone(), it.kin.iter().collect(), self.first(it)))
+                .map(|it| (it.id.clone(), it.kin.iter().collect(), first(it)))
                 .collect(),
             2 => (self.disputed()?.iter())
                 .map(|it| Ok((it.id.clone(), Vec::new(), self.second(it)?)))
@@ -178,38 +178,6 @@ impl Table<'_> {
             .collect())
     }
 
-    /// An item as nobody has judged it.
-    fn first(&self, item: &Kept<'_>) -> String {
-        let mut text = format!("## {}. {}\n\n", item.id, one_line(&item.claims[0].title));
-        self.claims(&mut text, item);
-        text
-    }
-
-    fn claims(&self, text: &mut String, item: &Kept<'_>) {
-        if item.unfiltered {
-            text.push_str("The judge gave no decision on this item.\n\n");
-        }
-        for claim in &item.claims {
-            proposals(text, &format!("Claim {}", claim.id), claim);
-        }
-        for other in &item.kin {
-            let _ = writeln!(text, "It may be the same defect as {other}.\n");
-        }
-        for group in &item.beside {
-            let head = &group[0].id;
-            let _ = writeln!(
-                text,
-                "Claim {head} goes to an issue of its own, unless it is this very defect. Answer that with `same as {head}: yes` or `no`, and judge nothing else about it.\n"
-            );
-            for claim in group {
-                let _ = writeln!(text, "Claim {}, {}:\n", claim.id, one_line(&claim.at));
-                for one in &claim.texts {
-                    let _ = writeln!(text, "{}", cited(one));
-                }
-            }
-        }
-    }
-
     /// A disputed item with every position on it.
     fn second(&self, joint: &Joint<'_>) -> Result<String, String> {
         let first = &self.kept[joint.of[0]];
@@ -231,7 +199,7 @@ impl Table<'_> {
             );
         }
         for at in &joint.of {
-            self.claims(&mut text, &self.kept[*at]);
+            claims(&mut text, &self.kept[*at]);
         }
         for role in self.discussion.roles() {
             for (_, position) in self.firsts(role, joint) {
@@ -369,36 +337,18 @@ impl Table<'_> {
         if !faults.is_empty() {
             return None;
         }
-        let place = &self.discussion.place;
-        let claim = |id: &ClaimId| ClaimRef {
-            place: place.clone(),
-            claim: id.clone(),
-        };
         let of: Vec<&Kept<'_>> = (names.iter())
             .filter_map(|name| {
                 let name = if split { whole } else { *name };
                 self.kept.iter().find(|it| it.id.as_str() == name)
             })
             .collect();
-        let claims = if request.exchange == 2 {
-            let disputed = self.disputed().ok()?;
-            disputed.iter().find(|it| it.id == item)?.claims.to_vec()
-        } else if let Some(given) = fields.one("claims", &what, faults).filter(|_| split) {
-            (given.split(','))
-                .filter_map(|id| match ClaimId::new(id.trim()) {
-                    Ok(id) => Some(claim(&id)),
-                    Err(why) => {
-                        faults.push(format!("{what}: {why}"));
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            of.iter()
-                .flat_map(|it| &it.claims)
-                .map(|it| claim(&it.id))
-                .collect()
-        };
+        let claims = self.about(
+            request,
+            (&item, &of),
+            fields.one("claims", &what, faults).filter(|_| split),
+            faults,
+        )?;
         let regrouped = match (split, names.len() > 1) {
             (true, _) => Some("split"),
             (_, true) => Some("joined"),
@@ -418,19 +368,7 @@ impl Table<'_> {
             evidence,
             judgment: fields.needed("judgment", &what, faults),
         });
-        let mut same = Vec::new();
-        for (label, answer) in &fields.0 {
-            let Some(id) = label.strip_prefix("same as ") else {
-                continue;
-            };
-            match (ClaimId::new(id), answer.trim()) {
-                (Ok(id), "yes" | "no") => same.push(Same {
-                    claim: claim(&id),
-                    one_defect: answer.trim() == "yes",
-                }),
-                _ => faults.push(format!("{what}: `same as {id}` is neither yes nor no")),
-            }
-        }
+        let same = self.same(&what, fields, faults);
         let position = Position {
             item,
             claims,
@@ -457,6 +395,61 @@ impl Table<'_> {
             faults.push(why);
         }
         Some(position)
+    }
+
+    fn named(&self, claim: &ClaimId) -> ClaimRef {
+        ClaimRef {
+            place: self.discussion.place.clone(),
+            claim: claim.clone(),
+        }
+    }
+
+    /// The claims that the position on `item` is about: those `given` for a part
+    /// of a split item, else all `of` them.
+    fn about(
+        &self,
+        request: &Request,
+        (item, of): (&ItemId, &[&Kept<'_>]),
+        given: Option<String>,
+        faults: &mut Vec<String>,
+    ) -> Option<Vec<ClaimRef>> {
+        Some(if request.exchange == 2 {
+            let disputed = self.disputed().ok()?;
+            disputed.iter().find(|it| it.id == *item)?.claims.to_vec()
+        } else if let Some(given) = given {
+            (given.split(','))
+                .filter_map(|id| match ClaimId::new(id.trim()) {
+                    Ok(id) => Some(self.named(&id)),
+                    Err(why) => {
+                        faults.push(format!("{item}: {why}"));
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            of.iter()
+                .flat_map(|it| &it.claims)
+                .map(|it| self.named(&it.id))
+                .collect()
+        })
+    }
+
+    /// The answers on the claims beside the item.
+    fn same(&self, what: &str, fields: &Fields, faults: &mut Vec<String>) -> Vec<Same> {
+        let mut same = Vec::new();
+        for (label, answer) in &fields.0 {
+            let Some(id) = label.strip_prefix("same as ") else {
+                continue;
+            };
+            match (ClaimId::new(id), answer.trim()) {
+                (Ok(id), "yes" | "no") => same.push(Same {
+                    claim: self.named(&id),
+                    one_defect: answer.trim() == "yes",
+                }),
+                _ => faults.push(format!("{what}: `same as {id}` is neither yes nor no")),
+            }
+        }
+        same
     }
 
     fn view(
@@ -510,23 +503,19 @@ impl Table<'_> {
                 .then(|| self.disputed().ok())
                 .flatten();
             let joint = disputed.iter().flatten().find(|it| it.id == *item);
-            let all = joint
-                .map(|joint| self.alternatives(joint))
-                .unwrap_or_default();
+            let all = joint.map_or_else(Vec::new, |joint| self.alternatives(joint));
             let mut fitting = all.iter().filter(named);
-            return match (fitting.next(), fitting.next()) {
-                (Some((_, wording)), None) => Some(View::Repair {
+            if let (Some((_, wording)), None) = (fitting.next(), fitting.next()) {
+                return Some(View::Repair {
                     severity,
                     condition: wording.clone(),
-                }),
-                _ => {
-                    faults.push(format!(
-                        "{what}: {} is no one condition shown to you",
-                        quoted(&taken)
-                    ));
-                    None
-                }
-            };
+                });
+            }
+            faults.push(format!(
+                "{what}: {} is no one condition shown to you",
+                quoted(&taken)
+            ));
+            return None;
         }
         let required = fields.needed("required", &what, faults);
         let required = match required.strip_prefix("as B") {
@@ -637,6 +626,39 @@ fn body(
     text
 }
 
+/// An item as nobody has judged it.
+fn first(item: &Kept<'_>) -> String {
+    let mut text = format!("## {}. {}\n\n", item.id, one_line(&item.claims[0].title));
+    claims(&mut text, item);
+    text
+}
+
+/// The claims of `item`, with what may be the same defect.
+fn claims(text: &mut String, item: &Kept<'_>) {
+    if item.unfiltered {
+        text.push_str("The judge gave no decision on this item.\n\n");
+    }
+    for claim in &item.claims {
+        proposals(text, &format!("Claim {}", claim.id), claim);
+    }
+    for other in &item.kin {
+        let _ = writeln!(text, "It may be the same defect as {other}.\n");
+    }
+    for group in &item.beside {
+        let head = &group[0].id;
+        let _ = writeln!(
+            text,
+            "Claim {head} goes to an issue of its own, unless it is this very defect. Answer that with `same as {head}: yes` or `no`, and judge nothing else about it.\n"
+        );
+        for claim in group {
+            let _ = writeln!(text, "Claim {}, {}:\n", claim.id, one_line(&claim.at));
+            for one in &claim.texts {
+                let _ = writeln!(text, "{}", cited(one));
+            }
+        }
+    }
+}
+
 /// Items put into parts of at most `limit` characters, in their order. Those
 /// that may be one defect stay together, whatever their size.
 fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<ItemId>> {
@@ -646,10 +668,10 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
             let (other, others, _) = &items[*of];
             kin.contains(&other) || others.contains(&id)
         };
-        let (mut own, rest): (Vec<_>, Vec<_>) =
+        let (own, rest): (Vec<_>, Vec<_>) =
             (together.into_iter()).partition(|group| group.iter().any(near));
         together = rest;
-        let mut group: Vec<usize> = own.drain(..).flatten().collect();
+        let mut group: Vec<usize> = own.into_iter().flatten().collect();
         group.push(at);
         together.push(group);
     }

@@ -92,7 +92,7 @@ impl<'a> Held<'a> {
     /// The directory holds another one, or can't be read or written.
     pub fn open(
         dir: &'a Path,
-        discussion: Discussion,
+        mut discussion: Discussion,
         inventory: &'a Inventory,
     ) -> Result<Self, String> {
         let _held = held_in_turn(dir)?;
@@ -100,27 +100,19 @@ impl<'a> Held<'a> {
         if own != discussion.claims {
             return Err("the discussion is of other claims".to_owned());
         }
-        let discussion = match load::<Discussion>(dir, DISCUSSION, &discussion.place)? {
+        if let Some(before) = load::<Discussion>(dir, DISCUSSION, &discussion.place)? {
             // The size of a part stays what it was at the start.
-            Some(before) => {
-                let asked = Discussion {
-                    part_chars: before.part_chars,
-                    ..discussion
-                };
-                if before != asked {
-                    return Err(format!(
-                        "{}: it was begun for other claims or negotiators",
-                        dir.join(DISCUSSION).display()
-                    ));
-                }
-                before
+            discussion.part_chars = before.part_chars;
+            if before != discussion {
+                return Err(format!(
+                    "{}: it was begun for other claims or negotiators",
+                    dir.join(DISCUSSION).display()
+                ));
             }
-            None => {
-                Table::new(&discussion, inventory, &[])?;
-                save(dir, DISCUSSION, &discussion)?;
-                discussion
-            }
-        };
+        } else {
+            Table::new(&discussion, inventory, &[])?;
+            save(dir, DISCUSSION, &discussion)?;
+        }
         Ok(Self {
             dir,
             inventory,
@@ -181,16 +173,14 @@ impl<'a> Held<'a> {
         let table = Table::new(&self.discussion, self.inventory, &given)?;
         let Some(exchange) = self.exchange(&table)? else {
             let place = &self.discussion.place;
-            let settled = match load::<Settlement>(self.dir, SETTLEMENT, place)? {
-                Some(before) => {
-                    table.verify(&before)?;
-                    before
-                }
-                None => {
-                    let settled = table.settle()?;
-                    save(self.dir, SETTLEMENT, &settled)?;
-                    settled
-                }
+            let before = load::<Settlement>(self.dir, SETTLEMENT, place)?;
+            let settled = if let Some(before) = before {
+                table.verify(&before)?;
+                before
+            } else {
+                let settled = table.settle()?;
+                save(self.dir, SETTLEMENT, &settled)?;
+                settled
             };
             return Ok(Step::Settled(Box::new(settled)));
         };

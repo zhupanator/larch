@@ -742,7 +742,10 @@ impl Conversation {
                 && (then.lost.is_none() || now.lost.is_some())
         };
         let call = |now: &Call, then: &Call| {
+            // Only a call still to be launched may move to another session.
+            let same = (now.generation, &now.resumes) == (then.generation, &then.resumes);
             now.id == then.id
+                && (same || then.state == State::Planned)
                 && now.stage() >= then.stage()
                 && (now.stage() > then.stage() || now.state == then.state)
         };

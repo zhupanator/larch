@@ -1363,7 +1363,9 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
 pub fn price(args: &PriceArgs) -> Verb {
     let settings = Run::settings()?;
     if args.date {
-        let table = price_table(&settings)?;
+        let run = args.run.as_deref().map(Run::open).transpose()?;
+        let protocol = run.as_ref().map(Run::protocol).transpose()?;
+        let table = prices_of(protocol, &settings)?;
         return Ok(Outcome::ok(vec![table.read_date().to_owned()]));
     }
     let run = Run::open(args.run.as_deref().ok_or("--run is required")?)?;

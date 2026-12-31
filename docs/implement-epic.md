@@ -1847,7 +1847,8 @@ Under protocol 3 a reviewer is a role with an id of its own, not a CLI (#9549). 
 - **Probing.** `loop-start`, and `reviewers --run` for a run of protocol 3, probe each distinct CLI, model and effort once. The answer holds for every reviewer on it. `reviewers` prints `reviewer <id> ok <cli> <model> <effort>` or `reviewer <id> unavailable <why>` for each, then `billing <cli> <model> <effort> <subscription|metered>` for each one probed. `loop-start` prints a `panel` line for each reviewer that is out, by its id.
 - **A new loop** is refused when neither `child-generic` nor its substitute can be called, since nobody independent could then agree to a change. It goes on without any other reviewer.
 - **Prices** are in `skills/implement-epic/panel-prices.tsv` ([Prices](#prices)). An assignment without a price for its billing mode refuses the start, also while its reviewer is out.
-- **No setting replaces the tables.** A run uses those of the installation it keeps. `REVIEWERS` and `PRICES` are protocol 2's.
+- **No setting replaces the tables.** A run uses those of the installation it keeps. `REVIEWERS` and `PRICES` are protocol 2's. A session recorded after its run directory is lost has the prices of the epic's protocol, by the epic's state and its loop.
+- **Protocol 2's records** name a reviewer by its CLI (`codex`, `sonnet`, `opus`, `fable`), and that name is its id there. No role of protocol 3 has such an id, so the two are never mistaken for each other.
 
 ### The panel
 

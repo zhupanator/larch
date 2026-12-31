@@ -5,7 +5,8 @@
 use super::{
     Outcome, RecordSessionArgs, Run, Verb,
     binding::{normalize_epic, with_forge},
-    bindings::read_binding,
+    bindings::{read_binding, runs},
+    check_pin,
     checkpoint::{update_from, write_comments},
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
@@ -17,7 +18,7 @@ use super::{
 use larch_core::implement_epic::{
     authority::session_comments,
     bindings::transcript_id,
-    blocks::parts,
+    blocks::{self, parts},
     cost::{
         AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
         check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,
@@ -251,26 +252,47 @@ fn patch_of(
     }
 }
 
-/// The step names of the state table the run kept in the epic's body,
-/// none when it has no state block: with no run directory, they keep a
-/// step's agent from being charged to a work (#9184).
+/// What stands in for the run directory of the session `key` that is gone.
+///
+/// It is the epic's protocol, which its prices go by (#9549), and the step
+/// names of the state table in its body, which keep a step's agent from being
+/// charged to a work (#9184). The protocol is `None` where neither the epic's
+/// state nor the session's loop is there to name it.
 ///
 /// # Errors
-/// Fails on a forge error, and on a state block that cannot be read.
-async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>, String> {
+/// Fails on a forge error, on a state block or a loop's pin that cannot be
+/// read, and when the two name different protocols.
+async fn epic_records(
+    forge: &dyn RunForge,
+    epic: &str,
+    key: &str,
+) -> Result<(Option<u8>, Vec<String>), String> {
     let view = forge
         .read_epic(epic)
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    super::ledger::steps_in(&body)
+    let runs = runs();
+    let bound = read_binding(key, epic)?.map(|binding| PathBuf::from(binding.loop_dir));
+    let pinned = bound
+        .filter(|dir| dir.join("protocol").is_file())
+        .map(|dir| check_pin(&dir).map(|protocol| (dir.display().to_string(), protocol)))
+        .transpose()?;
+    let (dir, pin) = pinned.unzip();
+    let protocol = runs.agreed(&[
+        (
+            "the epic's state block",
+            blocks::check_protocol(&body, &runs)?,
+        ),
+        (dir.as_deref().unwrap_or_default(), pin),
+    ])?;
+    Ok((protocol, super::ledger::steps_in(&body)?))
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel
 /// CLI calls as a checkpoint prices them (#9183); `Ok(Err(why))` names an
 /// unpriced model. A work agent's description a step's could also have
-/// stays the step's: the run's state table names the steps, else the
-/// state table the run kept in the epic (#9184).
+/// stays the step's: `steps` names them (#9184).
 ///
 /// `earlier`, the session's last costs comment, shows that the session
 /// started and keeps what it recorded, and with no run directory the panel's
@@ -278,23 +300,17 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
 /// (#9526, #9794).
 ///
 /// # Errors
-/// Fails on a state table that cannot be read, and when no agent is
-/// described `session <session>` in `transcript`'s session and no costs
-/// comment is there.
-async fn price_session(
-    forge: &dyn RunForge,
+/// Fails when no agent is described `session <session>` in `transcript`'s
+/// session and no costs comment is there.
+fn price_session(
     run: Option<&Run>,
-    epic: &str,
+    steps: &[String],
     files: &[AgentFile],
     pricing: &Pricing,
     (session, recorded, earlier): (u32, &[String], Option<&Costs>),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
-    let steps = match run {
-        Some(run) => step_names(run)?,
-        None => epic_step_names(forge, epic).await?,
-    };
-    let all = read_agents_in(files, pricing, &steps);
+    let all = read_agents_in(files, pricing, steps);
     let rows = earlier.map_or(&[][..], |costs| &costs.rows);
     let mut members = session_kept(&all, session, recorded, rows, run.is_none());
     if let Err(why) = check_priced(&members.rows) {
@@ -381,10 +397,6 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .flatten();
     let draining = run.as_ref().map_or_default(|run| run.read("draining"));
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
-    let protocol = run.as_ref().map(Run::protocol).transpose()?;
-    let table = prices_of(protocol, &Run::settings()?)?;
-    let read_date = table.read_date().to_owned();
-    let pricing = Pricing::Table(table);
     let (files, mut gaps) = agent_files(&session_dir_of(&transcript));
     let recorded = recorded_agents(&key, &epic, &mut gaps);
     let transcript_id = transcript
@@ -393,20 +405,24 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
+        let (protocol, steps) = match &run {
+            Some(run) => (Some(run.protocol()?), step_names(run)?),
+            None => epic_records(forge, &epic, &key).await?,
+        };
+        let table = prices_of(protocol, &Run::settings()?)?;
+        let read_date = table.read_date().to_owned();
+        let pricing = Pricing::Table(table);
         let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         let kept = earlier.as_ref().map(|(costs, _)| costs);
         let mut members = match price_session(
-            forge,
             run.as_ref(),
-            &epic,
+            &steps,
             &files,
             &pricing,
             (args.session, &recorded, kept),
             &transcript,
-        )
-        .await?
-        {
+        )? {
             Ok(members) => members,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };

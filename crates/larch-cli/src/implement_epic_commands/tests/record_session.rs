@@ -5,9 +5,10 @@ mod record_session_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
-        RecordSessionArgs,
-        bindings::{set_test_var, write_binding},
+        PriceArgs, RecordSessionArgs,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var, write_binding},
         record_session::record_session,
+        watching::price,
     };
     use larch_core::implement_epic::{
         bindings::Binding,
@@ -17,6 +18,7 @@ mod record_session_tests {
             render_agents, render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
+        phases::{Position, Progress, Responsible},
         table::{StateTable, Step, StepKind},
     };
     use serde_json::json;
@@ -337,6 +339,87 @@ mod record_session_tests {
                 "{costs}"
             );
         }
+    }
+
+    /// #9549: with `--key` and no run directory, the session has the prices of
+    /// the protocol that the epic's state and the loop's pin name, and a
+    /// contradiction of the two records nothing.
+    #[test]
+    fn a_key_goes_by_the_prices_of_the_epics_protocol() {
+        let epic = names(ForgeKind::GitHub).epic;
+        let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        // The operator's prices are protocol 2's: here they can't be read.
+        set_test_var("LARCH_IMPLEMENT_EPIC_PRICES", "/none.tsv");
+        let looped = world.scratch().join("loop");
+        fs::create_dir_all(&looped).expect("loop");
+        write_binding(&Binding {
+            epic: epic.to_owned(),
+            loop_dir: looped.display().to_string(),
+            session: KEY.to_owned(),
+            number: 1,
+            transcript: transcript.display().to_string(),
+            transcript_id: ID.to_owned(),
+            loop_id: None,
+            launched: None,
+            agents: Vec::new(),
+        })
+        .expect("binding");
+        let holds = |state: Option<u8>, pin: Option<&str>| {
+            let content = state.map(|protocol| {
+                let table = StateTable {
+                    protocol,
+                    ..StateTable::new(Vec::new())
+                };
+                let progress = Progress {
+                    position: Position::START,
+                    outstanding: Vec::new(),
+                    responsible: Responsible {
+                        run: "r1".to_owned(),
+                        machine: "m1".to_owned(),
+                    },
+                };
+                let state = DurableState {
+                    table,
+                    progress: (protocol == 3).then_some(progress),
+                    ..DurableState::default()
+                };
+                blocks::render_state_for(&state, protocol)
+            });
+            let body = blocks::write_block("Plan.\n", "state", content.as_deref()).expect("body");
+            world.forge.state().issues.get_mut(epic).expect("epic").body = body;
+            let file = looped.join("protocol");
+            match pin {
+                Some(pin) => fs::write(&file, pin).expect("pin"),
+                None => fs::remove_file(&file).unwrap_or_default(),
+            }
+            record_session(&args(epic, None, Some(KEY)))
+        };
+        let why = holds(Some(3), Some("2\n")).expect_err("two protocols");
+        assert!(
+            why.contains("protocol 3") && why.contains("protocol 2"),
+            "{why}"
+        );
+        let why = holds(Some(2), None).expect_err("protocol 2 reads the setting");
+        assert!(why.contains("/none.tsv"), "{why}");
+        assert_eq!(marked(&world, epic, "costs", KEY).len(), 0);
+
+        for (state, pin) in [(Some(3), None), (None, Some("3\n")), (Some(3), Some("3\n"))] {
+            lines(holds(state, pin));
+            assert_eq!(marked(&world, epic, "costs", KEY).len(), 1);
+        }
+
+        // `price --date` goes by the run it names.
+        world.run.write("protocol", "3\n").expect("protocol");
+        let date = |run: Option<PathBuf>| {
+            price(&PriceArgs {
+                run,
+                transcripts: None,
+                date: true,
+            })
+        };
+        assert_eq!(lines(date(Some(world.run.dir.clone()))), ["2026-12-21"]);
+        date(None).expect_err("without a run the setting is read");
     }
 
     /// #9184: with `--key` and no run directory, a step's agent stays the

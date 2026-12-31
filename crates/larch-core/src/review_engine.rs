@@ -8,15 +8,21 @@
 //! * [`call`]: the identity of one reviewer call.
 //! * [`checks`]: which run of a check counts, and which demanded one is missing
 //!   (#10467), no record of its own.
+//! * [`checked`]: a checker's verdict on each repair, and the claims it raises
+//!   (#9830).
 //! * [`claims`]: a round's claims, their groups and the judge's decisions.
 //! * [`position`]: one negotiator's positions in one exchange.
 //! * [`settled`]: what the negotiators settled, item by item.
 //! * [`left`]: what is left after the last round.
 //! * [`landing`]: why a head may land.
 //! * [`record`]: the form all of them are written in, and its reader.
+//! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
 //! * [`subject`]: what was reviewed, and the names the records use.
 
 pub mod call;
+pub mod checked;
+#[cfg(test)]
+mod checked_tests;
 pub mod checks;
 #[cfg(test)]
 mod checks_tests;
@@ -25,6 +31,9 @@ pub mod landing;
 pub mod left;
 pub mod position;
 pub mod record;
+pub mod repairs;
+#[cfg(test)]
+mod repairs_tests;
 pub mod settled;
 pub mod subject;
 

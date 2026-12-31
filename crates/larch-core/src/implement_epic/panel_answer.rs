@@ -168,7 +168,7 @@ const CORRECTION_CHARS: usize = 600;
 
 /// At most 120 characters of an answer's own text, marked as its own, so a
 /// correction can leave it out.
-pub(super) fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("{}{}{}", QUOTE[0], clip(text).replace(QUOTE, ""), QUOTE[1])
 }
 
@@ -184,7 +184,7 @@ impl std::fmt::Display for Fault {
 }
 
 impl Fault {
-    pub(super) const fn new(marked: String) -> Self {
+    pub(crate) const fn new(marked: String) -> Self {
         Self(marked)
     }
 
@@ -266,7 +266,7 @@ pub(crate) fn between<'a>(
 
 /// The `heads:` line: one head per PR in order, each the staged head or a
 /// prefix of it of at least 7 hex characters, `-` for a merged PR's.
-fn check_heads(line: &str, heads: &[Option<String>]) -> Result<(), String> {
+pub(crate) fn check_heads(line: &str, heads: &[Option<String>]) -> Result<(), String> {
     let Some(given) = line.strip_prefix("heads:") else {
         return Err(format!(
             "no heads line: the answer's first line is `{}`",

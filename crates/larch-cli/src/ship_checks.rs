@@ -18,25 +18,27 @@ use std::{
 use larch_adapters::{GitRef, GixRepository, WorktreePath, WorktreeRequest};
 use larch_core::{
     ChildEnvironment, RepositoryRead as _, Revision,
-    checked_run::{EXIT_CANCELLED, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED},
+    checked_run::{CheckEnd, CheckState},
     implement::{checks_run_relevant_args, parse_whitespace_kv_line},
     private_atomic_write,
 };
 
 use crate::{
-    checks_run_commands::records::asked_place,
+    checks_run_commands::records::{asked_place, starts},
     child_process::ShutdownScope,
     git_command_runtime::GitCommandRuntime,
     implement_child_seam::{background_larch, delegate_larch_with_options},
     implement_commit_route_commands::working_tree_paths,
     programs::handed_on,
-    review_engine_commands::checks::{demanded_at, list_in},
+    review_engine_commands::checks::{demanded_at, list_in, recorded},
 };
 
 /// Step 6 leaves this file until the check of the review's changes has passed.
 const CHECK_DUE: &str = ".step6-check-due";
 /// The demands of the repository's instructions, as the main agent read them.
 const DEMANDED_LIST: &str = "demanded.json";
+/// The same for what is due only before the merge, if anything is.
+const DEMANDED_MERGE_LIST: &str = "demanded-merge.json";
 /// What the last failed demanded check said, for the fixer.
 const DEMANDED_FAILURE: &str = "demanded-check-failure.md";
 const BESIDE_SITE: &str = "step8-beside";
@@ -226,20 +228,38 @@ pub fn demanded_list(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
         private_atomic_write(&list, "{\"read\": [], \"checks\": []}\n", tmpdir)
             .map_err(|error| error.to_string())?;
     }
-    demanded_at(&place, &head, &list)
-        .map(|_| ())
-        .map_err(|why| {
-            if is_new {
-                let _ = fs::remove_file(&list);
-                return format!("{} is missing", list.display());
-            }
-            why
-        })
+    demanded_at(&place, &head, &list).map_err(|why| {
+        if is_new {
+            let _ = fs::remove_file(&list);
+            return format!("{} is missing", list.display());
+        }
+        why
+    })?;
+    let later = tmpdir.join(DEMANDED_MERGE_LIST);
+    let lists = if later.exists() {
+        vec![list, later]
+    } else {
+        vec![list]
+    };
+    // Told now, a check that can't start costs no push.
+    for list in lists {
+        for demand in list_in(&list)?.checks {
+            starts(repo_root, tmpdir, &demand, &list).map_err(|why| {
+                format!("{}: `{}`: {why}", list.display(), demand.words.join(" "))
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the main agent wrote a list of demanded checks for this run.
 pub fn has_demanded_list(tmpdir: &Path) -> bool {
     tmpdir.join(DEMANDED_LIST).exists()
+}
+
+/// Whether the repository's instructions demand a check before a push.
+pub fn holds_a_push(tmpdir: &Path) -> bool {
+    list_in(&tmpdir.join(DEMANDED_LIST)).is_ok_and(|list| !list.checks.is_empty())
 }
 
 /// Run what the repository's instructions demand before a push, on the commit
@@ -249,12 +269,29 @@ pub fn has_demanded_list(tmpdir: &Path) -> bool {
 /// Why the push has to wait.
 pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
     demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
-    let list = tmpdir.join(DEMANDED_LIST);
-    for demand in list_in(&list).map_err(Hold::List)?.checks {
+    run_list(tmpdir, repo_root, &tmpdir.join(DEMANDED_LIST))
+}
+
+/// The same for what they demand only before the merge.
+///
+/// # Errors
+/// Why the merge has to wait.
+pub fn demanded_merge_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
+    let list = tmpdir.join(DEMANDED_MERGE_LIST);
+    if !list.exists() {
+        return Ok(());
+    }
+    demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
+    run_list(tmpdir, repo_root, &list)
+}
+
+fn run_list(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), Hold> {
+    let records = || recorded(&tmpdir.join("checks")).map_err(Hold::Untold);
+    for demand in list_in(list).map_err(Hold::List)?.checks {
         #[rustfmt::skip]
         let mut arguments = vec![
             "checks".into(), "run".into(), "--once".into(),
-            "--demanded".into(), list.clone().into(), "--repo-root".into(), repo_root.into(),
+            "--demanded".into(), list.into(), "--repo-root".into(), repo_root.into(),
             "--tmpdir".into(), tmpdir.into(), "--timeout-s".into(), DEMANDED_SECONDS.to_string().into(),
         ];
         if !demand.directory.is_empty() {
@@ -263,6 +300,7 @@ pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
         arguments.push("--".into());
         arguments.extend(demand.words.iter().map(Into::into));
         let check = demand.words.join(" ");
+        let earlier = records()?.len();
         let output = delegate_larch_with_options(
             &arguments,
             &[(ChildEnvironment::ImplementTmpdir, tmpdir.into())],
@@ -279,19 +317,27 @@ pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
                 evidence,
             })
         };
-        let exit = (output.status().code()).and_then(|code| u8::try_from(code).ok());
-        match exit {
-            // Unproven is an exit 0 whose output larch can't read. For a demanded
-            // command its own word counts.
-            Some(0 | EXIT_UNPROVEN) => {}
-            Some(EXIT_REFUSED | EXIT_UNSUPPORTED) => {
+        // The record tells how the check ended. The exit status may be the check's
+        // own, and so the same as one that larch refuses with.
+        let state = records()?
+            .into_iter()
+            .nth(earlier)
+            .map(|launch| launch.state);
+        match state {
+            None => {
                 let why = String::from_utf8_lossy(output.stderr());
                 return Err(Hold::List(format!("`{check}`: {}", why.trim())));
             }
-            Some(EXIT_CANCELLED) | None => {
-                return Err(Hold::Untold(format!("`{check}` was stopped")));
-            }
-            Some(_) => return failed(&said),
+            Some(CheckState::Ended(record)) => match record.end {
+                // Whether or not larch can read its output: a demanded command's
+                // own word counts.
+                CheckEnd::Exited(0) => {}
+                CheckEnd::Cancelled | CheckEnd::Lost(_) => {
+                    return Err(Hold::Untold(format!("`{check}` was stopped")));
+                }
+                _ => return failed(&said),
+            },
+            Some(_) => return Err(Hold::Untold(format!("`{check}` was stopped"))),
         }
         let changed = working_tree_paths(repo_root)
             .ok_or_else(|| Hold::Untold("the checkout's state can't be read".to_owned()))?;
@@ -325,6 +371,27 @@ pub mod tests {
             false,
             false,
         )
+    }
+
+    /// What `checks run` leaves in `tmpdir` of a check that ended with `code`.
+    pub fn ran(tmpdir: &Path, code: i32) {
+        let checks = tmpdir.join("checks");
+        let number = (1..100)
+            .find(|number| !checks.join(number.to_string()).exists())
+            .expect("a number");
+        let directory = checks.join(number.to_string());
+        fs::create_dir_all(&directory).expect("record");
+        let record = serde_json::json!({
+            "schema_version": 1, "command": ["make", "test"], "repo_root": "/r",
+            "working_directory": "/r", "head": "-", "started_at": 0, "seconds": 0,
+            "end": {"exited": code}, "verdict": if code == 0 { "unverified" } else { "failed" },
+            "why": "", "exit": 80, "log_complete": true, "stdout_bytes": 0, "stderr_bytes": 0,
+            "tests": null, "warnings": 0,
+        });
+        fs::write(checks.join("lock"), "").expect("lock");
+        for name in ["start.json", "result.json"] {
+            fs::write(directory.join(name), record.to_string()).expect("record");
+        }
     }
 
     /// The value behind `name` in a command's arguments.
@@ -374,6 +441,8 @@ pub mod tests {
                         .stdout(said.unwrap_or_default())
                         .build()
                 }
+                // The tests move no `main`.
+                ["fetch", ..] => ProcessOutputBuilder::success().build(),
                 ["push", .., remote, refspec] => asked.git(&["push", "--quiet", remote, refspec]),
                 _ => asked.git(arguments),
             })
@@ -490,17 +559,20 @@ pub mod tests {
             r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#,
         )
         .expect("list");
-        let ends = |code: i32| {
+        let ends = |code: i32, is_started: bool| {
             install_larch(move |arguments, _| {
+                if is_started {
+                    ran(&value(arguments, "--tmpdir"), code);
+                }
                 assert_eq!(arguments[..3], ["checks", "run", "--once"]);
                 assert!(arguments.ends_with(&["--".into(), "make".into(), "test".into()]));
                 Ok(output(code, "what it said\n", "refused: no such line"))
             });
             demanded_checks(&tmpdir, &repo)
         };
-        ends(0).expect("passed");
-        ends(80).expect("an exit 0 whose output larch can't read");
-        let hold = ends(1).expect_err("failed");
+        ends(0, true).expect("passed");
+        // What `make` exits with when a recipe fails, and larch when it refuses.
+        let hold = ends(2, true).expect_err("failed");
         let Hold::Failed { check, evidence } = hold else {
             panic!("{hold:?}")
         };
@@ -509,11 +581,33 @@ pub mod tests {
             fs::read_to_string(evidence).expect("evidence"),
             "what it said\n"
         );
-        assert!(matches!(ends(86), Err(Hold::List(why)) if why.contains("no such line")));
-        assert!(matches!(ends(84), Err(Hold::Untold(_))));
+        assert!(matches!(ends(2, false), Err(Hold::List(why)) if why.contains("no such line")));
+        // What is due only before the merge doesn't hold the push.
+        let later = tmpdir.join(DEMANDED_MERGE_LIST);
+        demanded_merge_checks(&tmpdir, &repo).expect("nothing is due");
+        fs::rename(&list, &later).expect("later");
+        fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
+        install_larch(|_, _| panic!("nothing is due before a push"));
+        demanded_checks(&tmpdir, &repo).expect("pushed");
+        ends(0, true).expect("pushed");
+        install_larch(|arguments, _| {
+            ran(&value(arguments, "--tmpdir"), 1);
+            Ok(output(1, "", ""))
+        });
+        let hold = demanded_merge_checks(&tmpdir, &repo);
+        assert!(matches!(hold, Err(Hold::Failed { .. })), "{hold:?}");
+        // One that can't start is told before the first push.
+        let text = fs::read_to_string(&later).expect("list");
+        fs::create_dir(repo.join("api")).expect("api");
+        let below = text.replace("]}]}", r#"], "directory": "api"}]}"#);
+        fs::write(&later, below).expect("list");
+        let why = demanded_list(&tmpdir, &repo).expect_err("make below the top");
+        assert!(why.contains("make test"), "{why}");
+        fs::write(&later, &text).expect("list");
+        fs::rename(&later, &list).expect("before the push again");
         // What it leaves behind would stop the driver's next look at the checkout.
         fs::write(repo.join("coverage.xml"), "").expect("left over");
-        assert!(matches!(ends(0), Err(Hold::Failed { .. })));
+        assert!(matches!(ends(0, true), Err(Hold::Failed { .. })));
         clear_hooks();
     }
 }

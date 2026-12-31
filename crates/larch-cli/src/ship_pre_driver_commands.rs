@@ -38,7 +38,7 @@ use crate::{
     migration_governance_commands::lower_sha1,
     push_network::current_branch_from,
     push_rebase::sorted_lossy_unmerged_paths,
-    ship_checks::demanded_list,
+    ship_checks::{demanded_list, holds_a_push},
     ship_pr_commands::{
         CHECK_REASON, DEMANDED_FAILED_REASON, DEMANDED_LIST_REASON, GOVERNANCE_REASONS_KEY,
         GOVERNANCE_RECEIPT_BASE_KEY, GOVERNANCE_STALE_SCOPE_REASON, GOVERNANCE_TARGET_BASE_KEY,
@@ -799,9 +799,10 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
         );
     }
 
-    // The first push is the driver's, after what the repository demands before it.
-    let is_pushed = !state.get("PR_NUMBER").is_none_or(String::is_empty);
-    let pushed = run_rebase_command(cwd, remote, !is_pushed);
+    let pushed = match leave_push(tmpdir, state) {
+        Ok(is_drivers) => run_rebase_command(cwd, remote, is_drivers),
+        Err(error) => return pre_fix_failure(&format!("handoff setup failed: {error}")),
+    };
     if pushed.setup_error {
         return pre_fix_failure(&format!("handoff setup failed: {}", pushed.detail));
     }
@@ -828,6 +829,23 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
         }
     }
     finish_pre_fix(tmpdir, "ok", "continue", "")
+}
+
+/// Whether the push is the ship driver's, after what the repository demands before it.
+/// That is the first one, and a later one that is no repair of a red CI run: the flag
+/// has the driver push a rebased branch.
+fn leave_push(tmpdir: &Path, state: &BTreeMap<String, String>) -> Result<bool, String> {
+    if state.get("PR_NUMBER").is_none_or(String::is_empty) {
+        return Ok(true);
+    }
+    let is_reship = read_kv(&tmpdir.join(HANDOFF_ENV))
+        .get("NEXT_ACTION")
+        .is_some_and(|action| action == "reship");
+    if !is_reship || !holds_a_push(tmpdir) {
+        return Ok(false);
+    }
+    let flag = format!("RESUME_PHASE={CONFLICT_RESUME_PHASE}\n");
+    write_private(&tmpdir.join(PHASE14_FLAG), &flag, tmpdir).map(|()| true)
 }
 
 struct RebaseCommandResult {

@@ -43,7 +43,10 @@ use crate::{
     implement_preflight_commands::{GovernanceGateOutcome, parse_governance_gate_output},
     implement_scope_disposition_commands::{ship_pr_disposition, validate_ship_disposition},
     migration_governance_commands::lower_sha1,
-    ship_checks::{Beside, Hold, QUICK, check_is_owed, demanded_checks, has_demanded_list},
+    ship_checks::{
+        Beside, Hold, QUICK, check_is_owed, demanded_checks, demanded_merge_checks,
+        has_demanded_list,
+    },
     ship_commands::validate_tmpdir,
 };
 
@@ -424,9 +427,6 @@ fn run_resume(
     }
     if safe_regular(&phase14) {
         rebase_for_merge(context, repo_root, number, context.resume.rebase_count)?;
-        fs::remove_file(&phase14).map_err(|error| {
-            DriverFailure::Result(internal(format!("cannot clear phase14 flag: {error}")))
-        })?;
     } else {
         push_repairs(context, repo_root)?;
         reconcile_open_pull_request(context, repo_root, number)?;
@@ -459,6 +459,8 @@ fn run_merge_loop(
     let mut iteration = state_counter(context, "ITERATION", context.resume.iteration);
     let mut rebase_count = state_counter(context, "REBASE_COUNT", context.resume.rebase_count);
     let fix_attempts = state_counter(context, "FIX_ATTEMPTS", context.resume.fix_attempts);
+    // Whether what is due only before the merge has passed on this commit.
+    let mut is_checked = false;
     let mut beside = Beside::start(&context.tmpdir, repo_root);
     // Repaired and pushed at once, such a fault costs only the young CI run.
     if let Some(fault) = beside.as_mut().and_then(|check| check.fault_within(QUICK)) {
@@ -509,6 +511,7 @@ fn run_merge_loop(
             }
             "rebase" | "rebase_then_evaluate" => {
                 rebase_for_merge(context, repo_root, number, rebase_count)?;
+                is_checked = false;
                 rebase_count = rebase_count.saturating_add(1);
                 iteration = iteration.saturating_add(1);
             }
@@ -518,6 +521,10 @@ fn run_merge_loop(
                 return ci_failure(context, number, url, &fields, fault);
             }
             "merge" => {
+                if !std::mem::replace(&mut is_checked, true) {
+                    demanded_merge_checks(&context.tmpdir, repo_root)
+                        .map_err(|hold| held(context, hold))?;
+                }
                 if let Some(result) = main_health_gate(context, None, false)? {
                     return Err(DriverFailure::Result(Box::new(result)));
                 }
@@ -547,6 +554,7 @@ fn run_merge_loop(
                     }
                     MergeDisposition::Rebase => {
                         rebase_for_merge(context, repo_root, number, rebase_count)?;
+                        is_checked = false;
                         rebase_count = rebase_count.saturating_add(1);
                         iteration = iteration.saturating_add(1);
                     }
@@ -724,8 +732,21 @@ fn rebase_for_merge(
         .map_err(|error| DriverFailure::Result(internal(error)))?;
     refresh_run_log(context, false);
     prepare_branch(context, repo_root)?;
+    // A push that has to wait, or a break, leaves this for the next run.
+    let phase14 = context.tmpdir.join(PHASE14_FLAG);
+    if !safe_regular(&phase14) {
+        private_atomic_write(
+            &phase14,
+            "RESUME_PHASE=ship-pr-rrr-phase14\n",
+            &context.tmpdir,
+        )
+        .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
+    }
     push_branch(context, repo_root)?;
     reconcile_open_pull_request(context, repo_root, number)?;
+    fs::remove_file(&phase14).map_err(|error| {
+        DriverFailure::Result(internal(format!("cannot clear phase14 flag: {error}")))
+    })?;
     patch_state(
         context,
         &[
@@ -1885,7 +1906,12 @@ fn demanded_before_push(context: &ShipPrContext, repo_root: &Path) -> Result<(),
     if !state_value(context, "PR_NUMBER").is_empty() && !has_demanded_list(&context.tmpdir) {
         return Ok(());
     }
-    demanded_checks(&context.tmpdir, repo_root).map_err(|hold| match hold {
+    demanded_checks(&context.tmpdir, repo_root).map_err(|hold| held(context, hold))
+}
+
+/// What a check that the repository demands leaves to do.
+fn held(context: &ShipPrContext, hold: Hold) -> DriverFailure {
+    match hold {
         Hold::List(why) => needs_user(
             context,
             DEMANDED_LIST_REASON,
@@ -1897,11 +1923,11 @@ fn demanded_before_push(context: &ShipPrContext, repo_root: &Path) -> Result<(),
         Hold::Failed { check, evidence } => needs_user(
             context,
             DEMANDED_FAILED_REASON,
-            &safe_detail(&format!("`{check}`, demanded before a push, failed")),
+            &safe_detail(&format!("`{check}`, which the repository demands, failed")),
             &evidence.display().to_string(),
         ),
         Hold::Untold(why) => DriverFailure::Result(stalled(why)),
-    })
+    }
 }
 
 /// Push the commits that a repair left on top of what was pushed.
@@ -2178,7 +2204,7 @@ mod tests {
         implement_child_seam::{clear_hooks, install_larch},
         ship_checks::{
             owe_check,
-            tests::{commit, made_up},
+            tests::{commit, made_up, ran, value},
         },
     };
     use larch_adapters::github::OctocrabGitHubService;
@@ -2615,6 +2641,7 @@ mod tests {
         let push = |code: i32| {
             install_larch(move |arguments, _| {
                 assert_eq!(arguments[..2], ["checks", "run"]);
+                ran(&value(arguments, "--tmpdir"), code);
                 Ok(output(code, "1 failed\n"))
             });
             let end = push_branch(&context, &repo);
@@ -2628,7 +2655,7 @@ mod tests {
             r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#,
         )
         .expect("list");
-        let failed = result(push(1).expect_err("the check failed"));
+        let failed = result(push(2).expect_err("the check failed"));
         assert_eq!(failed.needs_user_reason, DEMANDED_FAILED_REASON);
         assert_eq!(
             fs::read_to_string(failed.ci_errors_file).expect("evidence"),
@@ -2643,6 +2670,9 @@ mod tests {
         let log = Arc::clone(&asked);
         install_larch(move |arguments, _| {
             log.lock().expect("log").push(arguments[0].clone());
+            if arguments[0] == "checks" {
+                ran(&value(arguments, "--tmpdir"), 0);
+            }
             Ok(output(0, ""))
         });
         push_repairs(&context, &repo).expect("nothing to push");
@@ -2655,6 +2685,19 @@ mod tests {
         git(&repo, &["reset", "--quiet", "--hard", &first]);
         push_repairs(&context, &repo).expect("nothing of ours");
         assert_eq!(asked.lock().expect("log").len(), 2);
+        // A rebased branch whose check fails stays at home, and the next run starts there.
+        let there = on_origin();
+        commit(&repo, "rebased\n");
+        install_larch(|arguments, _| {
+            if arguments[0] == "checks" {
+                ran(&value(arguments, "--tmpdir"), 2);
+            }
+            Ok(output(2, "1 failed\n"))
+        });
+        let held = rebase_for_merge(&context, &repo, 12, 0).expect_err("the check failed");
+        assert_eq!(result(held).needs_user_reason, DEMANDED_FAILED_REASON);
+        assert_eq!(on_origin(), there);
+        assert!(safe_regular(&context.tmpdir.join(PHASE14_FLAG)));
         // A run of an older larch, whose pull request is open, has no list.
         fs::remove_file(context.tmpdir.join("demanded.json")).expect("no list");
         patch_state(&context, &[("PR_NUMBER", "12".to_owned())]).expect("state");

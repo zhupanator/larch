@@ -19,6 +19,7 @@ use larch_core::{
     is_valid_plugin_root_value,
 };
 
+use crate::checks_run_commands::CALLER_ENVIRONMENT;
 use crate::child_process::{
     ShutdownScope, bounded_request, bounded_request_in, run_bounded, run_bounded_in, run_watched,
 };
@@ -224,7 +225,8 @@ fn run_verified_larch_at(
 /// Callers apply this before explicit overrides so site-specific rows still win.
 #[must_use]
 pub fn with_verified_larch_context(mut request: ProcessRequest) -> ProcessRequest {
-    for key in VERIFIED_LARCH_CONTEXT {
+    // A check that a nested `checks run` starts finds its tools by the second list.
+    for key in VERIFIED_LARCH_CONTEXT.iter().chain(&CALLER_ENVIRONMENT) {
         if let Some(value) = env::var_os(key.name()) {
             request = request.with_environment(*key, value);
         }

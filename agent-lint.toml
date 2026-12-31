@@ -776,9 +776,9 @@ closure-max-content-tokens = 35271
 # v3.0.1 transitive-discovery slack and matches v4.0.2 exactly.
 # Issue #10291 adds the shared repair of a red default branch.
 # Issue #10575 adds the list of the checks that a repository demands before a push.
-conditional-max-lines = 686
-conditional-max-tokens = 20792
-conditional-max-content-tokens = 20734
+conditional-max-lines = 687
+conditional-max-tokens = 20868
+conditional-max-content-tokens = 20808
 
 [[lint.prompt-source-budgets]]
 name = "review"

@@ -10,20 +10,32 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
+    grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
     reviewed::reviewer_file,
     rounds,
+    table::project_of,
 };
 use crate::{
     redact_issue_text_outbound,
     review_engine::{
+        asking::severity as grade,
         claims,
-        subject::{ClaimRef, FindingRef},
+        discussion::{Earlier, Sources},
+        localizing::{project_in, projects_in, stays_in},
+        record::{RecordRef, write},
+        settled::{Settled, Settlement},
+        sorting::places,
+        subject::{ClaimRef, Evidence, FindingRef, Revision, check_evidence, filled},
     },
     triage_text_is_security_sensitive,
 };
-use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 type Files = BTreeMap<String, String>;
 
@@ -430,6 +442,134 @@ pub struct Filing {
     /// It is about security, or may be. Then it goes to no forge: it stays in
     /// the review's own record.
     pub private: bool,
+    /// The one project that it lies in, `None` when that can't be told. Then it
+    /// isn't filed.
+    pub project: Option<String>,
+    /// What its reports say is of another item too: one claim that was split.
+    pub shared: bool,
+    /// The files it lies in, by their paths in the project.
+    pub files: BTreeSet<String>,
+}
+
+/// An older defect in the session agent's words, for the people of its project
+/// alone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Words {
+    pub title: String,
+    pub failure: String,
+    pub evidence: Vec<Evidence>,
+}
+
+impl Filing {
+    /// This filing with `words` in place of all that the review said, in an epic
+    /// that lands in `projects`.
+    ///
+    /// # Errors
+    /// Blank words, no evidence, no project, and what is of another project. Words
+    /// about security are never refused: they make the filing private.
+    pub fn worded(&self, words: &Words, projects: &[String]) -> Result<Self, String> {
+        let what = &self.older.claim.id;
+        let own = (self.project.as_deref()).ok_or_else(|| format!("{what} has no project"))?;
+        let mut said = vec![words.title.as_str(), &words.failure];
+        said.extend((words.evidence.iter()).flat_map(|it| [it.reference.as_str(), &it.shows]));
+        let mut one = self.clone();
+        one.private |= is_private(&said.join("\n"), []);
+        if one.private {
+            return Ok(one);
+        }
+        filled(what, "title", &words.title)?;
+        filled(what, "failure", &words.failure)?;
+        check_evidence(what, &words.evidence, true)?;
+        stays_in(what, own, (&said, &words.evidence), projects)?;
+        let lines = shown(&words.evidence).collect();
+        let (texts, line) = fitted(vec![words.failure.clone()], lines)?;
+        words.title.clone_into(&mut one.older.claim.title);
+        one.older.claim.texts = texts;
+        one.older.line = line;
+        Ok(one)
+    }
+}
+
+fn shown(evidence: &[Evidence]) -> impl Iterator<Item = String> {
+    (evidence.iter()).map(|it| format!("{}: {}", it.reference, it.shows))
+}
+
+/// The files that a claim lies in, `at` as it says so, without a tree's name.
+fn files(at: &str) -> impl Iterator<Item = String> {
+    let words = at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'));
+    words.flat_map(|word| {
+        let inside = project_in(word).and_then(|_| word.split_once('/'));
+        places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
+    })
+}
+
+/// The serious older defects that the discussion settled on (#9565).
+///
+/// They lie outside the required work, and so are filed. Each is one issue, under
+/// its item's id. `known` are the earlier defects that the discussion was shown.
+///
+/// # Errors
+/// A settlement of other claims, positions or an earlier defect that aren't
+/// there, and a text that can't be redacted.
+pub fn settled_to_file(
+    settlement: &Settlement,
+    sources: &Sources<'_>,
+    known: &[Earlier],
+) -> Result<Vec<Filing>, String> {
+    let inventory = sources.inventory;
+    if settlement.claims != RecordRef::of(inventory, &write(inventory)?) {
+        return Err(format!("{} settles other claims", settlement.place));
+    }
+    let mut all = Vec::new();
+    for item in &settlement.items {
+        let Settled::File {
+            severity: Some(severity),
+        } = item.outcome
+        else {
+            continue;
+        };
+        let claims: Vec<_> = (item.claims.iter())
+            .filter_map(|it| inventory.claim(&it.claim))
+            .collect();
+        let mut lines = vec![format!(
+            "{} | settled as older and {} | not repaired here",
+            item.id,
+            grade(severity)
+        )];
+        lines.extend(shown(&item.evidence));
+        if let Some(mut one) = filing(inventory, &claims, lines, false)? {
+            one.private |= private_item(item, (settlement, sources), known)?;
+            one.older.claim.id = item.id.to_string();
+            let mut others = settlement.items.iter().filter(|it| it.id != item.id);
+            one.shared = others.any(|it| it.claims.iter().any(|it| item.claims.contains(it)));
+            all.push(one);
+        }
+    }
+    Ok(all)
+}
+
+/// The project of what a review read: of a PR, or of a tree.
+#[must_use]
+pub fn project_read(revision: &Revision) -> Option<String> {
+    project_in(&revision.of).or_else(|| project_of(&revision.of).map(str::to_owned))
+}
+
+/// The project that all the `claims` lie in. A place that names no tree lies in
+/// the one project that the review read, if there is only one.
+fn project_of_claims(inventory: &claims::Inventory, claims: &[&claims::Claim]) -> Option<String> {
+    let read: Option<BTreeSet<String>> = inventory.revisions.iter().map(project_read).collect();
+    let read = read?;
+    let only = read.first().filter(|_| read.len() == 1);
+    let mut all = BTreeSet::new();
+    for claim in claims {
+        let mut named: BTreeSet<String> = projects_in(&claim.at);
+        if named.is_empty() {
+            named.insert(only?.clone());
+        }
+        all.append(&mut named);
+    }
+    let own = all.pop_first()?;
+    (all.is_empty() && read.contains(&own)).then_some(own)
 }
 
 /// What the judge of protocol 3 sent to be filed (#9553).
@@ -485,21 +625,18 @@ pub fn to_file(
     }
     issues.sort_by(|a, b| a[0].claims[0].cmp(&b[0].claims[0]));
     (issues.iter())
-        .filter_map(|issue| filing(inventory, issue).transpose())
+        .filter_map(|issue| judged(inventory, issue).transpose())
         .collect()
 }
 
 /// The one issue of `groups`.
-fn filing(
+fn judged(
     inventory: &claims::Inventory,
     groups: &[&claims::Group],
 ) -> Result<Option<Filing>, String> {
     let ids = groups.iter().flat_map(|group| &group.claims);
-    let all: Vec<&claims::Claim> = ids.filter_map(|id| inventory.claim(id)).collect();
-    let Some(first) = all.first() else {
-        return Ok(None);
-    };
-    let mut lines: Vec<String> = (groups.iter())
+    let all: Vec<_> = ids.filter_map(|id| inventory.claim(id)).collect();
+    let lines = (groups.iter())
         .filter_map(|group| match &group.outcome {
             claims::Outcome::Decided { decision, fact } => {
                 let (decision, reason) = decision.words();
@@ -509,7 +646,21 @@ fn filing(
             claims::Outcome::Unfiltered => None,
         })
         .collect();
-    let mut texts: Vec<String> = (all.iter())
+    filing(inventory, &all, lines, groups.len() > 1)
+}
+
+/// The one issue of the claims `all`, with the `lines` of who decided on them.
+/// They are `several` when nobody could tell whether they are one defect.
+fn filing(
+    inventory: &claims::Inventory,
+    all: &[&claims::Claim],
+    lines: Vec<String>,
+    several: bool,
+) -> Result<Option<Filing>, String> {
+    let Some(first) = all.first() else {
+        return Ok(None);
+    };
+    let texts: Vec<String> = (all.iter())
         .map(|claim| {
             let mut text = format!("{}\n\n{}", claim.at, claim.texts.join("\n\n"));
             if let Some(older) = &claim.older {
@@ -523,17 +674,10 @@ fn filing(
         .chain(lines.iter().map(String::as_str))
         .collect();
     let finders = all.iter().flat_map(|claim| &claim.from);
-    let private = is_private(&whole.join("\n"), finders);
-    // Redacted whole first: a cut could leave a piece of a secret that no
-    // pattern knows.
-    for text in texts.iter_mut().chain(&mut lines) {
-        *text = redact_issue_text_outbound(text).map_err(|error| error.to_string())?;
-    }
-    if fit(texts.iter_mut().chain(&mut lines).collect()) {
-        let note = "The reports are cut to fit an issue, where `…` stands at their end. The review's own record has them whole.";
-        texts.insert(0, note.to_owned());
-    }
-    if groups.len() > 1 {
+    let whole = whole.join("\n");
+    let private = is_private(&whole, finders);
+    let (mut texts, line) = fitted(texts, lines)?;
+    if several {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
         texts.insert(0, note.to_owned());
     }
@@ -546,10 +690,27 @@ fn filing(
                 texts,
                 from: Vec::new(),
             },
-            line: lines.join("\n"),
+            line,
         },
         private,
+        project: project_of_claims(inventory, all),
+        shared: false,
+        files: all.iter().flat_map(|claim| files(&claim.at)).collect(),
     }))
+}
+
+/// The `texts` and the `lines` of one issue, redacted and cut to its size.
+fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>, String), String> {
+    // Redacted whole first: a cut could leave a piece of a secret that no
+    // pattern knows.
+    for text in texts.iter_mut().chain(&mut lines) {
+        *text = redact_issue_text_outbound(text).map_err(|error| error.to_string())?;
+    }
+    if fit(texts.iter_mut().chain(&mut lines).collect()) {
+        let note = "The reports are cut to fit an issue, where `…` stands at their end. The review's own record has them whole.";
+        texts.insert(0, note.to_owned());
+    }
+    Ok((texts, lines.join("\n")))
 }
 
 /// Whether `text`, what the `finders` said, is about security or may be. Then it

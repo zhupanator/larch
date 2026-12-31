@@ -17,7 +17,7 @@
 
 use super::lift::{note_parts, note_without, with_note};
 use super::table::{StateTable, Step, one_line};
-use super::{elsewhere, is_token, unreviewed::Accepted};
+use super::{elsewhere, is_token, owed_check, unreviewed::Accepted};
 use crate::redact_issue_description_outbound;
 use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
@@ -412,6 +412,7 @@ fn is_record(part: &str) -> bool {
     RECORDS.iter().any(|record| part.starts_with(record))
         || elsewhere::all(part).next().is_some()
         || Accepted::parse(part).is_some()
+        || owed_check::is_entry(part)
 }
 
 /// Store `text` as the shared note `name`, new or in place of what it said.

@@ -1,7 +1,7 @@
 //! The findings of an epic's final review, posted in each project (#9565), on
 //! both fake forges.
 #[cfg(test)]
-mod grand_findings_tests {
+pub mod grand_findings_tests {
     use super::super::{World, block_on, names, phases::phases_tests};
     use crate::{
         implement_epic_commands::grand_findings::{publish, read},
@@ -26,8 +26,8 @@ mod grand_findings_tests {
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
     /// An epic of protocol 3 with a step in each of two projects.
-    struct Epic {
-        world: World,
+    pub struct Epic {
+        pub world: World,
         /// Where a new session on another machine keeps its files.
         folder: TempDir,
         unit: Unit,
@@ -60,7 +60,7 @@ mod grand_findings_tests {
     }
 
     impl Epic {
-        fn new(kind: ForgeKind) -> Self {
+        pub fn new(kind: ForgeKind) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             phases_tests::larch_runs(3);
@@ -85,6 +85,10 @@ mod grand_findings_tests {
                 folder: tempfile::tempdir().expect("folder"),
                 unit: Unit::Epic { cycle: 1 },
             }
+        }
+
+        pub fn names(&self) -> super::super::Names {
+            names(self.world.dyn_forge().kind())
         }
 
         fn findings(&self, round: u8, project: &str, findings: Vec<Finding>) -> Findings {

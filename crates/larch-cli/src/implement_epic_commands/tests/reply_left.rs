@@ -5,7 +5,7 @@
 //! new options and `stop-jobs`.
 #[cfg(test)]
 mod reply_left_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, unowed};
     use crate::{
         bgjob_commands::JobStop,
         implement_epic_commands::{Outcome, RecordArgs, Run, recording::REFUSED, replying},
@@ -411,7 +411,10 @@ mod reply_left_tests {
                 added,
             ]
         );
-        assert_eq!(row(&world, "s4").note, "left: the docs, in step s4-rest2");
+        assert_eq!(
+            unowed(&row(&world, "s4").note),
+            "left: the docs, in step s4-rest2"
+        );
 
         // Split parts, one merged among them.
         let world = self::world(
@@ -433,7 +436,7 @@ mod reply_left_tests {
             Some("remainder linked s4-p2,s4-p3")
         );
         assert_eq!(
-            row(&world, "s4").note,
+            unowed(&row(&world, "s4").note),
             format!("{split} ; left: parts 2 and 3, in step s4-p2,s4-p3")
         );
     }
@@ -484,7 +487,10 @@ mod reply_left_tests {
             lines(record(&world, "s4", None)).last().map(String::as_str),
             Some("remainder linked s4-rest2")
         );
-        assert_eq!(row(&world, "s4").note, "left: the docs, in step s4-rest2");
+        assert_eq!(
+            unowed(&row(&world, "s4").note),
+            "left: the docs, in step s4-rest2"
+        );
     }
 
     /// #9945: a `left.tsv` that can't be read stays, names itself and hides

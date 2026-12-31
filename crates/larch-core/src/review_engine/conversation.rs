@@ -150,6 +150,11 @@ pub struct Call {
     pub generation: usize,
     /// The session it continues, none for one that begins the generation's.
     pub resumes: Option<String>,
+    /// How often it was launched.
+    pub launches: u32,
+    /// Whether a launch of it found no login. Until it has an end, no stand-in
+    /// takes its work.
+    pub signed_out: bool,
     /// What launches of it used that were stopped, or never came to work, and
     /// so are no attempt.
     pub before: Vec<Charge>,
@@ -219,11 +224,32 @@ pub struct Spent {
     pub total: Option<PanelUsage>,
 }
 
+/// One launch of a call. A call whose launch was no attempt has several.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Launched {
+    pub call: CallId,
+    /// Which one, from 1.
+    pub launch: u32,
+}
+
+impl AsRef<Place> for Launched {
+    fn as_ref(&self) -> &Place {
+        self.call.as_ref()
+    }
+}
+
+impl fmt::Display for Launched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "launch {} of {}", self.launch, self.call)
+    }
+}
+
 /// What one launched call brought, as it is kept before anything is made of it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
-    pub call: CallId,
+    pub of: Launched,
     pub ran: Ran,
     /// Its text, whatever became of the call.
     pub answer: String,
@@ -255,14 +281,14 @@ pub enum Ran {
 impl Record for Reply {
     const KIND: &'static str = "review-reply";
     const VERSION: u32 = 1;
-    type Id = CallId;
+    type Id = Launched;
 
-    fn id(&self) -> CallId {
-        self.call.clone()
+    fn id(&self) -> Launched {
+        self.of.clone()
     }
 
     fn check(&self) -> Result<(), String> {
-        self.call.check()
+        self.of.call.check()
     }
 }
 
@@ -271,11 +297,11 @@ impl Record for Reply {
 pub enum Next {
     /// Launch it. The conversation is to be saved before.
     Launch(Launch),
-    /// This call at the same work may have run, whoever's it is: first its end
-    /// has to be settled.
-    Uncertain(CallId),
-    /// The work has its answer, by this call.
-    Answered(CallId),
+    /// This launch at the same work may have run, whoever's it is: first its
+    /// end has to be settled.
+    Uncertain(Launched),
+    /// The work has its answer, by this launch.
+    Answered(Launched),
     /// It has ended without an answer.
     Ended(End),
 }
@@ -309,8 +335,9 @@ impl Conversation {
     /// it by [`Self::end`], as superseded where nothing tells how it ended.
     ///
     /// # Errors
-    /// A call of another conversation, and an attempt that is not the next or
-    /// is past [`ATTEMPTS`].
+    /// A call of another conversation, an attempt that is not the next or is
+    /// past [`ATTEMPTS`], and one beside a planned call at the same work,
+    /// of the same reviewer or of one that has no login.
     pub fn plan(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
         id.check()?;
         if ConversationId::of(id) != self.id {
@@ -318,10 +345,10 @@ impl Conversation {
         }
         let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
         if let Some(call) = work().find(|call| call.answered()) {
-            return Ok(Next::Answered(call.id.clone()));
+            return Ok(Next::Answered(call.launched()));
         }
         if let Some(call) = work().find(|call| call.state == State::Started) {
-            return Ok(Next::Uncertain(call.id.clone()));
+            return Ok(Next::Uncertain(call.launched()));
         }
         let own: Vec<&Call> = work()
             .filter(|call| call.id.reviewer == id.reviewer)
@@ -339,14 +366,24 @@ impl Conversation {
         if usize::try_from(id.attempt) != Ok(made + 1) {
             return Err(format!("{id} is not the next attempt: {made} were made"));
         }
-        if let Some(call) = own.iter().find(|call| call.state == State::Planned) {
-            return Err(format!("{} was planned and never launched", call.id));
+        let waits = |call: &&Call| {
+            call.state == State::Planned && (call.signed_out || call.id.reviewer == id.reviewer)
+        };
+        if let Some(call) = work().find(waits) {
+            let why = if call.signed_out {
+                " once its account is signed in"
+            } else {
+                ""
+            };
+            return Err(format!("{} is still to be launched{why}", call.id));
         }
         let generation = self.generation(id, on);
         let call = Call {
             id: id.clone(),
             generation,
             resumes: self.generations[generation].session.clone(),
+            launches: 0,
+            signed_out: false,
             before: Vec::new(),
             state: State::Planned,
         };
@@ -389,25 +426,27 @@ impl Conversation {
         self.generations.len() - 1
     }
 
-    /// Record that the launch of `id` begins, to be saved before it does.
+    /// Record that a launch of `id` begins, to be saved before it does, and say
+    /// which.
     ///
     /// # Errors
     /// Refuses a call that is not planned.
-    pub fn start(&mut self, id: &CallId) -> Result<(), String> {
+    pub fn start(&mut self, id: &CallId) -> Result<Launched, String> {
         let call = self.call(id)?;
         if call.state != State::Planned {
             return Err(format!("{id} was launched before"));
         }
+        call.launches += 1;
         call.state = State::Started;
-        Ok(())
+        Ok(call.launched())
     }
 
-    /// Record that a launch of `id` was no attempt, and what it `spent`: the
-    /// call is to be launched again, as it was chosen.
+    /// Record that a launch of `id` was no attempt, whether for want of a login,
+    /// and what it `spent`: the call is to be launched again, as it was chosen.
     ///
     /// # Errors
     /// Refuses a call whose launch did not begin.
-    pub fn again(&mut self, id: &CallId, spent: &Spent) -> Result<(), String> {
+    pub fn again(&mut self, id: &CallId, signed_out: bool, spent: &Spent) -> Result<(), String> {
         if self.call(id)?.state != State::Started {
             return Err(format!("{id} was not launched"));
         }
@@ -416,6 +455,7 @@ impl Conversation {
         if charge != Charge::Known(PanelUsage::default()) {
             call.before.push(charge);
         }
+        call.signed_out |= signed_out;
         call.state = State::Planned;
         Ok(())
     }
@@ -543,6 +583,15 @@ impl Conversation {
 }
 
 impl Call {
+    /// Its last launch.
+    #[must_use]
+    pub fn launched(&self) -> Launched {
+        Launched {
+            call: self.id.clone(),
+            launch: self.launches,
+        }
+    }
+
     const fn answered(&self) -> bool {
         matches!(
             self.state,
@@ -596,6 +645,9 @@ impl Record for Conversation {
                     "{} is in the session of {}",
                     call.id, generation.by
                 ));
+            }
+            if call.launches == 0 && call.state != State::Planned {
+                return Err(format!("{} ran and was never launched", call.id));
             }
             if call.resumes.is_some() && call.resumes != generation.session {
                 return Err(format!("{} continues another session", call.id));

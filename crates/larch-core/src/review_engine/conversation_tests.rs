@@ -182,11 +182,11 @@ mod review_engine_conversation_tests {
             "planned before the stop"
         );
         assert_eq!(conversation.calls.len(), 2);
-        conversation.start(&check).expect("started");
+        let launched = conversation.start(&check).expect("started");
         // Its own call and a stand-in's are both told of the one that may run.
         for id in [&check, &stand_in(&check)] {
             let next = conversation.plan(id, &on("a", "m"));
-            assert_eq!(next, Ok(Next::Uncertain(check.clone())));
+            assert_eq!(next, Ok(Next::Uncertain(launched.clone())));
         }
         assert!(conversation.start(&check).is_err());
         let total = spent("s1", 130, true);
@@ -199,7 +199,7 @@ mod review_engine_conversation_tests {
         assert_eq!(conversation.used(), (usage(130), 0));
         for id in [&check, &call(2, Duty::Check, 2), &stand_in(&check)] {
             let next = conversation.plan(id, &on("a", "m"));
-            assert_eq!(next, Ok(Next::Answered(check.clone())));
+            assert_eq!(next, Ok(Next::Answered(launched.clone())));
         }
     }
 
@@ -338,19 +338,25 @@ mod review_engine_conversation_tests {
     fn a_launch_that_was_no_attempt_is_made_again() {
         let mut conversation = searched();
         let check = call(2, Duty::Check, 1);
-        assert!(conversation.again(&check, &Spent::default()).is_err());
+        assert!(
+            conversation
+                .again(&check, false, &Spent::default())
+                .is_err()
+        );
         let chosen = launch(&mut conversation, &check, &on("a", "m"));
         for total in [110, 125] {
             conversation.start(&check).expect("started");
             conversation
-                .again(&check, &spent("s1", total, true))
+                .again(&check, false, &spent("s1", total, true))
                 .expect("no attempt");
             assert_eq!(launch(&mut conversation, &check, &on("b", "m")), chosen);
         }
         assert_eq!(conversation.used(), (usage(125), 0));
         assert_eq!(conversation.calls.len(), 2);
         conversation.start(&check).expect("started");
-        conversation.again(&check, &Spent::default()).expect("cut");
+        conversation
+            .again(&check, false, &Spent::default())
+            .expect("cut");
         assert_eq!(conversation.used(), (usage(125), 1));
         write(&conversation).expect("a record");
     }

@@ -9,7 +9,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        conversation::{Launch, RunsOn},
+        conversation::{Launch, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
         subject::{Commit, Revision},
@@ -28,8 +28,8 @@ pub struct Asked<'a> {
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,
-    /// Count a call whose end nobody knows as a failed attempt.
-    pub lost_counts: bool,
+    /// The launch to count as lost, as in [`Work::lost`].
+    pub lost: Option<&'a Launched>,
 }
 
 /// What a check is bound to: another set of repairs or commits is another
@@ -66,9 +66,9 @@ pub fn check(
             files: &|launch, refused| files(asked.material, launch, refused),
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                read_answer(&reply.call, repairs, &revisions, &reply.answer)
+                read_answer(&reply.of.call, repairs, &revisions, &reply.answer)
             },
-            lost_counts: asked.lost_counts,
+            lost: asked.lost,
         },
         launch,
     )

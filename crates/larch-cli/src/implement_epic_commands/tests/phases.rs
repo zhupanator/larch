@@ -11,7 +11,7 @@ pub(super) mod phases_tests {
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StartRunArgs,
         binding::Pace,
-        bindings::{TEST_NEWEST_PROTOCOL, runs, set_test_var, state_dir},
+        bindings::{TEST_ACTIVE_PROTOCOL, TEST_NEWEST_PROTOCOL, runs, set_test_var, state_dir},
         carrying,
         checkpoint::{checkpoint_with, start_run},
         dispatch,
@@ -23,7 +23,7 @@ pub(super) mod phases_tests {
         blocks::{self, parts},
         forge::{Branch, Comment, ForgeKind},
         phases::{Phase, Position, Progress},
-        settings::protocol_setting,
+        protocol::ACTIVE,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
@@ -510,24 +510,22 @@ pub(super) mod phases_tests {
         verb: ImplementEpicCommand,
     }
 
-    /// Acceptance 5: no argument, setting or variable leads to protocol 3.
+    /// #9577: what the shipped larch begins, and what it goes on with, also once a
+    /// release turned the switch back.
     #[test]
-    fn a_user_can_not_reach_protocol_three() {
-        let looped = looped(ForgeKind::GitHub);
-        assert_eq!(runs().newest, 2);
-        for name in ["PROTOCOL", "NEWEST_PROTOCOL"] {
-            set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), "3");
+    fn a_new_epic_takes_the_active_protocol_and_a_running_one_keeps_its_own() {
+        for kind in KINDS {
+            let begins = |active: u8| set_test_var(TEST_ACTIVE_PROTOCOL, &active.to_string());
+            let older = looped(kind);
+            begins(2);
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            begins(ACTIVE);
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            let newer = looped(kind);
+            begins(ACTIVE);
+            session(&newer, 1, 3);
+            begins(2);
+            assert_eq!(value(&newer.start(), "protocol"), "3");
         }
-        assert_eq!(runs().newest, 2);
-        assert!(protocol_setting(|_| Some("3".to_owned())).is_err());
-        let line = "implement-epic start-run --scratch s --epic acme/app#1 --session 1 --protocol";
-        let parsed = |protocol| {
-            Line::try_parse_from(line.split(' ').chain(std::iter::once(protocol))).is_ok()
-        };
-        assert!(parsed("2") && !parsed("3"));
-        looped.start();
-        refused(&looped, &["is of protocol 3"], || {
-            start_run_of(&looped, 1, "20260101T000000Z-ab12", 3)
-        });
     }
 }

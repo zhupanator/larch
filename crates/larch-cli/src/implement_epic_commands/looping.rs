@@ -314,7 +314,7 @@ pub fn loop_process(
 /// Fails on a forge or file error, a transcript not found, a closed epic, a
 /// panel that can't review, a reviewer with no price, or a live loop of the
 /// epic; refuses an epic or a loop of protocol 1, which it leaves as it is,
-/// `LARCH_IMPLEMENT_EPIC_PROTOCOL=1`, and a `--limit` that is no number of
+/// a `LARCH_IMPLEMENT_EPIC_PROTOCOL` it doesn't run, and a `--limit` that is no number of
 /// steps.
 pub fn start_loop(
     site: &LoopPlace,
@@ -325,7 +325,7 @@ pub fn start_loop(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    protocol_setting(lookup)?;
+    let asked = protocol_setting(lookup)?;
     let limit = site.limit.map(parse_count).transpose()?;
     // The loop's paths are real, as the run's are; nothing is created yet.
     let scratch = super::real_path(site.scratch)?;
@@ -391,7 +391,8 @@ pub fn start_loop(
             ("the epic's state block", recorded),
             (&dir.display().to_string(), pinned),
         ])?
-        .unwrap_or(runs.newest);
+        .or(asked)
+        .unwrap_or(runs.active);
     if protocol::keeps_phases(protocol) {
         super::progress::admit(blocks::read_state(&body, &runs)?.as_ref())?;
     }

@@ -128,10 +128,10 @@ pub mod old_epics_tests {
         assert_eq!(value(&looped.start(), "session"), "2");
     }
 
-    /// Pins that are not protocol 2's, and what the refusal says of them.
+    /// Pins of no protocol that this larch runs, and what the refusal says of them.
     const DAMAGED: [(Option<&str>, &str); 7] = [
         (Some("1\n"), "is of protocol 1"),
-        (Some("3\n"), "is of protocol 3"),
+        (Some("4\n"), "is of protocol 4"),
         (Some("x\n"), "holds `x`"),
         (Some("2\n\n"), "holds `2\\n`"),
         (Some(" 2\n"), "holds ` 2`"),

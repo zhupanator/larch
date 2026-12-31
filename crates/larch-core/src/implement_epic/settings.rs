@@ -22,7 +22,7 @@ pub const SETTINGS: [(&str, &str); 27] = [
         "${XDG_STATE_HOME:-$HOME/.local/state}/larch/implement-epic/locks",
     ),
     ("SKILL_BUGS_REPO", "-"),
-    ("PROTOCOL", "2"),
+    ("PROTOCOL", "-"),
     ("LOOP_PID", "-"),
     ("PRICES", "-"),
     ("ROUND_LOCK_SECONDS", "60"),
@@ -289,20 +289,23 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
     }
 }
 
-/// The protocol a new loop takes, always 2: `PROTOCOL` unset, blank or `2`,
-/// so a script that sets `2` keeps working.
+/// The protocol that the operator wants for a new epic, `None` for larch's own
+/// choice: `PROTOCOL`, one that this larch runs, or unset or blank. An epic that
+/// has begun keeps its own.
 ///
 /// Kept apart from [`Settings`] because only `loop-start` reads it.
 ///
 /// # Errors
-/// Refuses any value other than `2`.
-pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
+/// Refuses any other value.
+pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<u8>, String> {
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
-        .map_or(Ok(2), |text| match parse_protocol(&text) {
-            Some(protocol) if protocol::runs(protocol) => Ok(protocol),
-            _ => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
+        .map(|text| {
+            parse_protocol(&text)
+                .filter(|protocol| protocol::runs(*protocol))
+                .ok_or_else(|| format!("{ENV_PREFIX}PROTOCOL must be 2, 3 or unset"))
         })
+        .transpose()
 }
 
 /// A reviewers file in place of the shipped `reviewers.tsv`: `REVIEWERS`,
@@ -612,14 +615,19 @@ mod tests {
     }
 
     #[test]
-    fn protocol_setting_takes_two_and_refuses_one_as_removed() {
-        for setting in [&[][..], &[("PROTOCOL", " ")], &[("PROTOCOL", "2")]] {
-            assert_eq!(protocol_setting(lookup(setting)), Ok(2));
+    fn protocol_setting_takes_what_larch_runs_and_refuses_one_as_removed() {
+        for (setting, protocol) in [
+            (&[][..], None),
+            (&[("PROTOCOL", " ")], None),
+            (&[("PROTOCOL", "2")], Some(2)),
+            (&[("PROTOCOL", "3")], Some(3)),
+        ] {
+            assert_eq!(protocol_setting(lookup(setting)), Ok(protocol));
         }
-        for value in ["1", "3", "two", "0", "12"] {
+        for value in ["1", "4", "two", "0", "12"] {
             assert_eq!(
                 protocol_setting(lookup(&[("PROTOCOL", value)])),
-                Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
+                Err(format!("{ENV_PREFIX}PROTOCOL must be 2, 3 or unset")),
                 "{value}"
             );
         }

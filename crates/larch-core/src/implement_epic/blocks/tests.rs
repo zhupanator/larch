@@ -283,6 +283,7 @@ mod blocks_tests {
     /// Larch 1.2.3, which runs protocol 2 and none newer.
     fn runs() -> Runs {
         Runs {
+            active: 2,
             newest: 2,
             version: "1.2.3".to_owned(),
         }
@@ -301,6 +302,7 @@ mod blocks_tests {
         assert!(three.starts_with("Protocol: 3\n"), "{three}");
         let body = write_block("x\n", "state", Some(&three)).expect("write");
         let newer = Runs {
+            active: 3,
             newest: 3,
             ..runs()
         };

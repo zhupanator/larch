@@ -94,46 +94,59 @@ pub fn tree_of(repository: &GixRepository, commit: &ObjectId) -> Option<String> 
 }
 
 /// The commits by which a check of `words` on `commit` chooses its files. Cargo
-/// and agent-lint take them from the tree. `pre-commit` names commits. A make
-/// target, or a program that larch doesn't know, may ask what differs from the
-/// default branch.
+/// and agent-lint take them from the tree. `pre-commit` names commits, also
+/// behind another program such as `env`. A make target, or a program that larch
+/// doesn't know, may ask what differs from the default branch.
 fn base(
     repository: &GixRepository,
     commit: &ObjectId,
     words: &[String],
 ) -> Result<Option<String>, String> {
-    match words.first().map(String::as_str) {
-        Some("cargo" | "agent-lint") => Ok(None),
-        Some("pre-commit") => {
-            let mut found = Vec::new();
-            for (at, word) in words.iter().enumerate() {
-                for option in ["--from-ref", "--to-ref"] {
-                    let given = match word.strip_prefix(option) {
-                        Some("") => words.get(at + 1).map(String::as_str),
-                        Some(rest) => rest.strip_prefix('='),
-                        None => None,
-                    };
-                    let Some(name) = given else { continue };
-                    // `HEAD` is the commit asked about, whatever is checked out.
-                    let real = name.strip_prefix("HEAD").map_or_else(
-                        || name.to_owned(),
-                        |rest| format!("{}{rest}", commit.to_hex()),
-                    );
-                    let id = repository
-                        .resolve_revision(&Revision::new(format!("{real}^{{commit}}")))
-                        .map_err(|_| format!("{name} names no commit here"))?;
-                    found.push(format!("{option}={}", id.to_hex()));
-                }
-            }
-            Ok((!found.is_empty()).then(|| found.join(" ")))
-        }
-        _ => match changed_files::default_merge_base(repository, commit) {
-            Ok(base) => Ok(Some(base.to_hex())),
-            // Without a default branch only larch's own check can't choose.
-            Err(why) if words == ["make", "rust-check"] => Err(why.to_string()),
-            Err(_) => Ok(Some("none".to_owned())),
-        },
+    let program = words.first().map(String::as_str);
+    if matches!(program, Some("cargo" | "agent-lint")) {
+        return Ok(None);
     }
+    let mut found = named_commits(repository, commit, words)?;
+    if program != Some("pre-commit") {
+        found.push(
+            match changed_files::default_merge_base(repository, commit) {
+                Ok(base) => base.to_hex(),
+                // Without a default branch only larch's own check can't choose.
+                Err(why) if words == ["make", "rust-check"] => return Err(why.to_string()),
+                Err(_) => "none".to_owned(),
+            },
+        );
+    }
+    Ok((!found.is_empty()).then(|| found.join(" ")))
+}
+
+/// The commits that `--from-ref` and `--to-ref` name in `words`.
+fn named_commits(
+    repository: &GixRepository,
+    commit: &ObjectId,
+    words: &[String],
+) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        for option in ["--from-ref", "--to-ref"] {
+            let given = match word.strip_prefix(option) {
+                Some("") => words.get(at + 1).map(String::as_str),
+                Some(rest) => rest.strip_prefix('='),
+                None => None,
+            };
+            let Some(name) = given else { continue };
+            // `HEAD` is the commit asked about, whatever is checked out.
+            let real = name.strip_prefix("HEAD").map_or_else(
+                || name.to_owned(),
+                |rest| format!("{}{rest}", commit.to_hex()),
+            );
+            let id = repository
+                .resolve_revision(&Revision::new(format!("{real}^{{commit}}")))
+                .map_err(|_| format!("{name} names no commit here"))?;
+            found.push(format!("{option}={}", id.to_hex()));
+        }
+    }
+    Ok(found)
 }
 
 /// A digest of the files on `PATH`, the programs and libraries of the Rust

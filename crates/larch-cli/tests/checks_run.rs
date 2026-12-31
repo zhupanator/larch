@@ -1215,6 +1215,12 @@ fn a_check_of_chosen_files_counts_for_these_files_alone() {
     git(&repo, &["checkout", "-q", "-b", "one"]);
     sandbox.commit("x.py", "x");
     sandbox.commit("y.py", "y");
+    // The same behind a variable, which the owner runs by hand.
+    let by_hand = [&["env", "SKIP=slow"], check].concat();
+    let word = [&["--text", "all passed", "--"], &by_hand[..]].concat();
+    let (code, answer) = sandbox.other("vouch", &word);
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(sandbox.owed(&[&by_hand]).0, Some(7));
     let (code, answer) = sandbox.run(&once);
     assert_eq!(code, Some(0), "{answer}");
     sandbox.run(&once);
@@ -1228,6 +1234,8 @@ fn a_check_of_chosen_files_counts_for_these_files_alone() {
     let (code, answer) = sandbox.owed(&[check]);
     assert_eq!(code, Some(8), "{answer}");
     assert!(answer.contains("another base"), "{answer}");
+    let (code, answer) = sandbox.owed(&[&by_hand]);
+    assert_eq!(code, Some(8), "{answer}");
     sandbox.run(&once);
     assert_eq!(hooks(), 2);
 }

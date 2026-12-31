@@ -369,6 +369,8 @@ mod shared_notes_tests {
             "a | b",
             "x; left: the docs",
             "holds: s2",
+            "repairs C1-R1-F1",
+            "counts unknown: rounds",
             "read /Users/someone/rules.md",
         ] {
             define(&mut table, "rules", text).unwrap_err();

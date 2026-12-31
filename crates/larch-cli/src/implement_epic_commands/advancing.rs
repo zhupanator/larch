@@ -35,7 +35,7 @@ use larch_core::implement_epic::{
         ADVANCE_FILE, Advance, End, Ending, Filed, Phase as Part, Standing, TRANSFER_FILE,
         Transfer, handback, standing,
     },
-    brief::{NextPhase, Phase, Role, owner_brief_number},
+    brief::{NEXT_PHASE, NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
     forge::ChangeState,
@@ -82,7 +82,6 @@ pub(super) const SLOW_FILE: &str = "advance-slow.md";
 /// When `watch` last told of an operation, in the run's directory: apart from
 /// the late owners' `last-wake`, so that neither notice puts off the other.
 const LAST_IDLE: &str = "last-idle";
-const NEXT_PHASE: &str = "next-phase";
 
 /// The record `name` of the step, `None` without one. An empty one is damaged.
 fn kept<T>(

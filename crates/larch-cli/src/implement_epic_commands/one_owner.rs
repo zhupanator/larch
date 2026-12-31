@@ -28,7 +28,7 @@ use larch_adapters::remove_file_if_present;
 use larch_core::{
     implement_epic::{
         advance::{TRANSFER_FILE, Transfer, evidence},
-        brief::{NextPhase, Phase, Role, RoundWork},
+        brief::{NEXT_PHASE, NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
@@ -224,7 +224,7 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, String> {
-    let next = read_optional_file(&dir.join("next-phase"))?;
+    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
     let next = (!next.is_empty())
         .then(|| NextPhase::parse_file(&next))
         .transpose()?;

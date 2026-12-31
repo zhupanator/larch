@@ -8,10 +8,15 @@ use super::{
     already_done, elsewhere,
     handback::{recording, remainder},
     is_token,
-    lift::note_without,
+    lift::{self, note_without},
     owed_check, remainder_record, repair_children, split,
     unreviewed::Accepted,
+    waiting::NOTE_HOLDS,
 };
+
+/// How an entry begins that keeps what an owner was asked of CI that never started:
+/// the digest of what it showed.
+pub const OWNER_ASKED: &str = "owner asked: CI ";
 
 /// Whether `part` of a note is a record that larch writes by itself while its step
 /// is under way.
@@ -31,11 +36,25 @@ pub fn is_entry(part: &str) -> bool {
         || already_done::is_entry(part)
         || split::is_entry(part)
         || part
-            .strip_prefix("holds: ")
+            .strip_prefix(NOTE_HOLDS)
             .is_some_and(|steps| steps == "-" || steps.split(',').all(|it| is_token(it.trim())))
         || part
-            .strip_prefix("owner asked: CI ")
+            .strip_prefix(OWNER_ASKED)
             .is_some_and(|digest| digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Whether `part` of a note is such a record, or begins as one that has free words:
+/// nothing that a note of several steps may say.
+#[must_use]
+pub fn is_like_one(part: &str) -> bool {
+    let begins = [
+        NOTE_HOLDS.trim_end(),
+        remainder::ENTRY.trim_end(),
+        split::MARK,
+        OWNER_ASKED,
+        lift::BYPASSED,
+    ];
+    is_entry(part) || begins.iter().any(|begin| part.starts_with(begin))
 }
 
 /// What others wrote in the `note` of a step under way, `left` its

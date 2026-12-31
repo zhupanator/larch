@@ -17,9 +17,7 @@
 
 use super::lift::{note_parts, note_without, with_note};
 use super::table::{StateTable, Step, StepKind, one_line};
-use super::{
-    already_done, elsewhere, is_token, owed_check, unreviewed::Accepted, withheld_words::marks_in,
-};
+use super::{is_token, note_entries::is_like_one, withheld_words::marks_in};
 use crate::redact_issue_description_outbound;
 use crate::text::hex_lower;
 use sha2::{Digest, Sha256};
@@ -448,7 +446,7 @@ fn checked(text: &str) -> Result<String, String> {
     if text.contains(MARK) {
         return Err(format!("a shared note holds no `{MARK}`"));
     }
-    if let Some(part) = note_parts(&text).find(|part| is_record(part)) {
+    if let Some(part) = note_parts(&text).find(|part| is_like_one(part)) {
         return Err(format!(
             "`{part}` is a record of one step: it stays in that step's own note"
         ));
@@ -458,23 +456,6 @@ fn checked(text: &str) -> Result<String, String> {
     } else {
         Err("a shared note needs public wording: a local path or a secret in it would be redacted in the epic's description".to_owned())
     }
-}
-
-/// Whether `part` of a note is one that larch itself writes and reads in a
-/// step's own note, about that step.
-fn is_record(part: &str) -> bool {
-    const RECORDS: [&str; 5] = [
-        "holds:",
-        "left:",
-        "split: part 1 of the split",
-        "owner asked: CI ",
-        "approvals bypassed ",
-    ];
-    RECORDS.iter().any(|record| part.starts_with(record))
-        || elsewhere::all(part).next().is_some()
-        || Accepted::parse(part).is_some()
-        || owed_check::is_entry(part)
-        || already_done::is_entry(part)
 }
 
 /// Store `text` as the shared note `name`, new or in place of what it said.

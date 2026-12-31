@@ -8,7 +8,7 @@
 
 use super::super::{
     is_token,
-    lift::NOTE_SEPARATOR,
+    lift::{NOTE_BOUNDARY, NOTE_SEPARATOR},
     split::noted_parts,
     table::{StateTable, Step, StepKind, StepState},
 };
@@ -17,6 +17,9 @@ use std::fmt::Write as _;
 
 /// A step's record of who holds the rest of its issue: `<text>\t<steps>`.
 pub const LEFT_TSV: &str = "left.tsv";
+
+/// How the note's entry of a `left` begins.
+pub(in super::super) const ENTRY: &str = "left: ";
 
 /// Who holds the rest of a step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,7 +125,7 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
 /// The note's entry of a hand-back's `text`, up to its steps. A `|`, which no
 /// note may hold, is written as `/`.
 fn entry_start(text: &str) -> String {
-    format!("left: {}, in step ", flat(text).replace('|', "/"))
+    format!("{ENTRY}{}, in step ", flat(text).replace('|', "/"))
 }
 
 /// The note up to its first entry [`noted`] wrote: one of a text that `tsv`,
@@ -140,7 +143,7 @@ fn before_left<'a>(note: &'a str, tsv: &str) -> &'a str {
             if note.starts_with(&entry) {
                 Some(0)
             } else {
-                note.find(&format!("; {entry}"))
+                note.find(&format!("{NOTE_BOUNDARY}{entry}"))
             }
         })
         .min();
@@ -254,9 +257,9 @@ pub fn without(note: &str, tsv: &str) -> String {
             let at = from + found;
             let steps = at + entry.len();
             let end = rest[steps..]
-                .find("; ")
+                .find(NOTE_BOUNDARY)
                 .map_or(rest.len(), |after| steps + after);
-            let begins = at == 0 || rest[..at].ends_with("; ");
+            let begins = at == 0 || rest[..at].ends_with(NOTE_BOUNDARY);
             if begins && rest[steps..end].trim().split(',').all(is_token) {
                 rest.replace_range(at..end, "");
                 from = at;

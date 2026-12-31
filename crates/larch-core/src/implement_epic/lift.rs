@@ -374,6 +374,9 @@ fn markable(reference: &str) -> bool {
             .any(|character| character.is_whitespace() || matches!(character, '<' | '>'))
 }
 
+/// How the step note begins that a lift's `bypassed` line leaves.
+pub(super) const BYPASSED: &str = "approvals bypassed ";
+
 /// The step note a lift's `bypassed` line leaves.
 ///
 /// That is `approvals bypassed <what>`, `|` in `<what>` written as `/`. It
@@ -383,7 +386,7 @@ fn markable(reference: &str) -> bool {
 #[must_use]
 pub fn bypassed_note(line: &str) -> Option<String> {
     let (what, _url) = bypassed(line)?;
-    Some(format!("approvals bypassed {}", what.replace('|', "/")))
+    Some(format!("{BYPASSED}{}", what.replace('|', "/")))
 }
 
 /// The `<what>` and `<PR URL>` of a line [`bypassed_note`] reads.
@@ -399,10 +402,13 @@ pub fn bypassed(line: &str) -> Option<(String, String)> {
 /// Parts the notes that a step's note is made of (#10081).
 pub const NOTE_SEPARATOR: &str = " ; ";
 
+/// Where one part of a note ends, in [`NOTE_SEPARATOR`] too.
+pub(super) const NOTE_BOUNDARY: &str = "; ";
+
 /// The parts of a step's `note`, trimmed: a reader finds its own whether
 /// [`NOTE_SEPARATOR`] parts them or the bare `; ` of earlier runs.
 pub fn note_parts(note: &str) -> impl Iterator<Item = &str> {
-    note.split("; ").map(str::trim)
+    note.split(NOTE_BOUNDARY).map(str::trim)
 }
 
 /// `note` without the [`note_parts`] that `gone` names. What was on both
@@ -412,7 +418,7 @@ pub fn note_parts(note: &str) -> impl Iterator<Item = &str> {
 pub fn note_without(note: &str, gone: impl Fn(&str) -> bool) -> String {
     let mut kept = String::new();
     let mut cut = false;
-    for part in note.split("; ") {
+    for part in note.split(NOTE_BOUNDARY) {
         if gone(part.trim()) {
             cut = true;
             continue;
@@ -421,7 +427,7 @@ pub fn note_without(note: &str, gone: impl Fn(&str) -> bool) -> String {
             kept.truncate(kept.trim_end().len());
             kept.push_str(NOTE_SEPARATOR);
         } else if !kept.is_empty() {
-            kept.push_str("; ");
+            kept.push_str(NOTE_BOUNDARY);
         }
         kept.push_str(part);
         cut = false;

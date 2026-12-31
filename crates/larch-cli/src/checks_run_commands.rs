@@ -922,8 +922,7 @@ impl Prepared {
         );
         let why = match (verdict, self.command.program()) {
             (Verdict::Failed, CheckProgram::Demanded(_)) => {
-                let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
-                [why, ran_without(names)]
+                [why, ran_without(crate::child_credentials::caller_names())]
                     .join("; ")
                     .trim_matches([';', ' '])
                     .to_owned()

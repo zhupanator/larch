@@ -142,7 +142,7 @@ pub mod whole_epic_tests {
         pub machine: Arc<Machine>,
         /// The actions given, but for waits.
         pub acts: RefCell<Vec<String>>,
-        pub jobs: RefCell<Vec<String>>,
+        pub jobs: RefCell<Vec<(u32, String)>>,
         /// How often the session was told to wait.
         pub waits: Cell<usize>,
         /// Asked with `action <kind> <name>` before each action, with a job's name before
@@ -437,7 +437,8 @@ pub mod whole_epic_tests {
                     return false;
                 }
                 let words = called(&self.host.root, &words);
-                self.jobs.borrow_mut().push(name.clone());
+                let session = self.host.run.session().0;
+                self.jobs.borrow_mut().push((session, name.clone()));
                 let done = match words[0] {
                     "advance" => self.advance(&words),
                     "land" => self.land(&name, &words),
@@ -452,6 +453,8 @@ pub mod whole_epic_tests {
                 let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
                 println!("{name}: {}\n{}", done.code, done.lines.join("\n"));
                 if (self.halts.borrow_mut())(&format!("after {name}")) {
+                    // Nobody heard of it, so the next session has it run again.
+                    self.jobs.borrow_mut().pop();
                     return false;
                 }
                 // Nobody edits an issue here, so no snapshot may say so.
@@ -1064,6 +1067,9 @@ pub mod whole_epic_tests {
         /// What was done so far, and where: the reviewers' calls, the owners' answers
         /// and the landings.
         pub calls: Vec<String>,
+        /// The reviewers' calls that were answered, by the names that they keep in every
+        /// session.
+        pub asked: Vec<String>,
     }
 
     impl Plot {
@@ -1270,8 +1276,14 @@ pub mod whole_epic_tests {
 
     fn answer(plot: &mut Plot, (program, stage): (&str, &Path), brief: &str) -> String {
         let place = place_of(stage);
-        let mut says = |duty: &str| plot.calls.push(format!("{duty} {place} {program}"));
         let request = file(stage, "request.md");
+        // A judge without a usable answer is asked once more.
+        if !plot.unsorted.contains(&place.as_str()) {
+            let call = stage.file_name().expect("a call").to_string_lossy();
+            let (call, _) = call.rsplit_once("-call").expect("its number");
+            plot.asked.push(format!("{place} {program} {call}"));
+        }
+        let mut says = |duty: &str| plot.calls.push(format!("{duty} {place} {program}"));
         if !request.is_empty() {
             says("position");
             println!("---- {program} {place}\n{request}\n----");

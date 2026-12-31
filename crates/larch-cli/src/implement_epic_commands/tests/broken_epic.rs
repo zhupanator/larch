@@ -15,10 +15,15 @@ mod broken_epic_tests {
         Run,
         binding::{Pace, set_test_pace},
         handles::expand,
+        progress,
     };
-    use larch_core::implement_epic::forge::{Closer, ForgeKind};
+    use larch_core::implement_epic::{
+        forge::{Closer, ForgeKind},
+        phases::Phase,
+        table::{Step, StepKind},
+    };
     use larch_test_support::git;
-    use std::{cell::Cell, ffi::OsString, fs, mem::replace, rc::Rc};
+    use std::{cell::Cell, ffi::OsString, fs, mem::replace, path::Path, rc::Rc};
 
     /// What the review of the epic, its repair and the check of it take, once each.
     const REPAIRED: [(&str, usize); 6] = [
@@ -101,8 +106,7 @@ mod broken_epic_tests {
         fn goes_to_its_end(&self) {
             let lines = self.goes();
             assert_eq!(lines[0], "action end phase-done", "{lines:?}");
-            self.closes();
-            self.nothing_was_done_twice();
+            self.finishes();
         }
 
         /// Each of `what` was done so many times.
@@ -122,7 +126,10 @@ mod broken_epic_tests {
         for place in places {
             let lines = whole.stops_at(place);
             if let Some(name) = lines[0].strip_prefix("action start ") {
-                whole.agent(name, &lines);
+                whole.acts.borrow_mut().push(format!("start {name}"));
+                let next = whole.agent(name, &lines);
+                assert_eq!(next[0], "action wait -");
+                whole.waits.set(whole.waits.get() + 1);
             }
             whole.takes_over();
         }
@@ -132,7 +139,7 @@ mod broken_epic_tests {
         fs::write(summary, "All of it works.\n").expect("text");
         whole.by_the_text("finish --handle <handle> --file <run>/summary.md", &[]);
         whole.closes_as("already-closed");
-        whole.nothing_was_done_twice();
+        whole.accounts();
         whole
     }
 
@@ -178,35 +185,35 @@ mod broken_epic_tests {
         whole.did(&REPAIRED);
     }
 
-    impl Whole {
-        /// The agent described `described` has cost so many dollars.
-        fn costs(&self, described: &str, dollars: u64) {
-            let of = self.host.looped.transcript.with_extension("");
-            let files = fs::read_dir(of.join("subagents")).expect("agents");
-            let mut files = files.map(|it| it.expect("one").path());
-            let meta = files.find(|it| {
-                it.to_string_lossy().ends_with(".meta.json") && {
-                    let text = fs::read_to_string(it).expect("meta");
-                    let meta: serde_json::Value = serde_json::from_str(&text).expect("meta");
-                    is_like(described, meta["description"].as_str().unwrap_or_default())
-                }
-            });
-            let meta = meta.expect("the agent").display().to_string();
-            let file = meta.replace(".meta.json", ".jsonl");
-            let row = serde_json::json!({
-                "type": "assistant",
-                "timestamp": jiff::Timestamp::now().to_string(),
-                "message": {
-                    "id": format!("m-{dollars}"),
-                    "model": "claude-opus-5-6",
-                    "content": [],
-                    "usage": {"input_tokens": 0, "output_tokens": dollars * 50_000},
-                },
-            });
-            let text = fs::read_to_string(&file).expect("the transcript");
-            fs::write(&file, format!("{text}{row}\n")).expect("the transcript");
-        }
+    /// The agent described `described` of the session with the transcript `of` has cost
+    /// so many dollars.
+    fn costs(of: &Path, described: &str, dollars: u64) {
+        let files = fs::read_dir(of.with_extension("").join("subagents")).expect("agents");
+        let mut files = files.map(|it| it.expect("one").path());
+        let meta = files.find(|it| {
+            it.to_string_lossy().ends_with(".meta.json") && {
+                let text = fs::read_to_string(it).expect("meta");
+                let meta: serde_json::Value = serde_json::from_str(&text).expect("meta");
+                is_like(described, meta["description"].as_str().unwrap_or_default())
+            }
+        });
+        let meta = meta.expect("the agent").display().to_string();
+        let file = meta.replace(".meta.json", ".jsonl");
+        let row = serde_json::json!({
+            "type": "assistant",
+            "timestamp": jiff::Timestamp::now().to_string(),
+            "message": {
+                "id": format!("m-{dollars}"),
+                "model": "claude-opus-5-6",
+                "content": [],
+                "usage": {"input_tokens": 0, "output_tokens": dollars * 50_000},
+            },
+        });
+        let text = fs::read_to_string(&file).expect("the transcript");
+        fs::write(&file, format!("{text}{row}\n")).expect("the transcript");
+    }
 
+    impl Whole {
         /// The job at `place` runs, and holds what it can't begin any more: the session
         /// ends as `end`, and the next one has the epic.
         fn stops(&mut self, end: &str) {
@@ -221,8 +228,13 @@ mod broken_epic_tests {
         /// next one gets another limit.
         fn trips(&mut self, place: &'static str, described: &str, dollars: u64) {
             self.stops_at(place);
-            self.costs(described, dollars);
+            costs(&self.host.looped.transcript, described, dollars);
             self.stops("tripwire");
+            self.gets_a_limit(dollars);
+        }
+
+        /// The operator allows more than the `dollars` that were spent.
+        fn gets_a_limit(&self, dollars: u64) {
             let (run, set) = (self.host.dir(), (dollars + 50).to_string());
             verb(&["tripwire", "--run", &run, "--set", &set]).expect("another limit");
         }
@@ -236,7 +248,7 @@ mod broken_epic_tests {
         }
     }
 
-    /// The tripwire or a wind-down in each phase: the next session goes on where the last
+    /// The tripwire in the first three phases, and a wind-down: the next session goes on where the last
     /// one stopped, and isn't told to put the stop right.
     #[test]
     fn a_stop_in_each_phase_is_gone_on_with() {
@@ -245,10 +257,40 @@ mod broken_epic_tests {
         whole.winds_down("s1:advance-*");
         whole.trips("@cycle-1:grand-review-2", "grand 1", 250);
         whole.trips("b*:advance-1", "b* own", 350);
-        whole.winds_down("@cycle-1:grand-resolve-1");
         whole.goes_to_its_end();
         whole.did(&[("search s1 ", 2), ("land s1", 1)]);
         whole.did(&REPAIRED);
+    }
+
+    /// The tripwire in the resolution, and in the closing, where a late child is still at
+    /// work: the epic stays open until the operator allows more.
+    #[test]
+    fn a_trip_in_the_last_phases_leaves_them_to_the_next_session() {
+        let is_open_in = |whole: &Whole, phase: Phase| {
+            let epic = whole.host.looped.epic;
+            assert!(whole.host.looped.world.forge.state().issues[epic].open);
+            let at = progress::of_run(&whole.host.run).expect("read");
+            assert_eq!(at.expect("a phase").position.phase, phase);
+        };
+        let mut whole = one(ForgeKind::GitHub, &[]);
+        whole.trips("@cycle-1:grand-resolve-1", "grand 1", 150);
+        is_open_in(&whole, Phase::Resolution);
+        whole.stops_at("action end phase-done");
+        let late = format!("{}#90", names(whole.kind).app);
+        let forge = whole.host.looped.world.forge.clone();
+        forge.add_issue(&late, "late", "A leaf.\n\n## Acceptance\n\n1. All of it.\n");
+        let parent = Some(whole.host.looped.epic.to_owned());
+        forge.state().issues.get_mut(&late).expect("child").parent = parent;
+        let mut table = whole.host.run.table().expect("table");
+        let mut step = Step::new("late", StepKind::Issue, Some(&late));
+        step.decided_alone = Some(0);
+        table.steps.push(step);
+        whole.host.run.save_table(&table).expect("table");
+        whole.trips("late:advance-1", "late own", 250);
+        is_open_in(&whole, Phase::Closing);
+        whole.did(&[("land late", 0)]);
+        whole.goes_to_its_end();
+        whole.did(&[("land s1", 1), ("land late", 1), ("search late ", 2)]);
     }
 
     /// Nobody who may review answers for a while, first for the child and then for the
@@ -270,7 +312,6 @@ mod broken_epic_tests {
         away(20);
         whole.goes_to_its_end();
         whole.did(&[("search 1-1 ", 7)]);
-        whole.accounts();
     }
 
     /// Somebody else's commit lands on the default branch.
@@ -307,7 +348,6 @@ mod broken_epic_tests {
         whole.stops_at("@cycle-1:grand-check-1");
         others(&whole, "three.md");
         whole.goes_to_its_end();
-        whole.accounts();
         whole.did(&[("search s1 ", 2), ("land s1", 1)]);
         whole.did(&REPAIRED);
         let children = forge
@@ -321,12 +361,17 @@ mod broken_epic_tests {
     }
 
     /// The first session goes on after a second one took the epic over. Its landing, which
-    /// ran already, is the only one, and what it is given to do next is refused.
+    /// ran already, is the only one. Whatever it asks for next is refused, though a step
+    /// is ready, and the second one closes the epic undisturbed.
     #[test]
     fn of_two_sessions_only_the_second_goes_on() {
-        let mut whole = one(ForgeKind::GitHub, &[]);
+        let app = names(ForgeKind::GitHub).app;
+        let steps = [("s1", app, ""), ("s2", app, "")];
+        let plot = Plot::default();
+        let mut whole = Whole::answered("broken_epic", ForgeKind::GitHub, &steps, plot);
         whole.stops_at("s1:land-1");
-        let (job, words) = whole.host.live_jobs().pop().expect("the landing");
+        let mut jobs = whole.host.live_jobs().into_iter();
+        let (job, words) = jobs.find(|(name, _)| name == "s1:land-1").expect("one");
         let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
         let first = (whole.host.run.clone(), whole.handle.clone());
         whole.takes_over();
@@ -334,9 +379,10 @@ mod broken_epic_tests {
         let done = whole.land(&job, &words).expect("landed");
         whole.host.ended(&job, &done);
         let forge = whole.host.looped.world.forge.clone();
-        let before = forge.state().calls.len();
-        let lines = whole.stops_at("action judge s1");
-        assert_eq!(lines[1], "why close s1");
+        let before = forge.state().calls.clone();
+        let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
+        let refused = refused.map(drop).expect_err("the first session goes on");
+        assert_eq!(refused, "session 1 has ended: nothing was started");
         let close = format!("step --handle {} close s1", whole.handle);
         let refused = expand(close.split(' ').map(OsString::from).collect());
         let refused = refused.expect_err("the first session closes it");
@@ -344,23 +390,11 @@ mod broken_epic_tests {
             refused.ends_with("session 1 has ended; nothing was changed"),
             "{refused}"
         );
-        // It told the epic of its landing, and did nothing else.
-        for did in &forge.state().calls[before..] {
-            let is_told = did.starts_with("write-body ") || did.starts_with("edit-comment ");
-            assert!(is_told, "{did}");
-        }
-        for (name, _) in whole.host.live_jobs() {
-            whole.host.lose_job(&name);
-        }
-        // The second one loaded less than the epic holds now, and loads it again, as the
-        // session's text has it.
+        assert_eq!(forge.state().calls, before);
+        assert_eq!(whole.host.live_jobs(), []);
         whole.in_session(second);
-        whole.stops_at("action judge superseded");
-        let (n, id) = whole.host.run.session();
-        let again = Host::loaded(&whole.host.looped, (n, &id), 3, None);
-        whole.in_session(again);
         whole.goes_to_its_end();
-        whole.did(&[("search s1 ", 2), ("land ", 1), ("search 1-1 ", 7)]);
+        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 7)]);
     }
 
     /// A person closes the child while its PR is reviewed: nothing lands, and the

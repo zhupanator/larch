@@ -14,7 +14,7 @@ use super::{
     advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, dispatch,
+    cleaning, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     one_owner::{self, OWNER},
     outcomes, progress,
@@ -507,6 +507,7 @@ impl Driver<'_> {
     }
 
     fn go_on(&self) -> Verb {
+        self.is_the_newest()?;
         price_now(self.run, self.settings, self.pace)?;
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
@@ -575,7 +576,15 @@ impl Driver<'_> {
             if !self.wait(&mark)? {
                 return self.give(&wait_act(&view, &verdict), &notes);
             }
+            // Another one can have taken the epic over since.
+            self.is_the_newest()?;
         }
+    }
+
+    /// Refuse a session that has ended, or that another one came after: it writes and
+    /// starts nothing more.
+    fn is_the_newest(&self) -> Result<(), String> {
+        handles::session_goes_on(self.run).map_err(|why| format!("{why}: nothing was started"))
     }
 
     /// Wait for a change of what `mark` says, no longer than the rest of this

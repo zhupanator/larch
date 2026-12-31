@@ -14,6 +14,7 @@ mod accounts_tests {
     };
     use std::{
         collections::BTreeSet,
+        fmt::Debug,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
         path::Path,
@@ -35,10 +36,10 @@ mod accounts_tests {
     /// of the resolution that it carries out.
     const MARKS: [&str; 2] = ["<!-- implement-epic:repairs ", "<!-- larch:epic-left "];
 
-    fn each_once(what: &str, all: &[String]) {
+    fn each_once<T: Ord + Debug>(what: &str, all: &[T]) {
         let mut seen = BTreeSet::new();
         for one in all {
-            assert!(seen.insert(one), "{what} twice: {one}");
+            assert!(seen.insert(one), "{what} twice: {one:?}");
         }
     }
 
@@ -78,7 +79,10 @@ mod accounts_tests {
             self.reviews_come_before_landings();
             self.models_are_woken_for_judgment();
             self.nothing_was_done_twice();
+            // A later session looks again at what no checkpoint held.
             each_once("the job ran", &self.jobs.borrow());
+            // What costs or changes anything is done once, whichever session asked for it.
+            each_once("done", &self.plot.lock().expect("the plot").asked);
         }
 
         /// Exit criterion 3: who read what before it landed, and before the closing.
@@ -146,7 +150,8 @@ mod accounts_tests {
                 }
             }
             let records = text.lines().filter(|it| it.contains("\tsession\trecord\t"));
-            assert!(records.count() <= 1, "{text}");
+            let sessions = usize::try_from(run.session().0).expect("a number");
+            assert!(records.count() <= sessions, "{text}");
             // Each common wait was ended by a job or an agent: see `goes`.
             assert_eq!(waits, self.waits.get(), "{text}");
             let summary = fs::read_to_string(run.dir.join("summary.md")).expect("the summary");

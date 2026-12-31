@@ -486,6 +486,7 @@ The first line is `action <kind> <name>`. One `<field> <value>` line each follow
 | `wait -` | calls again. The command has waited as long as one call may |
 | `end <cause>` | ends the session with the text of the file in `hand-back`: nothing is ready, nothing is under way, and [all of it is on record](#how-a-session-ends) |
 
+- **Only the newest session.** A session that has an end in its loop's ledger, or that another one came after, is refused: it writes and starts nothing. A command that waits looks again after each wait.
 - **Before any start.** The run has its state table, the epic holds its protocol, `continuation-read` ended well on the continuation the loop gave this session, and the inbox is empty and readable. Until then nothing new starts, and the session doesn't end. An `unmatched` answer alone holds nothing: only its question waits.
 - **Requests.** Each start is a file `request-<k>.json` in the step's directory: run, session, step, attempt, role, causes with their evidence, launch arguments, brief and expected file, then when it was made, given, acknowledged and ended. It is written before the action is printed, and goes to the next session with the step. A step has one open request at most, and gets no other agent or job meanwhile. The form also holds [requests to the owner that the step has](#one-owner-for-a-step).
 - **One start each.** The next start comes with the acknowledgement of the one before, without waiting for its agent. An acknowledgement that is lost is taken from the host's record of the agents. Where that shows none, the command asks with `confirm`: a missing acknowledgement proves nothing. A start that failed is made again once, and after a second failure in the session the step holds as `infrastructure`, and takes no slot from the others.
@@ -3673,11 +3674,12 @@ Each scenario runs from the first child to the closed epic on both fake forges:
 
 | Test | What happens |
 |---|---|
-| `sessions_that_break_off_in_each_phase_repeat_nothing_…` | a session breaks off after a job or an agent's work that it hasn't heard of: in the child's review and landing, the snapshot, the epic's review, the start and landing of a repair, its check, the resolution and the closing |
-| `a_stop_in_each_phase_is_gone_on_with` | the tripwire in the child's review, the epic's review and a repair, and a wind-down in the child's review and the resolution |
+| `sessions_that_break_off_in_each_phase_repeat_nothing_…` | a session breaks off after a job or an agent's work that it hasn't heard of: in the child's review and landing, the snapshot, the epic's review, the start and landing of a repair, its check and the resolution; and `finish` is asked twice |
+| `a_stop_in_each_phase_is_gone_on_with` | the tripwire in the child's review, the epic's review and a repair, and a wind-down in the child's review |
+| `a_trip_in_the_last_phases_leaves_them_to_the_next_session` | the tripwire in the resolution, and in the closing with a late child at work |
 | `reviewers_that_are_away_for_a_while_are_waited_for` | nobody who may review answers, first for the child, then for the epic |
 | `a_target_that_moves_and_a_full_epic_hold_nothing_up` | others land three times, and the epic takes no more children |
-| `of_two_sessions_only_the_second_goes_on` | the first session goes on after a second one took over |
+| `of_two_sessions_only_the_second_goes_on` | the first session asks for its next action after a second one took over, while a step is ready |
 | `a_child_that_a_person_closes_is_asked_about` | a person closes the child during its review |
 
 Where to test what comes next:

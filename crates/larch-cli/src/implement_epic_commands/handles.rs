@@ -168,13 +168,7 @@ impl Record {
         if installation_of(&run)? != self.installation {
             return Err("its run keeps another installation now".to_owned());
         }
-        let looped = self.loop_now(&run)?;
-        let over = looped
-            .as_ref()
-            .map_or(Ok(false), |looped| self.session_over(looped))?;
-        if over {
-            return Err(format!("session {} has ended", self.session));
-        }
+        self.goes_on(&run)?;
         match self.holder {
             Holder::Session(_) => Ok(()),
             Holder::Owner(number) => {
@@ -210,6 +204,16 @@ impl Record {
                 }
             }
         }
+    }
+
+    /// Refuse a session that is over for the handle's holder.
+    fn goes_on(&self, run: &Run) -> Result<(), String> {
+        let looped = self.loop_now(run)?;
+        let over = looped.map_or(Ok(false), |looped| self.session_over(&looped))?;
+        if over {
+            return Err(format!("session {} has ended", self.session));
+        }
+        Ok(())
     }
 
     /// The loop of the handle's session as the run's own records and the
@@ -427,16 +431,12 @@ fn records() -> Result<PathBuf, String> {
     Ok(lock_dir(&Run::settings()?)?.join("handles"))
 }
 
-/// Make the handle of `holder` in `run`, for `step` unless it is a session's.
-/// Made again, it is the same one.
-///
-/// # Errors
-/// Names a record of the run that can't be read, and one that could not be
-/// written.
-pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<String, String> {
+/// What the handle of `holder` in `run` stands for, for `step` unless it is a
+/// session's.
+fn record_of(run: &Run, step: Option<&str>, holder: Holder) -> Result<Record, String> {
     let root = plugin_root()?;
     let (session, id) = own_session(run)?;
-    let record = Record {
+    Ok(Record {
         run: run.dir.clone(),
         step: step.unwrap_or(NO_STEP).to_owned(),
         holder,
@@ -445,7 +445,26 @@ pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<Stri
         looped: loop_of(run)?,
         installation: installation_of(run)?,
         root,
-    };
+    })
+}
+
+/// Refuse the session of `run` once it is over, as its handle would.
+///
+/// # Errors
+/// Names the session that has ended, and a record that doesn't show it under way.
+pub(super) fn session_goes_on(run: &Run) -> Result<(), String> {
+    let (number, _) = own_session(run)?;
+    record_of(run, None, Holder::Session(number))?.goes_on(run)
+}
+
+/// Make the handle of `holder` in `run`, for `step` unless it is a session's.
+/// Made again, it is the same one.
+///
+/// # Errors
+/// Names a record of the run that can't be read, and one that could not be
+/// written.
+pub(super) fn make(run: &Run, step: Option<&str>, holder: Holder) -> Result<String, String> {
+    let record = record_of(run, step, holder)?;
     let dir = records()?;
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let name = record.name();

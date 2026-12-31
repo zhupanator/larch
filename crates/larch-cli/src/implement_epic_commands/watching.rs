@@ -921,15 +921,15 @@ pub fn price_table(settings: &Settings) -> Result<PriceTable, String> {
     }
 }
 
-/// The prices a run of `protocol` goes by, or a session without a run.
+/// The prices a run of `protocol` goes by.
 ///
 /// Protocol 3's are those of its own installation, and no setting replaces
 /// them (#9549).
 ///
 /// # Errors
 /// As [`price_table`].
-pub fn prices_of(protocol: Option<u8>, settings: &Settings) -> Result<PriceTable, String> {
-    if protocol.is_some_and(protocol::names_reviewers) {
+pub fn prices_of(protocol: u8, settings: &Settings) -> Result<PriceTable, String> {
+    if protocol::names_reviewers(protocol) {
         PriceTable::shipped_panel().map_err(|why| format!("the shipped panel-prices.tsv: {why}"))
     } else {
         price_table(settings)
@@ -941,7 +941,7 @@ pub fn prices_of(protocol: Option<u8>, settings: &Settings) -> Result<PriceTable
 /// # Errors
 /// Fails when the run's protocol or its prices cannot be read.
 pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
-    prices_of(Some(run.protocol()?), settings).map(Pricing::Table)
+    prices_of(run.protocol()?, settings).map(Pricing::Table)
 }
 
 /// The names of the run's steps, so a step's agent whose description a
@@ -1363,9 +1363,7 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
 pub fn price(args: &PriceArgs) -> Verb {
     let settings = Run::settings()?;
     if args.date {
-        let run = args.run.as_deref().map(Run::open).transpose()?;
-        let protocol = run.as_ref().map(Run::protocol).transpose()?;
-        let table = prices_of(protocol, &settings)?;
+        let table = price_table(&settings)?;
         return Ok(Outcome::ok(vec![table.read_date().to_owned()]));
     }
     let run = Run::open(args.run.as_deref().ok_or("--run is required")?)?;

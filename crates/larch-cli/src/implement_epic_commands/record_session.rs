@@ -8,6 +8,8 @@ use super::{
     bindings::{read_binding, runs},
     check_pin,
     checkpoint::{update_from, write_comments},
+    installation::loop_dirs,
+    ledger::ledger,
     loop_driver::{LoopRow, recorded_late},
     moving::{self, Ran},
     watching::{
@@ -31,7 +33,11 @@ use larch_core::implement_epic::{
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// The six step and average columns of the session row, in order.
 const FIGURES: [&str; 6] = [
@@ -252,41 +258,73 @@ fn patch_of(
     }
 }
 
-/// What stands in for the run directory of the session `key` that is gone.
-///
-/// It is the epic's protocol, which its prices go by (#9549), and the step
-/// names of the state table in its body, which keep a step's agent from being
-/// charged to a work (#9184). The protocol is `None` where neither the epic's
-/// state nor the session's loop is there to name it.
+/// The loop directories that this machine's records name for the session `key`
+/// of `epic`: its binding's, and each whose ledger holds the session.
 ///
 /// # Errors
-/// Fails on a forge error, on a state block or a loop's pin that cannot be
-/// read, and when the two name different protocols.
-async fn epic_records(
+/// Fails on a record that can't be read.
+fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
+    let mut dirs: Vec<PathBuf> = read_binding(key, epic)?
+        .map(|binding| PathBuf::from(binding.loop_dir))
+        .into_iter()
+        .collect();
+    for dir in loop_dirs(epic)? {
+        if !dirs.contains(&dir) && ledger(&dir)?.iter().any(|row| row.id == key) {
+            dirs.push(dir);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The protocol of the session `key` of `epic` whose run directory is gone,
+/// which its prices go by (#9549): what `state`, the epic's own record, and
+/// the session's loop name.
+///
+/// # Errors
+/// Refuses two that differ, a loop directory that is there and has lost its
+/// pin, and a session whose protocol nothing names, as when its loop directory
+/// was cleaned away before the epic had a state.
+fn protocol_of(epic: &str, key: &str, state: Option<u8>) -> Result<u8, String> {
+    let mut records = vec![("the epic's state block".to_owned(), state)];
+    for dir in loops_of(epic, key)? {
+        match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => records.push((dir.display().to_string(), Some(check_pin(&dir)?))),
+        }
+    }
+    let records: Vec<(&str, Option<u8>)> = records
+        .iter()
+        .map(|(what, protocol)| (what.as_str(), *protocol))
+        .collect();
+    let runs = runs();
+    let named = runs.agreed(&records)?;
+    runs.settled(&format!("session {key}"), named)
+}
+
+/// The protocol of the session `key` and the names of its steps, which keep a
+/// step's agent from being charged to a work (#9184): its run's or, with the
+/// run directory gone, those of the state block in the epic's body.
+/// `Ok(Err(why))` is a session whose protocol can't be told.
+///
+/// # Errors
+/// Fails on a forge error, and on a record that cannot be read.
+async fn protocol_and_steps(
     forge: &dyn RunForge,
+    run: Option<&Run>,
     epic: &str,
     key: &str,
-) -> Result<(Option<u8>, Vec<String>), String> {
+) -> Result<Result<(u8, Vec<String>), String>, String> {
+    if let Some(run) = run {
+        return Ok(Ok((run.protocol()?, step_names(run)?)));
+    }
     let view = forge
         .read_epic(epic)
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    let runs = runs();
-    let bound = read_binding(key, epic)?.map(|binding| PathBuf::from(binding.loop_dir));
-    let pinned = bound
-        .filter(|dir| dir.join("protocol").is_file())
-        .map(|dir| check_pin(&dir).map(|protocol| (dir.display().to_string(), protocol)))
-        .transpose()?;
-    let (dir, pin) = pinned.unzip();
-    let protocol = runs.agreed(&[
-        (
-            "the epic's state block",
-            blocks::check_protocol(&body, &runs)?,
-        ),
-        (dir.as_deref().unwrap_or_default(), pin),
-    ])?;
-    Ok((protocol, super::ledger::steps_in(&body)?))
+    let state = blocks::check_protocol(&body, &runs())?;
+    let steps = super::ledger::steps_in(&body)?;
+    Ok(protocol_of(epic, key, state).map(|protocol| (protocol, steps)))
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel
@@ -405,9 +443,10 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        let (protocol, steps) = match &run {
-            Some(run) => (Some(run.protocol()?), step_names(run)?),
-            None => epic_records(forge, &epic, &key).await?,
+        let told = protocol_and_steps(forge, run.as_ref(), &epic, &key).await?;
+        let (protocol, steps) = match told {
+            Ok(told) => told,
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
         let table = prices_of(protocol, &Run::settings()?)?;
         let read_date = table.read_date().to_owned();

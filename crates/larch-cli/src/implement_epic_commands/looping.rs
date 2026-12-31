@@ -544,7 +544,7 @@ fn admit_panel(
     settings: &Settings,
     panel: &dyn StartPanel,
 ) -> Result<(Vec<String>, String), String> {
-    let prices = prices_of(Some(two.protocol), settings)?;
+    let prices = prices_of(two.protocol, settings)?;
     if protocol::names_reviewers(two.protocol) {
         let reviewers = Panel::shipped()?;
         let probes = panel.probe_setups(&reviewers.setups())?;

@@ -5,19 +5,19 @@ mod record_session_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
-        PriceArgs, RecordSessionArgs,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var, write_binding},
+        Outcome, RecordSessionArgs,
+        bindings::{TEST_NEWEST_PROTOCOL, bindings_dir, set_test_var, write_binding},
         record_session::record_session,
-        watching::price,
     };
     use larch_core::implement_epic::{
         bindings::Binding,
         blocks::{self, DurableState, comment_marker, compose_comments},
         cost::{
             AGENTS_HEADER, AgentRow, CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures,
-            render_agents, render_checkpoints, render_session,
+            prices::HEADER, render_agents, render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
+        ledger::LEDGER_HEADER,
         phases::{Position, Progress, Responsible},
         table::{StateTable, Step, StepKind},
     };
@@ -341,36 +341,61 @@ mod record_session_tests {
         }
     }
 
-    /// #9549: with `--key` and no run directory, the session has the prices of
-    /// the protocol that the epic's state and the loop's pin name, and a
-    /// contradiction of the two records nothing.
-    #[test]
-    fn a_key_goes_by_the_prices_of_the_epics_protocol() {
-        let epic = names(ForgeKind::GitHub).epic;
-        let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");
-        set_test_var(TEST_NEWEST_PROTOCOL, "3");
-        // The operator's prices are protocol 2's: here they can't be read.
-        set_test_var("LARCH_IMPLEMENT_EPIC_PRICES", "/none.tsv");
-        let looped = world.scratch().join("loop");
-        fs::create_dir_all(&looped).expect("loop");
-        write_binding(&Binding {
-            epic: epic.to_owned(),
-            loop_dir: looped.display().to_string(),
-            session: KEY.to_owned(),
-            number: 1,
-            transcript: transcript.display().to_string(),
-            transcript_id: ID.to_owned(),
-            loop_id: None,
-            launched: None,
-            agents: Vec::new(),
-        })
-        .expect("binding");
-        let holds = |state: Option<u8>, pin: Option<&str>| {
+    /// A session whose run directory is gone, on an epic and a loop of the
+    /// protocols a test gives them.
+    struct Lost {
+        world: World,
+        epic: &'static str,
+        transcript: PathBuf,
+        looped: PathBuf,
+    }
+
+    impl Lost {
+        /// The loop is recorded on the machine, and the operator's prices are
+        /// ten times the shipped.
+        fn new() -> Self {
+            let epic = names(ForgeKind::GitHub).epic;
+            let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            world.keep_installation();
+            let looped = world.scratch().join("loop");
+            let row = format!("{LEDGER_HEADER}\n1\t{KEY}\t-\t-\t-\t-\t-\n");
+            fs::write(looped.join("sessions.tsv"), row).expect("ledger");
+            let prices = world.scratch().join("prices.tsv");
+            let text = format!(
+                "# The operator's, read 2026-12-01.\n{HEADER}\nclaude-haiku-5-5\tmetered\t1\t5\t0.1\t1.25\t2\t-\t-\n"
+            );
+            fs::write(&prices, text).expect("prices");
+            set_test_var("LARCH_IMPLEMENT_EPIC_PRICES", &prices.display().to_string());
+            Self {
+                world,
+                epic,
+                transcript,
+                looped,
+            }
+        }
+
+        fn bind(&self, bound: bool) {
+            let binding = Binding {
+                epic: self.epic.to_owned(),
+                loop_dir: self.looped.display().to_string(),
+                session: KEY.to_owned(),
+                number: 1,
+                transcript: self.transcript.display().to_string(),
+                transcript_id: ID.to_owned(),
+                loop_id: None,
+                launched: None,
+                agents: Vec::new(),
+            };
+            write_binding(&binding).expect("binding");
+            if !bound {
+                fs::remove_file(bindings_dir().expect("bindings").join(KEY)).expect("binding");
+            }
+        }
+
+        /// Give the epic a state of protocol `state`, and no comment.
+        fn describe(&self, state: Option<u8>) {
             let content = state.map(|protocol| {
-                let table = StateTable {
-                    protocol,
-                    ..StateTable::new(Vec::new())
-                };
                 let progress = Progress {
                     position: Position::START,
                     outstanding: Vec::new(),
@@ -380,46 +405,113 @@ mod record_session_tests {
                     },
                 };
                 let state = DurableState {
-                    table,
+                    table: StateTable {
+                        protocol,
+                        ..StateTable::new(Vec::new())
+                    },
                     progress: (protocol == 3).then_some(progress),
                     ..DurableState::default()
                 };
                 blocks::render_state_for(&state, protocol)
             });
             let body = blocks::write_block("Plan.\n", "state", content.as_deref()).expect("body");
-            world.forge.state().issues.get_mut(epic).expect("epic").body = body;
-            let file = looped.join("protocol");
+            let mut forge = self.world.forge.state();
+            let issue = forge.issues.get_mut(self.epic).expect("epic");
+            issue.body = body;
+            issue.comments.clear();
+            drop(forge);
+        }
+
+        /// The outcome with the epic's state of protocol `state` and the
+        /// loop's pin `pin`, for a session not recorded before.
+        fn record(&self, state: Option<u8>, pin: Option<&str>) -> Result<Outcome, String> {
+            self.describe(state);
+            let file = self.looped.join("protocol");
             match pin {
                 Some(pin) => fs::write(&file, pin).expect("pin"),
                 None => fs::remove_file(&file).unwrap_or_default(),
             }
-            record_session(&args(epic, None, Some(KEY)))
-        };
-        let why = holds(Some(3), Some("2\n")).expect_err("two protocols");
-        assert!(
-            why.contains("protocol 3") && why.contains("protocol 2"),
-            "{why}"
-        );
-        let why = holds(Some(2), None).expect_err("protocol 2 reads the setting");
-        assert!(why.contains("/none.tsv"), "{why}");
-        assert_eq!(marked(&world, epic, "costs", KEY).len(), 0);
-
-        for (state, pin) in [(Some(3), None), (None, Some("3\n")), (Some(3), Some("3\n"))] {
-            lines(holds(state, pin));
-            assert_eq!(marked(&world, epic, "costs", KEY).len(), 1);
+            record_session(&RecordSessionArgs {
+                transcript: Some(self.transcript.clone()),
+                ..args(self.epic, None, Some(KEY))
+            })
         }
 
-        // `price --date` goes by the run it names.
-        world.run.write("protocol", "3\n").expect("protocol");
-        let date = |run: Option<PathBuf>| {
-            price(&PriceArgs {
-                run,
-                transcripts: None,
-                date: true,
+        fn costs(&self) -> Vec<String> {
+            let comments = marked(&self.world, self.epic, "costs", KEY);
+            comments.into_iter().map(|one| one.body).collect()
+        }
+    }
+
+    /// #9549: with `--key` and no run directory, the session has the prices of
+    /// the protocol that the epic's state and the session's loop name. The loop
+    /// is its binding's or, without one, that of the machine's records.
+    #[test]
+    fn a_key_goes_by_the_prices_of_the_epics_protocol() {
+        let lost = Lost::new();
+        for bound in [true, false] {
+            lost.bind(bound);
+            for (state, pin, dollars, date) in [
+                (Some(3), "3\n", "1.00", "2026-12-21"),
+                (Some(2), "2\n", "10.00", "2026-12-01"),
+                (None, "3\n", "1.00", "2026-12-21"),
+                (None, "2\n", "10.00", "2026-12-01"),
+            ] {
+                let printed = lines(lost.record(state, Some(pin)));
+                assert_eq!(printed, [format!("recorded {KEY} {dollars} {}", lost.epic)]);
+                let costs = lost.costs();
+                assert!(
+                    costs[0].contains(&format!("prices read {date}")),
+                    "{costs:?}"
+                );
+            }
+        }
+        // A setting that can't be read stops protocol 2 alone.
+        set_test_var("LARCH_IMPLEMENT_EPIC_PRICES", "/none.tsv");
+        lines(lost.record(Some(3), Some("3\n")));
+        let why = (lost.record(Some(2), Some("2\n"))).expect_err("protocol 2 reads the setting");
+        assert!(why.contains("/none.tsv"), "{why}");
+    }
+
+    /// #9549: two protocols, or a loop that is there without its pin, record
+    /// nothing.
+    #[test]
+    fn a_key_with_two_protocols_or_a_lost_pin_records_nothing() {
+        let lost = Lost::new();
+        for bound in [true, false] {
+            lost.bind(bound);
+            for (state, pin, says) in [
+                (Some(3), Some("2\n"), "of protocol 3 and"),
+                (None, None, "is missing"),
+                (Some(3), None, "is missing"),
+            ] {
+                let outcome = lost.record(state, pin).expect("an outcome");
+                assert_eq!(outcome.code, 1, "{:?}", outcome.lines);
+                assert!(outcome.lines[0].contains(says), "{:?}", outcome.lines);
+            }
+        }
+        // The whole loop directory was cleaned away: only a larch that runs one
+        // protocol alone still knows it.
+        fs::remove_dir_all(&lost.looped).expect("cleaned");
+        lost.bind(true);
+        let late = || {
+            record_session(&RecordSessionArgs {
+                transcript: Some(lost.transcript.clone()),
+                ..args(lost.epic, None, Some(KEY))
             })
+            .expect("an outcome")
         };
-        assert_eq!(lines(date(Some(world.run.dir.clone()))), ["2026-12-21"]);
-        date(None).expect_err("without a run the setting is read");
+        lost.describe(None);
+        let outcome = late();
+        assert!(
+            outcome.lines[0].contains("nothing names the protocol"),
+            "{:?}",
+            outcome.lines
+        );
+        assert_eq!((outcome.code, lost.costs().len()), (1, 0));
+        set_test_var(TEST_NEWEST_PROTOCOL, "2");
+        assert_eq!(late().code, 0);
+        assert_eq!(lost.costs().len(), 1);
     }
 
     /// #9184: with `--key` and no run directory, a step's agent stays the

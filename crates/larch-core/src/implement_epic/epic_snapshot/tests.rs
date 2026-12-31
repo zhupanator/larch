@@ -1036,6 +1036,18 @@ After the list.
         }
         assert_eq!(grown.changes, now.changes);
         assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
+        // What the landing left is another thing now, and what an earlier cycle left
+        // never grew.
+        assert_ne!(now.carried, []);
+        grown.carried.clone_from(&now.carried);
+        assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
+        grown.carried[0].what = Handed::Named("unread:q4".to_owned());
+        assert_eq!(
+            now.differences(&grown, &[]),
+            [format!("changed {}: what is carried on", now.carried[0].id)]
+        );
+        grown.carried.clear();
+        assert_eq!(now.differences(&grown, &[]), Vec::<String>::new());
         grown.changes.remove(0);
         grown.changes[0].text = Digest::of("before");
         let body = "## Acceptance\n- [ ] Another.\n".to_owned();

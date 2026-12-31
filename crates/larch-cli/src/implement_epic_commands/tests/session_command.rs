@@ -1290,7 +1290,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let older = host.step_dir("a").join("older.md");
         fs::write(
             &older,
-            "look 1 B001: not filed yet\nmaybe 1 B001 a/app#4 It\nword 1 B001: not filed yet\n",
+            "look 1 B001: not filed yet\nmaybe 1 B001 a/app#4 It\ndiscussion /own/review-1\n",
         )
         .expect("older");
         host.agent("id-a", "a own", Says::Working);
@@ -1305,8 +1305,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             host.dir()
         );
         assert!(told.contains(&command), "{told:?}");
-        let words = host.step_dir("a").join("review-1");
-        let words = format!("line a discussion {}", words.display());
+        let words = "line a discussion /own/review-1".to_owned();
         assert!(told.contains(&words), "{told:?}");
         assert_eq!(host.next(), "wait -");
         fs::write(&older, "").expect("older");

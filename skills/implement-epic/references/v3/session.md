@@ -64,7 +64,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - `escalate stuck split <file>`: `split-start --handle <handle> --step <step>`. On `split refused` nothing more: its owner writes it again. On `split unsettled` a question row with the line.
 - `… rule … not dealt with: <why>`: the command files a rule that an owner wants changed, and asks the operator about one that it can't do without. Put right what `<why>` names, or do it yourself: `found --handle <handle> --kind work --outside --step <step> --project <project> --title <title> --body-file <file> --against none`, or a question row that holds the step. A change for another project than the step's is never filed for it: ask the operator.
 - `escalate stuck …` otherwise: nothing. Its owner is asked again with the reason.
-- `found …`: `found`, as above. `older …`: `found-sorted --handle <handle> --step <step>`.
+- `found …`: `found`, as above.
 - `remainder add <new> <issue> <step> <note>`: `add --handle <handle> --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
 - `approval <PR>`: *A missing approval*.
 - `landing blocked … moved …`, `left-lifted …`: nothing. The session ends `blocked`.
@@ -159,7 +159,7 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
-`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review, which hold up nothing. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
+`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review. No step waits for them, but the epic closes only when each is settled. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
 
 ```text
 ## <round> <claim>

@@ -35,9 +35,8 @@ use larch_core::{
         evidence::{AnswerFile, Findings, unit_name},
         position::Positions,
         posted::{
-            Answer, ConversationFile, Posted, Restored, answer_comments, answer_file,
-            bundle_comments, conversation_comments, for_everyone, public, read_answer,
-            record_comments, restore, shown,
+            Answer, ConversationFile, Posted, Restored, answer_file, bundle_comments, for_everyone,
+            public, read_answer, record_comments, restore, shown,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -266,13 +265,6 @@ impl Keeper<'_> {
     /// It is of another review or not in its public form, or another one is kept.
     pub fn keep<T: Answer>(&self, answer: &T) -> Result<(), String> {
         self.owns(answer.id().as_ref())?;
-        self.put(answer, false)
-    }
-
-    /// Keep `answer`, which is in its public form already. Only one that doesn't
-    /// stand, or has fewer parts, gives way to it, or any where this one `counts`
-    /// on the forge.
-    fn put<T: Answer>(&self, answer: &T, counts: bool) -> Result<(), String> {
         let file = answer.file();
         if public(answer).map_err(|fault| fault.to_string())? != *answer {
             return Err(format!("{file} is not in its public form"));
@@ -280,9 +272,10 @@ impl Keeper<'_> {
         let (dir, name) = self.at(&file);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let _held = held_in_turn(&dir)?;
+        // One that doesn't stand, or has fewer parts, gives way.
         match self.standing::<T>(&file)? {
             Some(before) if before == *answer => Ok(()),
-            Some(before) if !counts && !answer.extends(&before) => {
+            Some(before) if !answer.extends(&before) => {
                 Err(format!("{file} holds another answer already"))
             }
             _ => keep(&dir, &name, write(answer)?.as_bytes()),
@@ -291,119 +284,6 @@ impl Keeper<'_> {
 
     fn conversed(&self, id: &ConversationId) -> Result<Option<Conversation>, String> {
         load(&directory(self.root, id), CONVERSATION, id)
-    }
-
-    /// Post the answer that `file` holds here on `target`, the review's pull
-    /// request or issue, and give the one that counts there: another machine may
-    /// have posted first, and then that one is kept here too. Its conversation is
-    /// there before it, which tells whose answer came too late, and so are the
-    /// records it refers to. `fits` is asked as in [`Self::answer`].
-    ///
-    /// # Errors
-    /// What `fits` refuses. The post isn't confirmed, and may be there: posting it
-    /// again is safe. Or the answer or its conversation isn't here, it refers to a
-    /// record that isn't there, or the one that counts is about other commits,
-    /// records or items, or came after another machine went on with the
-    /// conversation: that is to be fetched first.
-    pub async fn post<T: Answer>(
-        &self,
-        forge: &dyn RunForge,
-        target: &str,
-        file: &AnswerFile,
-        fits: &(dyn Fn(&T) -> Result<(), String> + Sync),
-    ) -> Result<T, String> {
-        let answer: T = (self.standing(file)?).ok_or_else(|| format!("{file} is not here"))?;
-        fits(&answer)?;
-        let bodies = answer_comments(&answer)?;
-        if let Some(call) = answer.calls().first() {
-            let id = ConversationId::of(call);
-            self.post_conversation(forge, target, (&id.reviewer, &id.assignment))
-                .await?;
-        }
-        let mut restored = self.read(forge, target).await?;
-        if let Some(missing) = answer.needs().into_iter().find(|it| !restored.holds(it)) {
-            return Err(format!(
-                "{file} refers to {missing}, which isn't on {target}"
-            ));
-        }
-        let counts = |restored: &Restored| T::among(restored).get(file).cloned();
-        if counts(&restored).is_none_or(|there| answer.extends(&there)) {
-            restored.counts(file, &answer)?;
-            send(forge, target, &bodies).await?;
-            restored = self.read(forge, target).await?;
-        }
-        let there =
-            (counts(&restored).filter(|there| !answer.extends(there))).ok_or_else(|| {
-                format!("nothing on {target} shows that {file} was posted: post it again")
-            })?;
-        if there != answer {
-            let about = |it: &T| {
-                (
-                    it.revisions().to_vec(),
-                    it.items().into_iter().cloned().collect::<Vec<_>>(),
-                )
-            };
-            if there.needs() != answer.needs()
-                || !there.extends(&answer) && about(&there) != about(&answer)
-            {
-                return Err(format!("{file} on {target} is about something else"));
-            }
-            if let Some(call) = answer.calls().first() {
-                let here = self.conversed(&ConversationId::of(call))?;
-                let here = here.map_or(Ok(None), |it| shown(&it).map(Some));
-                let here = here.map_err(|fault| fault.to_string())?;
-                let mut conversations = restored.conversations.values();
-                if !conversations.any(|it| here.as_ref().is_some_and(|here| here.goes_on_from(it)))
-                {
-                    return Err(format!(
-                        "another machine went on with the conversation of {file}: fetch it first"
-                    ));
-                }
-            }
-            self.put(&there, true)?;
-        }
-        Ok(there)
-    }
-
-    /// Post the conversation of `role` on `assignment` on `target` as it stands
-    /// now, unless what is there goes on from it.
-    ///
-    /// # Errors
-    /// There is none here, or another machine's went another way. Or the post
-    /// isn't confirmed: posting it again is safe.
-    pub async fn post_conversation(
-        &self,
-        forge: &dyn RunForge,
-        target: &str,
-        (role, assignment): (&Party, &Assignment),
-    ) -> Result<(), String> {
-        let id = ConversationId::new(&self.place(1), role, assignment);
-        let conversation = (self.conversed(&id)?).ok_or_else(|| format!("{id} is not here"))?;
-        let file = ConversationFile {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        };
-        let now = shown(&conversation).map_err(|fault| fault.to_string())?;
-        let there = async || -> Result<Option<Conversation>, String> {
-            Ok(self.read(forge, target).await?.conversations.remove(&file))
-        };
-        if let Some(there) = there().await? {
-            if there.goes_on_from(&now) {
-                return Ok(());
-            }
-            if !now.goes_on_from(&there) {
-                return Err(format!(
-                    "{file} on {target} went on otherwise than the one here"
-                ));
-            }
-        }
-        send(forge, target, &conversation_comments(&conversation)?).await?;
-        match there().await? {
-            Some(there) if there.goes_on_from(&now) => Ok(()),
-            _ => Err(format!(
-                "nothing on {target} shows that {file} was posted: post it again"
-            )),
-        }
     }
 
     /// Keep `record`, which answers refer to, and post it on `target`.
@@ -456,16 +336,6 @@ impl Keeper<'_> {
         Ok(all)
     }
 
-    /// The record that `name` refers to, kept or restored here.
-    ///
-    /// # Errors
-    /// It is not here, or is another one.
-    pub fn record<T: Record>(&self, name: &RecordRef) -> Result<T, String> {
-        self.refers(&name.place)?;
-        let text = text(&self.records()?.join(name.file()))?;
-        (name.resolve(&name.to_string(), text.as_deref())).map_err(|fault| fault.to_string())
-    }
-
     fn records(&self) -> Result<PathBuf, String> {
         let dir = self.answers().join("records");
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -476,7 +346,7 @@ impl Keeper<'_> {
     /// about: the conversations, the answers, and the records of each round in
     /// `step_dir`. A judge's conversation counts only with the claims that it sorted, so
     /// it waits for them. What follows from these isn't among them.
-    fn files(&self, step_dir: &Path) -> Result<Vec<Posted>, String> {
+    pub(super) fn files(&self, step_dir: &Path) -> Result<Vec<Posted>, String> {
         let mut files = Vec::new();
         for path in self.conversations()? {
             let name = path.display().to_string();

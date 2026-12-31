@@ -1,0 +1,388 @@
+//! The places of the reviewers' CLIs, over all processes of a run (#9552).
+//!
+//! Each CLI has one file for an epic on a machine, changed under a lock. Every
+//! waiting call looks at it again and again, takes out whom a killed command
+//! left behind and gives the free places away, so nobody has to be there for
+//! the others.
+
+use super::{
+    bindings::{env, process_host, state_dir},
+    round_files::write_durable,
+};
+use crate::run_and_debug_commands::review::held_in_turn;
+use larch_adapters::probe_system_process_birth_identity;
+use larch_core::{
+    ProcessBirthIdentityProbeOutput, ProcessEvent, ProcessEventKind, ProcessIdentityHost,
+    ProcessObserver, VendorProgram, collect_process_group_members_checked, hex_lower,
+    implement_epic::{
+        reviewer_admission::{Ends, Process, Queue, Stage},
+        settings::places_setting,
+    },
+};
+use sha2::{Digest as _, Sha256};
+use std::{
+    fs::{self, DirBuilder},
+    io::ErrorKind,
+    os::unix::fs::DirBuilderExt as _,
+    path::PathBuf,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+/// The file of a CLI's calls, in its directory.
+const QUEUE: &str = "calls.json";
+/// Between two looks of a waiting call; shorter in the tests.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 500 });
+
+/// The machine's processes.
+struct Machine(std::rc::Rc<dyn ProcessIdentityHost>);
+
+impl Ends for Machine {
+    fn ended(&self, process: &Process) -> bool {
+        match self.0.probe_process_birth_identity(process.pid) {
+            ProcessBirthIdentityProbeOutput::Missing => true,
+            // Another process has the number now.
+            ProcessBirthIdentityProbeOutput::Identity(birth) => {
+                birth.is_valid() && birth != process.birth || self.0.process_is_zombie(process.pid)
+            }
+            ProcessBirthIdentityProbeOutput::Error
+            | ProcessBirthIdentityProbeOutput::Unsupported => false,
+        }
+    }
+
+    fn group_ended(&self, process: &Process) -> bool {
+        self.ended(process)
+            && collect_process_group_members_checked(&*self.0, process.pid)
+                .is_some_and(|members| members.is_empty())
+    }
+}
+
+/// The process `pid`, while it is there.
+fn process(pid: i32) -> Option<Process> {
+    match probe_system_process_birth_identity(pid) {
+        ProcessBirthIdentityProbeOutput::Identity(birth) if birth.is_valid() => {
+            Some(Process { pid, birth })
+        }
+        _ => None,
+    }
+}
+
+/// The places of one CLI for the calls of an epic.
+#[derive(Clone, Debug)]
+pub struct Places {
+    dir: PathBuf,
+    places: usize,
+    launcher: Process,
+}
+
+impl Places {
+    /// Those of `cli` for `epic`, `None` for a CLI without a limit.
+    ///
+    /// # Errors
+    /// A setting that is no number of places, no state directory, and a process
+    /// that can't tell its own identity.
+    pub fn of(epic: &str, cli: VendorProgram) -> Result<Option<Self>, String> {
+        let Some(places) = places_setting(cli, env)? else {
+            return Ok(None);
+        };
+        let epic = hex_lower(&Sha256::digest(epic));
+        let own = i32::try_from(std::process::id()).ok().and_then(process);
+        Ok(Some(Self {
+            dir: state_dir()?
+                .join("places")
+                .join(epic)
+                .join(cli.executable()),
+            places,
+            launcher: own.ok_or("this process can't read when it was started")?,
+        }))
+    }
+
+    /// Change the calls under their lock, once those whose launchers were killed
+    /// are out, and give the free places away.
+    fn change<T>(
+        &self,
+        machine: &Machine,
+        change: impl FnOnce(&mut Queue) -> T,
+    ) -> Result<T, String> {
+        self.held(|queue| {
+            queue.reclaim(machine);
+            let changed = change(queue);
+            queue.give(self.places);
+            changed
+        })
+    }
+
+    /// Change the calls under their lock.
+    fn held<T>(&self, change: impl FnOnce(&mut Queue) -> T) -> Result<T, String> {
+        let file = self.dir.join(QUEUE);
+        let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
+            .map_err(|error| failed(&error))?;
+        let _held = held_in_turn(&self.dir)?;
+        let mut queue: Queue = match fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str(&text).map_err(|error| failed(&error))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Queue::default(),
+            Err(error) => return Err(failed(&error)),
+        };
+        let before = queue.clone();
+        let changed = change(&mut queue);
+        if queue != before {
+            let text = serde_json::to_string_pretty(&queue).map_err(|error| failed(&error))?;
+            write_durable(&self.dir, QUEUE, text.as_bytes(), None)?;
+        }
+        Ok(changed)
+    }
+
+    /// Wait for a place for `call` of `child`, however long that takes. `None`
+    /// once `goes_on` says no. `first` marks a position, a check or a judge's.
+    ///
+    /// Call it, and drop the place, outside an asynchronous runtime.
+    ///
+    /// # Errors
+    /// The file of the calls can't be read or written.
+    pub fn wait(
+        &self,
+        (child, call): (&str, &str),
+        first: bool,
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<Option<Place>, String> {
+        let machine = Machine(process_host());
+        let launcher = self.launcher.clone();
+        let number = self.change(&machine, |queue| queue.join(child, call, first, launcher))?;
+        // It gives the ticket back on every way out.
+        let place = Place {
+            places: self.clone(),
+            number,
+        };
+        loop {
+            let stage = self.change(&machine, |queue| {
+                queue.ticket(number).map(|ticket| ticket.stage.clone())
+            })?;
+            match stage {
+                Some(Stage::Waiting) if goes_on() => thread::sleep(POLL),
+                Some(Stage::Waiting) => return Ok(None),
+                Some(_) => return Ok(Some(place)),
+                None => return Err(format!("{call} is no more among the waiting calls")),
+            }
+        }
+    }
+
+    /// The calls that keep a place because nobody knows whether they run: their
+    /// launchers were killed just as they started a program.
+    ///
+    /// # Errors
+    /// As [`Self::wait`].
+    pub fn uncertain(&self) -> Result<Vec<String>, String> {
+        let machine = Machine(process_host());
+        self.change(&machine, |queue| {
+            let calls = queue.uncertain(&machine);
+            calls.map(|ticket| ticket.call.clone()).collect()
+        })
+    }
+
+    /// Give the place of `call` back, whose launch its owner counts as lost.
+    ///
+    /// # Errors
+    /// As [`Self::wait`].
+    pub fn forget(&self, call: &str) -> Result<(), String> {
+        let machine = Machine(process_host());
+        self.change(&machine, |queue| queue.forget(call, &machine))
+    }
+}
+
+/// A place that a call has until this is dropped, and then for as long as a
+/// process of its program is left.
+#[derive(Debug)]
+pub struct Place {
+    places: Places,
+    number: u64,
+}
+
+impl Place {
+    /// Say that a program is about to start here. From now on the place is
+    /// given back only when the call returned or its program ended.
+    ///
+    /// # Errors
+    /// It can't be recorded, so nothing may be started.
+    pub fn starting(&self) -> Result<(), String> {
+        self.at(Stage::Starting)
+    }
+
+    /// What records each program that the call starts here.
+    #[must_use]
+    pub fn watch(&self) -> Arc<dyn ProcessObserver> {
+        Arc::new(Watch(self.places.clone(), self.number))
+    }
+
+    fn at(&self, stage: Stage) -> Result<(), String> {
+        (self.places).held(|queue| queue.at(self.number, stage))?
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let machine = Machine(process_host());
+        let given = (self.places).change(&machine, |queue| queue.give_back(self.number, &machine));
+        if let Err(why) = given {
+            // It is reclaimed once this process ends.
+            eprintln!("a reviewer's place was not given back: {why}");
+        }
+    }
+}
+
+struct Watch(Places, u64);
+
+impl Watch {
+    fn at(&self, stage: Stage) {
+        let place = self.0.held(|queue| queue.at(self.1, stage));
+        if let Err(why) = place.and_then(|at| at) {
+            eprintln!("the program at a reviewer's place was not recorded: {why}");
+        }
+    }
+}
+
+impl ProcessObserver for Watch {
+    fn observe(&self, event: ProcessEvent) {
+        if event.kind() == ProcessEventKind::Started {
+            self.at(Stage::Starting);
+        }
+    }
+
+    fn spawned(&self, pid: i32) {
+        // One that ended already is its launcher's to tell of.
+        if let Some(program) = process(pid) {
+            self.at(Stage::Running(program));
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::{POLL, Place, Places, Process, process};
+    use larch_core::{ProcessEvent, ProcessEventKind};
+    use std::{
+        os::unix::process::CommandExt as _,
+        process::{Child, Command},
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn places(dir: &tempfile::TempDir, places: usize, launcher: Process) -> Places {
+        Places {
+            dir: dir.path().join("codex"),
+            places,
+            launcher,
+        }
+    }
+
+    fn own() -> Process {
+        process(i32::try_from(std::process::id()).expect("pid")).expect("identity")
+    }
+
+    fn sleeping() -> (Child, Process) {
+        let child = (Command::new("/bin/sleep").arg("60").process_group(0))
+            .spawn()
+            .expect("sleep");
+        let pid = i32::try_from(child.id()).expect("pid");
+        (child, process(pid).expect("identity"))
+    }
+
+    fn end(mut child: Child) {
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+    }
+
+    /// A place at once, or none.
+    fn now(places: &Places, call: &str) -> Option<Place> {
+        places.wait(("a", call), false, &|| false).expect("wait")
+    }
+
+    /// Acceptance 3: a killed launcher's place is taken while its reviewer runs,
+    /// and is given back once.
+    #[test]
+    fn a_reviewer_outlives_its_launcher_at_its_place() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ((launcher, its), (reviewer, runs)) = (sleeping(), sleeping());
+        let killed = places(&dir, 1, its);
+        let place = now(&killed, "first").expect("place");
+        let watch = place.watch();
+        watch.observe(ProcessEvent::new(
+            ProcessEventKind::Started,
+            "codex",
+            None,
+            0,
+            0,
+        ));
+        watch.spawned(runs.pid);
+        // A killed process drops nothing.
+        std::mem::forget(place);
+        end(launcher);
+        let other = places(&dir, 1, own());
+        assert!(now(&other, "second").is_none());
+        assert_eq!(other.uncertain().expect("read"), Vec::<String>::new());
+        end(reviewer);
+        let second = now(&other, "second").expect("the place is free");
+        assert!(now(&other, "third").is_none(), "it is given back once");
+        drop(second);
+        assert!(now(&other, "third").is_some());
+    }
+
+    /// One that was killed between the start of its program and the record of it
+    /// keeps the place until its launch is counted as lost.
+    #[test]
+    fn an_uncertain_start_keeps_its_place() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (launcher, its) = sleeping();
+        let place = now(&places(&dir, 1, its), "first").expect("place");
+        place.starting().expect("recorded");
+        std::mem::forget(place);
+        end(launcher);
+        let other = places(&dir, 1, own());
+        assert!(now(&other, "second").is_none());
+        assert_eq!(other.uncertain().expect("read"), ["first"]);
+        other.forget("first").expect("given back");
+        assert!(now(&other, "second").is_some());
+    }
+
+    /// Acceptance 2 and 5: at most two calls run at once, and a call waits for as
+    /// long as it takes.
+    #[test]
+    fn calls_wait_for_a_place() {
+        let dir = tempfile::tempdir().expect("dir");
+        let places = places(&dir, 2, own());
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let until = Instant::now() + Duration::from_secs(30);
+        thread::scope(|scope| {
+            for call in 0..6 {
+                let (places, running, most) = (&places, &running, &most);
+                scope.spawn(move || {
+                    let child = ["a", "b", "c"][call % 3];
+                    let goes_on = || Instant::now() < until;
+                    let place = (places.wait((child, &call.to_string()), false, &goes_on))
+                        .expect("wait")
+                        .expect("a place in time");
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    thread::sleep(POLL * 2);
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    drop(place);
+                });
+            }
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 2);
+    }
+
+    /// A file that can't be read is no empty queue.
+    #[test]
+    fn a_damaged_queue_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let places = places(&dir, 1, own());
+        drop(now(&places, "first"));
+        std::fs::write(places.dir.join(super::QUEUE), "{").expect("write");
+        assert!(places.wait(("a", "second"), false, &|| false).is_err());
+    }
+}

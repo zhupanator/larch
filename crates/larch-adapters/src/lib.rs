@@ -87,7 +87,9 @@ pub use process::{
     probe_open_file_holder_in_kernel, probe_process_command_name, probe_working_directories,
     run_release_cargo,
 };
-pub use process_identity::{SystemProcessIdentityHost, process_utility_request};
+pub use process_identity::{
+    SystemProcessIdentityHost, probe_system_process_birth_identity, process_utility_request,
+};
 pub use session_env::{
     absolute_lexical, assert_no_symlink_ancestors, assert_no_symlink_path_or_ancestors,
     create_directories, is_directory, is_regular_file, parent_directory, publish_symlink,

@@ -1404,6 +1404,9 @@ impl ProcessEvent {
 /// Count-only structured process observation sink. It never receives argv or payload bytes.
 pub trait ProcessObserver: Send + Sync {
     fn observe(&self, event: ProcessEvent);
+    /// The child of the last [`ProcessEventKind::Started`] runs as `pid`, in a
+    /// process group of its own.
+    fn spawned(&self, _pid: i32) {}
 }
 
 /// Cooperative cancellation port used by process runners and fakes.

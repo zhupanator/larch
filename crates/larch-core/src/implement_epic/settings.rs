@@ -3,9 +3,10 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 use super::protocol;
+use crate::VendorProgram;
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 25] = [
+pub const SETTINGS: [(&str, &str); 27] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "100"),
     ("TRIPWIRE_STEPS", "3"),
@@ -28,6 +29,8 @@ pub const SETTINGS: [(&str, &str); 25] = [
     ("REVIEWERS", "-"),
     ("PROBE_SECONDS", "30"),
     ("CLI_SECONDS", "900"),
+    ("CODEX_PLACES", "10"),
+    ("CLAUDE_PLACES", "10"),
     ("GRACE_SECONDS", "2"),
     ("FIXER_CONTEXT", "150000"),
     ("HANDBACK_CONTEXT", "250000"),
@@ -445,6 +448,26 @@ pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Re
         })
 }
 
+/// How many calls of `cli` may run at once over the whole run: `CODEX_PLACES`
+/// `CLAUDE_PLACES`, unset or blank meaning 10. Another CLI has no such limit.
+///
+/// Kept apart from [`Settings`] because only a call of protocol 3 reads it.
+///
+/// # Errors
+/// Refuses a value that is not a whole number above 0.
+pub fn places_setting(
+    cli: VendorProgram,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<usize>, String> {
+    let name = match cli {
+        VendorProgram::Codex => "CODEX_PLACES",
+        VendorProgram::Claude => "CLAUDE_PLACES",
+        VendorProgram::Cursor => return Ok(None),
+    };
+    let places = positive_integer(lookup, name, 10)?;
+    Ok(Some(usize::try_from(places).unwrap_or(usize::MAX)))
+}
+
 /// The loop's process from `LOOP_PID`: `None` when unset or blank, so larch
 /// finds it itself.
 ///
@@ -521,7 +544,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 25);
+        assert_eq!(SETTINGS.len(), 27);
         let listed = SETTINGS.iter().find(|(name, _)| *name == "TRIPWIRE");
         let cents = listed.and_then(|(_, default)| parse_dollars(default));
         assert_eq!(cents, Some(TRIPWIRE_CENTS));
@@ -623,6 +646,13 @@ mod tests {
         assert_eq!(calls.probe.duration, std::time::Duration::from_millis(500));
         assert_eq!(calls.grace.duration, std::time::Duration::from_millis(200));
         assert!(cli_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
+        let places = |cli, pairs| places_setting(cli, lookup(pairs));
+        let given = &[("CODEX_PLACES", "3"), ("CLAUDE_PLACES", "0")];
+        assert_eq!(places(VendorProgram::Codex, &[]), Ok(Some(10)));
+        assert_eq!(places(VendorProgram::Codex, given), Ok(Some(3)));
+        assert_eq!(places(VendorProgram::Claude, &[]), Ok(Some(10)));
+        assert!(places(VendorProgram::Claude, given).is_err());
+        assert_eq!(places(VendorProgram::Cursor, given), Ok(None));
         let limits = probe_limits(lookup(&[])).expect("defaults");
         assert_eq!(limits.probe.duration, std::time::Duration::from_secs(30));
         assert_eq!(limits.grace.duration, std::time::Duration::from_secs(2));

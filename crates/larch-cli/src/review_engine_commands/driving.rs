@@ -17,7 +17,7 @@ use larch_core::{
         call::{CallId, Duty},
         conversation::{
             Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
-            Ran, Reply, RunsOn, Spent, State, Terms, attempts,
+            Ran, Reply, RunsOn, Spent, State, Terms,
         },
         ledger::bounded,
         material::earlier_file,
@@ -65,7 +65,7 @@ pub struct Work<'a, T> {
     /// private record. No other is resumed: a new one begins.
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     pub ledger: Ledger<'a>,
-    /// The most attempts at it, where fewer than [`attempts`] are left.
+    /// The most attempts at it, where fewer than its reviewer has are left.
     pub most: u32,
     /// The answer of this launch when it came back from a comment, without the
     /// reply it was read from. It must be to the same question.
@@ -173,7 +173,8 @@ impl Drop for Over<'_> {
 /// error means that nothing was launched.
 pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
 
-/// Have `work` answered, in at most [`attempts`] calls of `launch`.
+/// Have `work` answered, in as many calls of `launch` as its reviewer has attempts
+/// left ([`Conversation::limit`]).
 ///
 /// # Errors
 /// Another call runs in the conversation, a record can't be read or written,
@@ -234,7 +235,9 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                 };
                 return Ok(Ended::Answered(answer));
             }
-            Next::Ended(_) if id.attempt < attempts(&id).min(work.most) => id.attempt += 1,
+            Next::Ended(_) if id.attempt < kept.conversation.limit(&id, work.most) => {
+                id.attempt += 1;
+            }
             Next::Ended(end) => {
                 return Ok(Ended::Failed(match end {
                     End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
@@ -283,6 +286,42 @@ pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
     save(dir, CONVERSATION, &conversation)
 }
 
+/// How the work `now` ended, which was asked for as `first`. Where that has an answer
+/// to another question, `now` is a later part of it, and a miss of its own: a review
+/// waits for the part that has no answer.
+///
+/// # Errors
+/// As [`miss`].
+pub(super) fn ended_as<T>(
+    dir: &Path,
+    (first, now): (&CallId, &CallId),
+    ended: Ended<T>,
+) -> Result<Ended<T>, String> {
+    if first != now
+        && let Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) = &ended
+    {
+        miss(dir, now, why)?;
+    }
+    Ok(ended)
+}
+
+/// Let `act` change the conversation in `dir`, whose record is there.
+///
+/// # Errors
+/// As [`miss`].
+pub(super) fn change<T>(dir: &Path, act: impl FnOnce(&mut Conversation) -> T) -> Result<T, String> {
+    let _held = held(dir)?;
+    let path = dir.join(CONVERSATION);
+    let kept = written::<Conversation>(&path)?;
+    let mut conversation = kept.ok_or_else(|| format!("{}: it is gone", path.display()))?;
+    let before = conversation.clone();
+    let given = act(&mut conversation);
+    if conversation != before {
+        save(dir, CONVERSATION, &conversation)?;
+    }
+    Ok(given)
+}
+
 /// Why the reviewer of `call` was out at that work, if it is on record.
 ///
 /// # Errors
@@ -290,6 +329,15 @@ pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
 pub fn missed(dir: &Path, call: &CallId) -> Result<Option<Missed>, String> {
     let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
     Ok(kept.and_then(|kept| kept.missed.into_iter().find(|it| it.call == *call)))
+}
+
+/// Whether the reviewer of `call` was out at that work, and has attempts at it again.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn is_renewed(dir: &Path, call: &CallId) -> Result<bool, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.is_some_and(|kept| kept.is_renewed(call)))
 }
 
 /// The attempts at the work of `call` that the conversation in `dir` records.

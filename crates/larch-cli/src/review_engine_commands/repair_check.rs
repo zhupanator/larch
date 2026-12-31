@@ -2,7 +2,7 @@
 //! call by [`drive`].
 
 use super::{
-    driving::{Ended, Launcher, Ledger, Out, Work, asked as begun, drive, text},
+    driving::{Ended, Launcher, Ledger, Out, Work, asked as begun, drive, ended_as, text},
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -82,7 +82,7 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
         }
         call.part += 1;
     }
-    drive(
+    let ended = drive(
         &Work {
             dir: asked.dir,
             call: &call,
@@ -117,7 +117,8 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
         },
         launch,
-    )
+    )?;
+    ended_as(asked.dir, (asked.call, &call), ended)
 }
 
 /// What changed in one PR since the commit reviewed last, `clone` having every

@@ -17,8 +17,8 @@ mod review_engine_repair_check_tests {
             checked::Checked,
             claims::{Inventory, Sorting},
             conversation::{
-                ATTEMPTS, Began, Charge, Conversation, ConversationId, End, Launch, Launched, Ran,
-                Reply, RunsOn, Spent, Terms,
+                ATTEMPTS, Began, Charge, Conversation, ConversationId, End, Launch, Launched,
+                Missed, Ran, Reply, RunsOn, Spent, Terms,
             },
             left::Cause,
             material::{Material, Origin, PrChange},
@@ -332,6 +332,54 @@ mod review_engine_repair_check_tests {
             };
             assert_eq!(again.call.part, 2);
         }
+        let old = reviewer.check((&first, &id, "a"), None, &never);
+        assert_eq!(old, Ok(Ended::Answered(checked)));
+    }
+
+    /// #10608: a new part of an answered check is waited for by itself, and has its
+    /// attempts again. The answer that is there stays.
+    #[test]
+    fn an_outage_at_a_later_part_of_a_check_is_waited_for() {
+        let reviewer = Reviewer::new();
+        let first = round(1, 'c', "none: it writes nothing");
+        let id = call(2, Duty::Check);
+        let done = |_: &Launch, _: &Path| Ok(brought(THREAD, says('c', DONE), 130));
+        let ended = reviewer.check((&first, &id, "a"), None, &done);
+        let Ok(Ended::Answered(checked)) = ended else {
+            panic!("{ended:?}");
+        };
+        let before = [checked.inventory(&[]).expect("inventory")];
+        let fails = |_: &Launch, _: &Path| {
+            Ok(Brought {
+                ran: Ran::Failed {
+                    why: "exit 1".to_owned(),
+                },
+                ..brought(THREAD, String::new(), 130)
+            })
+        };
+        let out = reviewer.check_beside((&first, &id, "a"), &before, None, &fails);
+        assert_eq!(out, Ok(Ended::Failed("exit 1".to_owned())));
+        let spent = reviewer.check_beside((&first, &id, "a"), &before, None, &never);
+        assert_eq!(spent, out);
+
+        let mut conversation = reviewer.conversation();
+        let due = CallId {
+            part: 2,
+            ..id.clone()
+        };
+        let waits: Vec<CallId> = (conversation.outages().iter())
+            .map(|it| it.call.clone())
+            .collect();
+        assert_eq!(waits, [due]);
+        conversation.wait_for(&waits, "2026-12-31T10:00:00Z");
+        conversation.renew();
+        reviewer.keep(&conversation);
+        let back = reviewer.check_beside((&first, &id, "a"), &before, None, &done);
+        let Ok(Ended::Answered(back)) = back else {
+            panic!("{back:?}");
+        };
+        assert_eq!((back.call.part, back.call.attempt), (2, 3));
+        assert_eq!(reviewer.conversation().outages(), Vec::<&Missed>::new());
         let old = reviewer.check((&first, &id, "a"), None, &never);
         assert_eq!(old, Ok(Ended::Answered(checked)));
     }

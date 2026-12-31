@@ -6,6 +6,7 @@ mod review_engine_discussing_tests {
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
         local_findings::Told,
+        outages::Waits,
     };
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
@@ -929,6 +930,69 @@ mod review_engine_discussing_tests {
                 assert_eq!(ended, Ok(Negotiated::Answered));
             }
         }
+    }
+
+    /// #10608: a negotiator and its stand-in are out for two looks. The negotiator, back,
+    /// goes on in the same exchange, also where its stand-in had answered before.
+    #[test]
+    fn a_negotiator_goes_on_after_an_outage() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        // The stand-in has the first part, and nobody the second one.
+        let out = |call: &CallId, request: &str| {
+            Ok(if (call.reviewer.as_str(), call.part) == (STAND_IN, 1) {
+                all_repairs(request)
+            } else {
+                failed("out")
+            })
+        };
+        let looks = RefCell::new(0);
+        let now = RefCell::new(0);
+        let conversation = round.folder.path().join(CONVERSED);
+        let waits = Waits {
+            conversations: &|| {
+                let is_there = conversation.join("conversation.json").exists();
+                Ok(is_there.then(|| conversation.clone()).into_iter().collect())
+            },
+            holds: &|_| true,
+            now: &|| *now.borrow(),
+            sleep: &|_| *now.borrow_mut() += 5,
+            stops: &|| false,
+            stirs: &|| Ok(false),
+            tell: &|who, _| {
+                assert_eq!(who, [party(ASTRA), party(STAND_IN)]);
+                Ok(())
+            },
+        };
+        let is_out = |it: &Negotiated| matches!(it, Negotiated::Nobody(_));
+        let ended = waits.through(is_out, || {
+            *looks.borrow_mut() += 1;
+            if *looks.borrow() < 3 {
+                round.negotiate(&|call, _, request| out(call, request))
+            } else {
+                round.negotiate(&|_, _, request| Ok(all_repairs(request)))
+            }
+        });
+        assert_eq!(ended, Ok((Negotiated::Answered, false)));
+        let calls = round.calls();
+        let of = |who: &str| calls.iter().filter(|it| it.starts_with(who)).count();
+        // Of the stand-in: the first part once, and two looks at the second.
+        assert_eq!(
+            (of(&format!("{STAND_IN} ")), calls.len()),
+            (5, 2 + 5 + 2 + 1)
+        );
+        assert!(
+            calls
+                .last()
+                .expect("one")
+                .starts_with(&format!("{ASTRA} Position 2"))
+        );
+        assert_eq!(round.asks().0, 2);
+        round.owner(2, &(refuted(1) + &refuted(2))).expect("taken");
+        let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
+        assert_eq!(ended, Ok(Negotiated::Answered));
+        round.settled();
     }
 
     /// Without a stand-in an outage is told, and leaves nothing behind (#9563).

@@ -50,7 +50,7 @@ const LOG: &str = "log.md";
 /// The run file with every line of the logs carried into the log of `step`: a
 /// recovery carries them one at a time, and each stays before the run's own
 /// lines. It is no file of the step, so no later run takes it over.
-fn carried_log(step: &str) -> String {
+pub(super) fn carried_log(step: &str) -> String {
     format!("carried-log-{step}.md")
 }
 

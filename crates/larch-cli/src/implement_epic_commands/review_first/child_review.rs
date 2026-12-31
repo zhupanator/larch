@@ -73,8 +73,10 @@ pub enum Stand {
     SignedOut(Party),
     /// These launches may have run and been paid for, and left no reply.
     Uncertain(Vec<Launched>),
-    /// No independent reviewer answered, and why.
+    /// No independent reviewer answered, and why. The review's job waits for one.
     NoReviewer(String),
+    /// What a reviewer has on record can't be read, and why.
+    Unread(String),
     /// A change of the review has no PR yet, or its PR isn't what was reviewed.
     Unopened,
     /// The owner's answer alone is missing.
@@ -218,7 +220,7 @@ impl Round<'_> {
             // The line of its reviewer has the reason.
             Err(why) => {
                 said.extend(lines);
-                return Ok(Some(Stand::NoReviewer(why)));
+                return Ok(Some(Stand::Unread(why)));
             }
         };
         let done = matches!(found, Searched::Done { .. } | Searched::NoReviewer(_));

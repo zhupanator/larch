@@ -403,7 +403,7 @@ fn held_up(looked: &Looked, stand: &Stand) -> Ending {
     }
     let last = lines.last().map_or("", String::as_str);
     match stand {
-        Stand::NoReviewer(why) => Ending::Escalate(format!("stuck no-reviewer {}", one_line(why))),
+        Stand::Unread(why) => Ending::Escalate(format!("infra {}", one_line(why))),
         // Whether such a call was spent is a judgment, so an owner makes it.
         Stand::Uncertain(_) => {
             let calls = lines.iter().filter(|line| line.starts_with("uncertain "));

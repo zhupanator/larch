@@ -16,7 +16,7 @@ use super::{
 use crate::review_engine::{
     call::CallId,
     claims::{Coverage, Examined, Inventory},
-    conversation::ATTEMPTS,
+    conversation::{ATTEMPTS, attempt_of},
     examined::Looked,
     left::Gap,
     localizing::of_an_epic,
@@ -368,10 +368,11 @@ impl Assignments {
             for (given, call, looked) in own().filter(|(it, ..)| it.part.owes.contains(what)) {
                 // Splitting or renaming renews no attempt, so they are counted
                 // over all assignments. A reviewer that a stand-in replaced is out.
+                let own = attempt_of(call.attempt);
                 let spent = if call.stands_for.is_some() {
-                    [ATTEMPTS, call.attempt]
+                    [ATTEMPTS, own]
                 } else {
-                    [call.attempt, 0]
+                    [own, 0]
                 };
                 left = [0, 1].map(|at| left[at].saturating_sub(spent[at]));
                 left[1] = left[1].min(given.attempts[1]);

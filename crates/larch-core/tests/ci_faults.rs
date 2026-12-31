@@ -361,6 +361,14 @@ fn the_whole_output_of_an_unread_step_can_be_kept() {
 }
 
 #[test]
+fn a_warning_after_the_end_of_a_job_is_no_cut() {
+    let log = format!(
+        "##[group]Run make x\nmake x\n##[endgroup]\na.rs:1: too long\n{EXIT}\n{END}\n##[warning]Node.js 20 is deprecated.\n"
+    );
+    assert_eq!(rows(&read_job_faults(&log)).len(), 1);
+}
+
+#[test]
 fn a_log_that_its_forge_cut_is_never_whole() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("step.log");

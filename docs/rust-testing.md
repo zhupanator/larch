@@ -950,8 +950,8 @@ duplicate the workspace test compilation.
 
 The jobs that build test programs and the dispatch-only combined coverage jobs
 install checksum-verified pinned `cargo-nextest` and `cargo-llvm-cov` binaries
-without a source-install fallback, and hand them on in the archive. Normal local
-checks use changed-path Clippy and do not install coverage tooling or create
+without a source-install fallback, and hand them on in the archive. Local
+checks may use changed-path Clippy, which is optional, and do not install coverage tooling or create
 instrumented artifacts.
 
 The builds share `.github/workflows/rust-coverage-build.yaml`. It sets

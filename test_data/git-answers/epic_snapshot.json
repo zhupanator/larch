@@ -1,0 +1,180 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "1e032b0ffc13448e143902aa573d2ac557aad506"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex c1d277b..7dfd8ea 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n a\n b\n c\n-e2\n+e5\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "166572dffafb7f904417d0fc3e7e4280b4ef0dbd"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib.txt b/lib.txt\nnew file mode 100644\nindex 0000000..1f25f40\n--- /dev/null\n+++ b/lib.txt\n@@ -0,0 +1 @@\n+l1\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "830e725683b9f3ce5eaaafe2fdf2dbd0fd5048f1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/one.txt b/one.txt\nnew file mode 100644\nindex 0000000..5ff9163\n--- /dev/null\n+++ b/one.txt\n@@ -0,0 +1 @@\n+e1\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "b4661029acea701dddc6d81e5744302107015cc2"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/one.txt b/src/one.txt\nnew file mode 100644\nindex 0000000..5ff9163\n--- /dev/null\n+++ b/src/one.txt\n@@ -0,0 +1 @@\n+e1\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "830e725683b9f3ce5eaaafe2fdf2dbd0fd5048f1",
+        "0d9da9778036bd9783217c37e39ef3ade5a38eaf"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/two.txt b/two.txt\nnew file mode 100644\nindex 0000000..3811af3\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+e2\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "b4661029acea701dddc6d81e5744302107015cc2",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex de98044..c1d277b 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n a\n b\n c\n+e2\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "b4661029acea701dddc6d81e5744302107015cc2",
+        "e0002e6ebafe3e008651f43292432a4cb0363bdd"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/r.txt b/r.txt\nnew file mode 100644\nindex 0000000..9338c3f\n--- /dev/null\n+++ b/r.txt\n@@ -0,0 +1 @@\n+e3\n"
+    }
+  ],
+  "commits": {
+    "0d9da9778036bd9783217c37e39ef3ade5a38eaf": {
+      "parents": [
+        "830e725683b9f3ce5eaaafe2fdf2dbd0fd5048f1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 12\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "two.txt": "100644 3811af3ca744c2fb44077a8025c23b4d4166a449"
+      }
+    },
+    "1520fd3c884eb1679ed843c181cd6389ce81dccc": {
+      "parents": [
+        "b4661029acea701dddc6d81e5744302107015cc2"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 12\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "166572dffafb7f904417d0fc3e7e4280b4ef0dbd": {
+      "parents": [
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 11\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "lib.txt": "100644 1f25f40627bf553f1a29d49c498ddb66075eaefa"
+      }
+    },
+    "1e032b0ffc13448e143902aa573d2ac557aad506": {
+      "parents": [
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 15\n",
+      "files": {
+        "a.txt": "100644 7dfd8eaf0d4f4928ab9cd186969ea409c2109d58",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e"
+      }
+    },
+    "830e725683b9f3ce5eaaafe2fdf2dbd0fd5048f1": {
+      "parents": [
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 11\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "b4661029acea701dddc6d81e5744302107015cc2": {
+      "parents": [
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 11\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "e0002e6ebafe3e008651f43292432a4cb0363bdd": {
+      "parents": [
+        "b4661029acea701dddc6d81e5744302107015cc2"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 13\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "r.txt": "100644 9338c3fa1f74d202651154257572d32aed57cc16",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    }
+  },
+  "blobs": {
+    "1f25f40627bf553f1a29d49c498ddb66075eaefa": "l1\n",
+    "3811af3ca744c2fb44077a8025c23b4d4166a449": "e2\n",
+    "5ff91639494693b1f238b5dc9baf8be95142c3ab": "e1\n",
+    "7dfd8eaf0d4f4928ab9cd186969ea409c2109d58": "a\nb\nc\ne5\n",
+    "9338c3fa1f74d202651154257572d32aed57cc16": "e3\n",
+    "c1d277b502a7b08af23547f1c72b8658a1892679": "a\nb\nc\ne2\n",
+    "de980441c3ab03a8c07dda1ad27b8a11f39deb1e": "a\nb\nc\n"
+  }
+}

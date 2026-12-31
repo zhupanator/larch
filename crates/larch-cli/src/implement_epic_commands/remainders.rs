@@ -9,6 +9,7 @@ use super::{
     posting::Unposted,
     publishing::establish,
     recording::StateLock,
+    relocating,
     round_files::{counting_files, post_once, write_durable},
 };
 use larch_core::{
@@ -16,6 +17,7 @@ use larch_core::{
         forge::RunForge,
         identity::{StackResult, StepPr, stack_change},
         protocol,
+        relocation::rename_project,
         remainder_record::{self, Named, noted},
         shared_notes,
     },
@@ -153,7 +155,17 @@ pub(super) async fn read_named(
     named: &Named,
 ) -> Result<Result<Left, String>, String> {
     let round = u8::try_from(named.round).map_err(|error| error.to_string())?;
-    on_the_pr(forge, (step, pr), named, &place(run, step, round)).await
+    let mut place = place(run, step, round);
+    let mut left = on_the_pr(forge, (step, pr), named, &place).await?;
+    // One written before its epic's repository moved names the epic as it was.
+    for (from, to) in relocating::moves(run)?.iter().rev() {
+        if left.is_ok() {
+            break;
+        }
+        place.subject = rename_project(&place.subject, to, from);
+        left = left.or(on_the_pr(forge, (step, pr), named, &place).await?);
+    }
+    Ok(left)
 }
 
 /// The record on `pr`, each part of it with the digest that `named` has. The

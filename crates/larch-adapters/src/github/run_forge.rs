@@ -2915,6 +2915,11 @@ impl GitHubRunForge<'_> {
         Ok(children)
     }
 
+    /// An epic in an epic is an issue here.
+    async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
+        Ok((self.epic_children(epic).await?, Vec::new()))
+    }
+
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {
         let (repository, number) = parts(epic)?;
         let id = self.issue_id(issue).await?;

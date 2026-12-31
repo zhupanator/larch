@@ -1,6 +1,11 @@
 name: Rust coverage execution
 description: Run the shared coverage, validation, artifact, cache, and timing steps.
 
+outputs:
+  lints:
+    description: "`true` when a build of test programs has warned of a lint"
+    value: ${{ steps.phases.outputs.lints }}
+
 runs:
   using: composite
   steps:
@@ -360,6 +365,7 @@ runs:
     # them under a lock. With %p every process leaves a file of its own, and the
     # report has to read them all.
     - name: Run Rust coverage phases
+      id: phases
       env:
         LLVM_PROFILE_FILE_NAME: larch-%4m.profraw
       shell: bash
@@ -538,9 +544,10 @@ runs:
             fi'
           fi &&
           front_end_threads=8 &&
-          # A lint is for Clippy's job, which is required too. Here it would keep all
-          # tests from running, and the run would not name those that fail. So
-          # `-Fstable-features` only warns here, and that job refuses.
+          # A lint would keep all tests from running, and the run would not name those
+          # that fail. So here it only warns, also `-Fstable-features`. Clippy's job
+          # refuses it. Clippy can leave out code by `cfg`, so rust-coverage also
+          # refuses a build that warned.
           if [ "$front_end_threads" -gt 0 ]; then
             printf '#!/bin/bash\n%s\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Fstable-features --cap-lints=warn -Ccodegen-units=4000%s\n' \
               "$same_crate" "$front_end_threads" "$own_generics" > "$RUNNER_TEMP/rustc-parallel" &&
@@ -575,7 +582,7 @@ runs:
           mkdir "$programs" &&
           compile() {
             cargo nextest run "${selection[@]}" --all-features --locked \
-              --target-dir "$coverage_target_dir" --no-run &&
+              --target-dir "$coverage_target_dir" --no-run 2>&1 | tee "$RUNNER_TEMP/compile.log" &&
             if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ]; then
               cargo nextest archive "${selection[@]}" --all-features --locked \
                 --target-dir "$coverage_target_dir" --zstd-level 1 \
@@ -596,6 +603,10 @@ runs:
             cd "$HOME/.cache/larch-compile-state" &&
             find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
             exit
+          fi &&
+          # Cargo says so once for each target with a warning.
+          if grep -q ') generated [0-9]* warning' "$RUNNER_TEMP/compile.log"; then
+            printf 'lints=true\n' >> "$GITHUB_OUTPUT"
           fi &&
           tar --zstd -cf "$programs/$COVERAGE_PROGRAMS.tools.tar.zst" \
             -C "$HOME/.cargo/bin" cargo-nextest cargo-llvm-cov &&

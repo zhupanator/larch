@@ -352,7 +352,7 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     );
     let coverage = section(&workflow, "\n  rust-coverage:");
     let conditions: Vec<_> = coverage.split("        if: ").skip(1).collect();
-    assert_eq!(conditions.len(), 4);
+    assert_eq!(conditions.len(), 5);
     for condition in conditions {
         assert!(condition.contains("${{ !cancelled() && "), "{condition}");
         let condition = condition.split("}}").next().expect("condition");
@@ -992,27 +992,48 @@ fn clippy_runs(
     )
 }
 
-/// The builds for the tests only warn of a lint, so Clippy has to see all code that they
-/// compile, or a lint would first show in the merge queue.
+/// The builds of the test programs only warn of a lint, so that the tests run. Clippy
+/// can leave out code by `cfg`, so their warnings make the run red too.
 #[test]
-fn no_attribute_hides_code_from_clippy() {
-    let mut folders = vec![repository_root().join("crates")];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).expect("folder") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let text = fs::read_to_string(&path).expect("source");
-                for attribute in text.split("[cfg").skip(1) {
-                    let condition = attribute.split(']').next().unwrap_or_default();
-                    let condition = condition.replace("clippy::", "");
-                    let hides = ["clippy", "coverage"].map(|name| condition.contains(name));
-                    assert_eq!(hides, [false; 2], "{}: {condition}", path.display());
-                }
-            }
-        }
+fn a_lint_of_rustc_stays_red() {
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let (_, look) = action.split_once("          if grep -q ").expect("look");
+    let (look, _) = look.split_once("; then\n").expect("look");
+    let root = tempfile::tempdir().expect("directory");
+    for (log, warned) in [
+        ("warning: ignoring --test-threads because --no-run is specified\n", false),
+        ("warning: `larch-core` (lib) generated 1 warning\n", true),
+        ("warning: `larch-cli` (test \"integration\") generated 12 warnings (3 duplicates)\n", true),
+    ] {
+        fs::write(root.path().join("compile.log"), log).expect("log");
+        let output = isolated("bash", root.path())
+            .args(["-c", &format!("grep -q {look}")])
+            .env("RUNNER_TEMP", root.path())
+            .output()
+            .expect("look");
+        assert_eq!(output.status.success(), warned, "{log}");
     }
+    assert_contains_all(
+        &action,
+        &[
+            "    value: ${{ steps.phases.outputs.lints }}\n",
+            "      id: phases\n",
+            "--no-run 2>&1 | tee \"$RUNNER_TEMP/compile.log\" &&\n",
+            "            printf 'lints=true\\n' >> \"$GITHUB_OUTPUT\"\n",
+        ],
+    );
+    assert_contains_all(
+        &read(".github/workflows/rust-coverage-build.yaml"),
+        &[
+            "        value: ${{ jobs.build.outputs.lints }}\n",
+            "      lints: ${{ steps.coverage.outputs.lints }}\n",
+            "      - uses: ./.github/actions/rust-coverage\n        id: coverage\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&read(".github/workflows/ci.yaml"), "\n  rust-coverage:"),
+        &["        if: ${{ !cancelled() && contains(needs.*.outputs.lints, 'true') }}\n"],
+    );
 }
 
 /// What Clippy finds stays red, and a good change doesn't turn red by the state.

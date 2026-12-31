@@ -1158,6 +1158,12 @@ jobs:
           test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; red=1; }
           test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; red=1; }
           exit "$red"
+      # The builds of the test programs only warn, so that the tests run all the same.
+      - name: Refuse a lint of rustc
+        if: ${{ !cancelled() && contains(needs.*.outputs.lints, 'true') }}
+        run: |
+          printf '::error::rustc warned of a lint: look for "warning:" in the jobs that compile the test programs\n'
+          exit 1
       # The two checks below depend on some of the jobs alone. A red one among the others
       # keeps neither from running, and neither keeps the other.
       - name: Download the counters, the git answers and the programs for the report
@@ -1194,7 +1200,7 @@ jobs:
         # Without the counters of every shard the share says nothing.
         if: >-
           ${{ !cancelled() && steps.kit.outcome == 'success'
-          && needs.rust-full-policy.result == 'success'
+          && (github.event_name == 'push' || needs.rust-full-policy.result == 'success')
           && needs.rust-full-shards.result == 'success'
           && needs.rust-full-integration-shards.result == 'success'
           && needs.rust-full-other-shards.result == 'success' }}
@@ -1207,7 +1213,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             # On main the tests alone have to reach the floor.
             sources=()
-            rm -r -- "$results/rust-coverage-profiles-policy"
+            rm -rf -- "$results/rust-coverage-profiles-policy"
           fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")

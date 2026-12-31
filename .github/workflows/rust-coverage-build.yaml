@@ -25,12 +25,18 @@ on:
         required: false
         default: false
         type: boolean
+    outputs:
+      lints:
+        description: Whether rustc has warned of a lint in the test programs
+        value: ${{ jobs.build.outputs.lints }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    outputs:
+      lints: ${{ steps.coverage.outputs.lints }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -122,6 +128,7 @@ jobs:
       - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
       - uses: ./.github/actions/rust-coverage
+        id: coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
           CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}

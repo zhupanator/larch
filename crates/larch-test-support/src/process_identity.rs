@@ -75,6 +75,7 @@ struct Table {
     answered: BTreeSet<i32>,
     signals: Vec<FakeSignal>,
     waited: Duration,
+    at_next_probe: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// An in-memory process table for the [`FakeProcessHost`]s of several threads.
@@ -123,6 +124,18 @@ impl FakeProcesses {
         }))
     }
 
+    /// Hold the live daemon and child of a [`fake_registry_entry`].
+    #[must_use]
+    pub fn holding_job() -> Self {
+        Self::holding(
+            &[
+                (FAKE_DAEMON_PID, FakeProcess::Live),
+                (FAKE_CHILD_PID, FakeProcess::Live),
+            ],
+            &[],
+        )
+    }
+
     /// A panic elsewhere while the table was held has failed the test already.
     fn table(&self) -> MutexGuard<'_, Table> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -162,6 +175,11 @@ impl FakeProcesses {
     #[must_use]
     pub fn signals(&self) -> Vec<FakeSignal> {
         self.table().signals.clone()
+    }
+
+    /// Do `this` once, when a process is next asked for with `ps`.
+    pub fn at_next_probe(&self, this: impl FnOnce() + Send + 'static) {
+        self.table().at_next_probe = Some(Box::new(this));
     }
 
     /// How long its hosts paused, all together.
@@ -316,6 +334,10 @@ impl ProcessIdentityHost for FakeProcessHost {
 
     fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
         let process = self.process(pid);
+        let first = self.processes.table().at_next_probe.take();
+        if let Some(first) = first {
+            first();
+        }
         if let Some(left) = self.failing.get().checked_sub(1) {
             self.failing.set(left);
             return IdentityProbeOutput::Timeout;

@@ -1118,7 +1118,8 @@ fn deny_run_in_background_reason(input: &[u8], registry_root: &Path) -> Option<S
     };
     match find_entry_for_clone(registry_root, &cwd) {
         Ok(Some(entry)) => Some(format!(
-            "run_in_background denied: active larch bgjob registry exists for this clone ({})",
+            "run_in_background denied: active larch bgjob registry exists for this clone ({}). \
+             If its job is over, `larch.sh bgjob reap` removes the row or says why it stays",
             entry.display()
         )),
         Ok(None) => None,

@@ -417,6 +417,7 @@ fn below(id: &CallId) -> String {
         Duty::Position => "position",
         Duty::Discuss => "discuss",
         Duty::Check => "check",
+        Duty::Confirm => "confirm",
     };
     let below = match &id.place.unit {
         Unit::Repairs { check, .. } => format!("repairs/{check}/"),
@@ -454,11 +455,19 @@ pub(super) fn replied(dir: &Path, of: &Launched) -> Result<bool, String> {
 /// # Errors
 /// That refusal, or the record can't be read.
 pub(super) fn is_bound<T>(work: &Work<'_, T>) -> Result<bool, String> {
-    match text(&work.dir.join(asked(work.call)))? {
+    match begun_for(work.dir, work.call, work.bound)? {
         None => Ok(false),
-        Some(before) if before == work.bound => Ok(true),
-        Some(_) => Err(format!("{} was begun for something else", work.call)),
+        Some(true) => Ok(true),
+        Some(false) => Err(format!("{} was begun for something else", work.call)),
     }
+}
+
+/// Whether `call` was begun in `dir` for `bound`, `None` when it wasn't begun.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn begun_for(dir: &Path, call: &CallId, bound: &str) -> Result<Option<bool>, String> {
+    Ok(text(&dir.join(asked(call)))?.map(|before| before == bound))
 }
 
 pub(super) fn asked(call: &CallId) -> String {

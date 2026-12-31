@@ -70,7 +70,7 @@ use std::{env, ffi::OsString, future::Future, path::Path, process::ExitCode};
 const WIRE_USAGE: &str = "Usage: epic wire --proposal PATH";
 const PREPARE_USAGE: &str =
     "Usage: epic gitlab-prepare --issue IID --output PATH [--group GROUP_PATH]";
-const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH";
+const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH [--check-only true|false]";
 const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH [--approved-batch SHA256]";
 const RESUME_USAGE: &str = "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH [--approved-batch SHA256]";
 const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
@@ -486,6 +486,21 @@ impl GitLabSource {
             adopted_epic: false,
         }
     }
+
+    /// The snapshot of an epic still to be created, its reference as long as
+    /// any can be.
+    fn preview(&self) -> EpicSnapshot {
+        let group = self.group.as_ref().map_or_else(
+            || {
+                self.project
+                    .as_str()
+                    .rsplit_once('/')
+                    .map_or("", |(group, _)| group)
+            },
+            GitLabNamespacePath::as_str,
+        );
+        self.snapshot(&format!("{group}&{}", u64::MAX))
+    }
 }
 
 /// Check one source issue and the epic group's capabilities.
@@ -575,21 +590,7 @@ async fn create_epic(
         ..source.clone()
     };
     // Size a conservative preview before the irreversible group epic create.
-    let group = source.group.as_ref().map_or_else(
-        || {
-            source
-                .project
-                .as_str()
-                .rsplit_once('/')
-                .map_or("", |(group, _)| group)
-        },
-        GitLabNamespacePath::as_str,
-    );
-    let (draft, _) = prepare_gitlab_proposal(
-        &source.snapshot(&format!("{group}&{}", u64::MAX)),
-        batch,
-        deps,
-    )?;
+    let (draft, _) = prepare_gitlab_proposal(&source.preview(), batch, deps)?;
     if !draft.dependency_edges.is_empty() && !source.blocking_links {
         return Err(Refusal::new("blocking-links-unavailable"));
     }
@@ -956,7 +957,7 @@ pub fn gitlab_create(arguments: &[OsString]) -> ExitCode {
         "--deps-output",
     ];
     let mut permitted = required.to_vec();
-    permitted.push("--deps");
+    permitted.extend(["--deps", "--check-only"]);
     if let Some(exit_code) = crate::epic_commands::refuse_lift_options(arguments) {
         return exit_code;
     }
@@ -966,8 +967,14 @@ pub fn gitlab_create(arguments: &[OsString]) -> ExitCode {
     if !has_required(&values, &required) {
         return refuse_with_usage("usage", CREATE_USAGE);
     }
-    match create_with_paths(&values) {
-        Ok(created) => {
+    let check_only = match values.get("--check-only").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return refuse_with_usage("usage", CREATE_USAGE),
+    };
+    match create_with_paths(&values, check_only) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(created)) => {
             emit_kv("EPIC_CREATED", "true");
             emit_kv("PROPOSAL_PERSISTED", "true");
             emit_kv("LEAF_COUNT", &created.leaves.to_string());
@@ -978,10 +985,12 @@ pub fn gitlab_create(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// Confine every path below the snapshot's directory, then create the epic.
+/// Confine every path below the snapshot's directory, print how wide the
+/// composed plan is, then create the epic unless `check_only`.
 fn create_with_paths(
     values: &std::collections::BTreeMap<String, String>,
-) -> Result<Created, Refusal> {
+    check_only: bool,
+) -> Result<Option<Created>, Refusal> {
     let root = StandardRoot::from_snapshot(&values["--snapshot"])?;
     let snapshot = root.confine(&values["--snapshot"], PathIntent::Read)?;
     let batch = root.confine(&values["--batch-input"], PathIntent::Read)?;
@@ -1021,6 +1030,12 @@ fn create_with_paths(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| Refusal::new("invalid-prepared-partition")),
     )?;
+    let draft = crate::epic_commands::explained(&batch_text, &deps_text)?;
+    if check_only {
+        let (record, _) = prepare_gitlab_proposal(&source.preview(), &draft.batch, &draft.deps)?;
+        crate::epic_commands::emit_figures(&record);
+        return Ok(None);
+    }
     let origin = gitlab_origin()?;
     if source.project != origin.project {
         return Err(Refusal::new("stale-snapshot"));
@@ -1030,13 +1045,13 @@ fn create_with_paths(
         create_epic(
             host,
             &source,
-            (&batch_text, &deps_text),
+            (&draft.batch, &draft.deps),
             || atomic_write_utf8(&attempt, "", RECORD_MODE).map_err(|_| "proposal-write-failed"),
             |record, input| {
                 // The record is the resume point, so it is published last.
                 for (path, text) in [
                     (issue_input, input.to_owned()),
-                    (deps_output, deps_text.clone()),
+                    (deps_output, draft.deps.clone()),
                     (proposal, render_proposal(record)),
                 ] {
                     atomic_write_utf8(path, &text, RECORD_MODE)
@@ -1047,6 +1062,7 @@ fn create_with_paths(
         )
         .await
     })
+    .map(Some)
 }
 
 /// Write the local record back into the GitLab epic's description.

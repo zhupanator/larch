@@ -30,6 +30,7 @@ use larch_core::implement_epic::{
         self, DurableState,
         parts::{self, FoldPlan, Listing},
     },
+    capped,
     cost::{
         Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing,
         SHARED_AGENT, Skills, StepFigures, agent_id, check_note, context_line, driver::DRIVER_TSV,
@@ -42,13 +43,14 @@ use larch_core::implement_epic::{
     limit::{RunLimit, StateLimit, state_line},
     ops::shared_status,
     owed_check,
+    records::gather,
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
     },
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
     table::{StateTable, Step, StepKind, WaitingKind, project_of},
-    timeline::Holder,
+    timeline::{Holder, parse_timeline},
     unreviewed, utc_now, waiting,
 };
 use std::collections::BTreeMap;
@@ -2193,6 +2195,7 @@ pub async fn finish_epic(
     if !open.is_empty() {
         return Ok(Outcome::with_code(open, 1));
     }
+    let summary = with_held_time(forge, run, &summary).await?;
     if view.open {
         forge
             .close_epic(&epic)
@@ -2203,6 +2206,25 @@ pub async fn finish_epic(
         lines.push(format!("already-closed {epic}"));
     }
     summarize_two(forge, run, &view, &children, &summary, lines).await
+}
+
+/// `summary` with how long the epic's `Parallel:` lines held ready steps back,
+/// over the timelines of its sessions and this one's logs (#10466).
+async fn with_held_time(forge: &dyn RunForge, run: &Run, summary: &str) -> Result<String, String> {
+    let comments = session_comments(forge, &run.epic()).await?;
+    let gathered = gather(&comments);
+    let (own, _) = session_start(run)?;
+    let mut sessions = vec![parse_timeline(&step_logs(run)).0];
+    for (key, blocks) in &gathered.sessions {
+        if let Some(timeline) = blocks.get("timeline").filter(|_| *key != own) {
+            sessions.push(parse_timeline(&timeline.text).0);
+        }
+    }
+    let whole = !gathered
+        .faults
+        .iter()
+        .any(|fault| fault.block == "timeline" && fault.unreadable);
+    Ok(capped::reported(&sessions, whole, summary))
 }
 
 /// Protocol 2's open work, one line each: unfinished steps, owed checks of the

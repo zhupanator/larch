@@ -231,7 +231,12 @@ target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
 said on the PR. It judges no commit within a push either, so what an author adds
-to the repair of a real failure is shown there by its paths. CI, approvals and
+to the repair of a real failure is shown there by its paths. The checks that the
+repository demands must have passed on what the review left. The owner writes the
+list of them, and the word for an output that larch can't judge, so the reviewer
+confirms both, for exactly those heads and runs, before they count. The records
+of the runs are files that an agent of the step could write itself: they are no
+proof against one that forges them, and CI doesn't rest on them. CI, approvals and
 the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
 [Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
@@ -1822,7 +1827,7 @@ materialization, field variants, private routing, and checkpoint refusal.
 
 ## Epic
 
-`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
+`/epic` treats input issue text, draft records, agent output, and child `/issue` output as untrusted. It applies one explicit approval gate; `--skip-approve` changes only that presentation wait. Normal filing uses `/issue`'s shared snapshot of at most the 100 newest issues. The standard proposal composer confines its snapshot, generic batch, optional dependency file, and three outputs below the snapshot's resolved scratch root. It rejects input/output collisions, moves each drafted dependency's reason into the blocked leaf's body, refuses a dependency without one, derives exact leaf identities and parser-normalized bodies in Rust, and publishes the durable proposal only after both companion outputs succeed. The skill persists immutable leaf identities and in-flight state before filing, confirms the child sentinel and machine counters, performs live authorization and freshness checks for every mutation, redacts outbound public content, and reads back the final native graph. Ambiguous recovery, incomplete dependency analysis, failed redaction, or missing verification stops the run without a replacement create.
 
 **Proposal storage.** GitHub allows 100 direct sub-issues. Both forges use that limit, a 2 MiB prepared batch and 64 KiB of dependency rows, enough for all 4,950 acyclic pairs. The v2 record stores the approved order as fixed one-based ordinals. Each row names the title, exact title/body identity and state, plus the issue number, URL and id once bound. Edges use pairs of ordinals. The source context stays outside the record.
 

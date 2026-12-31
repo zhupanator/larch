@@ -150,6 +150,7 @@ mod dry_run_tests {
         lines(steps::draft(&DraftArgs {
             run: run.dir.clone(),
             file: draft,
+            blockers: None,
             no_skill_steps: false,
         }));
         let template = run.dir.join("owner.md");
@@ -217,6 +218,7 @@ mod dry_run_tests {
         lines(steps::draft(&DraftArgs {
             run: run.dir.clone(),
             file: draft,
+            blockers: None,
             no_skill_steps: false,
         }));
         let template = run.dir.join("owner.md");
@@ -268,6 +270,7 @@ mod dry_run_tests {
             lines(steps::draft(&DraftArgs {
                 run: run.dir.clone(),
                 file: draft,
+                blockers: None,
                 no_skill_steps: false,
             }));
             let mut table = run.table().expect("table");
@@ -299,6 +302,7 @@ mod dry_run_tests {
         lines(steps::draft(&DraftArgs {
             run: run.dir.clone(),
             file: draft,
+            blockers: None,
             no_skill_steps: false,
         }));
         let template = run.dir.join("fixer.md");
@@ -343,6 +347,7 @@ mod dry_run_tests {
         lines(steps::draft(&DraftArgs {
             run: run.dir.clone(),
             file: draft,
+            blockers: None,
             no_skill_steps: false,
         }));
         let n = names(ForgeKind::GitLab);

@@ -250,6 +250,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         steps::draft(&DraftArgs {
             run: world.run.dir.clone(),
             file,
+            blockers: None,
             no_skill_steps: false,
         })
         .map(|outcome| outcome.lines)

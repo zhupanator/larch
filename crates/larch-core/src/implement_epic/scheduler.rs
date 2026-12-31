@@ -20,6 +20,7 @@
 //! steps are finished.
 
 use super::advance::Standing;
+use super::capped::Held;
 use super::limit::Room;
 use super::protocol;
 use super::table::{
@@ -361,6 +362,15 @@ fn refuse_skill_steps(inputs: Inputs<'_>) -> Result<(), String> {
 /// # Errors
 /// Refuses a skill step in a run marked as having none.
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
+    pass(inputs).map(|(lines, _)| lines)
+}
+
+/// [`next`], with the steps that only a `Parallel:` line keeps from starting,
+/// by project (#10466).
+///
+/// # Errors
+/// As [`next`].
+pub fn pass(inputs: Inputs<'_>) -> Result<(Vec<String>, Held), String> {
     let table = inputs.table;
     let (held, recovering) = with_recovering(held(table, inputs.waiting), inputs);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
@@ -380,6 +390,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
+    let mut capped = Vec::new();
     refuse_skill_steps(inputs)?;
     let mut order: Vec<usize> = (0..table.steps.len()).collect();
     if protocol::ranks_slots_by_state(table.protocol) {
@@ -413,14 +424,16 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             .as_ref()
             .and_then(|pacing| pacing.capped(step))
             .filter(|_| step.state == StepState::Todo);
-        if let (Some(pacing), Some(project)) = (&pacing, paced) {
-            context.ready &= pacing.may_start(name, project);
-        }
+        let full = |project: &&str| pacing.as_ref().is_some_and(|p| !p.may_start(name, project));
+        let by_line = paced.filter(full);
+        let stopped = by_line.filter(|_| context.ready && !inputs.draining);
+        context.ready &= by_line.is_none();
         let fresh = room.as_ref().is_some_and(|room| room.fresh(step));
         if let Some(room) = room.as_mut().filter(|room| fresh && !room.affords(step)) {
             room.held |= context.ready;
             continue;
         }
+        capped.extend(stopped.map(|project| (project, step)));
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
             if let (Some(pacing), Some(project)) = (&mut pacing, paced) {
                 pacing.started(name, project);
@@ -456,7 +469,20 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     } else {
         verdict(inputs, &running, acted)
     });
-    Ok(lines)
+    Ok((lines, held_by_lines(&capped, slots)))
+}
+
+/// The steps `capped` by their project's line, by project. Without a free slot
+/// the line isn't what an agent's step waits for.
+fn held_by_lines(capped: &[(&str, &Step)], slots: usize) -> Held {
+    let mut held = Held::new();
+    for (project, step) in capped {
+        if slots > 0 || !holds_agent(step.kind) {
+            let steps = held.entry((*project).to_owned()).or_default();
+            steps.push(step.name.clone());
+        }
+    }
+    held
 }
 
 /// A step's place in protocol 2's pass, so that steps under way take the

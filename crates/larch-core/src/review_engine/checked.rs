@@ -190,6 +190,17 @@ pub(super) fn about<'a>(answer: &'a str, revisions: &[Revision]) -> Result<Vec<&
     Ok(lines)
 }
 
+/// Refuse a `line` above the first heading that says something.
+pub(super) fn before_headings(line: &str) -> Result<(), Fault> {
+    if line.trim().is_empty() || line.starts_with("read:") {
+        return Ok(());
+    }
+    Err(Fault::new(format!(
+        "text before the first heading: {}",
+        quoted(line)
+    )))
+}
+
 /// Read a checker's `answer` to `call`.
 ///
 /// # Errors
@@ -256,13 +267,7 @@ pub fn read_answer(
                     claim.line(line);
                 }
             }
-            None if line.trim().is_empty() || line.starts_with("read:") => {}
-            None => {
-                return Err(Fault::new(format!(
-                    "text before the first heading: {}",
-                    quoted(line)
-                )));
-            }
+            None => before_headings(line)?,
         }
     }
     check_raised(&raised, count)?;
@@ -347,7 +352,7 @@ enum Part {
     New,
 }
 
-fn push(text: &mut String, line: &str) {
+pub(super) fn push(text: &mut String, line: &str) {
     if !text.is_empty() {
         text.push('\n');
     }

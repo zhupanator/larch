@@ -1155,6 +1155,38 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs(), [""; 0]);
     }
 
+    /// What the filing of a step's older defects waits for is told once, with the
+    /// command that takes the answer, and holds up nothing (#9738).
+    #[test]
+    fn a_waiting_filing_is_told_once() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        let older = host.step_dir("a").join("older.md");
+        fs::write(
+            &older,
+            "look 1 B001: not filed yet\nmaybe 1 B001 a/app#4 It\nword 1 B001: not filed yet\n",
+        )
+        .expect("older");
+        host.agent("id-a", "a own", Says::Working);
+        let told = host.call(&["--started", "a.1", "--agent", "id-a"]);
+        assert_eq!(told[0], "action judge a:older", "{told:?}");
+        assert!(
+            told.contains(&"line a maybe 1 B001 a/app#4 It".to_owned()),
+            "{told:?}"
+        );
+        let command = format!(
+            "command file-older --run {} --step a [--looked <file>]",
+            host.dir()
+        );
+        assert!(told.contains(&command), "{told:?}");
+        let words = host.step_dir("a").join("review-1");
+        let words = format!("line a discussion {}", words.display());
+        assert!(told.contains(&words), "{told:?}");
+        assert_eq!(host.next(), "wait -");
+        fs::write(&older, "").expect("older");
+        assert_eq!(host.next(), "wait -");
+    }
+
     /// What the operator wrote comes before any start, and a ledger that can't
     /// be read is no empty one.
     #[test]

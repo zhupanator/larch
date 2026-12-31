@@ -338,6 +338,7 @@ impl Merged<'_> {
         several.answers(&roles, &|dir, call, runs_on, lost| {
             check(
                 &Asked {
+                    demands: None,
                     dir,
                     call,
                     runs_on,

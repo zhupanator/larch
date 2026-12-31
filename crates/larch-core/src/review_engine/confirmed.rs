@@ -16,12 +16,19 @@ use super::{
 use crate::{
     implement_epic::{
         brief::shared_text,
-        panel_answer::{CLOSE, Fault, OPEN, quoted},
+        panel_answer::{CLOSE, Fault, OPEN, between_markers, quoted},
     },
     redact_secrets,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
+
+/// Where a call that is asked for more has the files of this question.
+const BESIDE: &str = "demanded";
+/// The file, of those that such a call read, that has the digest of what it was asked.
+pub const ASKED: &str = "demanded/digest";
+/// How the first heading of the answer begins.
+const LISTS: &str = "## lists. ";
 
 const CONFIRM: &str = include_str!("../../../../skills/shared/review/confirm.md");
 /// Why nothing but a frontier reviewer's word is one.
@@ -107,6 +114,30 @@ pub struct Opinion {
     pub why: String,
 }
 
+/// Part the `answer` of a call that was asked for more by [`Demands::join`]: its own, and
+/// the one about the demanded checks, which has the same heads. `None` where it has none.
+#[must_use]
+pub fn split(answer: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = answer.lines().collect();
+    let inner = between_markers(answer).ok()?;
+    let heads = inner.first()?;
+    let close = lines.iter().rposition(|line| line.trim_end() == CLOSE)?;
+    let open = (lines[..close].iter()).rposition(|line| line.trim_end() == OPEN)?;
+    let within = &lines[open..close];
+    let at = open + within.iter().position(|line| line.starts_with(LISTS))?;
+    Some((
+        format!(
+            "{}\n{}\n",
+            lines[..at].join("\n"),
+            lines[close..].join("\n")
+        ),
+        format!(
+            "{OPEN}\n{heads}\n{}\n{CLOSE}\n",
+            lines[at..close].join("\n")
+        ),
+    ))
+}
+
 impl AsRef<CallId> for Confirmed {
     fn as_ref(&self) -> &CallId {
         &self.call
@@ -119,7 +150,8 @@ impl Record for Confirmed {
     type Id = CallId;
 
     fn check(&self) -> Result<(), String> {
-        if self.call.duty != Duty::Confirm {
+        // A search or a check may have been asked for it too.
+        if !matches!(self.call.duty, Duty::Confirm | Duty::Search | Duty::Check) {
             return Err(format!("{} confirms no checks", self.call));
         }
         self.call.check()?;
@@ -209,6 +241,17 @@ impl Demands {
             self.form()
         );
         let mut files = vec![("brief.md".to_owned(), brief)];
+        files.extend(self.texts());
+        for (_, text) in &mut files {
+            let redacted = redact_secrets(text).text().to_owned();
+            *text = redacted;
+        }
+        files
+    }
+
+    /// What the reviewer reads beside its brief.
+    fn texts(&self) -> Vec<(String, String)> {
+        let mut files = Vec::new();
         for (name, text) in &self.lists {
             let text = text.as_deref().unwrap_or("The owner wrote no such list.\n");
             files.push((name.clone(), text.to_owned()));
@@ -224,11 +267,40 @@ impl Demands {
         }
         files.push(("repaired.md".to_owned(), repaired));
         files.push(("left-to-ci.md".to_owned(), self.left_to_ci()));
-        for (_, text) in &mut files {
-            let redacted = redact_secrets(text).text().to_owned();
-            *text = redacted;
-        }
         files
+    }
+
+    /// Ask a call that has the files `files`, its brief first, for this too, at the end
+    /// of its answer. It saves a call of its own.
+    pub fn join(&self, files: &mut Vec<(String, String)>) {
+        let Some((_, brief)) = files.first_mut() else {
+            return;
+        };
+        let _ = write!(
+            brief,
+            "\n## One more question\n\nIt is apart from the work above, and nothing of it changes that work. `{BESIDE}/brief.md` beside this brief asks what a repository demands to be run for this change. Do your work above first. Then read that file with those beside it, and add its headings to the end of the same answer, after everything else and before the closing marker line:\n\n```text\n{}```\n\nWhere you can't judge it, leave these headings out: you are asked again later.\n",
+            self.headings()
+        );
+        let mut own = vec![(
+            "brief.md".to_owned(),
+            shared_text(CONFIRM).trim_end().to_owned() + "\n",
+        )];
+        own.extend(self.texts());
+        for (name, text) in own {
+            let text = redact_secrets(&text).text().to_owned();
+            files.push((format!("{BESIDE}/{name}"), text));
+        }
+        // What the answer is about, for whoever reads it later.
+        if let Ok(digest) = self.digest() {
+            files.push((ASKED.to_owned(), digest.as_str().to_owned()));
+        }
+    }
+
+    /// Read what `answer` to `call`, one asked for more by [`Self::join`], says of this.
+    /// `None` where it says nothing that can be read: then it is asked by itself.
+    #[must_use]
+    pub fn read_joined(&self, call: &CallId, answer: &str) -> Option<Confirmed> {
+        self.read_answer(call, &split(answer)?.1).ok()
     }
 
     fn heads(&self) -> String {
@@ -291,17 +363,22 @@ impl Demands {
 
     fn form(&self) -> String {
         let heads: Vec<&str> = self.revisions.iter().map(|it| it.head.as_str()).collect();
-        let mut text = format!(
-            "{OPEN}\nheads: {}\n## lists. <holds or fails>: <what shows it, or which rule is left out>\n",
-            heads.join(",")
-        );
+        format!(
+            "{OPEN}\nheads: {}\n{}{CLOSE}\n",
+            heads.join(","),
+            self.headings()
+        )
+    }
+
+    fn headings(&self) -> String {
+        let mut text =
+            format!("{LISTS}<holds or fails>: <what shows it, or which rule is left out>\n");
         for number in 1..=self.words.len() {
             let _ = writeln!(
                 text,
                 "## word {number}. <holds or fails>: <what shows it, or what is missing>"
             );
         }
-        let _ = writeln!(text, "{CLOSE}");
         text
     }
 

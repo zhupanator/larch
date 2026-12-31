@@ -583,8 +583,12 @@ mod review_engine_discussing_tests {
         for (own, named) in [(&out, STAND_IN), (&Out::SignedOut, ASTRA)] {
             let round = Round::new(1, 100_000);
             round.asks();
-            let ended = round.negotiate_on((Err(own), Err(&Out::SignedOut)), nobody);
-            assert_eq!(ended, Ok(Negotiated::SignedOut(party(named))));
+            // A later probe that finds nothing at all makes no failure of it.
+            for other in [&Out::SignedOut, &out] {
+                let own = if own == &out { own } else { other };
+                let ended = round.negotiate_on((Err(own), Err(other)), nobody);
+                assert_eq!(ended, Ok(Negotiated::SignedOut(party(named))));
+            }
         }
     }
 

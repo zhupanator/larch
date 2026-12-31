@@ -1898,7 +1898,7 @@ The code is `Keeper::post_all` and `bring_back` in `keeping.rs`, with `posted.rs
 
 With `agreed`, `review-first` files what the judge or the discussion sent to be filed, by [the judge's rules](#the-judge-of-new-claims). It prints `filed` with the issue. A filing that fails is a `note`, holds up no agreement, and is made by the next call.
 
-Lines `look`, `maybe` and `word` wait for the session's agent. They stand in `<step dir>/older.md` too, and so does a filing that `failed`. `session` gives them as `judge <step>:older` once, and holds up nothing. `file-older --run <run> --step <step> --looked <file>` takes its answer: under `## <round> <claim>` the lines `at: <issues that it read>`, `same: <the one that is the defect>`, and for words of its own `title:`, `failure:` and one or more `evidence: <kind> <where>: <what it shows>`. An answer about something that no round sends is refused before anything is filed. Without `--looked` it files what waits for nobody. The same again files nothing twice.
+Lines `look`, `maybe` and `word` wait for the session's agent. They stand in `<step dir>/older.md` too, and so does a filing that `failed`. `session` gives them as `judge <step>:older` once, with the file of the claims and the folder of the discussion, and holds up nothing. `file-older --run <run> --step <step> --looked <file>` takes its answer: under `## <round> <claim>` the lines `at: <issues that it read>`, `same: <the one that is the defect>`, and for words of its own `title:`, `failure:` and one or more `evidence: <kind> <where>: <what it shows>`. An answer about something that no round sends is refused before anything is filed. Without `--looked` it files what waits for nobody. The same again files nothing twice.
 
 ### Same change
 

@@ -424,6 +424,7 @@ pub mod review_engine_grand_tests {
             return Ok(Discovered::Held(Held::Refused(why)));
         }
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: given.keeper,

@@ -8,7 +8,7 @@
 //! discarded opens none, and neither does a retry, a stand-in or a wait.
 
 use super::{
-    call::{CallId, Duty},
+    call::CallId,
     checked::Checked,
     claims::{Inventory, Sorting},
     conversation::role,
@@ -64,29 +64,6 @@ pub enum Next {
     Repair { round: u8, due: Vec<Due> },
     /// The review has ended in agreement.
     Agree { round: u8 },
-}
-
-impl Next {
-    /// Refuse a call that isn't of this operation, such as one of a round that
-    /// the review doesn't have.
-    ///
-    /// # Errors
-    /// Says that nothing asks for the call.
-    pub fn admit(&self, call: &CallId) -> Result<(), String> {
-        let (round, duties): (u8, &[Duty]) = match self {
-            Self::Search => (1, &[Duty::Search]),
-            Self::Check { round } => (*round, &[Duty::Check]),
-            Self::Sort { round } => (*round, &[Duty::Sort, Duty::Join]),
-            Self::Settle { round } => (*round, &[Duty::Position, Duty::Discuss]),
-            Self::Repair { round, .. } => (*round, &[]),
-            Self::Agree { round } => (*round, &[Duty::Confirm]),
-        };
-        if call.place.round == round && duties.contains(&call.duty) {
-            Ok(())
-        } else {
-            Err(format!("{call}: the review has no use for it now"))
-        }
-    }
 }
 
 /// Whether `call` is the frontier reviewer's, or one of a stand-in that says

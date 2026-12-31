@@ -1,13 +1,13 @@
 //! What is left when a review's last round has ended.
 
 use super::{
-    position::View,
+    position::{Condition, Required, View, Wording},
     record::Record,
-    repairs::{Due, Fix},
+    repairs::{Due, Fix, Shown},
     settled::{Disagreement, Settled},
     subject::{
-        Assignment, Commit, Digest, ItemId, Obligation, Party, Place, Revision, Severity, distinct,
-        filled,
+        Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Place,
+        Revision, Severity, distinct, filled,
     },
 };
 use crate::private_key_line;
@@ -182,7 +182,103 @@ pub struct Gap {
     pub why: String,
 }
 
+/// What stands for the words of a review that told of something about security.
+const KEPT: &str = "kept private, since the review tells of something about security";
+
 impl Left {
+    /// The same without the review's words: everything is named, graded and tied to its
+    /// commits, and says nothing else.
+    #[must_use]
+    pub fn without_words(&self) -> Self {
+        let kept = || KEPT.to_owned();
+        let repairs = self.repairs.iter().map(|it| {
+            let due = Due {
+                failure: kept(),
+                required: kept(),
+                cases: Vec::new(),
+                proof: format!(
+                    "{KEPT}. Look at the whole change yourself: when you can't tell, it is `not done`"
+                ),
+                evidence: Vec::new(),
+                ..it.due.clone()
+            };
+            let none = || Shown::Not { why: kept() };
+            let fix = Fix {
+                commit: it.fix.commit.clone(),
+                change: kept(),
+                failed: none(),
+                // The failure is its only case now.
+                cases: vec![vec![Evidence {
+                    kind: EvidenceKind::Code,
+                    reference: it.fix.commit.to_string(),
+                    shows: kept(),
+                }]],
+                nearby: none(),
+                recovery: none(),
+                elsewhere: kept(),
+                no_test: Some(kept()),
+                left: it.fix.left.as_ref().map(|_| kept()),
+            };
+            LastRepair {
+                due,
+                fix,
+                ..it.clone()
+            }
+        });
+        let disagreements = self.disagreements.iter().map(|it| {
+            let severity = it.severity();
+            let outcome = match &it.outcome {
+                Settled::Repair { severity, .. } => Settled::Repair {
+                    severity: *severity,
+                    condition: Wording::Text(Box::new(Condition {
+                        failure: kept(),
+                        required: Required::Text(kept()),
+                        cases: Vec::new(),
+                        proof: kept(),
+                        contract: None,
+                    })),
+                    choice: None,
+                },
+                Settled::Refuted => Settled::Refuted,
+                Settled::NotNeeded { .. } => Settled::NotNeeded { severity },
+                Settled::File { .. } => Settled::File { severity },
+            };
+            Carried {
+                item: it.item.clone(),
+                about: Vec::new(),
+                outcome,
+                disagreement: Disagreement {
+                    views: Vec::new(),
+                    decided_by: kept(),
+                    refuted_by: Vec::new(),
+                },
+            }
+        });
+        Self {
+            repairs: repairs.collect(),
+            disagreements: disagreements.collect(),
+            open: (self.open.iter())
+                .map(|it| Open {
+                    why: kept(),
+                    ..it.clone()
+                })
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether this may be what [`Self::without_words`] gave, so that another record may
+    /// say more.
+    #[must_use]
+    pub fn lacks_words(&self) -> bool {
+        let said = [
+            self.repairs.is_empty(),
+            self.disagreements.is_empty(),
+            self.open.is_empty(),
+        ];
+        said.contains(&false) && *self == self.without_words()
+    }
+
     /// Whether nothing is left.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

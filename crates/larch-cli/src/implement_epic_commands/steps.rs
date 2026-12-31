@@ -691,7 +691,12 @@ pub fn next(run: &Run) -> Verb {
     {
         "blocked".clone_into(line);
     }
-    lines.splice(verdict..verdict, held.into_iter().chain(unknown));
+    let said = lines.last().map_or("", String::as_str);
+    let owed = super::owed_checks::lines(run, &table, said)?;
+    lines.splice(
+        verdict..verdict,
+        held.into_iter().chain(unknown).chain(owed),
+    );
     Ok(Outcome::ok(lines))
 }
 
@@ -2269,6 +2274,9 @@ pub fn found(args: &FoundArgs) -> Verb {
         FoundKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
     run.protocol()?;
     let body = read_file(&args.body_file)?;
+    if let Some(commit) = &args.commit {
+        return super::owed_checks::found(&run, args, commit, &body);
+    }
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
         finding::file_found(forge, &run, args, kind, &body).await

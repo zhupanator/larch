@@ -10,6 +10,7 @@
 use super::super::{
     elsewhere::Elsewhere,
     ops::{Effect, Op, RunLists, apply, remove},
+    owed_check,
     table::{StateTable, Step, StepState, WaitingRow},
 };
 use super::{
@@ -317,7 +318,8 @@ pub fn approval_line(pr: &str, why: &str) -> Option<String> {
     (!why.starts_with("lift withdrawn:")).then(|| format!("approval {pr}"))
 }
 
-/// Once every move is made: `red_after` added, and the session's lines.
+/// Once every move is made: `red_after` added, the CI check of each merged
+/// commit owed (#9792), and the session's lines.
 ///
 /// The step goes off the running list. The lines: `landed` per PR for `merged`,
 /// `landing <line>` for an `agreed` that ended blocked, `approval <PR>` for a
@@ -335,6 +337,7 @@ pub fn finish(
     let owner = &handback.owner;
     let step = table.get_mut(&owner.step)?;
     step.red_after = step.red_after.saturating_add(owner.red_after);
+    step.note = owed_check::owed_by(&step.note, handback);
     remove(&mut lists.running, &owner.step);
     Ok(session_lines(handback))
 }

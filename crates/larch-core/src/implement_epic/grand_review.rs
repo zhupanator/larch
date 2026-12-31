@@ -405,11 +405,32 @@ fn about_security(
     known: &[Earlier],
 ) -> Result<bool, String> {
     let item = defect.item;
-    // A round can find an earlier defect twice.
+    let private = private_item(item, (settlement, sources), known)?;
+    let worded = locals.iter().flat_map(|it| &it.items);
+    let own = worded.filter(|it| one_defect(settlement, item).any(|one| one.id == it.item));
+    let texts: Vec<&str> = own.flat_map(Local::texts).collect();
+    Ok(private || is_private(&texts.join("\n"), &item.finders))
+}
+
+/// The items of a round that are the defect `item`: it can find an earlier one
+/// twice.
+fn one_defect<'a>(settlement: &'a Settlement, item: &'a Item) -> impl Iterator<Item = &'a Item> {
     let same = |it: &&Item| it.id == item.id || (it.known.is_some() && it.known == item.known);
-    let same: Vec<&Item> = settlement.items.iter().filter(same).collect();
+    settlement.items.iter().filter(same)
+}
+
+/// Whether `item` is about security, by what was said of it or of the defect of
+/// an earlier round that it is. `known` are those the discussion was shown.
+///
+/// # Errors
+/// An earlier defect that wasn't shown, and positions that aren't there.
+pub(super) fn private_item(
+    item: &Item,
+    (settlement, sources): (&Settlement, &Sources<'_>),
+    known: &[Earlier],
+) -> Result<bool, String> {
     let mut private = false;
-    for one in &same {
+    for one in one_defect(settlement, item) {
         private |= settled_private(one, settlement, sources)?;
     }
     if let Some(first) = &item.known {
@@ -417,10 +438,7 @@ fn about_security(
             .ok_or_else(|| format!("{} is {first} come back, which wasn't shown", item.id))?;
         private |= first.private || repeated_by_security(sources.inventory, &first.claims);
     }
-    let worded = locals.iter().flat_map(|it| &it.items);
-    let own = worded.filter(|it| same.iter().any(|one| one.id == it.item));
-    let texts: Vec<&str> = own.flat_map(Local::texts).collect();
-    Ok(private || is_private(&texts.join("\n"), &item.finders))
+    Ok(private)
 }
 
 /// Whether what the finders and the negotiators of a round said of `item` is

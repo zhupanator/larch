@@ -1190,6 +1190,13 @@ impl Driver<'_> {
                 ["advance" | "land" | "chore" | "reformat", step] => {
                     pass.began |= self.begin(words[0], step, view)?;
                 }
+                ["post-merge", step, project, commit, state] => {
+                    let waits = self.post_merge(step, (project, commit), state, view)?;
+                    pass.began |= waits.began;
+                    // Its job runs beside everything else, so only an end that
+                    // needs its result waits for it.
+                    pass.waits |= waits.runs && pass.verdict == "done";
+                }
                 ["waiting", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
@@ -1763,6 +1770,75 @@ impl Driver<'_> {
         Ok(true)
     }
 
+    /// Go on with the owed CI check of a landed commit (#9792): start its job
+    /// when none runs, and leave to the session what only it can do.
+    fn post_merge(
+        &self,
+        step: &str,
+        (project, commit): (&str, &str),
+        state: &str,
+        view: &mut View,
+    ) -> Result<Checking, String> {
+        let dir = self.run.step_dir(step)?;
+        let verb = format!("post-merge-{}", commit.get(..12).unwrap_or(commit));
+        let next = next_job(&dir, &verb)?;
+        let last = format!("{verb}-{}", next - 1);
+        let line = format!("post-merge {step} {project} {commit}");
+        let (jobs, unread) = live_jobs(&dir);
+        let own = |job: &String| job.strip_prefix(&verb).is_some_and(|k| k.starts_with('-'));
+        if state == "running" || unread.is_some() || jobs.iter().any(own) {
+            return Ok(Checking {
+                began: false,
+                runs: true,
+            });
+        }
+        if state == "note" {
+            view.acts
+                .push(self.checkpoint_act("the bug of a red default branch is to be told"));
+            return Ok(Checking::default());
+        }
+        let result = dir.join("bgjob").join(format!("{last}.result.env"));
+        let ended = super::read_optional_file(&result)?;
+        // At its limit, or cut off, it goes on. A failure would come again.
+        let fails = ended.lines().any(|line| {
+            let code = line.strip_prefix("BGJOB_RC=");
+            code.and_then(|code| code.parse::<i32>().ok())
+                .is_some_and(|code| code != 0 && code != 3)
+        });
+        if state == "red" || fails {
+            view.acts
+                .push(Act::judge(step, &format!("{line} {state}: see {last}")));
+            return Ok(Checking::default());
+        }
+        if halted(self.run) || self.stopping() {
+            return Ok(Checking::default());
+        }
+        let job = format!("{verb}-{next}");
+        let words = [
+            &format!("{}/scripts/larch.sh", self.ports.root),
+            "implement-epic",
+            "post-merge",
+            "--run",
+            &self.run_dir(),
+            "--project",
+            project,
+            "--commit",
+            commit,
+        ]
+        .map(str::to_owned);
+        if let Err(why) = (self.ports.start)(&dir, &job, &words, 7500)
+            && job_state(&dir, &job).is_none()
+        {
+            let why = format!("{line} could not be started: {why}");
+            view.acts.push(Act::judge(step, &why));
+            return Ok(Checking::default());
+        }
+        Ok(Checking {
+            began: true,
+            runs: true,
+        })
+    }
+
     fn told(&self) -> Result<BTreeSet<String>, String> {
         let text = self.run.read_kept(TOLD)?;
         Ok(text.lines().map(str::to_owned).collect())
@@ -1907,6 +1983,13 @@ impl Driver<'_> {
             left: view.left(pass),
         })
     }
+}
+
+/// What became of a landed commit's owed check in one pass.
+#[derive(Default)]
+struct Checking {
+    began: bool,
+    runs: bool,
 }
 
 /// Why the job `job` of `dir` isn't known to have ended.

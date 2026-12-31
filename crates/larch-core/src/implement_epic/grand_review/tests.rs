@@ -3,8 +3,10 @@
 #[cfg(test)]
 mod told_tests {
     use super::super::*;
+    use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
+        call::{CallId, Duty},
         claims::{Claim, Known, Sorting},
         left::Cause,
         localizing::{request, take},
@@ -168,6 +170,25 @@ mod told_tests {
         /// What it confirmed, for the next round.
         fn earlier(&self, told: &[Findings]) -> Result<Vec<Earlier>, String> {
             self.sources(|it| earlier(&[(&self.settlement, Sources { ..*it })], told))
+        }
+
+        /// With the call that raised its claims.
+        fn searched(&mut self) {
+            self.inventory.answered.push(CallId {
+                place: self.inventory.place.clone(),
+                reviewer: party("epic-data"),
+                stands_for: None,
+                assignment: Assignment::whole(),
+                duty: Duty::Search,
+                part: 1,
+                attempt: 1,
+            });
+        }
+
+        /// Settle the claims as they are now.
+        fn bind(&mut self) {
+            let text = write(&self.inventory).expect("claims");
+            self.settlement.claims = RecordRef::of(&self.inventory, &text);
         }
 
         fn projects(&self) -> Vec<String> {
@@ -571,6 +592,73 @@ mod told_tests {
         let all = two.findings(None).expect("second");
         let private: Vec<bool> = all[0].findings.iter().map(|it| it.private).collect();
         assert_eq!(private, [true, true, false]);
+    }
+
+    /// Acceptance 5 of #9565: what the discussion settles as older and serious is
+    /// to be filed in its one project, and anything about security isn't.
+    #[test]
+    fn an_older_defect_that_was_settled_on_is_filed_in_its_project() {
+        let at = place(1, 1);
+        let texts = ["it is slow", "any user may exploit it", "small", "late"];
+        let mut round = Round::new(&at, &[APP, WEB], &texts);
+        let blocking = Some(Severity::Blocking);
+        let ways = [blocking, blocking, None, blocking];
+        for (item, severity) in round.settlement.items.iter_mut().zip(ways) {
+            item.outcome = Settled::File { severity };
+        }
+        for (number, claim) in (1..).zip(&mut round.inventory.claims) {
+            claim.from[0].number = number;
+            "acme~app@main/src/a.rs:3 and acme~app@main/b/c.py:7".clone_into(&mut claim.at);
+        }
+        "acme~app-web@main/a.py:1".clone_into(&mut round.inventory.claims[3].at);
+        round.searched();
+        let older = |round: &Round| round.sources(|it| settled_to_file(&round.settlement, it, &[]));
+        let refused = older(&round).expect_err("not these claims");
+        assert!(refused.contains("settles other claims"), "{refused}");
+        round.bind();
+        let all = older(&round).expect("filings");
+        let told: Vec<_> = (all.iter())
+            .map(|it| (it.private, it.project.as_deref()))
+            .collect();
+        let own = [
+            (false, Some(APP)),
+            (true, Some(APP)),
+            (false, Some("acme/app-web")),
+        ];
+        assert_eq!(told, own);
+        let files: Vec<&str> = all[0].files.iter().map(String::as_str).collect();
+        assert_eq!(files, ["b/c.py", "src/a.rs"]);
+        assert!(all[0].older.line.contains("settled as older and blocking"));
+        // What a negotiator said counts too.
+        let mut said = evidence(APP);
+        said.shows = "a credential is printed".to_owned();
+        round.settlement.items[0].evidence = vec![said];
+        assert!(older(&round).expect("filings")[0].private);
+    }
+
+    /// Contract 26 of #10465: an older defect that is an earlier private one, in
+    /// words that don't tell it, is private too.
+    #[test]
+    fn an_older_defect_that_is_a_private_one_come_back_is_private() {
+        let (first, second) = (place(1, 1), place(1, 2));
+        let one = Round::new(&first, &[APP], &["any user may exploit it"]);
+        let known = one
+            .earlier(&one.findings(None).expect("findings"))
+            .expect("known");
+        let mut two = Round::new(&second, &[APP], &["it is slow"]);
+        two.settlement.items[0].outcome = Settled::File {
+            severity: Some(Severity::Blocking),
+        };
+        two.searched();
+        two.bind();
+        let older = |round: &Round, known: &[_]| {
+            round.sources(|it| settled_to_file(&round.settlement, it, known))
+        };
+        assert!(!older(&two, &known).expect("a new one")[0].private);
+        two.settlement.items[0].known = Some(id(&first, 1));
+        assert!(older(&two, &known).expect("filings")[0].private);
+        let refused = older(&two, &[]).expect_err("not shown");
+        assert!(refused.contains("wasn't shown"), "{refused}");
     }
 
     /// Items of two epics have the same names.

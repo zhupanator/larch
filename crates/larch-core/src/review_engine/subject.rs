@@ -350,7 +350,7 @@ pub struct Evidence {
 }
 
 /// Refuse blank evidence, and none at all when `needed`.
-pub(super) fn check_evidence(
+pub(crate) fn check_evidence(
     what: &str,
     evidence: &[Evidence],
     needed: bool,

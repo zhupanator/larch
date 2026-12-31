@@ -16,6 +16,9 @@ mod red_main_tests {
     };
     use std::cell::RefCell;
 
+    /// What the forge says when it refuses a claim.
+    const REASON: &str = "declined by a hook";
+
     /// The lines of `next`, and the projects it asked about, when `answer` is
     /// what each of them says.
     fn next(world: &World, answer: &Result<Entry, String>) -> (Vec<String>, Vec<String>) {
@@ -27,7 +30,7 @@ mod red_main_tests {
                 run: Some(7),
                 commit: None,
                 claim: None,
-                problem: None,
+                problem: Some(REASON.to_owned()),
             })
         };
         let lines = vec!["start a issue".to_owned(), "acted".to_owned()];
@@ -105,6 +108,10 @@ mod red_main_tests {
             // Said in one entry for each project, and not asked about again.
             assert_eq!(next(&world, &Ok(Entry::Refused)).0, own);
             let told = world.run.read("anomalies.md");
+            // A checkpoint publishes these.
+            assert!(!told.contains(REASON), "{told}");
+            let why = format!("X/One {REASON}\nx/two {REASON}\n");
+            assert_eq!(world.run.read("red-main-refused"), why);
             assert_eq!(told.matches("no session can claim its repair").count(), 2);
             assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
 

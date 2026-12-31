@@ -5,9 +5,13 @@ mod red_epic_tests {
     use super::super::{
         names,
         recovering::recovering_tests::Says,
+        session_command::session_command_tests::Host,
         whole_epic::whole_epic_tests::{Plot, Whole},
     };
-    use crate::{implement_epic_commands::bindings::set_test_var, red_main_commands::TEST_ENTER};
+    use crate::{
+        implement_epic_commands::{binding::Pace, bindings::set_test_var, ledger::LEDGER},
+        red_main_commands::TEST_ENTER,
+    };
     use larch_core::{
         ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
         implement_epic::forge::ForgeKind,
@@ -91,6 +95,12 @@ mod red_epic_tests {
         let prompt = lines.iter().find(|it| it.starts_with("prompt "));
         let steps = format!("{}/skills/shared/red-main.md", whole.host.root);
         assert!(prompt.is_some_and(|it| it.contains(&format!("follow {steps} "))));
+        // An agent's Bash has no variable of the plugin, which the commands there name.
+        let launcher = format!(
+            "with \"{}/scripts/larch.sh\" as the launcher",
+            whole.host.root
+        );
+        assert!(prompt.is_some_and(|it| it.contains(&launcher)));
         assert!(fs::read_to_string(steps).is_ok());
 
         // Its project's step waits for it, and no second one starts.
@@ -110,6 +120,38 @@ mod red_epic_tests {
         let acts = whole.acts.borrow();
         assert!(!acts.iter().any(|it| it.contains("red-main")), "{acts:?}");
         assert_eq!(branch.borrow().asked.len(), 1);
+    }
+
+    /// The first session is taken over while it claims the repair: it starts none.
+    #[test]
+    fn a_session_that_is_taken_over_while_it_claims_repairs_nothing() {
+        let app = names(ForgeKind::GitHub).app;
+        let mut whole = Whole::new(ForgeKind::GitHub, &[("s1", app, "")], Plot::default());
+        called_by(&whole, FAKE_DAEMON_PID);
+        let branch = Rc::new(RefCell::new(Branch::default()));
+        answers(&branch);
+        *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
+        assert_eq!(whole.goes()[0], "action start s1.1");
+        let ledger = whole.host.looped.dir().join(LEDGER);
+        let alone = fs::read_to_string(&ledger).expect("the ledger");
+        let first = (whole.host.run.clone(), whole.handle.clone());
+        whole.takes_over();
+        let taken = fs::read_to_string(&ledger).expect("the ledger");
+        whole.in_session(first);
+        // The loop's own record of it comes only while the first session asks.
+        fs::write(&ledger, alone).expect("the ledger");
+        branch.borrow_mut().red = true;
+        let enter = TEST_ENTER.take().expect("an answer");
+        let enter = move |project: &str, token: &str| {
+            fs::write(&ledger, &taken).expect("the ledger");
+            enter(project, token)
+        };
+        TEST_ENTER.set(Some(Rc::new(enter)));
+        let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
+        let refused = refused.map(drop).expect_err("the first session goes on");
+        assert_eq!(refused, "session 1 has ended: nothing was started");
+        assert!(branch.borrow().owner.is_some(), "it asked nothing");
+        assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
     #[test]

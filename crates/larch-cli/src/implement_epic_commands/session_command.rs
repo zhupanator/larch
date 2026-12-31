@@ -14,7 +14,7 @@ use super::{
     advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, dispatch,
+    cleaning, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     one_owner::{self, OWNER},
     outcomes, progress,
@@ -294,6 +294,7 @@ pub(super) fn session_at(
         began: pace.now(),
         tried: RefCell::default(),
     };
+    driver.is_the_newest()?;
     driver.answered(args)?;
     driver.go_on()
 }
@@ -508,6 +509,8 @@ impl Driver<'_> {
     }
 
     fn go_on(&self) -> Verb {
+        // The answer can have waited for a lock.
+        self.is_the_newest()?;
         price_now(self.run, self.settings, self.pace)?;
         // One that a pass left, cut off, would keep its steps back for good.
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
@@ -536,6 +539,8 @@ impl Driver<'_> {
                 return self.give(&act, &notes);
             }
             let mut view = self.look()?;
+            // The look can have waited for the forge.
+            self.is_the_newest()?;
             if view.taken {
                 // What was recorded changes what every step is due.
                 continue;
@@ -579,6 +584,12 @@ impl Driver<'_> {
         }
     }
 
+    /// Refuse a session that has ended, or that another one came after: it writes and
+    /// starts nothing more.
+    fn is_the_newest(&self) -> Result<(), String> {
+        handles::session_goes_on(self.run).map_err(|why| format!("{why}: nothing was started"))
+    }
+
     /// Wait for a change of what `mark` says, no longer than the rest of this
     /// call's time: whether there was one.
     fn wait(&self, mark: &str) -> Result<bool, String> {
@@ -588,7 +599,11 @@ impl Driver<'_> {
         let mut priced = self.began;
         while self.pace.now() - self.began < most {
             self.sleep()?;
-            if self.look()?.mark() != mark {
+            // Another one can have taken the epic over since.
+            self.is_the_newest()?;
+            let changed = self.look()?.mark() != mark;
+            self.is_the_newest()?;
+            if changed {
                 return Ok(true);
             }
             let now = self.pace.now();
@@ -1223,7 +1238,7 @@ impl Driver<'_> {
             view.fail(&step, &why);
         }
         pass.began |= self.unissued(view)?;
-        let mut lines = self.verb(&["next", "--run", &self.run_dir()])?.lines;
+        let mut lines = self.scheduled()?;
         pass.verdict = lines.pop().unwrap_or_default();
         if pass.verdict == phases::REVIEW {
             // The phase is asked below, once what this pass records is there.
@@ -1293,6 +1308,16 @@ impl Driver<'_> {
         Ok(pass)
     }
 
+    /// The lines of `next`. It asks the forge whether a default branch is red, and claims
+    /// the repair of one that is: a session that was taken over does neither, nor
+    /// acts on what it was told.
+    fn scheduled(&self) -> Result<Vec<String>, String> {
+        self.is_the_newest()?;
+        let lines = self.verb(&["next", "--run", &self.run_dir()])?.lines;
+        self.is_the_newest()?;
+        Ok(lines)
+    }
+
     /// Start the job that deletes the clones of each step that is over, once: what
     /// it keeps, the end of the loop looks at again. Nothing waits for it.
     fn tidy(&self, table: &StateTable, view: &View) -> Result<(), String> {
@@ -1332,9 +1357,9 @@ impl Driver<'_> {
             had = view.failed.len();
             self.run
                 .write(UNPREPARED, &(view.failed.join("\n") + "\n"))?;
-            let said = self.verb(&["next", "--run", &self.run_dir()]);
+            let said = self.scheduled();
             larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
-            for line in &said?.lines {
+            for line in &said? {
                 let words: Vec<&str> = line.split(' ').collect();
                 if let ["start", step, _] | ["review", step] = words[..]
                     && !waits(step)
@@ -1857,12 +1882,19 @@ impl Driver<'_> {
         if held || halted(self.run) {
             return Ok(false);
         }
-        if line == "advance"
-            && let Some(left) = left_by(&dir, step)?
-        {
+        let left = if line == "advance" {
+            left_by(&dir, step)?
+        } else {
+            None
+        };
+        if let Some(left) = left {
+            let by_an_end = left.by_an_end(step);
+            if by_an_end && self.stopping() {
+                return Ok(false);
+            }
             let why = format!("{} left work: {}: put it right", left.job, left.why);
             let act = Act::judge(step, &why);
-            if !self.told()?.contains(&act.key) {
+            if !by_an_end && !self.told()?.contains(&act.key) {
                 view.acts.push(act);
                 return Ok(false);
             }
@@ -2239,7 +2271,7 @@ fn red_launch(root: &str, project: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."
         ),
         ..Launch::default()
     }

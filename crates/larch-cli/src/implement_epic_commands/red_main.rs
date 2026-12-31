@@ -20,6 +20,9 @@ use std::collections::BTreeMap;
 
 /// The projects whose repair the session gave up, one a line.
 const LEFT: &str = "red-main-left";
+/// Why the forge took no claim of a project, one a line. It never leaves the run's
+/// directory: a forge's words about one project may not be for the epic's readers.
+const REFUSED: &str = "red-main-refused";
 /// How long a landing waits for a green default branch, and between two looks.
 /// The session waits for its landings, so it is short, and it lands again later.
 const WAIT_SECONDS: i64 = 600;
@@ -70,14 +73,16 @@ pub fn before_steps(
             // and the run goes on without a claim.
             Ok(own) if own.entry == Entry::Refused && (is_driven || is_gitlab(&run.epic())) => {
                 let why = sanitize_diagnostic_line(&own.problem.unwrap_or_default());
-                let what = format!(
-                    "red-main {project} is red, and no session can claim its repair: {why}"
-                );
+                let what =
+                    format!("red-main {project} is red, and no session can claim its repair");
                 if is_driven {
+                    let kept = format!("{}{project} {why}\n", run.read(REFUSED));
+                    run.write(REFUSED, &kept)?;
+                    let what = format!("{what}: `{REFUSED}` of the run says why");
                     let instead = "nobody repairs it from here, and the run goes on";
                     log_anomaly(run, &what, "`next`", instead, "- no bug of larch reported")?;
                 } else {
-                    eprintln!("{what}");
+                    eprintln!("{what}: {why}");
                 }
                 let left = format!("{}{project}\n", run.read(LEFT));
                 run.write(LEFT, &left)?;

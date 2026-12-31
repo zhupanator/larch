@@ -1864,6 +1864,9 @@ impl Driver<'_> {
             // The step may be under way since, which asks for a reason.
             more.extend(["--why", Cause::Other.as_str()]);
         }
+        if role == Role::Owner {
+            one_owner::briefed(&dir, row)?;
+        }
         let printed = self.of_step("brief", step, &more)?;
         if !review && row.state == StepState::Todo {
             self.move_step("start", step)?;

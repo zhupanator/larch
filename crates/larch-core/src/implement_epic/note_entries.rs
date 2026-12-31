@@ -8,7 +8,7 @@ use super::{
     already_done, elsewhere,
     handback::{recording, remainder},
     is_token,
-    lift::{self, note_without},
+    lift::{self, NOTE_SEPARATOR, note_parts, note_without},
     owed_check, remainder_record, repair_children, split,
     unreviewed::Accepted,
     waiting::NOTE_HOLDS,
@@ -67,6 +67,34 @@ pub fn words(note: &str, left: &str) -> String {
     note_without(&remainder::without(note, left), |part| {
         part.is_empty() || part == "-" || is_of_the_way(part)
     })
+}
+
+/// What is new and what is gone in `now`, the [`words`] of a note, since they were
+/// `had`. `None` while they are the same.
+#[must_use]
+pub fn changed(had: &str, now: &str) -> Option<String> {
+    let parts = |note| -> Vec<&str> { note_parts(note).filter(|it| !it.is_empty()).collect() };
+    let (mut had, mut now) = (parts(had), parts(now));
+    if had == now {
+        return None;
+    }
+    let same = |(one, other): &(&&str, &&str)| one == other;
+    let before = had.iter().zip(&now).take_while(same).count();
+    had.drain(..before);
+    now.drain(..before);
+    let after = had.iter().rev().zip(now.iter().rev());
+    let after = after.take_while(same).count();
+    had.truncate(had.len() - after);
+    now.truncate(now.len() - after);
+    let told = [("new", now), ("gone", had)].map(|(word, parts)| {
+        (!parts.is_empty()).then(|| format!("{word}: {}", parts.join(NOTE_SEPARATOR)))
+    });
+    Some(
+        told.into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(NOTE_SEPARATOR),
+    )
 }
 
 #[cfg(test)]

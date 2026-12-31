@@ -788,7 +788,7 @@ enum Halt {
 const NOTE_CHANGED: &str = "the step's note changed since the owner's push";
 
 /// What others than larch wrote in the note of `row`, whose directory is `dir`.
-fn note_words(dir: &Path, row: &Step) -> Result<String, String> {
+pub(super) fn note_words(dir: &Path, row: &Step) -> Result<String, String> {
     let left = read_optional_file(&dir.join(LEFT_TSV))?;
     Ok(words(&row.note, &left))
 }

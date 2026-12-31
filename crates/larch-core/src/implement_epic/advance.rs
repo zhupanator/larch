@@ -7,10 +7,7 @@
 //! operation, an [`Advance`], and ends in an ordinary hand-back. Neither record
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
-use super::{
-    lift::{NOTE_SEPARATOR, note_parts},
-    timeline::is_full_sha,
-};
+use super::{note_entries::changed, timeline::is_full_sha};
 use serde::{Deserialize, Serialize};
 
 /// The owner's record of a completed push, in the step's directory.
@@ -142,28 +139,7 @@ impl Transfer {
     /// the push. `None` while they are the same.
     #[must_use]
     pub fn changed(&self, now: &str) -> Option<String> {
-        let parts = |note| -> Vec<&str> { note_parts(note).filter(|it| !it.is_empty()).collect() };
-        let (mut had, mut now) = (parts(&self.note), parts(now));
-        if had == now {
-            return None;
-        }
-        let same = |(one, other): &(&&str, &&str)| one == other;
-        let before = had.iter().zip(&now).take_while(same).count();
-        had.drain(..before);
-        now.drain(..before);
-        let after = had.iter().rev().zip(now.iter().rev());
-        let after = after.take_while(same).count();
-        had.truncate(had.len() - after);
-        now.truncate(now.len() - after);
-        let told = [("new", now), ("gone", had)].map(|(word, parts)| {
-            (!parts.is_empty()).then(|| format!("{word}: {}", parts.join(NOTE_SEPARATOR)))
-        });
-        Some(
-            told.into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(NOTE_SEPARATOR),
-        )
+        changed(&self.note, now)
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of

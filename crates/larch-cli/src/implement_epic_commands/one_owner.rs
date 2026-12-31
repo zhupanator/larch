@@ -9,7 +9,7 @@
 
 use super::{
     Outcome, OwnerTurnArgs, Run, Verb,
-    advancing::beside,
+    advancing::{beside, note_words},
     all_file_names,
     binding::Pace,
     handles::{self, Holder},
@@ -31,6 +31,7 @@ use larch_core::{
         brief::{NEXT_PHASE, NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
+        note_entries::changed,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
@@ -40,6 +41,7 @@ use larch_core::{
     },
     read_optional_text,
 };
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 pub(super) use larch_core::implement_epic::one_owner::join;
@@ -59,6 +61,56 @@ const WAIT_OF: &str = "owner's wait";
 const HELD: &str = "held.md";
 /// The number of the request whose turn its owner has ended.
 const TURN_OVER: &str = "turn-over";
+
+/// What its owner knows of the step's note.
+const NOTE_KNOWN: &str = "note-known.json";
+
+/// The words of a step's note that its owner has: a text that no request showed it
+/// is never taken for known.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NoteKnown {
+    /// Those that it had when its last turn ended, or by its brief.
+    known: String,
+    /// Those that `owner-turn` showed it last.
+    shown: String,
+}
+
+impl NoteKnown {
+    fn of(dir: &Path) -> Result<Option<Self>, String> {
+        let path = dir.join(NOTE_KNOWN);
+        read_optional_text(&path)?
+            .map(|text| serde_json::from_str(&text).map_err(|error| unread(&path, &error)))
+            .transpose()
+    }
+
+    fn keep(&self, dir: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
+        write_atomic(&dir.join(NOTE_KNOWN), &format!("{text}\n"))
+    }
+}
+
+/// Keep that the brief of the owner that starts now has the note of `row`.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn briefed(dir: &Path, row: &Step) -> Result<(), String> {
+    let words = note_words(dir, row)?;
+    NoteKnown {
+        known: words.clone(),
+        shown: words,
+    }
+    .keep(dir)
+}
+
+/// The words of the note of `row` that its owner was shown, at the end of its turn.
+/// Those that came since are new to it.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn shown_words(dir: &Path, row: &Step) -> Result<String, String> {
+    NoteKnown::of(dir)?.map_or_else(|| note_words(dir, row), |had| Ok(had.shown))
+}
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
@@ -361,6 +413,10 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             evidence(&text).map_err(|why| unread(file, &why))?;
             beside::hand_over(&run, &args.step, &dir, &text)?;
             write_atomic(&dir.join(ACCOUNT), &text)?;
+            if let Some(mut had) = NoteKnown::of(&dir)? {
+                had.known.clone_from(&had.shown);
+                had.keep(&dir)?;
+            }
             if let Some(open) = open {
                 write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;
             }
@@ -551,8 +607,23 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     lines.extend(due.iter().map(Due::line));
     // What the operator decided stands in the note, which its brief had before.
     let decided = |one: &Due| matches!(one.cause, Cause::Unblocked | Cause::Answered);
+    let words = note_words(dir, row)?;
+    let mut had = NoteKnown::of(dir)?.unwrap_or_else(|| NoteKnown {
+        known: words.clone(),
+        ..NoteKnown::default()
+    });
     if due.iter().any(decided) {
         lines.push(format!("step-note {}", one_line(&row.note)));
+    } else if let Some(what) = changed(&had.known, &words) {
+        // Why `advance` ended may have told it.
+        let told = |one: &Due| one.evidence.iter().any(|it| it.ends_with(&what));
+        if !due.iter().any(told) {
+            lines.push(format!("step-note changed: {what}"));
+        }
+    }
+    if had.shown != words || !dir.join(NOTE_KNOWN).exists() {
+        had.shown = words;
+        had.keep(dir)?;
     }
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {

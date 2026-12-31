@@ -873,3 +873,139 @@ fn a_python_traceback_names_no_lint() {
     let places: Vec<_> = rows(&found).iter().map(|row| row[2].to_owned()).collect();
     assert_eq!(places, ["core/frame.py:3:1", "core/frame.py:9"]);
 }
+
+const PYTEST: &str = "\
+===== test session starts =====
+collected 9 items
+tests/test_a.py F.E [100%]
+===== ERRORS =====
+_____ ERROR at setup of test_db _____
+tests/conftest.py:5: in db
+    connect()
+tests/conftest.py:9: ConnectionError
+===== FAILURES =====
+_____ TestMean.test_mean[a - b] _____
+tests/test_a.py:14: in test_mean
+    mean()
+core/frame.py:88: ValueError
+===== short test summary info =====
+FAILED tests/test_a.py::TestMean::test_mean[a - b] - ValueError: no mean - at all
+ERROR tests/test_a.py::test_db - ConnectionError: refused
+";
+
+#[test]
+fn pytest_is_read_in_full_when_its_total_agrees() {
+    let found = github(&format!("{PYTEST}== 1 failed, 7 passed, 1 error in 61.20s (0:01:01) =="));
+    let mean = "tests/test_a.py::TestMean::test_mean[a - b]";
+    assert_eq!(
+        rows(&found),
+        [
+            ["test", mean, "core/frame.py:88", "ValueError: no mean - at all"],
+            [
+                "test",
+                "tests/test_a.py::test_db",
+                "tests/conftest.py:9",
+                "(ERROR) ConnectionError: refused"
+            ],
+        ]
+    );
+}
+
+#[test]
+fn pytest_with_another_total_or_no_end_stays_unread() {
+    let found = github(&format!("{PYTEST}=== 2 failed, 1 error in 1.20s ==="));
+    assert_eq!(faults(&found).len(), 2);
+    assert!(why(&found).starts_with("3 tests failed, and 2 have a name"));
+    let found = github(PYTEST);
+    assert!(why(&found).starts_with("a run of pytest has no end"));
+    let stopped = "!!!!! stopping after 2 failures !!!!!\n";
+    let found = github(&format!("{PYTEST}{stopped}=== 1 failed, 1 error in 1.20s ==="));
+    assert_eq!(why(&found), "pytest stopped: stopping after 2 failures");
+}
+
+#[test]
+fn a_run_of_pytest_that_a_test_printed_is_not_counted() {
+    let inner = "\
+----- Captured stdout call -----
+===== test session starts =====
+===== short test summary info =====
+FAILED test_inner.py::test_x - assert 0
+===== 1 failed in 0.01s =====
+===== short test summary info =====
+";
+    let outer = PYTEST.replace("===== short test summary info =====\n", inner);
+    let found = github(&format!("{outer}=== 1 failed, 1 error in 1.20s ==="));
+    let names: Vec<_> = rows(&found).iter().map(|row| row[1].to_owned()).collect();
+    assert_eq!(
+        names,
+        ["tests/test_a.py::TestMean::test_mean[a - b]", "tests/test_a.py::test_db"]
+    );
+    // Without rows of its own, the outer run doesn't take those of the inner one.
+    let outer = outer.split("===== short test summary info =====\nFAILED tests").next();
+    let found = github(&format!("{}=== 1 failed in 1.20s ===", outer.unwrap_or_default()));
+    assert_eq!(faults(&found), [[""; 4]; 0]);
+    assert!(why(&found).starts_with("a run of pytest has no end"));
+}
+
+#[test]
+fn pytest_loses_no_failure_and_makes_none_up() {
+    // A test and its teardown.
+    let start = "===== test session starts =====\n";
+    let rows_of = "===== short test summary info =====\n";
+    let row = "test_a.py::test_x - AssertionError\n";
+    let found = github(&format!(
+        "{start}{rows_of}FAILED {row}ERROR {row}=== 1 failed, 1 error in 0.01s ==="
+    ));
+    assert_eq!(rows(&found).len(), 2);
+    // Two runs side by side.
+    let end = "=== 1 failed in 0.01s ===\n";
+    let found = github(&format!(
+        "{start}{start}{rows_of}FAILED {row}{end}{rows_of}FAILED test_b.py::test_y - x\n{end}"
+    ));
+    assert_eq!(why(&found), "the lines of two runs of pytest are mixed");
+    // Failures of Go that a green test printed, or that ran beside pytest.
+    let go = "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\ta/b\t0.1s\n";
+    let green = "=== 1 passed in 0.01s ===\n";
+    let title = "==== PASSES ====\n_____ test_x _____\n----- Captured stdout call -----\n";
+    let among = "failures of go test are among the lines of pytest";
+    let without_end = "a run of pytest has no end, or one that isn't known";
+    let red = format!("{start}{rows_of}FAILED {row}{end}");
+    for (text, count, reason) in [
+        (format!("{start}{title}{go}{rows_of}PASSED test_a.py::test_x\n{green}"), 0, among),
+        (format!("{start}{title}{go}{green}"), 0, without_end),
+        (format!("{start}{go}{green}{red}"), 1, among),
+    ] {
+        let found = github(&text);
+        assert_eq!((faults(&found).len(), why(&found)), (count, reason));
+    }
+}
+
+#[test]
+fn go_test_names_its_tests_and_stays_unread() {
+    let found = github(concat!(
+        "--- FAIL: TestMove (0.03s)\n",
+        "    --- FAIL: TestMove/up (0.01s)\n",
+        "        move_test.go:58: got 1, want 2\n",
+        "FAIL\n",
+        "FAIL\texample.com/a/move\t0.040s\n",
+        "ok  \texample.com/a/other\t0.010s\n",
+        "FAIL\texample.com/a/broken [build failed]\n",
+        "FAIL\texample.com/a/exits\t0.002s\n",
+        "FAIL",
+    ));
+    let silent = "the package failed, and no test has a name";
+    assert_eq!(
+        faults(&found),
+        [
+            [
+                "test",
+                "example.com/a/move TestMove/up",
+                "move_test.go:58",
+                "move_test.go:58: got 1, want 2"
+            ],
+            ["compile", "example.com/a/broken", "", "build failed"],
+            ["test", "example.com/a/exits", "", silent],
+        ]
+    );
+    assert!(why(&found).starts_with("go test gives no total of the tests that failed"));
+}

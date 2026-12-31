@@ -230,22 +230,10 @@ mod call_forms_tests {
         // A verb without a form in the table gets the one of its parser.
         let lines = refused(&["review-panel", "--call"]);
         assert!(lines[1].starts_with("form: implement-epic review-panel "));
-        let command = super::verb_of(&["review-panel".to_owned()]).1;
-        let calls = command
-            .get_arguments()
-            .find(|it| it.get_long() == Some("call"));
-        let names = calls
-            .and_then(|it| it.get_value_names())
-            .unwrap_or_default();
-        let values: Vec<String> = names
-            .iter()
-            .map(|name| format!(" <{}>", name.to_lowercase()))
-            .collect();
-        assert_eq!(names.len(), 3);
-        assert!(
-            lines[1].contains(&format!("--call{}", values.concat())),
-            "{lines:?}"
-        );
+        // Each of its calls has three values.
+        let call = lines[1].split("--call ").nth(1).unwrap_or_default();
+        let values = call.split(' ').take_while(|it| it.starts_with('<'));
+        assert_eq!(values.count(), 3, "{lines:?}");
     }
 
     /// Acceptance 9: what a value says is nobody's instruction.

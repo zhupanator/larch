@@ -61,7 +61,7 @@ fn scrub(value: &mut Value) -> Result<(), Fault> {
 }
 
 /// A record that is the answer of a reviewer or negotiator.
-pub trait Answer: Record + Clone + PartialEq {
+pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The one file that holds it.
     fn file(&self) -> AnswerFile;
 

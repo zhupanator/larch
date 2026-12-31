@@ -88,8 +88,9 @@ redaction owner knows, which is a superset of the families the retired owner
 scrubbed.
 
 Every command that appends to a run log, clears it, or takes an entry out holds
-one lock of that log: a system lock on `<log>.lock`. So no concurrent change is
-lost. The system releases the lock when its holder ends, also when it is killed.
+one lock of that log: a system lock on `<log>.lock`. So does the scrub before a
+publication, for each file of the live run directory that it changes. So no
+concurrent change is lost. The system releases the lock when its holder ends, also when it is killed.
 The holder removes the file afterwards; one that stays holds nothing. A writer
 waits about five seconds, then fails with `could not acquire lock: <path>`. The
 owner is `crates/larch-core/src/run_log/log_lock.rs`.

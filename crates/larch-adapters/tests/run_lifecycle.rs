@@ -9,11 +9,11 @@ use std::{
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use larch_adapters::run_lifecycle::{
     FinishRequest, LifecycleHomes, PublishRunRequest, RepositorySyncResult, StartRequest,
-    TerminalResult, finish, has_persisted_context, load, prepare_run_for_publication, publish_run,
+    TerminalResult, finish, has_persisted_context, load, prepare_run_for_publication, publish_run, scrub_run_for_publication,
     start, sync_repository_run_logs,
 };
 use larch_core::{
-    LifecycleContext, LifecycleOutcome, ObjectPage, ObjectStore, ObjectStoreError,
+    LifecycleContext, LifecycleOutcome, ObjectPage, ObjectStore, ObjectStoreError, RunLogLock,
     ObjectStoreFuture, RemoteObject, RunLogStorageMode, RunLogStorageReason,
     RunLogStorageResolution, StorageBase, ToolRepositoryStorage, injected_storage_resolution,
 };
@@ -1016,6 +1016,31 @@ async fn standalone_publication_matches_existing_remote_and_preserves_verified_c
     assert_eq!(cached.remote_status.as_str(), "matched");
     assert_eq!(cached.cache_status.as_str(), "present");
     assert_eq!(store.keys().len(), 1);
+}
+
+/// An append reads the log, adds its entry and writes all back, with the log's
+/// lock. The scrub waits for it and redacts what it wrote.
+#[test]
+fn a_scrub_keeps_the_entry_that_another_process_appends_meanwhile() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let log = sandbox.path().join("execution-issues.md");
+    let secret = format!("ghp_{}", "C".repeat(24));
+    let first = format!("token={secret}\n");
+    fs::write(&log, &first).unwrap();
+    let lock = RunLogLock::acquire(&log).unwrap();
+    let (scrubbed, files) = std::thread::scope(|scope| {
+        let scrub = scope.spawn(|| scrub_run_for_publication(sandbox.path()));
+        // Time enough for the scrub to write, if nothing held it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        fs::write(&log, format!("{first}another entry with {secret}\n")).unwrap();
+        drop(lock);
+        scrub.join().unwrap().unwrap()
+    });
+    assert_eq!((scrubbed, files), (2, 1));
+    let kept = fs::read_to_string(&log).unwrap();
+    assert!(kept.contains("another entry"), "{kept}");
+    assert!(!kept.contains(&secret), "{kept}");
+    assert!(!RunLogLock::path_for(&log).exists());
 }
 
 #[tokio::test]

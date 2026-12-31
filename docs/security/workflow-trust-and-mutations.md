@@ -968,8 +968,8 @@ that owns its own `--max-wait-s` deadline remains allowed.
 
 The daemon owns elapsed-time decisions with a suspend-pausing monotonic clock.
 It refreshes the registry row's wall-clock `HEARTBEAT_EPOCH` on every monitor
-poll; other processes use that field only as a bounded cross-process liveness
-TTL. A detected suspend resets owner validation and grants exactly one
+poll; `bgjob adapt` uses that field only as a bounded cross-process liveness
+TTL. Whether a run still has a live job is told by the job's processes alone. A detected suspend resets owner validation and grants exactly one
 wait-lease window before orphaning can proceed. The same wall-clock jump cannot
 renew that grace, and a wall-clock jump cannot consume the runtime budget.
 Legacy registry rows remain readable by treating their start epoch as their

@@ -12,7 +12,7 @@ use crate::implement_epic_commands::{
     advancing::{Ports, advance_at, refuse_owner},
     binding::Pace,
     bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
-    one_owner::left_due,
+    one_owner::{left_due, take},
     tests::block_on,
     watching::watch_once,
 };
@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
     ci::Conclusion,
     forge::{ChangeState, ForgeKind, Mergeability},
-    requests::Cause,
+    requests::{Cause, Due},
     settings::Settings,
 };
 use std::{
@@ -31,6 +31,9 @@ use std::{
 };
 
 pub(super) const EVIDENCE: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
+
+/// The reads of a PR by `advance` up to the end of its CI wait.
+const READS: usize = 3;
 
 fn head(owner: &Owner) -> String {
     owner.world.forge.state().changes[&owner.pr].head.clone()
@@ -205,16 +208,63 @@ fn a_conflict_reaches_the_one_owner(kind: ForgeKind) {
         .mergeable = Mergeability::Conflict;
     advance(&owner);
     owner.s1("record", &[]);
-    let due = left_due(&owner.dir).expect("due").expect("a round");
     let findings = owner.dir.join("findings-1.md").display().to_string();
-    assert_eq!((due.cause, due.evidence), (Cause::Conflict, vec![findings]));
+    let at = head(&owner);
+    let owed = |cause| Due {
+        head: Some(at.clone()),
+        ..Due::new(cause, vec![findings.clone()])
+    };
+    let due = take(&owner.dir, 2, std::slice::from_ref(&at)).expect("due");
+    assert_eq!(due, [owed(Cause::Conflict)]);
     let text = owner.read("findings-1.md");
     assert!(text.contains(&format!("{}: the forge", owner.pr)), "{text}");
 
-    let quoted = "## 1. blocking: wrong\nIt says `## 1. blocking: a conflict with main`.\n";
+    let quoted = "## 1. blocking: wrong\n```\n## 1. blocking: a conflict with main\n```\n";
     owner.write("findings-1.md", quoted);
     let due = left_due(&owner.dir).expect("due").expect("a round");
     assert_eq!(due.cause, Cause::Repair);
+}
+
+/// #9829: the one owner owes the red that CI shows at the pushed head.
+fn a_red_reaches_the_one_owner(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    set_test_var(TEST_NEWEST_PROTOCOL, "3");
+    owner.world.run.write("protocol", "3\n").expect("protocol");
+    let at = head(&owner);
+    let red = vec![vec![check("test", Conclusion::Failure)]];
+    let forge = &owner.world.forge;
+    forge.script_checks(names(kind).app, &at, red);
+    advance(&owner);
+    let due = take(&owner.dir, 2, std::slice::from_ref(&at)).expect("due");
+    let findings = owner.dir.join("findings-1.md").display().to_string();
+    let red = Due {
+        head: Some(at),
+        ..Due::new(Cause::Red, vec![findings])
+    };
+    assert_eq!(due, [red]);
+}
+
+/// #9829: a PR that moved while its conflict was read has no findings of it.
+fn a_conflict_of_a_moved_pr_is_none(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    set_test_var(TEST_NEWEST_PROTOCOL, "3");
+    owner.world.run.write("protocol", "3\n").expect("protocol");
+    let at = head(&owner);
+    {
+        let mut state = owner.world.forge.state();
+        let change = state.changes.get_mut(&owner.pr).expect("pr");
+        change.mergeable = Mergeability::Conflict;
+        change.head = "f".repeat(40);
+        // The reads before that of the findings show the pushed head.
+        let reads = vec![at; READS];
+        state.late_heads.insert(owner.pr.clone(), reads);
+    }
+    advance(&owner);
+    let said = handback(&owner, "next");
+    assert!(said.contains("on its target, as its owner"), "{said}");
+    assert!(!owner.dir.join("findings-1.md").exists());
 }
 
 /// Acceptance 3 and 7: nothing starts beside an owner, over a hand-back that
@@ -950,6 +1000,8 @@ on_both! {
     clean_on_github clean_on_gitlab a_clean_step_is_agreed;
     red_on_github red_on_gitlab a_red_and_a_conflict_are_fixed;
     conflict_on_github conflict_on_gitlab a_conflict_reaches_the_one_owner;
+    owed_red_on_github owed_red_on_gitlab a_red_reaches_the_one_owner;
+    unowed_on_github unowed_on_gitlab a_conflict_of_a_moved_pr_is_none;
 }
 
 on_github! {

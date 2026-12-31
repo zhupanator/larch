@@ -346,6 +346,10 @@ pub(super) fn never_given(dir: &Path) -> Option<Vec<String>> {
         .then(|| unused_briefs(dir, &last).ok())?
 }
 
+/// The steps whose next request the session command can't prepare, a line each,
+/// while it asks the scheduler what else may take their slots.
+pub(super) const UNPREPARED: &str = "unprepared";
+
 /// How many starts of a step the host may fail in one session.
 pub(super) const FAILED_STARTS: usize = 2;
 
@@ -359,11 +363,13 @@ pub(super) fn unstartable(run: &Run, table: &StateTable) -> Result<Vec<String>, 
         return Ok(Vec::new());
     }
     let session = run.session().0;
+    let unprepared = read_optional_text(&run.dir.join(UNPREPARED))?.unwrap_or_default();
     let failed = |step: &&Step| {
         use StepState::{Doing, Review, Todo};
-        matches!(step.state, Todo | Doing | Review)
-            && requests_of(&run.dir.join("steps").join(&step.name))
-                .is_ok_and(|requests| failed_starts(&requests, session) >= FAILED_STARTS)
+        unprepared.lines().any(|name| name == step.name)
+            || matches!(step.state, Todo | Doing | Review)
+                && requests_of(&run.dir.join("steps").join(&step.name))
+                    .is_ok_and(|requests| failed_starts(&requests, session) >= FAILED_STARTS)
     };
     let steps = table.steps.iter().filter(failed);
     Ok(steps.map(|step| step.name.clone()).collect())

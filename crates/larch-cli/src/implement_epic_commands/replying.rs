@@ -13,7 +13,9 @@ use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
     file_names, read_file, read_optional_file,
     session_requests::{back, last_request},
-    steps, write_atomic,
+    steps,
+    watching::mtime,
+    write_atomic,
 };
 use crate::{
     bgjob_commands::{JobStop, UNREAD_JOB, stop_jobs_under},
@@ -73,7 +75,17 @@ pub fn record(args: &RecordArgs) -> Verb {
     let open = last_request(&dir)?.filter(|last| last.is_open() && last.given.is_some());
     let handed_back = match open.filter(|_| own_requests) {
         // Its owner has had other turns since its brief, each with a hand-back.
-        Some(open) => back(&run, &dir, &open)? != Back::Nothing,
+        Some(open) => {
+            let answered = back(&run, &dir, &open)? != Back::Nothing;
+            if !answered && mtime(reply_path) < open.given {
+                return Err(format!(
+                    "{} was written before {} was given, and is no answer to it: nothing was changed",
+                    reply_path.display(),
+                    open.name()
+                ));
+            }
+            answered
+        }
         None => modified(&file).is_some_and(|written| written > brief),
     };
     if handed_back {

@@ -6,8 +6,8 @@ use super::{
     TransferArgs, Verb, all_file_names,
     binding::with_forge,
     bindings, file_names,
-    landing::{CiResult, ci_wait_at, landing_findings_v2},
-    named_step, posting, read_file, read_optional_file,
+    landing::{CiResult, ci_wait_at},
+    named_step, one_owner, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
     red_round::{self, Red},
@@ -36,13 +36,14 @@ use larch_core::implement_epic::{
     brief::{NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
+    conflict_round::{Record, conflict_findings},
     forge::ChangeState,
     handback::{
         Verdict,
         recording::{RecordLine, digest, last_record},
     },
-    landing::Outcome as Landing,
     protocol, read_optional,
+    requests::{Cause, Due},
     rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
@@ -844,7 +845,10 @@ impl Operation<'_> {
             CiVerdict::Manual => Some(again(&result.lines.join(" "))),
             CiVerdict::Conflict => {
                 let round = if protocol::keeps_owner(self.run.protocol()?) {
-                    self.conflict(pr)?
+                    match self.conflict(pr, head)? {
+                        Ok(round) => round,
+                        Err(why) => return Ok(Some(again(&why))),
+                    }
                 } else {
                     self.round("")?
                 };
@@ -853,7 +857,7 @@ impl Operation<'_> {
                 )))
             }
             CiVerdict::Red if protocol::reads_every_fault(self.run.protocol()?) => {
-                Some(self.red(&Red::waited(pr, head, result.waited_out))?)
+                Some(self.red(&Red::waited(pr, head, result.waited_out), head)?)
             }
             CiVerdict::Red => match checks::red(&result.lines.join("\n"))? {
                 checks::Red::Infra(url) => Some(Ending::Escalate(format!("infra {url}"))),
@@ -868,7 +872,7 @@ impl Operation<'_> {
     }
 
     /// The red CI run of protocol 3, read whole by the command that an owner runs.
-    fn red(&mut self, red: &Red<'_>) -> Result<Ending, String> {
+    fn red(&mut self, red: &Red<'_>, head: &str) -> Result<Ending, String> {
         let own = match self.kept.round {
             Some(round) if red_round::wrote(self.dir, round, red)? => {
                 read_optional(&self.dir.join(format!("findings-{round}.md")))?
@@ -883,24 +887,52 @@ impl Operation<'_> {
         let last = outcome.lines.first().map_or("", String::as_str);
         Ok(match (outcome.code, last.strip_prefix("infra ")) {
             (0, Some(url)) => Ending::Escalate(format!("infra {url}")),
-            (0, None) => self.post(round, &format!("findings-{round}.md")),
+            (0, None) => {
+                self.owe(Cause::Red, round, head)?;
+                self.post(round, &format!("findings-{round}.md"))
+            }
             _ => again(&format!("round {round} of the red CI is {last}")),
         })
     }
 
-    /// The round of a conflict of `pr`, with its findings as a landing's: they
-    /// tell the step's one owner what is due.
-    fn conflict(&mut self, pr: &str) -> Result<u32, String> {
-        let landing = Landing::Conflict {
-            pr: pr.to_owned(),
-            why: format!("{pr}: the forge reports a conflict with its target"),
+    /// The step's one owner owes the repair of `round`, of a PR at `head`.
+    fn owe(&self, cause: Cause, round: u32, head: &str) -> Result<(), String> {
+        let findings = self.dir.join(format!("findings-{round}.md"));
+        let due = Due {
+            head: Some(head.to_owned()),
+            ..Due::new(cause, vec![findings.display().to_string()])
         };
-        let text = with_forge(&self.run.epic(), async |forge, _| {
-            landing_findings_v2(forge, &self.kept.transfer.heads, &landing, "").await
+        one_owner::owe(self.dir, &due)
+    }
+
+    /// The round of a conflict of `pr` at `head`, with its findings as a
+    /// landing's, or why it is another conflict by now.
+    fn conflict(&mut self, pr: &str, head: &str) -> Result<Result<u32, String>, String> {
+        let change = with_forge(&self.run.epic(), async |forge, _| {
+            let read = forge.read_change(pr).await;
+            read.map_err(|error| format!("cannot read {pr}: {error}"))
         })?;
+        let made = &self.kept.transfer;
+        let target = made.prs.iter().zip(&made.targets);
+        let target = target.clone().find(|(own, _)| *own == pr);
+        if change.state != ChangeState::Open
+            || change.head != head
+            || target.is_none_or(|(_, target)| *target != change.base)
+        {
+            return Ok(Err(format!(
+                "{pr} is no longer open at {head} on its target, as its owner left it"
+            )));
+        }
+        let record = Record {
+            heads: made.heads.clone(),
+            ..Record::default()
+        };
+        let why = format!("{pr}: the forge reports a conflict with its target");
+        let text = conflict_findings(&record, &change.base, &change.branch, &why);
         let round = self.round(&text)?;
         write_atomic(&self.dir.join(format!("findings-{round}.md")), &text)?;
-        Ok(round)
+        self.owe(Cause::Conflict, round, head)?;
+        Ok(Ok(round))
     }
 
     /// The round of a red or a conflict, taken once whatever is cut.

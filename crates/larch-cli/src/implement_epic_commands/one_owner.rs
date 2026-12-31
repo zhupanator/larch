@@ -22,7 +22,7 @@ use super::{
 use larch_adapters::remove_file_if_present;
 use larch_core::{
     implement_epic::{
-        advance::evidence,
+        advance::{TRANSFER_FILE, Transfer, evidence},
         brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
@@ -206,33 +206,17 @@ pub(super) fn left_due(dir: &Path) -> Result<Option<Due>, String> {
         },
     };
     let path = dir.join(format!("findings-{round}.md"));
-    let text = read_optional_file(&path)?;
+    // Whoever finds a red or a conflict owes it: its findings may quote one.
+    let merged = |text: &str| Record::parse(text).is_some_and(|record| record.target.is_some());
     let cause = match work {
         RoundWork::Check => return Ok(None),
         RoundWork::Triage => Cause::Position,
-        RoundWork::Fix if is_conflict(&text) => Cause::Conflict,
-        RoundWork::Fix if is_red(&text) || dir.join(format!("red-{round}.json")).exists() => {
-            Cause::Red
-        }
+        RoundWork::Fix if merged(&read_optional_file(&path)?) => Cause::Conflict,
+        RoundWork::Fix if dir.join(format!("red-{round}.json")).exists() => Cause::Red,
         RoundWork::Fix => Cause::Repair,
     };
     let evidence = path.exists().then(|| path.display().to_string());
     Ok(Some(Due::new(cause, evidence.into_iter().collect())))
-}
-
-fn is_conflict(findings: &str) -> bool {
-    Record::parse(findings).is_some_and(|record| record.target.is_some())
-        || is_headed(findings, " blocking: a conflict with ")
-}
-
-fn is_red(findings: &str) -> bool {
-    is_headed(findings, " blocking: the job ")
-}
-
-/// Whether a finding is headed so: its text may quote anything.
-fn is_headed(findings: &str, what: &str) -> bool {
-    let mut lines = findings.lines();
-    lines.any(|line| line.starts_with("## ") && line.contains(what))
 }
 
 /// [`Request::role`] of a step's owner.
@@ -363,13 +347,32 @@ pub(super) fn is_over(run: &Run, dir: &Path, request: &Request) -> Result<bool, 
     Ok(over.trim() == request.number.to_string() || waiting(run, dir).is_some())
 }
 
-/// The step `row` with its PRs at the heads that they have on the forge: an
-/// owner may have pushed past the recorded ones and got no further.
+/// The step `row` with its PRs, those of its last transfer too, at the heads
+/// that they have on the forge: an owner may have pushed past the recorded ones
+/// and got no further. With it the heads that tell whether something due is
+/// history: none where only the record of a round names the PRs, since that
+/// proves no PR to be the step's.
 ///
 /// # Errors
-/// Names a PR that can't be read.
-pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<Step, String> {
-    at_current_heads(run, row, dir, Role::Owner, &BTreeMap::new())
+/// Names a record or a PR that can't be read.
+pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<(Step, Vec<String>), String> {
+    let mut known = row.clone();
+    if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
+        let made = Transfer::parse(&text)?;
+        for (pr, head) in made.prs.iter().zip(&made.heads) {
+            if known.mr.len() == known.head.len() && !known.mr.contains(pr) {
+                known.mr.push(pr.clone());
+                known.head.push(head.clone());
+            }
+        }
+    }
+    let now = at_current_heads(run, &known, dir, Role::Owner, &BTreeMap::new())?;
+    let heads = if known.mr.is_empty() {
+        Vec::new()
+    } else {
+        now.head.clone()
+    };
+    Ok((now, heads))
 }
 
 /// Why an owner that waits in its turn has nothing more to wait for.
@@ -404,12 +407,13 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     let row: &Step = named_step(&table, step)?;
     let (now, unread) = match current(run, row, dir) {
         Ok(now) => (now, None),
-        Err(why) => (row.clone(), Some(why)),
+        // Without the forge nothing says that a red is history.
+        Err(why) => ((row.clone(), Vec::new()), Some(why)),
     };
-    // Without the forge nothing says that a red is history.
-    let heads: &[String] = if unread.is_none() { &now.head } else { &[] };
+    let (now, heads) = now;
     let mut due = open.due.clone();
-    join(&mut due, take(dir, open.number, heads)?);
+    join(&mut due, take(dir, open.number, &heads)?);
+    due.retain(|one| still_counts(one, &heads));
     let mut lines = vec![format!("request {}", open.name())];
     lines.extend(due.iter().map(Due::line));
     let heads = now.mr.iter().zip(&now.head);

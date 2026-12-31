@@ -72,7 +72,7 @@ fn process(pid: i32) -> Option<Process> {
 #[derive(Clone, Debug)]
 pub struct Places {
     dir: PathBuf,
-    places: usize,
+    count: usize,
     launcher: Process,
 }
 
@@ -83,7 +83,7 @@ impl Places {
     /// A setting that is no number of places, no state directory, and a process
     /// that can't tell its own identity.
     pub fn of(epic: &str, cli: VendorProgram) -> Result<Option<Self>, String> {
-        let Some(places) = places_setting(cli, env)? else {
+        let Some(count) = places_setting(cli, env)? else {
             return Ok(None);
         };
         let epic = hex_lower(&Sha256::digest(epic));
@@ -93,7 +93,7 @@ impl Places {
                 .join("places")
                 .join(epic)
                 .join(cli.executable()),
-            places,
+            count,
             launcher: own.ok_or("this process can't read when it was started")?,
         }))
     }
@@ -108,7 +108,7 @@ impl Places {
         self.held(|queue| {
             queue.reclaim(machine);
             let changed = change(queue);
-            queue.give(self.places);
+            queue.give(self.count);
             changed
         })
     }
@@ -263,7 +263,8 @@ impl ProcessObserver for Watch {
 #[cfg(test)]
 mod admission_tests {
     use super::{POLL, Place, Places, Process, process};
-    use larch_core::{ProcessEvent, ProcessEventKind};
+    use crate::implement_epic_commands::bindings::set_test_env;
+    use larch_core::{ProcessEvent, ProcessEventKind, VendorProgram};
     use std::{
         os::unix::process::CommandExt as _,
         process::{Child, Command},
@@ -272,10 +273,10 @@ mod admission_tests {
         time::{Duration, Instant},
     };
 
-    fn places(dir: &tempfile::TempDir, places: usize, launcher: Process) -> Places {
+    fn places(dir: &tempfile::TempDir, count: usize, launcher: Process) -> Places {
         Places {
             dir: dir.path().join("codex"),
-            places,
+            count,
             launcher,
         }
     }
@@ -374,6 +375,32 @@ mod admission_tests {
             }
         });
         assert_eq!(most.load(Ordering::SeqCst), 2);
+    }
+
+    /// Each CLI has places of its own, and so has each epic.
+    #[test]
+    fn the_places_are_a_clis_and_an_epics() {
+        let dir = tempfile::tempdir().expect("dir");
+        let state = dir.path().display().to_string();
+        let one = |name: &str| (format!("LARCH_IMPLEMENT_EPIC_{name}"), "1".to_owned());
+        let state = ("XDG_STATE_HOME".to_owned(), state);
+        set_test_env(Some(
+            [state, one("CODEX_PLACES"), one("CLAUDE_PLACES")].into(),
+        ));
+        let of = |epic, cli| Places::of(epic, cli).expect("places");
+        let codex = of("o/r#1", VendorProgram::Codex).expect("limited");
+        let _place = now(&codex, "first").expect("place");
+        let again = of("o/r#1", VendorProgram::Codex).expect("limited");
+        assert!(now(&again, "second").is_none());
+        for (epic, cli) in [
+            ("o/r#1", VendorProgram::Claude),
+            ("o/r#2", VendorProgram::Codex),
+        ] {
+            let other = of(epic, cli).expect("limited");
+            assert!(now(&other, "second").is_some(), "{epic} {cli:?}");
+        }
+        assert!(of("o/r#1", VendorProgram::Cursor).is_none());
+        set_test_env(None);
     }
 
     /// A file that can't be read is no empty queue.

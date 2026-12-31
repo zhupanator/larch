@@ -19,12 +19,15 @@ use super::{
 use crate::review_engine_commands::{
     checks::recorded,
     child_rounds::{Child, touched},
+    confirming,
     driving::save,
 };
 use larch_adapters::runtime::LarchRuntime;
+#[cfg(test)]
+use larch_core::review_engine::confirmed::Demands;
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
-    checked_run::{CheckState, Verdict as CheckVerdict},
+    checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
         forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
         identity::{ObjectSource, StackResult, Target, same_change, stack_change},
@@ -189,6 +192,9 @@ pub(super) async fn judge(
     if let Some(why) = unpublished(forge, run, step, prs, &agreed).await? {
         return blocked(why);
     }
+    if let Err(why) = demanded(&dir, &agreed) {
+        return blocked(why);
+    }
     if keep {
         landing.check()?;
         save(&dir, EVIDENCE, &landing)?;
@@ -197,6 +203,23 @@ pub(super) async fn judge(
         "round {} read it last, and each change since is accounted for",
         agreed.place().round
     )))
+}
+
+/// Whether every check that the repository demands passed where the review left the
+/// PRs, and the reviewer confirmed the lists and the owner's word. A head that is
+/// proven to make the same change is asked nothing again: its CI runs anew.
+///
+/// # Errors
+/// What is missing, or can't be read.
+fn demanded(dir: &Path, agreed: &Agreed) -> Result<(), String> {
+    #[cfg(test)]
+    let Some(found) = TEST_DEMANDS.with_borrow(Clone::clone) else {
+        return Ok(());
+    };
+    #[cfg(not(test))]
+    let found = confirming::demands;
+    let demands = found(dir, &agreed.left.revisions)?;
+    confirming::confirmed(dir, agreed.place(), &demands)
 }
 
 /// What the review of `step` ended with. The inner error is a review that didn't
@@ -765,16 +788,22 @@ fn failure_at<'a>(
     Ok(conflict.map(|with| format!("the conflict with {with}")))
 }
 
-/// The checks of the step that failed on a commit without any change beside it,
-/// the newest first.
+/// The checks that the repository demands and that failed on a commit without any
+/// change beside it, the newest first. A check of the owner's own choice accounts
+/// for no repair.
 fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
     let launches = recorded(&dir.join(CHECKS))?;
+    let demanded = confirming::listed(dir)?;
     let failed = launches.into_iter().rev().filter_map(|launch| {
         let CheckState::Ended(record) = launch.state else {
             return None;
         };
         let start = record.start;
-        let counts = start.subject.is_some() && is_full_sha(&start.head);
+        let asked = |subject: &Subject| {
+            let mut own = demanded.iter();
+            own.any(|it| it.words == start.command && it.directory == subject.directory)
+        };
+        let counts = start.subject.as_ref().is_some_and(asked) && is_full_sha(&start.head);
         let failed = matches!(
             record.verdict,
             CheckVerdict::Failed | CheckVerdict::Contradictory
@@ -848,6 +877,10 @@ pub(super) fn owe(run: &Run, step: &str, head: &str, why: &str) -> Result<(), St
     one_owner::owe(&dir, &due)
 }
 
+/// Finds the demanded checks of the step in a directory at its PRs' revisions.
+#[cfg(test)]
+pub(super) type FindDemands = Arc<dyn Fn(&Path, &[Revision]) -> Result<Demands, String>>;
+
 /// Opens the commits of a PR.
 pub(super) type OpenCommits =
     Arc<dyn Fn(&ObjectSource) -> Result<Box<dyn Commits>, String> + Send + Sync>;
@@ -875,6 +908,9 @@ fn opener() -> OpenCommits {
 
 #[cfg(test)]
 thread_local! {
+    /// The demanded checks of a test's step; without any the gate asks for none.
+    pub(super) static TEST_DEMANDS: std::cell::RefCell<Option<FindDemands>> =
+        const { std::cell::RefCell::new(None) };
     /// What a test's PRs have for commits.
     pub(super) static TEST_COMMITS: std::cell::RefCell<Option<OpenCommits>> =
         const { std::cell::RefCell::new(None) };

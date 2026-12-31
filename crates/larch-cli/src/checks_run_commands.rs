@@ -54,7 +54,7 @@ pub use find::{find, last_of_each};
 /// What the owners of other commands on the same records take from here.
 pub mod records {
     pub use super::{
-        Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
+        Place, RESULT_FILE, VIEW_FILE, asked_place, canonical_directory, check_directory, emit,
         find::launches, open_file, redact, reserve, result_of, start_of, state_of, told,
         write_json,
     };

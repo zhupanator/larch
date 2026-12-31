@@ -3,16 +3,22 @@
 //! doesn't know. Neither runs a check.
 
 use crate::checks_run_commands::records::{
-    Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches,
-    open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
+    Place, RESULT_FILE, VIEW_FILE, asked_place, canonical_directory, check_directory, emit,
+    launches, open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
 };
 use clap::Args;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision,
-    checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
+    checked_run::{
+        CheckCommand, CheckEnd, CheckRecord, CheckState, EXIT_UNPROVEN, Subject, Verdict,
+    },
     redact_secrets,
-    review_engine::checks::{
-        Demanded, INSTRUCTIONS, Launch, may_be_vouched, owed as answer, own_run,
+    review_engine::{
+        checks::{
+            Demanded, INSTRUCTIONS, Launch, Standing, as_last_run, last_run, may_be_vouched,
+            owed as answer, own_run, standing as check_standing,
+        },
+        confirmed::OwnersWord,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +31,8 @@ use std::{
 const VOUCHED_FILE: &str = "vouched.json";
 /// Longest word of an owner's.
 const WORD_CHARS: usize = 600;
+/// So many lines of a check's output does the reviewer of the owner's word get.
+const OUTPUT_LINES: usize = 60;
 
 /// The owner's word for one check's output.
 #[derive(Deserialize, Serialize)]
@@ -117,6 +125,70 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
         shown.push('\n');
     }
     Ok((redact_secrets(&shown).text().to_owned(), exit))
+}
+
+/// How the checks of the list in `file` stand on `commit` for a gate: what the
+/// owner says of each that rests on its word. A check that passed on the tree stands
+/// with the tools it had then ([`as_last_run`]).
+///
+/// # Errors
+/// The checks that aren't shown to have passed, or what can't be read.
+pub fn vouched_on(
+    place: &Place,
+    commit: &ObjectId,
+    file: &Path,
+) -> Result<Vec<OwnersWord>, String> {
+    let demanded = demanded_at(place, commit, file)?;
+    let launches = counting(place, commit, &demanded, recorded(&place.checks)?)?;
+    let (mut words, mut missing) = (Vec::new(), Vec::new());
+    for demand in &demanded.checks {
+        let subject = place
+            .subject_on(commit, Path::new(&demand.directory), &demand.words)
+            .map(|subject| as_last_run(demand, subject, &launches));
+        let check = format!("`{}` at {}", demand.words.join(" "), commit.to_hex());
+        match (check_standing(demand, &subject, &launches), &subject) {
+            (Standing::Passed, _) => {}
+            (Standing::Missing(why), _) => missing.push(format!("{check}: {why}")),
+            (Standing::Vouched(says), Ok(subject)) => {
+                let last = last_run(&demand.words, subject, &launches)
+                    .ok_or_else(|| format!("{check}: its run is gone"))?;
+                let record = match &last.state {
+                    CheckState::Ended(record) => record.repeats.as_ref(),
+                    CheckState::Running(_) | CheckState::Unfinished(_) => None,
+                };
+                let record = record.unwrap_or(&last.directory).clone();
+                words.push(OwnersWord {
+                    output: output_end(Path::new(&record))?,
+                    check,
+                    says,
+                    record,
+                });
+            }
+            (Standing::Vouched(_), Err(why)) => missing.push(format!("{check}: {why}")),
+        }
+    }
+    if missing.is_empty() {
+        Ok(words)
+    } else {
+        Err(format!(
+            "a demanded check isn't shown to have passed: {}",
+            missing.join("; ")
+        ))
+    }
+}
+
+/// The last lines of the output kept in `record`, which holds no secret.
+fn output_end(record: &Path) -> Result<String, String> {
+    let file = record.join(VIEW_FILE);
+    let text = match fs::read(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(OUTPUT_LINES);
+    Ok(lines[from..].join("\n"))
 }
 
 /// The list in `file`, as it is written.

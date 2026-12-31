@@ -1169,6 +1169,9 @@ run again.
 - `larch red-main land` merges by the project's own method, and only a merge
   request that GitLab calls mergeable and that owes no approval. A head without a
   pipeline waits for one.
+- No test of larch reaches a real GitLab. The tests use a stand-in for its API and
+  the installed Git with a local repository. That GitLab takes a push to this ref
+  is an assumption.
 
 The ref is removed when nobody repairs and every repair is proven or given up.
 To take a claim away by hand, or before larch is no longer used in a repository,

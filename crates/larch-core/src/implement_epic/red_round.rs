@@ -254,9 +254,11 @@ fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}{end}")
 }
 
-/// The failed checks whose logs are to be read: all but the ones that `last`,
-/// the same round's record, has read already with every output that it owes, and
-/// those that the forge shows to repeat another job's failure.
+/// The failed checks whose logs are to be read.
+///
+/// These are all but the ones that `last`, the same round's record, has read already
+/// with every output that it owes, and those that the forge shows to repeat another
+/// job's failure.
 pub fn wanted<'a>(
     last: Option<&'a RedRound>,
     checks: &'a [Check],

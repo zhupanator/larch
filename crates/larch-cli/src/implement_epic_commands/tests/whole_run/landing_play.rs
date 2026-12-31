@@ -13,10 +13,12 @@ use super::{
 };
 use crate::implement_epic_commands::Run;
 use larch_core::implement_epic::{
+    evidence::Evidence,
     forge::{ChangeState, ChildStatus, Closer, ForgeKind, MergeResult, Mergeability},
+    operator_answers::Lift,
     table::{StateTable, Step, StepKind, StepState, WaitingKind},
 };
-use std::{fs, mem, path::Path};
+use std::{fs, io::ErrorKind, mem, path::Path};
 
 /// The step, and the step for the rest of its issue.
 const STEP: &str = "s1";
@@ -25,7 +27,13 @@ const REST: &str = "s1-rest";
 const FILE: &str = "docs/t.md";
 const TABLE: &str = "| name | n |\n| --- | --- |\n| a | 1 |\n";
 /// The files of a run that hold its state, which only the session writes.
-const STATE: [&str; 4] = ["state.tsv", "waiting.tsv", "found.tsv", "running"];
+const STATE: [&str; 5] = [
+    "state.tsv",
+    "waiting.tsv",
+    "found.tsv",
+    "moved.tsv",
+    "running",
+];
 
 /// What the owner says of its last landing.
 struct Landed {
@@ -43,8 +51,8 @@ pub struct Play<'a> {
     number: u32,
     issue: String,
     pr: String,
-    /// The head that is agreed, or, before that, the PR's first one.
-    head: String,
+    /// The PR's heads, the present one last.
+    heads: Vec<String>,
     reviewers: String,
     landed: Option<Landed>,
     /// The conflict round that the session reserved for the owner.
@@ -52,6 +60,12 @@ pub struct Play<'a> {
     conflict: bool,
     /// The reference of the open question about the approval.
     question: Option<String>,
+    /// How often the session was told of the landing.
+    told: usize,
+    /// The head that the operator's word for the last override was about.
+    word_for: Option<u8>,
+    /// The hand-back that is there was recorded.
+    recorded: bool,
 }
 
 impl<'a> Play<'a> {
@@ -105,18 +119,21 @@ impl<'a> Play<'a> {
             number: 1,
             issue,
             pr,
-            head,
+            heads: vec![head],
             reviewers: "-".to_owned(),
             landed: None,
             round: None,
             conflict: false,
             question: None,
+            told: 0,
+            word_for: None,
+            recorded: false,
         }
     }
 
     /// Let `event` happen.
     pub fn play(&mut self, event: Event) {
-        let state = self.state_files();
+        let state = (!by_session(event)).then(|| self.state_files());
         match event {
             Event::Agree => self.agree(),
             Event::Conflict => {
@@ -178,6 +195,7 @@ impl<'a> Play<'a> {
                 self.session.verb("waiting-check", &[]);
             }
             Event::SessionLands => self.session_lands(),
+            Event::LandAgain => self.land_again(),
             Event::Close => {
                 self.session.verb("step", &["close", STEP]);
                 self.session.checkpoint();
@@ -185,12 +203,8 @@ impl<'a> Play<'a> {
             Event::LandRest => self.land_rest(),
             Event::Restart => self.restart(),
         }
-        if !by_session(event) {
-            assert_eq!(
-                self.state_files(),
-                state,
-                "{event:?} is none of the session's, and wrote its state"
-            );
+        if let Some(state) = state {
+            self.has_state(&state, &format!("{event:?}"));
         }
     }
 
@@ -214,18 +228,19 @@ impl<'a> Play<'a> {
         let state = self.harness.world.forge.state();
         let issue = &state.issues[&self.issue];
         let calls = |call: &str| state.calls.iter().filter(|made| *made == call).count();
-        let merges = format!("merge {} ", self.pr);
-        let merges = state
+        let merge = format!("merge {} ", self.pr);
+        let merges: Vec<u8> = state
             .calls
             .iter()
-            .filter(|made| made.starts_with(&merges))
-            .count();
-        // A lift that the forge refused is made again, so its merge counts.
-        let lifted = if calls(&format!("lift {}", self.pr)) > 0 {
-            merges
+            .filter_map(|made| self.number_of(made.strip_prefix(&merge)?.split(' ').next()?))
+            .collect();
+        let overrides = calls(&format!("lift {}", self.pr));
+        let (sent, lifted) = if overrides > 0 {
+            (Vec::new(), merges)
         } else {
-            0
+            (merges, Vec::new())
         };
+        let step = table.get(STEP).expect("the step");
         let row = |kind| {
             waiting
                 .iter()
@@ -240,22 +255,50 @@ impl<'a> Play<'a> {
                 .filter(|comment| comment.body.starts_with("Reopened: "))
                 .count(),
             merged: state.changes[&self.pr].state == ChangeState::Merged,
-            sent: merges - lifted,
+            sent,
             lifted,
+            overrides,
+            word_for: self.word_for,
+            head: step.head.first().and_then(|head| self.number_of(head)),
+            told: self.told,
             waits: row(WaitingKind::Approval),
             asked: row(WaitingKind::Question),
-            next: next.iter().find_map(|line| match line.as_str() {
-                "land s1" => Some(Next::Land),
-                "close s1" => Some(Next::Close),
-                "start s1-rest issue" => Some(Next::StartRest),
-                _ => None,
-            }),
+            next: actions(&next),
             rest: stage(&table, REST),
+            names_rest: table.get(REST).is_some_and(|rest| {
+                rest.issue == step.issue && step.note.contains(&format!("in step {REST}"))
+            }),
         }
     }
 
-    fn state_files(&self) -> [Option<Vec<u8>>; 4] {
-        STATE.map(|name| fs::read(Path::new(&self.session.run).join(name)).ok())
+    fn state_files(&self) -> [Option<Vec<u8>>; 5] {
+        STATE.map(
+            |name| match fs::read(Path::new(&self.session.run).join(name)) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => panic!("{name}: {error}"),
+            },
+        )
+    }
+
+    /// Fails when `who` changed the session's state since it was `before`.
+    fn has_state(&self, before: &[Option<Vec<u8>>; 5], who: &str) {
+        assert_eq!(
+            &self.state_files(),
+            before,
+            "{who} is none of the session's, and wrote its state"
+        );
+    }
+
+    /// The present head of the PR.
+    fn head(&self) -> &str {
+        self.heads.last().expect("a head")
+    }
+
+    /// The model's number of `head`; 0 for one that nobody agreed to.
+    fn number_of(&self, head: &str) -> Option<u8> {
+        let at = self.heads.iter().position(|known| known == head);
+        u8::try_from(at.map_or(0, |at| at + 1)).ok()
     }
 
     const fn owner(&self) -> Owner<'_> {
@@ -293,12 +336,13 @@ impl<'a> Play<'a> {
             issue.open = false;
             issue.closer = Some(Closer::Change(pr.to_owned()));
         }
+        drop(state);
     }
 
     fn agree(&mut self) {
         let owner = self.owner();
-        owner.green(&self.head);
-        self.reviewers = owner.first_review_clean(&self.head);
+        owner.green(self.head());
+        self.reviewers = owner.first_review_clean(self.head());
     }
 
     /// The conflict round of the owner: what `play.rs` does for a step, and the
@@ -306,20 +350,21 @@ impl<'a> Play<'a> {
     fn resolve(&mut self) {
         let round = self.round.take();
         let round = round.unwrap_or_else(|| self.owner().reserve());
-        let head = self.owner().conflict_round(&round, &self.head);
+        let head = self.owner().conflict_round(&round, self.head());
         self.owner().log(
             "agreed",
             &format!("{head} rounds 1 blocking 0 other 0 capped 0 decided_alone 0"),
         );
-        self.head = head;
+        self.heads.push(head);
         self.conflict = false;
         self.landed = None;
         self.show_status();
     }
 
     fn owner_lands(&mut self) {
-        let words = ["--prs", &self.pr, "--heads", &self.head];
+        let words = ["--prs", &self.pr, "--heads", self.head()];
         let landed = self.owner().verb("land", &words);
+        self.see_word(&landed);
         self.closing_words(&self.pr);
         let landing = landed.last().expect("a last line").clone();
         let verdict = match landing.split(' ').next() {
@@ -354,13 +399,14 @@ impl<'a> Play<'a> {
             "step: {STEP}\nverdict: {}\nmr: {}\nhead: {}\nmerged: {}\nlanding: {}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: {}\ncontested: 0\nsettled: {settled}\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: {}\n",
             landed.verdict,
             self.pr,
-            self.head,
+            self.head(),
             landed.commit,
             landed.landing,
             self.reviewers,
             if self.case.rest { "the docs" } else { "none" },
         );
         self.owner().write("handback.md", &text);
+        self.recorded = false;
     }
 
     fn owner_ends(&mut self) {
@@ -382,6 +428,13 @@ impl<'a> Play<'a> {
 
     fn record(&mut self) {
         let recorded = self.session.verb("record", &["--step", STEP]);
+        let again = format!("replay {STEP}: ");
+        assert_eq!(
+            recorded.iter().any(|line| line.starts_with(&again)),
+            self.recorded,
+            "a hand-back counts once: {recorded:?}"
+        );
+        self.recorded = true;
         self.follow(&recorded);
         self.session.checkpoint();
     }
@@ -391,6 +444,7 @@ impl<'a> Play<'a> {
         for line in lines {
             match line.split(' ').collect::<Vec<_>>().as_slice() {
                 ["landed", project, commit] => {
+                    self.told += 1;
                     default_green(self.harness, project, commit);
                     let words = ["--project", project, "--commit", commit];
                     let post = self.session.verb("post-merge", &words);
@@ -426,7 +480,13 @@ impl<'a> Play<'a> {
         let checked = self.session.verb(
             "land",
             &[
-                "--step", STEP, "--prs", &self.pr, "--heads", &self.head, "--check",
+                "--step",
+                STEP,
+                "--prs",
+                &self.pr,
+                "--heads",
+                self.head(),
+                "--check",
             ],
         );
         if !checked.iter().any(|line| line.starts_with("approval ")) {
@@ -505,11 +565,42 @@ impl<'a> Play<'a> {
         assert!(self.settles(&reference), "the grant settles {reference}");
     }
 
+    /// The head that the operator's word was about, when the landing used it.
+    fn see_word(&mut self, landed: &[String]) {
+        if landed.iter().any(|line| line.starts_with("approvals\t")) {
+            let lifts = Evidence::<Lift>::read(Path::new(&self.session.run)).expect("lifts");
+            let lift = lifts.of(&self.pr).expect("the operator's word");
+            self.word_for = self.number_of(&lift.head);
+        }
+    }
+
+    /// A step whose merge is recorded isn't landed again.
+    fn land_again(&self) {
+        let words = [
+            "land",
+            "--run",
+            &self.session.run,
+            "--step",
+            STEP,
+            "--prs",
+            &self.pr,
+            "--heads",
+            self.head(),
+        ];
+        let state = self.state_files();
+        let refused = self.harness.run(&words).expect_err("a refusal");
+        assert!(refused.contains("the step is merged"), "{refused}");
+        self.has_state(&state, "land");
+    }
+
     /// *Landing what no owner landed* of the session's brief.
     fn session_lands(&mut self) {
-        let words = ["--step", STEP, "--prs", &self.pr, "--heads", &self.head];
+        let words = ["--step", STEP, "--prs", &self.pr, "--heads", self.head()];
+        let state = self.state_files();
         let landed = self.session.verb("land", &words);
+        self.has_state(&state, "land");
         self.closing_words(&self.pr);
+        self.see_word(&landed);
         let file = self.session.step_dir(STEP).join("land.out");
         fs::write(&file, landed.join("\n") + "\n").expect("the landing's output");
         let file = file.display().to_string();
@@ -531,6 +622,7 @@ impl<'a> Play<'a> {
     fn land_rest(&self) {
         let n = names(self.kind);
         self.session.start_owner(REST);
+        let state = self.state_files();
         let pr = format!("{}{}26", n.lib, n.change);
         let owner = Owner {
             session: &self.session,
@@ -540,6 +632,7 @@ impl<'a> Play<'a> {
         let head = owner.implement(&self.issue);
         let reviewers = owner.first_review_clean(&head);
         owner.land(&head, &Counts::clean(reviewers));
+        self.has_state(&state, "the owner of the rest");
         self.closing_words(&pr);
         self.session.record_handback(REST);
         self.session.verb("step", &["close", REST]);
@@ -579,6 +672,27 @@ const fn by_session(event: Event) -> bool {
             | Event::OwnerLands
             | Event::HandBack
     )
+}
+
+/// Every action that `next` has for the two steps.
+fn actions(next: &[String]) -> Vec<Next> {
+    let mut actions: Vec<Next> = next
+        .iter()
+        .filter_map(|line| match line.as_str() {
+            "land s1" => Some(Next::Land),
+            "close s1" => Some(Next::Close),
+            "start s1-rest issue" => Some(Next::StartRest),
+            other => {
+                let words: Vec<&str> = other.split_whitespace().collect();
+                let acts = words.first() != Some(&"waiting")
+                    && matches!(words.get(1), Some(&(STEP | REST)));
+                assert!(!acts, "no such action in the model: {next:?}");
+                None
+            }
+        })
+        .collect();
+    actions.sort_unstable();
+    actions
 }
 
 fn stage(table: &StateTable, name: &str) -> Option<Stage> {

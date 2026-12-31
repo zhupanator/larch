@@ -2760,11 +2760,11 @@ How one step lands under protocol 2 is also checked against a model (#9521), in 
 
 - **The model.** `landing_model.rs` says in its own words which states a step has, who may move it and on what evidence, and what can be seen after each event. It calls nothing of larch. Its first comment lists what it leaves out.
 - **The player.** `landing_play.rs` plays the same events through the harness: as the owner, the session, the operator and the forge. It also checks that no event but the session's writes the run's state.
-- **The sequences.** `landing_cases.rs` plays each sequence of up to eight events on both forges. After every event it compares what can be seen in the run with the model. Then it plays what is outstanding, with a world outside that is kind: a missing approval is given and a conflict is resolved. At the end the step has landed once, its issue is closed, and the loop ends `done`.
+- **The sequences.** `landing_cases.rs` plays each sequence of up to eight events on both forges. After every event it compares what can be seen in the run with the model. That includes the head of each merge, the head that the operator's word was about, and every action that `next` has for the step. Then it plays what is outstanding, with a world outside that is kind: a missing approval is given and a conflict is resolved. At the end the step has landed once, its issue is closed, and the loop ends `done`.
 
-Five sequences are fixed: those of #9270, #9398 and #9399, one with a lift that is gone before the landing, and one with a part that lands, a restart and the step for the rest. The others are generated, one for each seed, and a seed always gives the same sequence. A plain test run plays the few seeds in `SEEDS`, which have every event between them.
+The fixed sequences are those of #9270, #9398 and #9399, three about an approval's question and its lift, and one with a part that lands, a restart and the step for the rest. The others are generated, one for each seed, and a seed always gives the same sequence. A plain test run plays the few seeds in `SEEDS`, which have every event between them.
 
-A failure prints its seed and the shortest failing sequence that it found, as a test to paste into `landing_cases.rs`. Add the seed to `SEEDS` with the repair.
+A sequence for which git's answers are not stored counts neither as passed nor as failed: the test names its seed and stops, and a failing sequence isn't shortened to one like that. A failure prints its seed and the shortest failing sequence that it found, as a test to paste into `landing_cases.rs`. Add the seed to `SEEDS` with the repair.
 
 To play more seeds, name the first and the last. The run needs git's answers for sequences that nobody played before, so let it ask the installed git:
 

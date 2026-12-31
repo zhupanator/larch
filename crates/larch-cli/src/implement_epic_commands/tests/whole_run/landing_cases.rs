@@ -4,14 +4,7 @@
 use super::{
     coverage::spawn_in_test,
     harness::Harness,
-    landing_model::{
-        Case, EVENTS,
-        Event::{
-            self, Agree, AnswerLift, Checkpoint, Close, Conflict, GrantLifts, HandBack, HoldLifts,
-            LandRest, OweApproval, OwnerLands, Record, Resolve, Restart, SessionLands,
-        },
-        Lander, Model, wrong, wrong_at_the_end,
-    },
+    landing_model::{Case, EVENTS, Event, Lander, Model, wrong, wrong_at_the_end},
     landing_play::Play,
 };
 use larch_core::implement_epic::forge::ForgeKind;
@@ -26,11 +19,11 @@ use proptest::{
         Config, RngAlgorithm, TestCaseError, TestError, TestRng, TestRunner, basic_result_cache,
     },
 };
-use std::{env, fmt::Write, thread, thread::ScopedJoinHandle};
+use std::{any::Any, env, fmt::Write, thread, thread::ScopedJoinHandle};
 
 /// The seeds that each run plays: a few that play every event between them, and
 /// each one that ever failed. Add the seed of a failure here.
-const SEEDS: [u64; 4] = [1294, 1482, 2039, 2287];
+const SEEDS: [u64; 5] = [784, 2195, 3192, 3360, 5042];
 /// Names the seeds of a longer run, as `<first>-<last>`.
 const SEEDS_ENV: &str = "LARCH_LANDING_SEEDS";
 /// The most events of a sequence, before what is outstanding.
@@ -64,15 +57,44 @@ fn play_on(kind: ForgeKind, case: Case, events: &[Event]) {
     play.end();
 }
 
-/// [`play_on`] both forges, side by side. Whether both passed.
-fn passes(case: Case, events: &[Event]) -> bool {
-    thread::scope(|scope| {
+/// Why a sequence did not pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Failed {
+    /// Larch and the model differ, or a command of larch failed.
+    Differs,
+    /// Git's answers for it are not stored, so nothing can be said of it.
+    NotStored,
+}
+
+/// [`play_on`] both forges, side by side.
+fn play(case: Case, events: &[Event]) -> Result<(), Failed> {
+    let ended = thread::scope(|scope| {
         [ForgeKind::GitHub, ForgeKind::GitLab]
             .map(|kind| spawn_in_test(scope, move || play_on(kind, case, events)))
             .map(ScopedJoinHandle::join)
-            .iter()
-            .all(Result::is_ok)
-    })
+    });
+    let failures: Vec<Failed> = ended
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|panic| failure(panic.as_ref()))
+        .collect();
+    if failures.contains(&Failed::Differs) {
+        Err(Failed::Differs)
+    } else {
+        failures.first().map_or(Ok(()), |failed| Err(*failed))
+    }
+}
+
+fn failure(panic: &(dyn Any + Send)) -> Failed {
+    let words = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    if words.is_some_and(|words| words.contains("no stored answer for `git")) {
+        Failed::NotStored
+    } else {
+        Failed::Differs
+    }
 }
 
 /// A case and a sequence that can happen. Each draw is an event, left out when
@@ -118,13 +140,13 @@ fn runner(seed: u64) -> TestRunner {
 fn as_test(seed: u64, (case, events): &(Case, Vec<Event>)) -> String {
     let Case { lander, rest } = case;
     let mut text = format!(
-        "#[test]\nfn seed_{seed}() {{\n    let case = Case {{\n        lander: Lander::{lander:?},\n        rest: {rest},\n    }};\n    assert!(passes(case, &["
+        "#[test]\nfn seed_{seed}() {{\n    let case = Case {{\n        lander: Lander::{lander:?},\n        rest: {rest},\n    }};\n    assert_eq!(play(case, &["
     );
     for (at, event) in events.iter().enumerate() {
         let comma = if at == 0 { "" } else { ", " };
-        write!(text, "{comma}{event:?}").expect("a string takes it");
+        write!(text, "{comma}Event::{event:?}").expect("a string takes it");
     }
-    text + "]));\n}\n"
+    text + "]), Ok(()));\n}\n"
 }
 
 /// The seeds to play.
@@ -141,135 +163,192 @@ fn seeds() -> Vec<u64> {
         .collect()
 }
 
-#[test]
-fn generated_sequences_land_as_the_model_says() {
-    for seed in seeds() {
-        let mut runner = runner(seed);
-        let sequence = sequences().new_tree(&mut runner).expect("a sequence");
-        let played = runner.run_one(sequence, |(case, events)| {
-            if passes(case, &events) {
-                Ok(())
-            } else {
-                Err(TestCaseError::fail("larch and the model differ"))
+#[cfg(test)]
+mod landing_tests {
+    use super::{
+        Event::{
+            Agree, AnswerLift, Approve, Checkpoint, Close, Conflict, GrantLifts, HandBack,
+            HoldLifts, LandAgain, LandRest, OweApproval, OwnerEnds, OwnerLands, Record, RefuseLift,
+            Resolve, Restart, SessionLands,
+        },
+        *,
+    };
+
+    #[test]
+    fn generated_sequences_land_as_the_model_says() {
+        for seed in seeds() {
+            let mut runner = runner(seed);
+            let sequence = sequences().new_tree(&mut runner).expect("a sequence");
+            let played = runner.run_one(sequence, |(case, events)| {
+                play(case, &events).map_err(|failed| match failed {
+                    Failed::Differs => TestCaseError::fail("larch and the model differ"),
+                    Failed::NotStored => TestCaseError::reject("git's answers are not stored"),
+                })
+            });
+            match played {
+                Ok(true) => {}
+                Ok(false) => panic!(
+                    "seed {seed}: git's answers are not stored, see *The landing model* in docs/implement-epic.md"
+                ),
+                Err(TestError::Fail(_, shrunk)) => panic!(
+                    "seed {seed} fails: add it to `SEEDS`. The shortest sequence that fails:\n\n{}",
+                    as_test(seed, &shrunk)
+                ),
+                Err(error) => panic!("seed {seed}: {error}"),
             }
-        });
-        match played {
-            Ok(_) => {}
-            Err(TestError::Fail(_, shrunk)) => panic!(
-                "seed {seed} fails: add it to `SEEDS`. The shortest sequence that fails:\n\n{}",
-                as_test(seed, &shrunk)
-            ),
-            Err(error) => panic!("seed {seed}: {error}"),
         }
     }
-}
 
-#[test]
-fn a_seed_always_gives_the_same_sequence() {
-    let draw = |seed| {
-        sequences()
-            .new_tree(&mut runner(seed))
-            .expect("a sequence")
-            .current()
-    };
-    for seed in 0..50 {
-        assert_eq!(draw(seed), draw(seed));
-    }
-    assert_ne!(draw(0), draw(1));
-}
-
-/// A change of the generator or the model gives each seed another sequence:
-/// choose seeds anew when this fails.
-#[test]
-fn the_seeds_have_every_event_between_them() {
-    let mut missing = EVENTS.to_vec();
-    for seed in SEEDS {
-        let (_, events) = sequences()
-            .new_tree(&mut runner(seed))
-            .expect("a sequence")
-            .current();
-        missing.retain(|event| !events.contains(event));
-    }
-    assert_eq!(missing, []);
-}
-
-/// The rules hold in the model by itself, for many more sequences than larch
-/// can play, and each one comes to its end.
-#[test]
-fn the_model_keeps_its_own_rules() {
-    for seed in 0..2_000 {
-        let (case, events) = sequences()
-            .new_tree(&mut runner(seed))
-            .expect("a sequence")
-            .current();
-        let mut model = Model::new(case);
-        let mut played = Vec::new();
-        let mut events = events.into_iter();
-        while let Some(event) = events.next().or_else(|| model.outstanding()) {
-            assert!(model.allows(event), "{case:?} {event:?} after {played:?}");
-            model.apply(event);
-            played.push(event);
-            assert!(played.len() < STEPS, "{case:?} has no end: {played:?}");
-            assert_eq!(wrong(case, model.seen()), None, "{case:?} {played:?}");
+    #[test]
+    fn a_seed_always_gives_the_same_sequence() {
+        let draw = |seed| {
+            sequences()
+                .new_tree(&mut runner(seed))
+                .expect("a sequence")
+                .current()
+        };
+        for seed in 0..50 {
+            assert_eq!(draw(seed), draw(seed));
         }
-        let end = wrong_at_the_end(case, model.seen());
-        assert_eq!(end, None, "{case:?} {played:?}");
+        assert_ne!(draw(0), draw(1));
     }
-}
 
-/// #9270: a checkpoint between the owner's merge and its hand-back opened the
-/// issue again, which the step's own PR had closed.
-#[test]
-fn a_checkpoint_before_the_hand_back_leaves_the_issue_closed() {
-    assert!(passes(OWNER, &[Agree, OwnerLands, Checkpoint, HandBack]));
-}
+    /// A change of the generator or the model gives each seed another sequence:
+    /// choose seeds anew when this fails.
+    #[test]
+    fn the_seeds_have_every_event_between_them() {
+        // Each run ends with a close, drawn or not.
+        let mut missing = EVENTS.to_vec();
+        missing.retain(|event| *event != Close);
+        for seed in SEEDS {
+            let (_, events) = sequences()
+                .new_tree(&mut runner(seed))
+                .expect("a sequence")
+                .current();
+            missing.retain(|event| !events.contains(event));
+        }
+        assert_eq!(missing, []);
+    }
 
-/// #9398: an owner's landing that ended on a missing approval could never be
-/// lifted.
-#[test]
-fn an_approval_that_the_owner_found_missing_can_be_lifted() {
-    let events = [Agree, OweApproval, OwnerLands, HandBack, Record, AnswerLift];
-    assert!(passes(OWNER, &events));
-}
+    #[test]
+    fn a_failure_is_printed_as_a_test_to_paste() {
+        assert_eq!(
+            as_test(7, &(OWNER, vec![Agree, OwnerEnds])),
+            "#[test]\nfn seed_7() {\n    let case = Case {\n        lander: Lander::Owner,\n        rest: false,\n    };\n    assert_eq!(play(case, &[Event::Agree, Event::OwnerEnds]), Ok(()));\n}\n"
+        );
+    }
 
-/// #9399: an owner whose own landing found a conflict could not merge the
-/// target in.
-#[test]
-fn an_owner_resolves_the_conflict_of_its_own_landing() {
-    let events = [Agree, Conflict, OwnerLands, Resolve];
-    assert!(passes(OWNER, &events));
-}
+    /// The rules hold in the model by itself, for many more sequences than larch
+    /// can play, and each one comes to its end.
+    #[test]
+    fn the_model_keeps_its_own_rules() {
+        for seed in 0..2_000 {
+            let (case, events) = sequences()
+                .new_tree(&mut runner(seed))
+                .expect("a sequence")
+                .current();
+            let mut model = Model::new(case);
+            let mut played = Vec::new();
+            let mut events = events.into_iter();
+            while let Some(event) = events.next().or_else(|| model.outstanding()) {
+                assert!(model.allows(event), "{case:?} {event:?} after {played:?}");
+                model.apply(event);
+                played.push(event);
+                assert!(played.len() < STEPS, "{case:?} has no end: {played:?}");
+                assert_eq!(wrong(case, model.seen()), None, "{case:?} {played:?}");
+            }
+            let end = wrong_at_the_end(case, model.seen());
+            assert_eq!(end, None, "{case:?} {played:?}");
+        }
+    }
 
-/// A lift by a grant that the operator holds before the landing is asked for
-/// again, and so is one that was answered in a session that ended.
-#[test]
-fn a_lift_that_is_gone_before_the_landing_is_asked_for_again() {
-    let events = [
-        Agree,
-        OweApproval,
-        OwnerLands,
-        HandBack,
-        Record,
-        GrantLifts,
-        HoldLifts,
-        SessionLands,
-        AnswerLift,
-        Restart,
-        SessionLands,
-    ];
-    assert!(passes(OWNER, &events));
-}
+    /// #9270: a checkpoint between the owner's merge and its hand-back opened the
+    /// issue again, which the step's own PR had closed.
+    #[test]
+    fn a_checkpoint_before_the_hand_back_leaves_the_issue_closed() {
+        assert_eq!(
+            play(OWNER, &[Agree, OwnerLands, Checkpoint, HandBack]),
+            Ok(())
+        );
+    }
 
-/// The first part lands, the session restarts, and the step for the rest
-/// closes the issue: two landed steps, one closed issue.
-#[test]
-fn a_part_a_restart_and_the_rest_close_the_issue_once() {
-    let case = Case {
-        rest: true,
-        ..OWNER
-    };
-    let events = [
-        Agree, OwnerLands, HandBack, Record, Restart, Close, LandRest,
-    ];
-    assert!(passes(case, &events));
+    /// #9398: an owner's landing that ended on a missing approval could never be
+    /// lifted.
+    #[test]
+    fn an_approval_that_the_owner_found_missing_can_be_lifted() {
+        let events = [Agree, OweApproval, OwnerLands, HandBack, Record, AnswerLift];
+        assert_eq!(play(OWNER, &events), Ok(()));
+    }
+
+    /// #9399: an owner whose own landing found a conflict could not merge the
+    /// target in.
+    #[test]
+    fn an_owner_resolves_the_conflict_of_its_own_landing() {
+        let events = [Agree, Conflict, OwnerLands, Resolve];
+        assert_eq!(play(OWNER, &events), Ok(()));
+    }
+
+    /// A lift by a grant that the operator holds before the landing is asked for
+    /// again, and so is one that was answered in a session that ended.
+    #[test]
+    fn a_lift_that_is_gone_before_the_landing_is_asked_for_again() {
+        let events = [
+            Agree,
+            OweApproval,
+            OwnerLands,
+            HandBack,
+            Record,
+            GrantLifts,
+            HoldLifts,
+            SessionLands,
+            AnswerLift,
+            Restart,
+            SessionLands,
+        ];
+        assert_eq!(play(OWNER, &events), Ok(()));
+    }
+
+    /// The approval comes while its question is open: a refusal then asks nothing
+    /// again, and a new session retires the question.
+    #[test]
+    fn a_question_ends_with_the_approval() {
+        let asked = [Agree, OweApproval, OwnerLands, HandBack, Record, Approve];
+        for last in [RefuseLift, Restart] {
+            assert_eq!(play(OWNER, &[&asked[..], &[last]].concat()), Ok(()));
+        }
+    }
+
+    /// The lift was for the head before the conflict, and the landing is at the
+    /// one after it.
+    #[test]
+    fn a_lift_holds_across_a_conflict_that_changes_nothing_of_the_step() {
+        let events = [
+            Agree,
+            OweApproval,
+            OwnerLands,
+            HandBack,
+            Record,
+            AnswerLift,
+            Conflict,
+            SessionLands,
+            Resolve,
+        ];
+        assert_eq!(play(OWNER, &events), Ok(()));
+    }
+
+    /// The first part lands, the session restarts, and the step for the rest
+    /// closes the issue: two landed steps, one closed issue. Recording and landing
+    /// the first part again changes nothing.
+    #[test]
+    fn a_part_a_restart_and_the_rest_close_the_issue_once() {
+        let case = Case {
+            rest: true,
+            ..OWNER
+        };
+        let events = [
+            Agree, OwnerLands, HandBack, Record, Record, LandAgain, Restart, LandAgain, Close,
+            LandRest,
+        ];
+        assert_eq!(play(case, &events), Ok(()));
+    }
 }

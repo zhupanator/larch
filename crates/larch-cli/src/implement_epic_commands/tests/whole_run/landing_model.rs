@@ -17,13 +17,15 @@
 //!
 //! Left out, since they have procedures and tests of their own: a merge at a
 //! head that no reviewer read, a conflict before the first review, a second
-//! conflict of the PR, CI, and a kill between two writes (#9522). #9407 (PRs in two projects), #9408 (the
+//! conflict of the PR, a push of others to it, CI, a session that breaks off
+//! before it recorded the hand-back, a later `hold` for a PR whose lift was
+//! answered, and a kill between two writes (#9522). #9407 (PRs in two projects), #9408 (the
 //! operator's word on a person's step) and #9444 (a fixer that ends without a
 //! word) are outside too.
 use Event::{
     Agree, AnswerLift, AnswerLost, Approve, CheckWaiting, Checkpoint, Close, Conflict,
-    ForgeRefuses, GrantLifts, HandBack, HoldLifts, LandRest, MergedByHand, OweApproval, OwnerEnds,
-    OwnerLands, Record, RefuseLift, Resolve, Restart, SessionLands,
+    ForgeRefuses, GrantLifts, HandBack, HoldLifts, LandAgain, LandRest, MergedByHand, OweApproval,
+    OwnerEnds, OwnerLands, Record, RefuseLift, Resolve, Restart, SessionLands,
 };
 
 /// Who lands the step.
@@ -59,7 +61,7 @@ pub enum Event {
     GrantLifts,
     /// The operator refuses the lift.
     RefuseLift,
-    /// The operator holds every lift given.
+    /// The operator ends the grant, and with it a lift that it gave.
     HoldLifts,
     /// The forge refuses the next merge it is sent.
     ForgeRefuses,
@@ -79,6 +81,8 @@ pub enum Event {
     /// The session asks the forge about what it waits for.
     CheckWaiting,
     SessionLands,
+    /// The session tries to land the step once more after its merge is recorded.
+    LandAgain,
     Close,
     /// The step for the rest of the issue, from its start to its end.
     LandRest,
@@ -86,9 +90,9 @@ pub enum Event {
     Restart,
 }
 
-/// Every event but [`LandRest`], which only ends a sequence. The operator's
-/// words are here twice: few sequences come to their question.
-pub const EVENTS: [Event; 25] = [
+/// Every event but [`LandRest`], which only ends a sequence. The operator's words are here twice: few sequences come to
+/// their question.
+pub const EVENTS: [Event; 26] = [
     Agree,
     Conflict,
     Resolve,
@@ -112,6 +116,7 @@ pub const EVENTS: [Event; 25] = [
     Checkpoint,
     CheckWaiting,
     SessionLands,
+    LandAgain,
     Close,
     Restart,
 ];
@@ -127,7 +132,7 @@ pub enum Stage {
 }
 
 /// What the session is to do next for the issue.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Next {
     Land,
     Close,
@@ -135,6 +140,9 @@ pub enum Next {
 }
 
 /// What can be seen of the step from outside, in the epic and on the forge.
+///
+/// A head is a number here: 1 is the first agreed one, 2 the one that resolves
+/// the conflict.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[expect(clippy::struct_excessive_bools, reason = "each is seen by itself")]
 pub struct Seen {
@@ -143,16 +151,27 @@ pub struct Seen {
     /// How often larch wrote that it opened the issue again.
     pub reopened: usize,
     pub merged: bool,
-    /// The merges that larch sent and the forge made: ordinary ones, and those
-    /// past a missing approval.
-    pub sent: usize,
-    pub lifted: usize,
+    /// The head of each merge that larch sent and the forge made: the ordinary
+    /// ones, and those past a missing approval.
+    pub sent: Vec<u8>,
+    pub lifted: Vec<u8>,
+    /// How often larch asked the forge for a merge past a missing approval, and
+    /// the head that the operator's word for the last one made was about.
+    pub overrides: usize,
+    pub word_for: Option<u8>,
+    /// The head in the step's row.
+    pub head: Option<u8>,
+    /// How often the session was told of the landing, to look after it.
+    pub told: usize,
     /// The step waits for an approval, and the operator has its question.
     pub waits: bool,
     pub asked: bool,
-    pub next: Option<Next>,
-    /// The state of the step for the rest, if there is one.
+    /// Every action there is for the step and the one for the rest, in order.
+    pub next: Vec<Next>,
+    /// The state of the step for the rest, if there is one, and whether the
+    /// first step's row names it.
     pub rest: Option<Stage>,
+    pub names_rest: bool,
 }
 
 /// How the owner's last landing ended.
@@ -171,14 +190,8 @@ enum Owner {
     /// session.
     HandedBack(Option<Ended>),
     Recorded,
-}
-
-/// The operator's word for a merge without the approval, bound to the PR.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Lift {
-    None,
-    Answered,
-    ByGrant,
+    /// Recorded by an earlier session, whose files the next one leaves alone.
+    Past,
 }
 
 /// What the forge does with the next merge.
@@ -194,13 +207,16 @@ pub struct Model {
     case: Case,
     seen: Seen,
     owner: Owner,
-    /// The PR's present head is agreed.
+    /// The PR's present head, and whether it is agreed.
+    head: u8,
     agreed: bool,
     conflict: bool,
     /// The target conflicts with the PR at most once.
     conflicted: bool,
     owes: bool,
-    lift: Lift,
+    /// The head that the operator's word for a merge without the approval is
+    /// about.
+    lift: Option<u8>,
     grant: bool,
     trouble: Option<Trouble>,
 }
@@ -214,19 +230,25 @@ impl Model {
                 issue_open: true,
                 reopened: 0,
                 merged: false,
-                sent: 0,
-                lifted: 0,
+                sent: Vec::new(),
+                lifted: Vec::new(),
+                overrides: 0,
+                word_for: None,
+                head: None,
+                told: 0,
                 waits: false,
                 asked: false,
-                next: None,
+                next: Vec::new(),
                 rest: None,
+                names_rest: false,
             },
             owner: Owner::AtWork(None),
+            head: 1,
             agreed: false,
             conflict: false,
             conflicted: false,
             owes: false,
-            lift: Lift::None,
+            lift: None,
             grant: false,
             trouble: None,
         }
@@ -240,7 +262,7 @@ impl Model {
     pub fn allows(&self, event: Event) -> bool {
         let open = !self.seen.merged;
         let at_work = matches!(self.owner, Owner::AtWork(_));
-        let recorded = self.owner == Owner::Recorded;
+        let recorded = matches!(self.owner, Owner::Recorded | Owner::Past);
         let told = self.owner == Owner::AtWork(Some(Ended::Conflict));
         match event {
             Agree => at_work && open && !self.agreed,
@@ -259,11 +281,12 @@ impl Model {
                 _ => false,
             },
             OwnerEnds => at_work,
-            Record => !at_work,
+            Record => !at_work && self.owner != Owner::Past,
             Checkpoint | CheckWaiting => true,
-            SessionLands => self.seen.next == Some(Next::Land),
-            Close => self.seen.next == Some(Next::Close),
-            LandRest => self.seen.next == Some(Next::StartRest) || self.rest_is_free(),
+            SessionLands => self.seen.next.contains(&Next::Land),
+            LandAgain => recorded && self.seen.stage == Stage::Merged,
+            Close => self.seen.next.contains(&Next::Close),
+            LandRest => self.seen.next.contains(&Next::StartRest),
             Restart => recorded && self.seen.stage != Stage::Done,
         }
     }
@@ -278,22 +301,21 @@ impl Model {
             }
             Resolve => {
                 self.conflict = false;
+                self.head += 1;
                 self.owner = Owner::AtWork(None);
             }
             OweApproval => self.owes = true,
             Approve => self.owes = false,
-            AnswerLift => self.lifted_by(Lift::Answered),
+            AnswerLift => self.lift_it(),
             GrantLifts => {
                 self.grant = true;
-                self.lifted_by(Lift::ByGrant);
+                self.lift_it();
             }
-            // The question is put again.
-            RefuseLift => {}
+            // The question is put again while there is still one.
+            RefuseLift => self.seen.asked = self.owes_only_approval(),
             HoldLifts => {
                 self.grant = false;
-                if self.lift == Lift::ByGrant {
-                    self.lift = Lift::None;
-                }
+                self.lift = None;
             }
             ForgeRefuses => self.trouble = Some(Trouble::Refuses),
             AnswerLost => self.trouble = Some(Trouble::AnswerLost),
@@ -313,17 +335,10 @@ impl Model {
                 }
             }
             Record => self.record(),
-            // It changes nothing here: an issue that the step's own PR closed
-            // stays closed.
-            Checkpoint => {}
-            CheckWaiting => {
-                // An approval no longer owed ends the wait, though a conflict
-                // may still stand: the landing finds that.
-                if self.seen.merged || !self.owes {
-                    self.seen.waits = false;
-                    self.seen.asked = false;
-                }
-            }
+            // A checkpoint leaves an issue closed that the step's own PR closed.
+            // Landing a merged step again is refused.
+            Checkpoint | LandAgain => {}
+            CheckWaiting => self.settle_waits(),
             SessionLands => {
                 let ended = self.land();
                 self.landed(ended);
@@ -344,7 +359,11 @@ impl Model {
             }
             // An answer lifts in the session that asked, so the next one asks
             // again. A grant is good for the whole loop.
-            Restart => self.lift = Lift::None,
+            Restart => {
+                self.lift = None;
+                self.owner = Owner::Past;
+                self.settle_waits();
+            }
         }
         self.seen.next = self.next();
     }
@@ -359,7 +378,7 @@ impl Model {
             Owner::AtWork(_) if self.allows(HandBack) => HandBack,
             Owner::AtWork(_) => OwnerLands,
             Owner::HandedBack(_) => Record,
-            Owner::Recorded => match self.seen.next {
+            Owner::Recorded | Owner::Past => match self.seen.next.first() {
                 Some(Next::Land) => SessionLands,
                 Some(Next::Close) => Close,
                 Some(Next::StartRest) => LandRest,
@@ -375,25 +394,39 @@ impl Model {
         self.case.lander == Lander::Owner
     }
 
-    /// The step for the rest waits only for the first part's merge.
-    fn rest_is_free(&self) -> bool {
-        self.seen.rest == Some(Stage::Doing) && self.seen.stage == Stage::Merged
+    fn owes_only_approval(&self) -> bool {
+        !self.seen.merged && self.owes && !self.conflict
     }
 
-    fn next(&self) -> Option<Next> {
-        if self.owner != Owner::Recorded {
-            return None;
+    /// An approval no longer owed ends the wait, though a conflict may still
+    /// stand: the landing finds that.
+    fn settle_waits(&mut self) {
+        if self.seen.merged || !self.owes {
+            self.seen.waits = false;
+            self.seen.asked = false;
+        }
+    }
+
+    fn next(&self) -> Vec<Next> {
+        let mut next = Vec::new();
+        if !matches!(self.owner, Owner::Recorded | Owner::Past) {
+            return next;
         }
         match self.seen.stage {
-            Stage::Agreed if !self.seen.waits && !self.seen.asked => Some(Next::Land),
-            Stage::Merged => Some(Next::Close),
-            Stage::Done if self.seen.rest == Some(Stage::Doing) => Some(Next::StartRest),
-            _ => None,
+            Stage::Agreed if !self.seen.waits && !self.seen.asked => next.push(Next::Land),
+            Stage::Merged => next.push(Next::Close),
+            _ => {}
         }
+        // The step for the rest waits only for the first part's merge.
+        let merged = matches!(self.seen.stage, Stage::Merged | Stage::Done);
+        if merged && self.seen.rest == Some(Stage::Doing) {
+            next.push(Next::StartRest);
+        }
+        next
     }
 
-    fn lifted_by(&mut self, lift: Lift) {
-        self.lift = lift;
+    fn lift_it(&mut self) {
+        self.lift = Some(self.head);
         self.seen.asked = false;
         self.seen.waits = false;
     }
@@ -416,12 +449,20 @@ impl Model {
             return Ended::Conflict;
         }
         if self.owes {
-            if self.lift == Lift::None {
+            // The resolved conflict leaves the change as it was, so the word
+            // for the head before it still holds.
+            if self.lift.is_none() {
                 return Ended::OwesApproval;
             }
-            self.seen.lifted += 1;
+            self.seen.word_for = self.lift;
+            self.seen.overrides += if self.trouble == Some(Trouble::Refuses) {
+                2
+            } else {
+                1
+            };
+            self.seen.lifted.push(self.head);
         } else {
-            self.seen.sent += 1;
+            self.seen.sent.push(self.head);
         }
         self.trouble = None;
         self.merge();
@@ -430,7 +471,9 @@ impl Model {
 
     /// The session takes over how a landing ended.
     fn landed(&mut self, ended: Ended) {
+        self.seen.head = Some(self.head);
         self.seen.stage = if ended == Ended::Merged {
+            self.seen.told += 1;
             Stage::Merged
         } else {
             Stage::Agreed
@@ -438,9 +481,9 @@ impl Model {
         if ended == Ended::OwesApproval {
             self.seen.waits = true;
             // Asked only while the approval is all that is missing.
-            self.seen.asked = !self.seen.merged && self.owes && !self.conflict;
+            self.seen.asked = self.owes_only_approval();
             if self.seen.asked && self.grant {
-                self.lifted_by(Lift::ByGrant);
+                self.lift_it();
             }
         }
     }
@@ -451,12 +494,15 @@ impl Model {
             return;
         };
         self.owner = Owner::Recorded;
-        match ended {
-            Some(ended) => self.landed(ended),
-            None => self.seen.stage = Stage::Agreed,
+        if let Some(ended) = ended {
+            self.landed(ended);
+        } else {
+            self.seen.stage = Stage::Agreed;
+            self.seen.head = Some(self.head);
         }
         if self.case.rest && self.seen.rest.is_none() {
             self.seen.rest = Some(Stage::Doing);
+            self.seen.names_rest = true;
         }
     }
 
@@ -492,8 +538,12 @@ pub fn wrong(case: Case, seen: &Seen) -> Option<&'static str> {
     let landed = matches!(seen.stage, Stage::Merged | Stage::Done);
     if seen.reopened > 0 {
         Some("the issue was opened again")
-    } else if seen.sent + seen.lifted > 1 {
+    } else if seen.sent.len() + seen.lifted.len() > 1 || seen.told > 1 {
         Some("the step landed twice")
+    } else if seen.overrides > 0 && seen.word_for.is_none() {
+        Some("an approval was passed over without the operator's word")
+    } else if case.rest && landed && !seen.names_rest {
+        Some("nothing names the step for the rest")
     } else if landed && !seen.merged {
         Some("a step counts as landed without its merge")
     } else if case.rest && !seen.issue_open && seen.rest != Some(Stage::Done) {

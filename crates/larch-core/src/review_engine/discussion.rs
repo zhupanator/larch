@@ -473,6 +473,17 @@ impl<'a> Table<'a> {
                     let mut earlier = earlier.filter(|it| it.claim == own.claim).peekable();
                     earlier.peek().is_some() && earlier.all(|it| it == own)
                 });
+            let firsts = self.sides(joint, false);
+            let brought: Vec<String> = (firsts.iter())
+                .flat_map(|it| &it.position.refutations)
+                .map(|it| it.evidence.named())
+                .collect();
+            if let Some(answer) = one.against.iter().find(|it| !brought.contains(&it.to)) {
+                return Err(format!(
+                    "{}: nobody brought `{}` against it",
+                    one.item, answer.to
+                ));
+            }
             if one.changed.is_none() && !kept {
                 return Err(format!(
                     "{}: {role} changed its mind and names no evidence that changed it",
@@ -823,11 +834,18 @@ impl<'a> Table<'a> {
         Ok(self.judged(joint, &self.sides(joint, discussed)))
     }
 
-    /// What `side` demands of a repair, its texts in full. `None` when it wants no
-    /// repair.
-    fn demanded(&self, side: &Side<'_>) -> Option<Demanded> {
+    /// What `side` demands of a repair, its texts in full: the result, each case
+    /// and a changed contract. `None` when it wants no repair.
+    fn demanded(&self, side: &Side<'_>) -> Option<BTreeSet<(&'static str, String)>> {
         let condition = self.resolved(&wording(side.given, side.position)?).ok()?;
-        Some((condition.required, condition.cases, condition.contract))
+        let mut all: BTreeSet<_> = (cases_of(&condition).iter())
+            .map(|case| ("case", case.clone()))
+            .collect();
+        if let Required::Text(text) = condition.required {
+            all.insert(("required", text));
+        }
+        all.extend(condition.contract.map(|text| ("contract", text)));
+        Some(all)
     }
 
     /// The repairs that `sides` name for the whole of what is settled.
@@ -836,13 +854,13 @@ impl<'a> Table<'a> {
     /// others call adequate was not judged against that and doesn't count.
     fn judged(&self, joint: &Joint<'_>, sides: &[Side<'a>]) -> Vec<Candidate> {
         let firsts = self.sides(joint, false);
-        let shown: Vec<Demanded> = firsts.iter().filter_map(|it| self.demanded(it)).collect();
-        let late = |it: &Side<'_>| self.demanded(it).filter(|own| !shown.contains(own));
-        let new: Vec<Demanded> = sides.iter().filter_map(late).collect();
-        let knew = |it: &&Side<'a>| {
-            new.iter()
-                .all(|one| self.demanded(it).as_ref() == Some(one))
+        let all = |of: &[Side<'_>]| -> BTreeSet<_> {
+            (of.iter().filter_map(|it| self.demanded(it)))
+                .flatten()
+                .collect()
         };
+        let new = &all(sides) - &all(&firsts);
+        let knew = |it: &&Side<'a>| self.demanded(it).unwrap_or_default().is_superset(&new);
         candidates(sides.iter().filter(knew))
     }
 
@@ -1025,11 +1043,10 @@ impl<'a> Table<'a> {
             let grades: Vec<_> = (sides.iter())
                 .filter_map(|side| Some((side.asks.grade?, side)))
                 .collect();
-            // Who wants less than a repair refuted that with its evidence, which
-            // says nothing of how grave the defect is unless it says so.
-            let top = sides.iter().map(|side| side.asks.scope).max();
+            // Who calls the defect older shows its age, which says nothing of how
+            // grave it is unless it says so.
             let counts =
-                |side: &Side<'_>, one: &Refutation| one.grade || Some(side.asks.scope) == top;
+                |side: &Side<'_>, one: &Refutation| one.grade || side.asks.scope == Scope::Repair;
             decided.asks.grade = self.stands(joint, &grades, counts, &mut decided);
         }
         decided
@@ -1058,17 +1075,17 @@ impl<'a> Table<'a> {
                 return Some(level);
             }
             let holders = sides.iter().filter(|(own, _)| *own >= level);
-            let answers = distinct_places(holders.flat_map(|(_, side)| &side.position.against));
-            let lower: Vec<_> = (sides.iter().filter(|(own, _)| *own < level))
-                .map(|(_, side)| (side.role, self.given_by(joint, side, &about)))
+            let answered: BTreeSet<&str> = holders
+                .flat_map(|(_, side)| &side.position.against)
+                .map(|it| it.to.as_str())
                 .collect();
-            // One answer is to one piece of evidence, whoever brought that.
-            let to_answer = (lower.iter().flat_map(|(_, given)| given.iter().flatten()))
-                .filter(|one| self.was_shown(joint, one));
-            let to_answer = distinct_places(to_answer.map(|one| &one.evidence));
-            let answered = answers > 0 && (joint.of.len() > 1 || answers >= to_answer);
-            let refuting = lower.into_iter().find_map(|(role, given)| {
-                Some((role, self.refuting(joint, role, given, answered)?))
+            let mut lower = sides.iter().filter(|(own, _)| *own < level);
+            let refuting = lower.find_map(|(_, side)| {
+                let given = self.given_by(joint, side, &about);
+                Some((
+                    side.role,
+                    self.refuting(joint, side.role, given, &answered)?,
+                ))
             });
             let Some((role, refutations)) = refuting else {
                 let stands = "the graver view stands, since no evidence refutes it".to_owned();
@@ -1097,8 +1114,7 @@ impl<'a> Table<'a> {
     }
 
     /// Those of the refutations `given` by `role` that decide against a graver
-    /// view. `answered` says whether holders of that view answered all that they
-    /// were shown.
+    /// view. Holders of that view gave an answer to each that `answered` names.
     ///
     /// Any one decides, but on a joined item, which holds several failures, all
     /// that were given together have to. What `role` said of an item before the
@@ -1109,7 +1125,7 @@ impl<'a> Table<'a> {
         joint: &Joint<'_>,
         role: &Party,
         given: Vec<Vec<&'a Refutation>>,
-        answered: bool,
+        answered: &BTreeSet<&str>,
     ) -> Option<Vec<&'a Refutation>> {
         let firsts: Vec<&Position> = (self.firsts(role, joint).iter())
             .map(|(_, it)| *it)
@@ -1131,7 +1147,7 @@ impl<'a> Table<'a> {
             let of_all = left.count() <= new.count();
             let counts = |one: &&Refutation| {
                 if shown(one) {
-                    !answered && (of_all || decisive(one))
+                    !answered.contains(one.evidence.named().as_str()) && (of_all || decisive(one))
                 } else {
                     decisive(one)
                 }
@@ -1208,12 +1224,7 @@ impl<'a> Table<'a> {
                     "\n- {role} holds that a documented contract has to change: {contract}. It changes only where no compatible repair removes the failure."
                 );
             }
-            let own = if one.cases.is_empty() {
-                std::slice::from_ref(&one.failure)
-            } else {
-                &one.cases
-            };
-            for case in own {
+            for case in cases_of(one) {
                 if !cases.contains(case) {
                     cases.push(case.clone());
                 }
@@ -1290,9 +1301,15 @@ pub(super) fn candidates<'s, 'a: 's>(
     all
 }
 
-/// The result that a repair has to have, the cases it covers and the contract it
-/// changes.
-type Demanded = (Required, Vec<String>, Option<String>);
+/// The cases that a repair has to cover by `condition`: its failure where it names
+/// none.
+fn cases_of(condition: &Condition) -> &[String] {
+    if condition.cases.is_empty() {
+        std::slice::from_ref(&condition.failure)
+    } else {
+        &condition.cases
+    }
+}
 
 /// One role's last word on an item.
 pub(super) struct Side<'a> {
@@ -1333,16 +1350,6 @@ fn evidence_of(backing: &[&Side<'_>], refuted_by: &[&Refutation]) -> Vec<Evidenc
 /// What makes two pieces of evidence the same, whatever is said of them.
 const fn place(evidence: &Evidence) -> (EvidenceKind, &String) {
     (evidence.kind, &evidence.reference)
-}
-
-fn distinct_places<'e>(all: impl Iterator<Item = &'e Evidence>) -> usize {
-    let mut places = Vec::new();
-    for one in all.map(place) {
-        if !places.contains(&one) {
-            places.push(one);
-        }
-    }
-    places.len()
 }
 
 /// The unchanged condition that `position` words or refers to.

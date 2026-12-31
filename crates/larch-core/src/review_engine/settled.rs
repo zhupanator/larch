@@ -4,7 +4,7 @@
 //! review all read an item from here.
 
 use super::{
-    position::{Refutation, Same, View, Wording},
+    position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
@@ -245,8 +245,8 @@ pub struct Stand {
     pub evidence: Vec<Evidence>,
     /// What it refuted in either exchange, with its judgment.
     pub refutations: Vec<Refutation>,
-    /// What it holds against the other's refutations.
-    pub against: Vec<Evidence>,
+    /// What it holds against the others' refutations.
+    pub against: Vec<Answer>,
     /// What changed its mind.
     pub changed: Option<Evidence>,
     /// Whether it takes each claim beside the item for the same defect.

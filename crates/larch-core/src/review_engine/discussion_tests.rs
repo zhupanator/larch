@@ -5,7 +5,7 @@ mod review_engine_discussion_tests {
         call::{CallId, Duty},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
         discussion::{Discussion, Earlier, Given, Seat, Sources, Table},
-        position::{Positions, StandsFor, Wording},
+        position::{Positions, Refutation, StandsFor, Wording},
         record::{RecordRef, write},
         repairs::Due,
         settled::{Choice, Chosen, Item, Settled, Settlement},
@@ -144,7 +144,13 @@ mod review_engine_discussion_tests {
 
         /// One kept claim of an epic's review, with a finder's repair.
         fn grand() -> Self {
-            let mut inventory = sorted(&[(&[1], KEEP)], &[]);
+            Self::grand_of(1)
+        }
+
+        fn grand_of(count: u32) -> Self {
+            let numbers: Vec<[u32; 1]> = (1..=count).map(|number| [number]).collect();
+            let groups: Vec<_> = numbers.iter().map(|it| (it.as_slice(), KEEP)).collect();
+            let mut inventory = sorted(&groups, &[]);
             let place = Place {
                 unit: Unit::Epic { cycle: 1 },
                 ..place()
@@ -155,10 +161,11 @@ mod review_engine_discussion_tests {
             if let Sorting::Ended { calls, .. } = &mut inventory.sorting {
                 calls[0].place = place.clone();
             }
-            let claim = &mut inventory.claims[0];
-            claim.from[0].place = place.clone();
-            claim.texts =
-                vec!["it is lost\nAssumption: none\nRepair: write it\n  first".to_owned()];
+            for claim in &mut inventory.claims {
+                claim.from[0].place = place.clone();
+                claim.texts =
+                    vec!["it is lost\nAssumption: none\nRepair: write it\n  first".to_owned()];
+            }
             inventory.place = place;
             let claims = RecordRef::of(&inventory, &write(&inventory).expect("inventory"));
             let seat = |role: &str| Seat {
@@ -525,7 +532,7 @@ mod review_engine_discussion_tests {
         let late_code = TEST.replace("test tests", "code src");
         let first = format!("## {ONE}. no defect\n{TEST}\n");
         let plain = simple(ONE, "no defect");
-        let against = "against: code src/a.rs:9: the cut inside a character is not tried\n";
+        let against = "against: code src/a.rs:9: the cut inside a character is not tried\nanswers: test tests/a.rs::cut\n";
         let cases = [
             (&first, &first, "", None),
             (&first, &first, against, Some(Blocking)),
@@ -577,7 +584,7 @@ mod review_engine_discussion_tests {
             "{first}{}\n",
             TEST.replace("test tests/a.rs::cut", "contract docs/a.md:7")
         );
-        let other = "against: code src/b.rs:4: the text is of another format\n";
+        let other = "against: code src/b.rs:4: the text is of another format\nanswers: contract docs/a.md:7\n";
         let both = format!("{against}{other}");
         for (answer, end) in [(against, None), (both.as_str(), Some(Blocking))] {
             let mut talk = Talk::kept(1);
@@ -610,7 +617,9 @@ mod review_engine_discussion_tests {
         talk.say("owner", 1, &first);
         let holds = repair(ONE, "blocking", "refuse it");
         talk.say(ASTRA, 1, &holds);
-        let run = format!("{holds}against: run build.log: it may still happen\n");
+        let run = format!(
+            "{holds}against: run build.log: it may still happen\nanswers: test tests/a.rs::cut\n"
+        );
         talk.refused(ASTRA, 2, &run, "a run answers no refutation");
     }
 
@@ -694,7 +703,7 @@ mod review_engine_discussion_tests {
         for (answer, end) in [
             ("", None),
             (
-                "against: code src/a.rs:9: it misses a case\n",
+                "against: code src/a.rs:9: it misses a case\nanswers: test tests/a.rs::cut\n",
                 Some(Blocking),
             ),
         ] {
@@ -770,7 +779,7 @@ mod review_engine_discussion_tests {
                 "needs a `judgment:`",
             ),
             (
-                simple(ONE, "no defect") + "against: code a: b\n",
+                simple(ONE, "no defect") + "against: code a: b\nanswers: test c\n",
                 "takes no",
             ),
             (simple(ONE, "no defect") + "claims: B005\n", "takes no"),
@@ -1186,8 +1195,12 @@ mod review_engine_discussion_tests {
         let tested = format!("## {DEFECT}. no defect\n{TEST}\n");
         let contract = TEST.replace("test tests/a.rs::cut", "contract docs/a.md:7");
         let ruled = format!("## {DEFECT}. no defect\n{contract}\n");
-        let one = "against: code src/b.rs:3: a shorter one gets through\n";
-        let two = format!("{one}against: code src/b.rs:4: the text is of another format\n");
+        let both = format!("{tested}{contract}\n");
+        let one =
+            "against: code src/b.rs:3: a shorter one gets through\nanswers: test tests/a.rs::cut\n";
+        let two = format!(
+            "{one}against: code src/b.rs:4: the text is of another format\nanswers: contract docs/a.md:7\n"
+        );
         for (peer, answer, end) in [
             // The peer repeats what the driver brought and Astra answered.
             ([&plain, &tested], one, Some(Critical)),
@@ -1195,6 +1208,8 @@ mod review_engine_discussion_tests {
             // Two brought one piece each.
             ([&ruled, &ruled], one, None),
             ([&ruled, &ruled], two.as_str(), Some(Critical)),
+            // The answered one isn't what decides, though the driver repeats it.
+            ([&both, &both], one, None),
             // What nobody had seen can't be answered.
             ([&plain, &ruled], one, None),
         ] {
@@ -1206,6 +1221,47 @@ mod review_engine_discussion_tests {
             let settled = talk.chosen(&format!("{DEFECT}. as 1"));
             let settled = settled.unwrap_or_else(|_| talk.settle());
             assert_eq!(asks(&settled), end, "{peer:?} {answer}");
+            let apart = settled.items[0].disagreement.as_ref().expect("on record");
+            let test = |it: &Refutation| it.evidence.kind == EvidenceKind::Test;
+            assert!(!apart.refuted_by.iter().any(test), "it was answered");
+        }
+        let mut talk = Talk::grand();
+        let grave = wants("critical", "repair: write it first\n");
+        talk.all_say(1, [&tested, &grave, &plain]);
+        for (answer, why) in [
+            (two.as_str(), "nobody brought `contract docs/a.md:7`"),
+            (
+                "against: code src/b.rs:3: a shorter one\n",
+                "needs an `answers:` line",
+            ),
+            (
+                "answers: test tests/a.rs::cut\n",
+                "no `against:` line before it",
+            ),
+        ] {
+            talk.refused(GRAND, 2, &format!("{grave}{answer}"), why);
+        }
+
+        // On a joined item each piece is answered apart too.
+        for (answer, end) in [(one, None), (two.as_str(), Some(Blocking))] {
+            let mut talk = Talk::grand_of(2);
+            let other = DEFECT.replace("B001", "B002");
+            let joined = repair(&format!("{DEFECT} + {other}"), "blocking", "both");
+            let of_both = |says: &str| says.to_owned() + &says.replace(DEFECT, &other);
+            talk.say(
+                "driver",
+                1,
+                &format!("{joined}joined: one cause\nrepair: way a\n"),
+            );
+            talk.say(GRAND, 1, &of_both(&tested));
+            talk.say(PEER, 1, &of_both(&ruled));
+            let holds = wants("blocking", "repair: way a\n");
+            talk.say("driver", 2, &format!("{holds}{answer}"));
+            talk.say(GRAND, 2, &tested);
+            talk.say(PEER, 2, &ruled);
+            let settled = talk.chosen(&format!("{DEFECT}. as 1"));
+            let settled = settled.unwrap_or_else(|_| talk.settle());
+            assert_eq!(severity(&settled.items[0].outcome), end);
         }
     }
 
@@ -1241,6 +1297,21 @@ mod review_engine_discussion_tests {
             }
             assert_eq!(talk.settle().items[0].outcome, filed(Blocking));
         }
+        // Also where all call it older.
+        let mut talk = Talk::grand();
+        let older = simple(DEFECT, "older critical");
+        for exchange in [1, 2] {
+            talk.all_say(exchange, [&old("one"), &older, &old("two")]);
+        }
+        assert_eq!(talk.settle().items[0].outcome, filed(Critical));
+        // An answer about the grade leaves the proof of age as it was.
+        let mut talk = Talk::grand();
+        let says = old("one") + mild;
+        talk.all_say(1, [&says, &grave, &says]);
+        let answer =
+            "against: code src/b.rs:3: there is no backup\nanswers: contract docs/a.md:9\n";
+        talk.all_say(2, [&says, &format!("{grave}{answer}"), &says]);
+        assert_eq!(talk.settle().items[0].outcome, filed(Critical));
         let mut talk = Talk::grand();
         let only = simple(DEFECT, "older blocking") + mild;
         for exchange in [1, 2] {
@@ -1265,6 +1336,26 @@ mod review_engine_discussion_tests {
         let settled = talk.settle();
         assert_eq!(choice(&settled).repair(), Some("way a"));
         assert!(talk.required(&settled.items[0]).contains("check the sum"));
+
+        // The order of the cases demands nothing new.
+        let cases =
+            |of: &str, name: &str| cut.replace("case: a cut file", of).replace("way a", name);
+        let (order, turned) = ("case: one\ncase: two", "case: two\ncase: one");
+        let mut talk = Talk::grand();
+        let first = [
+            cases(order, "way a"),
+            cases(order, "way b"),
+            cases(order, "way c"),
+        ];
+        talk.all_say(1, [&first[0], &first[1], &first[2]]);
+        talk.all_say(2, [&first[0], &first[0], &cases(turned, "way c")]);
+        assert_eq!(choice(&talk.settle()).repair(), Some("way a"));
+
+        // A failure is the case to cover where none is named.
+        let bare = cut.replace("case: a cut file\n", "");
+        let mut talk = Talk::grand();
+        talk.all_say(1, [&bare, &bare.replace("a loss", "a bad sum"), &bare]);
+        assert_eq!(talk.disputed(), 1);
 
         // What one demands last was judged by nobody else.
         let late = of("restore the store", "c");

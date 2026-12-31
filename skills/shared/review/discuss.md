@@ -33,7 +33,7 @@ These items are still disputed. Below each stand all positions of the first exch
 
 - Take over a condition unchanged with `condition: as <role>`, or word one yourself. Where one role has several below an item, write `condition: as <role> on <item>`.
 - When you change your mind, name the evidence that changed it.
-- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. Give one `against` line for each piece of their evidence. A run is no answer. What stays unanswered stands.
+- When another position refutes a failure that you still see, answer that evidence: name with `against` the test, contract or code that shows the case it leaves open. Give one `against` line for each piece of their evidence, and name that piece in an `answers` line below it. A run is no answer. What stays unanswered stands.
 - When you dismiss a failure or lower a severity that another holds, give your `refuted` evidence again, or better evidence. A new test or a contract's text can still decide. A new reading of the code can't, since nobody can answer it any more.
 - An item that was split or joined is a new one. What you said of the item before doesn't speak for it, so refute it again where you see no defect: one `refuted` line with its judgment for all its failures, or one for each. On a joined item each of them has to hold. Give `changed by` where you wanted more for any of them.
 
@@ -72,8 +72,9 @@ judgment: <why that harm can't come>
 evidence: contract docs/a.md:7: <what it shows>
 same as B007: <yes or no, where a claim beside the item asks for it>
 against: code src/b.rs:3: <second exchange: the case that their evidence leaves open>
+answers: test tests/a.rs::cut_file
 changed by: test tests/b.rs::two: <second exchange: what changed your mind>
 {{close}}
 ```
 
-Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. The same holds for `refuted grade`. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.
+Each piece of evidence is `<test, contract, code or run> <where>: <what it shows>`. Give at least one for every item. `refuted` counts as one, and takes no `run`. Its `judgment` follows it, before another `refuted`. The same holds for `refuted grade`. Copy the kind and the place of the evidence that `answers` names from the position that brought it. A further line of a text is set in by two spaces. An answer with any other line, or with one that doesn't apply, is refused.

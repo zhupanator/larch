@@ -12,8 +12,8 @@ use super::{
     discussion::{Joint, Kept, Table, candidates},
     material::{AFRESH, Read, session},
     position::{
-        Adequate, Condition, EXCHANGES, Position, Positions, Refutation, Required, Same, StandsFor,
-        View, Wording,
+        Adequate, Answer, Condition, EXCHANGES, Position, Positions, Refutation, Required, Same,
+        StandsFor, View, Wording,
     },
     posted::public,
     repairs::piece,
@@ -493,7 +493,7 @@ impl Table<'_> {
             repairs,
             evidence: fields.pieces("evidence", &what, faults),
             refutations,
-            against: fields.pieces("against", &what, faults),
+            against: fields.against(&what, faults),
             changed: evidence("changed by", faults),
             same,
             known,
@@ -957,7 +957,7 @@ fn packed(items: &[(ItemId, Vec<&ItemId>, String)], limit: usize) -> Vec<Vec<Ite
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
 
-pub(super) const LABELS: [&str; 15] = [
+pub(super) const LABELS: [&str; 16] = [
     "failure",
     "required",
     "case",
@@ -969,6 +969,7 @@ pub(super) const LABELS: [&str; 15] = [
     "refuted grade",
     "judgment",
     "against",
+    "answers",
     "changed by",
     "split",
     "joined",
@@ -1009,6 +1010,35 @@ impl Fields {
             read
         };
         self.all(label).filter_map(read).collect()
+    }
+
+    /// Each `against:` line with the `answers:` line that follows it.
+    fn against(&self, what: &str, faults: &mut Vec<String>) -> Vec<Answer> {
+        let mut all: Vec<Answer> = Vec::new();
+        for (label, text) in &self.0 {
+            match (label.as_str(), all.last_mut()) {
+                ("against", _) => match piece(text.trim()) {
+                    Some(evidence) => all.push(Answer {
+                        to: String::new(),
+                        evidence,
+                    }),
+                    None => faults.push(no_piece(what, "against")),
+                },
+                ("answers", Some(last)) if last.to.is_empty() => {
+                    text.trim().clone_into(&mut last.to);
+                }
+                ("answers", _) => faults.push(format!(
+                    "{what} has an `answers:` line with no `against:` line before it"
+                )),
+                _ => {}
+            }
+        }
+        if all.iter().any(|it| it.to.is_empty()) {
+            faults.push(format!(
+                "{what} needs an `answers:` line for each `against:` line, below it"
+            ));
+        }
+        all
     }
 
     /// Each `refuted:` line with the `judgment:` line that follows it.
@@ -1070,7 +1100,7 @@ impl Fields {
                 "condition" => repair,
                 "repair" | "adequate" => repair && chooses,
                 "known" => chooses,
-                "against" | "changed by" => exchange == 2,
+                "against" | "answers" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,
                 _ => true,

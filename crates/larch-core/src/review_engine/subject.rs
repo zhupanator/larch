@@ -349,6 +349,14 @@ pub struct Evidence {
     pub shows: String,
 }
 
+impl Evidence {
+    /// Its kind and its place, by which an answer names it.
+    #[must_use]
+    pub fn named(&self) -> String {
+        format!("{} {}", self.kind.word(), self.reference)
+    }
+}
+
 /// Refuse blank evidence, and none at all when `needed`.
 pub(super) fn check_evidence(
     what: &str,

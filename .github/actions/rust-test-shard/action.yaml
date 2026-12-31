@@ -64,7 +64,7 @@ runs:
         sets=crates/larch-validate/test-sets.tsv again="$RUNNER_TEMP/heavy-again.txt"
         "$heavy" "$RUNNER_TEMP/unit-tests.txt" "$RUNNER_TEMP/file-counts.tsv" "$sets" "$again"
         if [ -s "$again" ]; then
-          # Alone, since a test that waits by asking makes more calls beside others.
+          # Alone, since a test takes more processor time beside others.
           export LARCH_FILE_COUNTS="$RUNNER_TEMP/file-counts-again.tsv"
           cargo nextest run "${programs[@]}" --no-fail-fast --test-threads 1 --color never \
             -E "binary_id(larch-cli) & ($(jq -Rrs 'split("\n") | map(select(. != "") | "test(=\(.))") | join(" + ")' "$again"))" 2>&1 \

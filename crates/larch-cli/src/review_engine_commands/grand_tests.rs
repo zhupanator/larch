@@ -401,7 +401,8 @@ pub mod review_engine_grand_tests {
         finders: &[(Party, Assignment)],
         examined: &dyn Fn(&Obligation) -> bool,
     ) -> Result<Discovered, String> {
-        assert!(given.dir.is_dir() && given.map.snapshot == *given.id);
+        let id = Digest::of(&write(given.snapshot).expect("snapshot"));
+        assert!(given.dir.is_dir() && given.map.snapshot == id);
         let revisions: Vec<Revision> = given
             .snapshot
             .revisions

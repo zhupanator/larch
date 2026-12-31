@@ -3,7 +3,7 @@
 pub mod checks;
 pub mod child_rounds;
 #[cfg(test)]
-mod child_rounds_tests;
+pub mod child_rounds_tests;
 pub mod confirming;
 #[cfg(test)]
 mod confirming_tests;

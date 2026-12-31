@@ -187,7 +187,6 @@ mod review_engine_discovering_tests {
                 trees: &folder.join("trees"),
                 changes: &folder.join("changes"),
                 snapshot: &self.epic.snapshot,
-                id: &self.epic.id,
                 map: &self.map,
                 scope: "The files.",
                 material: &material,

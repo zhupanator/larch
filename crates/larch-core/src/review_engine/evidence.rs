@@ -13,7 +13,7 @@ use super::{
     examined::{self, Looked},
     panel::{ROLES, Setup},
     record::Record,
-    subject::{Assignment, FindingRef, Party, Place, Revision, Unit, WHOLE, distinct, filled},
+    subject::{Assignment, FindingRef, Party, Revision, Unit, WHOLE, distinct, filled},
 };
 use crate::{
     implement_epic::{is_token, panel_answer::key_mark},
@@ -273,37 +273,6 @@ impl Record for Findings {
     }
 }
 
-/// `<reviewer>-<number>`: a finding's name within its assignment.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShortId {
-    pub finder: Party,
-    pub number: u32,
-}
-
-impl ShortId {
-    /// Read a short id. The number is what follows the last hyphen. Whether
-    /// there is such a finding, [`Texts::select`] says.
-    ///
-    /// # Errors
-    /// Refuses a text of another form.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        text.rsplit_once('-')
-            .and_then(|(finder, number)| {
-                Some(Self {
-                    finder: Party::new(finder).ok()?,
-                    number: counted(number)?,
-                })
-            })
-            .ok_or_else(|| format!("`{text}` is no finding's id, `<reviewer>-<number>`"))
-    }
-}
-
-impl fmt::Display for ShortId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.finder, self.number)
-    }
-}
-
 /// A full reference in words, for a message.
 fn told(one: &FindingRef) -> String {
     format!(
@@ -377,32 +346,5 @@ impl<'a> Texts<'a> {
     pub fn resolve(&self, name: &FindingRef) -> Result<Source<'a>, String> {
         (self.found.get(name).copied())
             .ok_or_else(|| format!("{} is referred to and missing", told(name)))
-    }
-
-    /// The full reference of `short` in the round `place`.
-    ///
-    /// # Errors
-    /// Refuses one that no finding has, and one that several assignments or
-    /// answers have,
-    /// naming each.
-    pub fn select(&self, place: &Place, short: &ShortId) -> Result<&FindingRef, String> {
-        let of: Vec<&FindingRef> = self
-            .found
-            .keys()
-            .filter(|one| {
-                one.place == *place && one.finder == short.finder && one.number == short.number
-            })
-            .collect();
-        match of[..] {
-            [one] => Ok(one),
-            [] => Err(format!("{short} is no finding of {place}")),
-            _ => Err(format!(
-                "{short} may be any of these: {}. Give the assignment too",
-                of.iter()
-                    .map(|one| told(one))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )),
-        }
     }
 }

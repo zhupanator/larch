@@ -37,13 +37,6 @@ pub mod evidence_gate;
 mod finding;
 mod fixing;
 mod gating;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 mod grand_findings;
 mod granting;
 pub mod handles;

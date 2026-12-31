@@ -221,19 +221,6 @@ impl Child {
             positions: &positions,
         })
     }
-
-    /// What the review leaves, once it has ended.
-    ///
-    /// # Errors
-    /// As [`History::left`].
-    #[cfg(test)]
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method alone is not general over the lifetime of the history"
-    )]
-    pub fn left(&self) -> Result<larch_core::review_engine::left::Left, String> {
-        self.history(|history| history.left())
-    }
 }
 
 /// Keep the check that opens its round.

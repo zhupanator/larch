@@ -11,7 +11,7 @@ mod by_reviewer_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::{Conversation, End, RunsOn, Terms},
-            evidence::{AnswerFile, Finding, Findings, ShortId, Texts, parse_unit, unit_name},
+            evidence::{AnswerFile, Finding, Findings, Texts, parse_unit, unit_name},
             panel::{ROLES, Setup},
             posted::{
                 Answer, Posted, Restored, answer_comments, bundle_comments, conversation_comments,
@@ -187,23 +187,6 @@ mod by_reviewer_tests {
         }
     }
 
-    #[test]
-    fn a_short_id_ends_at_its_last_hyphen() {
-        let id = ShortId::parse("child-requirements-12").expect("id");
-        assert_eq!((id.finder.as_str(), id.number), ("child-requirements", 12));
-        assert_eq!(id.to_string(), "child-requirements-12");
-        for text in [
-            "epic-requirements",
-            "Epic-1",
-            "epic-data-0",
-            "epic-data-01",
-            "-1",
-            "7",
-        ] {
-            ShortId::parse(text).expect_err(text);
-        }
-    }
-
     /// One reviewer has two areas in one round and numbers both from 1.
     #[test]
     fn two_assignments_keep_their_findings_apart() {
@@ -225,16 +208,6 @@ mod by_reviewer_tests {
             assert_eq!(name.finder, party("epic-data"));
             assert_eq!(texts.resolve(&name).expect("there").text, text);
         }
-        let place = &records[0].call.place;
-        let select = |text: &str| texts.select(place, &ShortId::parse(text).expect("id"));
-        let why = select("epic-data-1").expect_err("two have it");
-        assert!(why.contains("wire-forms") && why.contains("logs"), "{why}");
-        assert_eq!(
-            select("epic-data-2"),
-            Ok(&records[1].reference(2).expect("reference"))
-        );
-        let why = select("epic-state-1").expect_err("none has it");
-        assert!(why.contains("epic-state-1 is no finding"), "{why}");
     }
 
     /// A saved reference leads to the very answer it was made from.
@@ -280,11 +253,6 @@ mod by_reviewer_tests {
                 "{why}"
             );
         }
-
-        // Two answers in one place: the short id selects neither.
-        let texts = Texts::of([&record, &reworded], []).expect("texts");
-        let short = ShortId::parse("epic-data-1").expect("id");
-        (texts.select(&record.call.place, &short)).expect_err("two have it");
     }
 
     fn comment(id: u32, author: &str, body: &str) -> IdComment {

@@ -122,8 +122,6 @@ pub struct Discovering<'a> {
     /// That of the patch of each landed change.
     pub changes: &'a Path,
     pub snapshot: &'a Snapshot,
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
-    pub id: &'a Digest,
     /// Checked, and without a blocked obligation.
     pub map: &'a Map,
     /// What the files of the material are, for a reviewer's brief.
@@ -464,7 +462,6 @@ impl Review<'_> {
             trees: &self.cycle().join("trees"),
             changes: &self.cycle().join("changes"),
             snapshot: self.snapshot,
-            id: self.id,
             map,
             scope: SCOPE,
             material,

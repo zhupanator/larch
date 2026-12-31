@@ -27,6 +27,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         },
         review_engine_commands::{
             child_rounds::{self, Child, folder, keep_checked, keep_claims},
+            child_rounds_tests::review_engine_child_rounds_tests::what_is_left,
             confirming::keep_confirmed,
             driving::save,
         },
@@ -265,7 +266,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     fn published(world: &World, step: &str, pr: &str) {
         let dir = world.run.step_dir(step).expect("dir");
         let child = Child::load(&dir, &place(&world.run.epic(), step, 1)).expect("loaded");
-        let left = child.left().expect("the review ended");
+        let left = what_is_left(&child).expect("the review ended");
         let forge: &dyn RunForge = &*world.forge;
         block_on(publish(forge, &world.run, (step, pr), &left))
             .map(drop)

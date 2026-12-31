@@ -127,18 +127,29 @@ pub struct Proposal<'a> {
 /// The lines of a finding's text that come behind its failure.
 pub(super) const BEHIND: [&str; 3] = ["Rules:", "Assumption:", "Repair:"];
 
+/// The path or requirement, then the line: claims in this order show neither who
+/// raised them nor how serious a finder thought them.
+fn order<'a>(at: &'a str, title: &'a str, text: &str) -> (&'a str, u64, &'a str, String) {
+    let at = at.trim();
+    let (place, line) = (at.split_once(':'))
+        .and_then(|(place, rest)| {
+            let end = rest.find(|it: char| !it.is_ascii_digit());
+            Some((place, rest[..end.unwrap_or(rest.len())].parse().ok()?))
+        })
+        .unwrap_or((at, 0));
+    (place, line, title.trim(), failure(text))
+}
+
 impl Proposal<'_> {
-    /// The path or requirement, then the line: claims in this order show
-    /// neither who raised them nor how serious a finder thought them.
     fn order(&self) -> (&str, u64, &str, String) {
-        let at = self.at.trim();
-        let (place, line) = (at.split_once(':'))
-            .and_then(|(place, rest)| {
-                let end = rest.find(|it: char| !it.is_ascii_digit());
-                Some((place, rest[..end.unwrap_or(rest.len())].parse().ok()?))
-            })
-            .unwrap_or((at, 0));
-        (place, line, self.title, failure(self.text))
+        order(self.at, self.title, self.text)
+    }
+}
+
+impl Claim {
+    fn order(&self) -> (&str, u64, &str, String) {
+        let text = self.texts.first().map_or("", String::as_str);
+        order(&self.at, &self.title, text)
     }
 }
 
@@ -234,6 +245,48 @@ mod words {
     }
 }
 
+/// `text` with its spaces evened out.
+fn even(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A place and a failure, with the rank of what became of it and the claim.
+type Decided = BTreeMap<(String, String), (u8, ClaimRef)>;
+
+/// The place and the failure of every claim of the inventories `before`, with the
+/// claim that stands for it: of several, the one that was kept.
+fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
+    let mut earlier = Decided::new();
+    for inventory in before.iter().filter(|it| it.place != *place) {
+        if !inventory.place.of_one_review(place) {
+            return Err(format!(
+                "{} is no part of {place}'s review",
+                inventory.place
+            ));
+        }
+        inventory.routed()?;
+        let Sorting::Ended { groups, .. } = &inventory.sorting else {
+            continue;
+        };
+        for group in groups {
+            let rank = group.outcome.rank();
+            for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
+                for text in &claim.texts {
+                    let key = (even(&claim.at), failure(text));
+                    if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
+                        let claim = ClaimRef {
+                            place: inventory.place.clone(),
+                            claim: claim.id.clone(),
+                        };
+                        earlier.insert(key, (rank, claim));
+                    }
+                }
+            }
+        }
+    }
+    Ok(earlier)
+}
+
 /// Refuse calls of another round or duty, one named twice, and none when some
 /// are `needed`.
 fn check_calls(
@@ -278,42 +331,41 @@ impl Inventory {
         (place, revisions): (&Place, &[Revision]),
         answered: Vec<CallId>,
         coverage: Vec<Coverage>,
-        mut proposals: Vec<Proposal<'_>>,
+        proposals: Vec<Proposal<'_>>,
         before: &[Self],
     ) -> Result<Self, String> {
-        proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
-        let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut earlier: BTreeMap<(String, String), (u8, ClaimRef)> = BTreeMap::new();
-        for inventory in before.iter().filter(|it| it.place != *place) {
-            if !inventory.place.of_one_review(place) {
-                return Err(format!(
-                    "{} is no part of {place}'s review",
-                    inventory.place
-                ));
-            }
-            inventory.routed()?;
-            let Sorting::Ended { groups, .. } = &inventory.sorting else {
-                continue;
-            };
-            for group in groups {
-                let rank = group.outcome.rank();
-                for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
-                    for text in &claim.texts {
-                        let key = (even(&claim.at), failure(text));
-                        if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
-                            let claim = ClaimRef {
-                                place: inventory.place.clone(),
-                                claim: claim.id.clone(),
-                            };
-                            earlier.insert(key, (rank, claim));
-                        }
-                    }
-                }
-            }
+        let none = Self {
+            place: place.clone(),
+            revisions: revisions.to_vec(),
+            answered,
+            coverage,
+            claims: Vec::new(),
+            known: Vec::new(),
+            sorting: Sorting::Pending,
+        };
+        none.with(proposals, before)
+    }
+
+    /// The undecided inventory with `proposals` too, as if [`Self::collect`] had
+    /// got them with the others.
+    ///
+    /// # Errors
+    /// As [`Self::collect`], and an inventory whose claims are decided.
+    pub fn with(self, mut proposals: Vec<Proposal<'_>>, before: &[Self]) -> Result<Self, String> {
+        if self.sorting != Sorting::Pending && !self.claims.is_empty() {
+            return Err(format!("the claims of {} were sorted", self.place));
         }
-        let mut claims: Vec<Claim> = Vec::new();
-        let mut known = Vec::new();
-        let mut seen: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+        let place = &self.place;
+        proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
+        let earlier = decided(place, before)?;
+        let (mut claims, mut known) = (self.claims, self.known);
+        let mut seen: BTreeMap<(String, String, String), usize> = (claims.iter().enumerate())
+            .flat_map(|(at, claim)| claim.texts.iter().map(move |text| (at, claim, text)))
+            .map(|(at, claim, text)| {
+                let key = (even(&claim.at), even(&claim.title), failure(text));
+                (key, at)
+            })
+            .collect();
         for one in proposals {
             let (at, failure) = (even(one.at), failure(one.text));
             if let Some((_, claim)) = earlier.get(&(at.clone(), failure.clone())) {
@@ -350,11 +402,11 @@ impl Inventory {
                 older,
             });
         }
+        claims.sort_by(|one, other| one.order().cmp(&other.order()));
+        for (number, claim) in (1..).zip(&mut claims) {
+            claim.id = ClaimId::new(&format!("B{number:03}"))?;
+        }
         let inventory = Self {
-            place: place.clone(),
-            revisions: revisions.to_vec(),
-            answered,
-            coverage,
             sorting: if claims.is_empty() {
                 Sorting::Ended {
                     calls: Vec::new(),
@@ -367,6 +419,10 @@ impl Inventory {
             },
             claims,
             known,
+            place: self.place,
+            revisions: self.revisions,
+            answered: self.answered,
+            coverage: self.coverage,
         };
         Record::check(&inventory)?;
         Ok(inventory)

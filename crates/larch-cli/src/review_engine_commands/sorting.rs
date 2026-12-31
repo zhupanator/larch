@@ -64,6 +64,8 @@ pub struct Asked<'a> {
     /// The launches to count as failed attempts, whose end nobody knows. Each is
     /// one that [`Sorted::Uncertain`] named.
     pub lost: &'a [Launched],
+    /// Asked before each batch of judges' calls, at the moment it is due.
+    pub begin: Option<&'a Begin<'a>>,
     /// What came back from the review's comments, on a machine that has none of
     /// the judges' answers.
     pub restored: Option<Restored<'a>>,
@@ -88,9 +90,18 @@ pub enum Sorted {
     /// This reviewer has no login.
     SignedOut(Party),
     NotLaunched(String),
+    /// The caller lets no call begin, and why.
+    Refused(String),
     /// These launches may have run and been paid for, and left no reply.
     Uncertain(Vec<Launched>),
 }
+
+/// Let the calls of a batch begin, those that are answered already included:
+/// the caller prices what has ended, and records them before the first launch.
+/// It gives why none may start. A call is named by who really answers and by its
+/// part, at its first attempt. Roles that answer at the same time ask at the same
+/// time.
+pub type Begin<'a> = dyn Fn(&[CallId]) -> Result<Option<String>, String> + Sync + 'a;
 
 /// Runs one call, by whom it is, in the directory of its files. Several run at
 /// the same time.
@@ -134,6 +145,11 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     let calls: Vec<CallId> = numbered()
         .map(|(number, _)| call(&inventory.place, &own, Duty::Sort, number))
         .collect::<Result<_, _>>()?;
+    // What is only read again calls nobody.
+    let begin = asked.begin.filter(|_| launch.is_some());
+    if let Some(why) = begin.map_or(Ok(None), |begin| begin(&calls))? {
+        return Ok(Sorted::Refused(why));
+    }
     let work: Vec<(&CallId, &Vec<_>)> = calls.iter().zip(&plan.parts).collect();
     let ends = at_once(&work, |(call, part)| {
         let bound = bound(&plan, part)?;
@@ -155,6 +171,10 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
         Some(Vec::new())
     } else {
         let last = call(&inventory.place, &own, Duty::Join, 1)?;
+        let only = std::slice::from_ref(&last);
+        if let Some(why) = begin.map_or(Ok(None), |begin| begin(only))? {
+            return Ok(Sorted::Refused(why));
+        }
         let bound = bound(&plan, &open)?;
         let files =
             |refused: Option<&str>| join_files(inventory, (&plan, &open), asked.material, refused);
@@ -532,13 +552,25 @@ impl Trees {
                 .strip_suffix(end)
                 .is_some_and(|it| it.is_empty() || it.ends_with(b"/"))
         };
+        self.most(name, |own| {
+            below(own, name.as_bytes()) || (name.starts_with('/') && below(name.as_bytes(), own))
+        })
+    }
+
+    /// The same of the file whose whole path is `name`.
+    ///
+    /// # Errors
+    /// As [`Self::lines`].
+    pub fn exactly(&self, name: &str) -> Result<usize, String> {
+        self.most(name, |own| own == name.as_bytes())
+    }
+
+    /// The most lines of a file whose path `is` one of them.
+    fn most(&self, name: &str, is: impl Fn(&[u8]) -> bool) -> Result<usize, String> {
         let mut most = 0;
         for tree in &self.trees {
             for path in &tree.paths {
-                let own = path.as_bytes();
-                let named = below(own, name.as_bytes())
-                    || (name.starts_with('/') && below(name.as_bytes(), own));
-                if !named {
+                if !is(path.as_bytes()) {
                     continue;
                 }
                 let text = tree

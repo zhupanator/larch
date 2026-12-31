@@ -11,10 +11,10 @@
 
 use super::{
     discussing::{Held as Discussed, Negotiated, Negotiator, Step},
-    driving::{Ledger, Out, keep, load, save, text},
+    driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
-    local_findings::{Told, known},
-    sorting::{self, CLAIMS, Launcher, SORTED, Sorted, Trees, at_once},
+    local_findings::{Before, Told, known},
+    sorting::{self, Begin, CLAIMS, Launcher, SORTED, Sorted, Trees, at_once},
 };
 use larch_core::{
     OrderedJson,
@@ -22,12 +22,13 @@ use larch_core::{
         epic_snapshot::{
             Pinned, Role, Snapshot, Source,
             map::{Judged, Map},
+            renamed,
         },
-        grand_result::{GrandResult, unexamined},
+        grand_result::{GrandResult, unexamined, with_gaps},
         grand_review::Findings,
     },
     review_engine::{
-        call::{CallId, Duty},
+        call::Duty,
         claims::{Inventory, Sorting},
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
@@ -35,7 +36,7 @@ use larch_core::{
         left::Gap,
         panel::{Panel, Reviewer},
         record::{RecordRef, write},
-        sorting::{Material, PART_TOKENS, call as judge_call},
+        sorting::{Material, PART_TOKENS},
         subject::{Assignment, Commit, Digest, LIMIT, Party, Place, Revision, Unit},
     },
 };
@@ -50,6 +51,8 @@ use std::{
 pub const MAP: &str = "map.json";
 /// The snapshot's open questions, beside it.
 pub const TO_JUDGE: &str = "to-judge.json";
+/// The map that the cycle's reviewers read, a copy.
+const READ_MAP: &str = "map-read.json";
 const RESULT: &str = "result.json";
 /// The driver's part in the round.
 const DRIVER: &str = "driver";
@@ -74,6 +77,9 @@ pub struct Review<'a> {
     /// Its unit is the snapshot's cycle.
     pub keeper: &'a Keeper<'a>,
     pub panel: &'a Panel,
+    /// Each project's change of name, old and new, in their order: an earlier
+    /// cycle may have been written under an older name.
+    pub moves: &'a [(String, String)],
 }
 
 /// How reviewers are called.
@@ -89,11 +95,6 @@ pub struct Calls<'a> {
     pub begin: &'a Begin<'a>,
     pub launch: &'a Launcher<'a>,
 }
-
-/// Let the calls of a batch begin, those that are answered already included:
-/// the caller prices what has ended, and records them before the first launch.
-/// It gives why none may start.
-pub type Begin<'a> = dyn Fn(&[CallId]) -> Result<Option<String>, String> + Sync + 'a;
 
 /// Has the whole epic searched once (#9564). Asked again with the same round, it
 /// goes on, and repeats no answered call.
@@ -196,9 +197,12 @@ impl Review<'_> {
                 file,
             }]));
         };
+        self.hold_map(&map)?;
         let earlier = self.earlier()?;
         let material = material(self.snapshot, &map)?;
-        let inventories: Vec<Inventory> = earlier.iter().map(|(_, it)| it.clone()).collect();
+        let inventories: Vec<Inventory> = (earlier.iter())
+            .map(|it| renamed(&it.claims, it.moves))
+            .collect::<Result<_, _>>()?;
         let found = match self.found(&map, (&inventories, &material), calls, discover)? {
             Ok(found) => found,
             Err(stand) => return Ok(stand),
@@ -341,8 +345,26 @@ impl Review<'_> {
         if let Some(map) = &map {
             map.check(self.snapshot, self.id)?;
             nothing_blocked(map)?;
+            let read = load::<Map>(&self.cycle(), READ_MAP, &self.snapshot.place)?;
+            if read.is_some_and(|read| read != *map) {
+                let [now, read] = [MAP, READ_MAP].map(|it| self.cycle().join(it));
+                return Err(format!(
+                    "{} is not the map that the cycle's reviewers read: put {} back in its place",
+                    now.display(),
+                    read.display()
+                ));
+            }
         }
         Ok(map)
+    }
+
+    /// Keep the map that the cycle's reviewers read from now on: their answers are
+    /// about no other.
+    fn hold_map(&self, map: &Map) -> Result<(), String> {
+        if self.cycle().join(READ_MAP).exists() {
+            return Ok(());
+        }
+        save(&self.cycle(), READ_MAP, map)
     }
 
     fn take_map(&self, answer: &str) -> Result<(), String> {
@@ -401,8 +423,20 @@ impl Review<'_> {
         Ok(claims.filter(|it| it.sorting != Sorting::Pending))
     }
 
-    /// The review's earlier rounds, each with the folder of its discussion.
-    fn earlier(&self) -> Result<Vec<(PathBuf, Inventory)>, String> {
+    /// The changes of name that lie between `then`, a place as it was written, and
+    /// `now`. The latest that do are the names of today.
+    fn moved(&self, then: &Place, now: &Place) -> Result<&[(String, String)], String> {
+        for count in (0..=self.moves.len()).rev() {
+            let moves = &self.moves[..count];
+            if renamed(then, moves)? == *now {
+                return Ok(moves);
+            }
+        }
+        Err(format!("a record is of {then}, not of {now}"))
+    }
+
+    /// The review's earlier rounds.
+    fn earlier(&self) -> Result<Vec<Before<'_>>, String> {
         let mut all = Vec::new();
         for cycle in 1..=self.snapshot.cycle() {
             for round in 1..=LIMIT {
@@ -415,22 +449,27 @@ impl Review<'_> {
                 if own && round >= self.round {
                     break;
                 }
-                let done = load::<GrandResult>(&self.dir_of(&place), RESULT, &place)?;
-                if done.is_none() {
+                let done = written::<GrandResult>(&self.dir_of(&place).join(RESULT))?;
+                let Some(done) = done else {
                     // An earlier cycle can have ended with an open round.
                     if own {
                         return Err(format!("{place} is not done"));
                     }
                     break;
-                }
-                let sorted = self.on_record(&place)?;
-                let sorted = sorted.ok_or_else(|| format!("the claims of {place} are gone"))?;
+                };
+                let moves = self.moved(&done.place, &place)?;
+                let claims = self.on_record(&done.place)?;
+                let claims = claims.ok_or_else(|| format!("the claims of {place} are gone"))?;
                 let keeper = Keeper {
                     root: self.keeper.root,
                     subject: self.keeper.subject,
                     unit: &place.unit,
                 };
-                all.push((keeper.discussion(round), sorted));
+                all.push(Before {
+                    dir: keeper.discussion(round),
+                    claims,
+                    moves,
+                });
             }
         }
         Ok(all)
@@ -509,7 +548,7 @@ impl Review<'_> {
             })
             .collect();
         Ok(if gaps.is_empty() {
-            Ok(inventory)
+            Ok(with_gaps(map, inventory, earlier)?)
         } else {
             Err(Stand::Held(Held::Incomplete(gaps)))
         })
@@ -541,46 +580,35 @@ impl Review<'_> {
                 files: material,
                 spec: &spec,
             },
-            lines: &|name| trees.lines(name),
+            lines: &|name| lines(&trees, name),
             limit: PART_TOKENS,
             lost: calls.lost,
+            begin: Some(calls.begin),
             restored: None,
         };
-        let done = self.on_record(&found.place)?.is_some();
-        if let Some(plan) = sorting::begin(&asked)?.filter(|_| !done) {
-            let batch: Vec<CallId> = (1..)
-                .zip(&plan.parts)
-                .map(|(part, _)| judge_call(&found.place, &judge, Duty::Sort, part))
-                .collect::<Result<_, _>>()?;
-            if let Some(why) = (calls.begin)(&batch)? {
-                return Ok(Err(Stand::Held(Held::Refused(why))));
-            }
-        }
         Ok(match sorting::sort(&asked, calls.launch)? {
             Sorted::Done(sorted) => Ok(*sorted),
             Sorted::Stopped => Err(Stand::Held(Held::Stopped)),
             Sorted::SignedOut(party) => Err(Stand::Held(Held::SignedOut(party))),
             Sorted::NotLaunched(why) => Err(Stand::Held(Held::NotLaunched(why))),
+            Sorted::Refused(why) => Err(Stand::Held(Held::Refused(why))),
             Sorted::Uncertain(open) => Err(Stand::Held(Held::Uncertain(open))),
         })
     }
 
-    /// The files of the frozen trees at the commits that are read.
-    fn trees(&self) -> Result<Trees, String> {
+    /// The files of each frozen tree at the commits that are read, by its name.
+    fn trees(&self) -> Result<Vec<(String, Trees)>, String> {
         let trees = self.cycle().join("trees");
-        let all: Vec<(PathBuf, Revision)> = (self.snapshot.revisions.iter())
-            .map(|it| (trees.join(it.tree()), it.revision()))
-            .collect();
-        let all: Vec<_> = all.iter().map(|(tree, it)| (tree.as_path(), it)).collect();
-        Trees::new(&all)
+        (self.snapshot.revisions.iter())
+            .map(|it| {
+                let own = Trees::new(&[(&trees.join(it.tree()), &it.revision())])?;
+                Ok((it.tree(), own))
+            })
+            .collect()
     }
 
     /// Begin the discussion of the driver, the generic reviewer and its peer.
-    fn begin_discussion(
-        &self,
-        sorted: &Inventory,
-        earlier: &[(PathBuf, Inventory)],
-    ) -> Result<(), String> {
+    fn begin_discussion(&self, sorted: &Inventory, earlier: &[Before<'_>]) -> Result<(), String> {
         let seats = [GENERIC, PEER].map(|role| {
             let role = Party::new(role)?;
             let stand_in = self.panel.substitute(&role);
@@ -655,20 +683,6 @@ impl Review<'_> {
         } else {
             Duty::Discuss
         };
-        let batch: Vec<CallId> = (others.iter())
-            .map(|role| CallId {
-                place: place.clone(),
-                reviewer: role.clone(),
-                stands_for: None,
-                assignment: whole.clone(),
-                duty,
-                part: 1,
-                attempt: 1,
-            })
-            .collect();
-        if let Some(why) = (calls.begin)(&batch)? {
-            return Ok(Some(Held::Refused(why)));
-        }
         let ends = at_once(others, |role| {
             let own = (calls.runs_on)(self.panel.reviewer(role)?);
             let stand_in = self.panel.substitute(role).map(calls.runs_on);
@@ -688,6 +702,7 @@ impl Review<'_> {
                 review: material,
                 // The last one counted is the one that is open.
                 lost: calls.lost.iter().rev().find(of),
+                begin: Some(calls.begin),
             };
             make(with.conversation)?;
             held.negotiate(&with, &mut |call, launch, stage| {
@@ -705,8 +720,9 @@ impl Review<'_> {
                 }
                 Negotiated::Nobody(why) => Held::NoNegotiator(role.clone(), why),
                 Negotiated::Stopped => Held::Stopped,
-                Negotiated::SignedOut => Held::SignedOut(role.clone()),
+                Negotiated::SignedOut(party) => Held::SignedOut(party),
                 Negotiated::NotLaunched(why) => Held::NotLaunched(why),
+                Negotiated::Refused(why) => Held::Refused(why),
             };
             other = other.or(Some(end));
         }
@@ -739,6 +755,20 @@ pub fn judged_map(
     Ok(map)
 }
 
+/// The most lines of the file `name`. Below a tree's name it is a file of that
+/// tree alone, and otherwise of any.
+fn lines(trees: &[(String, Trees)], name: &str) -> Result<usize, String> {
+    for (tree, files) in trees {
+        let own = name.split_once(tree.as_str());
+        let own = own.filter(|(before, _)| before.is_empty() || before.ends_with('/'));
+        if let Some(path) = own.and_then(|(_, rest)| rest.strip_prefix('/')) {
+            return files.exactly(path);
+        }
+    }
+    let mut all = trees.iter().map(|(_, files)| files.lines(name));
+    all.try_fold(0, |most, one| Ok(most.max(one?)))
+}
+
 /// Refuse a map that says of an obligation that it could not be examined.
 fn nothing_blocked(map: &Map) -> Result<(), String> {
     if map.ledger.summary().is_complete() {
@@ -757,7 +787,9 @@ fn nothing_blocked(map: &Map) -> Result<(), String> {
 pub const SCOPE: &str = "The subject is a whole epic as it stands after all its children landed. \
 `epic/sources/` has the texts that its requirements come from, frozen: the epic, its children and what \
 they name. `epic/map.json` has the ledger of the obligations with their evidence, the interfaces, the \
-carried items and the areas. `epic/changes.md` names each PR with the tree and the commits of its change.";
+carried items and the areas. `epic/carried.json` has what the children's reviews and the last cycle \
+handed on, whole: last repairs that nobody checked, disagreements, serious defects that are open and \
+gaps. `epic/changes.md` names each PR with the tree and the commits of its change.";
 
 /// What every reviewer of the epic reads: paths beside its brief, and texts.
 ///
@@ -771,6 +803,9 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
         })
         .collect();
     files.push(("epic/map.json".to_owned(), write(map)?));
+    let carried = serde_json::to_string_pretty(&snapshot.gathered.carried);
+    let carried = carried.map_err(|error| error.to_string())?;
+    files.push(("epic/carried.json".to_owned(), format!("{carried}\n")));
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();

@@ -10,7 +10,10 @@ use super::{
 };
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
-    implement_epic::grand_review::{Findings, FindingsId, earlier, findings, projects},
+    implement_epic::{
+        epic_snapshot::renamed,
+        grand_review::{Findings, FindingsId, earlier, findings, projects},
+    },
     review_engine::{
         asking::Request,
         claims::Inventory,
@@ -126,20 +129,37 @@ impl Held<'_> {
     }
 }
 
+/// One settled round of an epic's review.
+pub struct Before<'a> {
+    /// The folder of its discussion.
+    pub dir: PathBuf,
+    /// Its claims, as they were written.
+    pub claims: Inventory,
+    /// What gives its projects the names that the review has now.
+    pub moves: &'a [(String, String)],
+}
+
 /// What the settled `rounds` of an epic's review confirmed, for the next
-/// discussion. Each is the folder of its discussion, and its claims.
+/// discussion, all by the names that the projects have now.
 ///
 /// # Errors
 /// One isn't settled, or has findings that nobody worded.
-pub fn known(rounds: &[(PathBuf, Inventory)]) -> Result<Vec<Earlier>, String> {
+pub fn known(rounds: &[Before<'_>]) -> Result<Vec<Earlier>, String> {
     let (mut settled, mut told) = (Vec::new(), Vec::new());
-    for (dir, inventory) in rounds {
-        let held = Held::again(dir, inventory)?;
+    for Before { dir, claims, moves } in rounds {
+        let held = Held::again(dir, claims)?;
         let Told::Findings(findings) = held.told()? else {
-            return Err(format!("{}: not every finding is worded", inventory.place));
+            return Err(format!("{}: not every finding is worded", claims.place));
         };
-        told.extend(findings);
-        settled.push((held.is_settled()?, held.given()?, inventory));
+        for one in &findings {
+            told.push(renamed(one, moves)?);
+        }
+        let mut given = held.given()?;
+        for one in &mut given {
+            one.record = renamed(&one.record, moves)?;
+        }
+        let settlement = renamed(&held.is_settled()?, moves)?;
+        settled.push((settlement, given, renamed(claims, moves)?));
     }
     let positions: Vec<_> = (settled.iter())
         .map(|(_, given, _)| |named: &RecordRef| named_in(given, named))

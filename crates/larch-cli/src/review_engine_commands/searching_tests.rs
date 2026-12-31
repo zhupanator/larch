@@ -252,6 +252,7 @@ mod review_engine_searching_tests {
                 holds: &|_| Ok(true),
                 ledger: ledger(),
                 lost: &[],
+                begin: None,
                 restored: None,
             };
             let sorted = sort(&asked, &|call: &CallId, chosen: &Launch, _: &Path| {

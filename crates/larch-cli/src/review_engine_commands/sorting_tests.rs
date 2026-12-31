@@ -87,6 +87,8 @@ mod review_engine_sorting_tests {
         out: Vec<(&'static str, Out)>,
         lost: Vec<Launched>,
         restored: Option<(Plan, Option<Inventory>)>,
+        /// The duty whose batches may not begin.
+        refused: Option<Duty>,
     }
 
     impl Round {
@@ -150,6 +152,7 @@ mod review_engine_sorting_tests {
                 out: Vec::new(),
                 lost: Vec::new(),
                 restored: None,
+                refused: None,
             }
         }
 
@@ -214,6 +217,10 @@ mod review_engine_sorting_tests {
                 lines: &|name| Ok(usize::from(name == "src/a.rs")),
                 limit: self.limit,
                 lost: &self.lost,
+                begin: Some(&|batch| {
+                    let refused = batch.iter().any(|it| Some(it.duty) == self.refused);
+                    Ok(refused.then(|| "the tripwire".to_owned()))
+                }),
                 restored: (self.restored.as_ref()).map(|(plan, sorted)| Restored {
                     plan,
                     sorted: sorted.as_ref(),
@@ -396,6 +403,30 @@ mod review_engine_sorting_tests {
         other.material[0].1.push_str(" And more.");
         let why = other.sort(&nobody).expect_err("another issue text");
         assert!(why.contains("another judge, brief or material"), "{why}");
+    }
+
+    /// The comparison of the parts is a batch of its own, and is let begin only
+    /// once they are answered (#9563).
+    #[test]
+    fn each_batch_is_let_begin_when_it_is_due() {
+        let mut round = Round::split(2);
+        let refused = Ok(Sorted::Refused("the tripwire".to_owned()));
+        round.refused = Some(Duty::Sort);
+        assert_eq!(round.sort(&nobody), refused);
+        round.refused = Some(Duty::Join);
+        let parts = round.sort(&|call, brief| {
+            assert_eq!(call.duty, Duty::Sort);
+            all(brief, KEEP)
+        });
+        assert_eq!((parts, round.calls().len()), (refused, 2));
+        round.refused = None;
+        let sorted = round.done(&|call, _| {
+            assert_eq!(call.duty, Duty::Join);
+            says("none")
+        });
+        // What is only read again asks for nothing.
+        round.refused = Some(Duty::Sort);
+        assert_eq!(round.done(&nobody), sorted);
     }
 
     /// A second command finds the round taken, and changes nothing.

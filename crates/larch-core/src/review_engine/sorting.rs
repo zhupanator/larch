@@ -175,7 +175,7 @@ pub fn call(place: &Place, judge: &Party, duty: Duty, part: u32) -> Result<CallI
 
 /// A file and line as a text names it.
 static PLACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([\w@+./-]*[\w@+-]):(\d+)").expect("a static expression"));
+    LazyLock::new(|| Regex::new(r"([\w@+./~-]*[\w@+~-]):(\d+)").expect("a static expression"));
 
 /// The files that `text` names with a line.
 pub(crate) fn places(text: &str) -> impl Iterator<Item = (&str, usize)> {

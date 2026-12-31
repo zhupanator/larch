@@ -18,10 +18,12 @@ use super::{
     review_cli::ReviewClone,
     write_atomic,
 };
-use crate::review_engine_commands::grand::{MAP, TO_JUDGE, judged_map};
+use crate::review_engine_commands::{
+    driving::written,
+    grand::{MAP, TO_JUDGE, judged_map},
+};
 use clap::Args;
 use larch_core::{
-    OrderedJson,
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
@@ -110,14 +112,10 @@ fn kept<T: Record<Id = Place>>(
     place: &Place,
     moves: &Moves,
 ) -> Result<Option<T>, String> {
-    let Some(text) = read_optional_text(path)? else {
+    let Some(record) = written::<T>(path)? else {
         return Ok(None);
     };
-    let name = path.display().to_string();
-    // A key that is there twice could hide what the first one says.
-    OrderedJson::parse_unique(&text)
-        .map_err(|error| format!("{name}: {}", bounded(&error.to_string())))?;
-    let record: T = record::take(&name, &text).map_err(|why| why.to_string())?;
+    let name = path.display();
     let found = renamed(&record.id(), moves)?;
     if found == *place {
         Ok(Some(record))

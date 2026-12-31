@@ -6,11 +6,12 @@ use super::{
     grand_review::{Findings, New, Reference, new_defects},
 };
 use crate::review_engine::{
-    claims::{Examined, Inventory},
+    claims::{Examined, Inventory, Proposal},
+    ledger::Status,
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
     settled::Settlement,
-    subject::{Digest, Obligation, Party, Place, Severity, distinct},
+    subject::{Assignment, Digest, FindingRef, Obligation, Party, Place, Severity, distinct},
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -86,6 +87,52 @@ pub fn unexamined(map: &Map, inventory: &Inventory, generic: &[Party]) -> Vec<Ob
         })
     });
     owed
+}
+
+/// `inventory` with a claim for each obligation that `map` calls a gap: the driver
+/// found it, and nobody has judged it. `before` are the claims of earlier rounds.
+///
+/// # Errors
+/// As [`Inventory::with`].
+pub fn with_gaps(
+    map: &Map,
+    inventory: Inventory,
+    before: &[Inventory],
+) -> Result<Inventory, String> {
+    let gaps = map.ledger.obligations.iter();
+    let gaps: Vec<_> = gaps.filter(|it| it.status == Status::Gap).collect();
+    if gaps.is_empty() {
+        return Ok(inventory);
+    }
+    let texts: Vec<(String, String)> = gaps
+        .iter()
+        .map(|one| {
+            let looked = [&one.code_evidence, &one.test_evidence];
+            let looked = looked.map(|it| it.all().join(", "));
+            let text = format!(
+                "Situation: the epic demands: {}\nExpected: it is there, with its evidence\nActual: {}\nAssumption: the map of the epic is right about it. Its evidence: code {}; tests {}\n",
+                one.requirement, one.reason, looked[0], looked[1]
+            );
+            (format!("requirement {}", one.id), text)
+        })
+        .collect();
+    let (finder, assignment) = (Party::new("driver")?, Assignment::new("map")?);
+    let record = Digest::of(&write(map)?);
+    let place = inventory.place.clone();
+    let raised = (1..).zip(&texts).map(|(number, (at, text))| Proposal {
+        from: FindingRef {
+            place: place.clone(),
+            finder: finder.clone(),
+            assignment: assignment.clone(),
+            number,
+            record: record.clone(),
+        },
+        title: "An obligation of the epic is not met",
+        at,
+        text,
+        older: None,
+    });
+    inventory.with(raised.collect(), before)
 }
 
 impl GrandResult {

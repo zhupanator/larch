@@ -2,7 +2,9 @@
 mod review_engine_grand_tests {
     use super::super::{
         driving::{Brought, Ledger, Out},
-        grand::{Calls, Discovered, Discovering, Held, Question, Review, Stand, TO_JUDGE},
+        grand::{
+            Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
+        },
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
         searching::{Asked, Searched, search, together},
@@ -11,10 +13,10 @@ mod review_engine_grand_tests {
         implement_epic::{
             cost::prices::Billing,
             epic_snapshot::{
-                Change, Child, Collected, Gathered, Pinned, Role, Snapshot, Source, Touched,
-                TreePath, criteria,
-                map::{Interface, Judged, Kind, inventory},
-                place,
+                Carried, Change, Child, Collected, Gathered, Handed, Pinned, Role, Snapshot,
+                Source, Touched, TreePath, criteria,
+                map::{Interface, Judged, Kind, Map, inventory},
+                place, renamed,
             },
             grand_result::{Count, GrandResult, owed},
         },
@@ -29,8 +31,8 @@ mod review_engine_grand_tests {
             record::write,
             searching::{Material, collect},
             subject::{
-                Assignment, Commit, Digest, Evidence, EvidenceKind, Obligation, Party, Revision,
-                Unit,
+                Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party,
+                Revision, Unit,
             },
         },
     };
@@ -44,6 +46,8 @@ mod review_engine_grand_tests {
 
     const EPIC: &str = "a/app#1";
     const TREE: &str = "a~app@main";
+    /// The tree once the project has another name.
+    const NEW: &str = "b~app@main";
 
     fn party(id: &str) -> Party {
         Party::new(id).expect("party")
@@ -91,6 +95,8 @@ mod review_engine_grand_tests {
         /// The batches that were let begin, by their sizes.
         batches: Mutex<Vec<usize>>,
         told: Mutex<Vec<Question>>,
+        /// The epic's changes of name.
+        moves: Vec<(String, String)>,
     }
 
     impl Epic {
@@ -119,7 +125,30 @@ mod review_engine_grand_tests {
                 launched: Mutex::default(),
                 batches: Mutex::default(),
                 told: Mutex::default(),
+                moves: Vec::new(),
             }
+        }
+
+        /// The next cycle, once the project got the name `b/app`.
+        fn moved(mut self) -> Self {
+            self.moves = vec![("a/app".to_owned(), "b/app".to_owned())];
+            let mut next = renamed(&self.snapshot, &self.moves).expect("renamed");
+            next.place.unit = Unit::Epic { cycle: 2 };
+            let of = |cycle: u8| self.folder.path().join(format!("cycle-{cycle}"));
+            fs::create_dir_all(of(2).join("trees")).expect("trees");
+            fs::rename(
+                of(1).join("trees").join(TREE),
+                of(2).join("trees").join(NEW),
+            )
+            .expect("the tree");
+            self.id = Digest::of(&write(&next).expect("snapshot"));
+            let open = serde_json::to_string(&Judged::open(&next, &self.id)).expect("questions");
+            fs::write(of(2).join(TO_JUDGE), open).expect("questions");
+            (self.snapshot, self.unit) = (next, Unit::Epic { cycle: 2 });
+            let judged = self.judged(Status::Satisfied);
+            let judged = judged.replace(TREE, NEW).replace("a/app", "b/app");
+            self.answer("map", &judged).expect("the map");
+            self
         }
 
         fn with<T>(&self, act: impl FnOnce(&Review<'_>) -> T) -> T {
@@ -131,10 +160,11 @@ mod review_engine_grand_tests {
                 round: 1,
                 keeper: &Keeper {
                     root: &root,
-                    subject: EPIC,
+                    subject: &self.snapshot.place.subject,
                     unit: &self.unit,
                 },
                 panel: &self.panel,
+                moves: &self.moves,
             })
         }
 
@@ -455,7 +485,7 @@ mod review_engine_grand_tests {
                     positions(&request, &wants(call.reviewer.as_str())),
                 )
             }
-            Duty::Join | Duty::Check => panic!("{call}"),
+            Duty::Join | Duty::Check | Duty::Confirm => panic!("{call}"),
         }
     }
 
@@ -507,7 +537,7 @@ mod review_engine_grand_tests {
             let answer = positions(&request, &wants("driver"));
             epic.answer(name, &answer).expect("a position");
         }
-        assert_eq!(*epic.batches.lock().expect("batches"), [1, 1, 2, 2]);
+        assert_eq!(*epic.batches.lock().expect("batches"), [1; 6]);
         assert_eq!(epic.launched().len(), 6);
 
         let stand = epic
@@ -628,6 +658,104 @@ mod review_engine_grand_tests {
         assert_eq!(epic.launched(), [lost_one]);
         assert_eq!(result.confirmed, Count::default());
         assert!(epic.told.lock().expect("told").is_empty());
+    }
+
+    /// What the generic reviewer alone finds, and says it of everything.
+    fn alone(given: &Discovering<'_>) -> Result<Discovered, String> {
+        let finders = [(party("epic-generic"), assignment("whole"))];
+        searches(given, &finders, &|_| true)
+    }
+
+    /// A gap that the driver saw is a claim, though no reviewer raised it. The judge
+    /// may refute it by a line of the frozen tree, under the tree's name.
+    #[test]
+    fn a_gap_of_the_map_is_judged() {
+        let epic = Epic::new();
+        epic.answer("map", &epic.judged(Status::Gap))
+            .expect("the map");
+        let says = |call: &CallId, stage: &Path| {
+            if call.duty == Duty::Search {
+                return finds(stage, false);
+            }
+            assert_eq!(call.duty, Duty::Sort);
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            assert!(brief.contains("half of it is missing"), "{brief}");
+            let line = |id| format!("B00{id} | DISCARD | false | {TREE}/src/a.rs:1 has it");
+            brought(Ran::Answered, format!("{}\n{}", line(1), line(2)))
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        let Ok(Stand::Done(result)) = stand else {
+            panic!("{stand:?}");
+        };
+        assert_eq!((result.gaps, result.confirmed), (2, Count::default()));
+        assert_eq!(
+            epic.launched(),
+            ["epic-generic whole", "epic-judge sort-1-1"]
+        );
+    }
+
+    /// The answers are about the map that the reviewers read, so another one is
+    /// refused once they began.
+    #[test]
+    fn a_map_that_changed_after_the_search_is_refused() {
+        let epic = Epic::mapped();
+        let held = |_: &Discovering<'_>| Ok(Discovered::Held(Held::Stopped));
+        let stand = epic.goes((&[], ledger()), &held, &nobody);
+        assert_eq!(stand, Ok(Stand::Held(Held::Stopped)));
+        let other = serde_json::from_str(&epic.judged(Status::Gap)).expect("judged");
+        let other = Map::of(&epic.snapshot, &epic.id, other).expect("a map");
+        let file = epic.folder.path().join("cycle-1").join(MAP);
+        fs::write(file, write(&other).expect("written")).expect("changed");
+        let why = epic.goes((&[], ledger()), &held, &nobody);
+        let why = why.expect_err("another map");
+        assert!(why.contains("is not the map that"), "{why}");
+    }
+
+    /// A cycle reads the one before it after the epic's project got another name:
+    /// what was judged there isn't judged again.
+    #[test]
+    fn an_earlier_cycle_is_read_under_its_old_name() {
+        let epic = Epic::mapped();
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Search => finds(stage, true),
+            _ => brought(
+                Ran::Answered,
+                "B001 | DISCARD | minor | a rerun gets past it".to_owned(),
+            ),
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
+        epic.launched();
+
+        let epic = epic.moved();
+        let again = |_: &CallId, stage: &Path| {
+            let found = finds(stage, true);
+            brought(Ran::Answered, found.answer.replace(TREE, NEW))
+        };
+        let panel = |given: &Discovering<'_>| {
+            assert_eq!(given.earlier[0].place.subject, "b/app#1");
+            alone(given)
+        };
+        let stand = epic.goes((&[], ledger()), &panel, &again);
+        assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
+        assert_eq!(epic.launched(), ["epic-generic whole"]);
+    }
+
+    /// Everybody reads what the children handed on, and not its name alone.
+    #[test]
+    fn what_was_handed_on_is_in_the_material() {
+        let epic = Epic::mapped();
+        let judged = serde_json::from_str(&epic.judged(Status::Satisfied)).expect("judged");
+        let map = Map::of(&epic.snapshot, &epic.id, judged).expect("a map");
+        let mut snapshot = epic.snapshot;
+        snapshot.gathered.carried = vec![Carried {
+            id: ItemId::new("s1.q3").expect("id"),
+            step: Some("s1".to_owned()),
+            what: Handed::Named("unread:q3".to_owned()),
+        }];
+        let files = material(&snapshot, &map).expect("files");
+        let own = files.iter().find(|(name, _)| name == "epic/carried.json");
+        assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
     }
 
     /// Nothing is launched once the caller lets nothing begin.

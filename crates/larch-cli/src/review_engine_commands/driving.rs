@@ -10,6 +10,7 @@ use crate::{
 };
 use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
+    OrderedJson,
     implement_epic::{cost::prices::PriceTable, panel_answer::Fault},
     review_engine::{
         call::{CallId, Duty},
@@ -17,8 +18,9 @@ use larch_core::{
             Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
             Ran, Reply, RunsOn, Spent, State, Terms, attempts,
         },
+        ledger::bounded,
         material::earlier_file,
-        record::{Record, read, write},
+        record::{Record, read, take, write},
         subject::Unit,
     },
     reviewer_panel::Outcome,
@@ -515,6 +517,19 @@ pub(super) fn text(path: &Path) -> Result<Option<String>, String> {
 pub(super) fn load<T: Record>(dir: &Path, name: &str, id: &T::Id) -> Result<Option<T>, String> {
     let text = text(&dir.join(name))?;
     read(name, text.as_deref(), id).map_err(|fault| fault.to_string())
+}
+
+/// The record at `path`, whichever it is.
+pub fn written<T: Record>(path: &Path) -> Result<Option<T>, String> {
+    let Some(text) = text(path)? else {
+        return Ok(None);
+    };
+    let name = path.display().to_string();
+    // A key that is there twice could hide what the first one says.
+    OrderedJson::parse_unique(&text)
+        .map_err(|error| format!("{name}: {}", bounded(&error.to_string())))?;
+    let record = take(&name, &text).map_err(|why| why.to_string())?;
+    Ok(Some(record))
 }
 
 pub fn save<T: Record>(dir: &Path, name: &str, record: &T) -> Result<(), String> {

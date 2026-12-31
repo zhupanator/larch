@@ -145,6 +145,7 @@ pub mod repair_children;
 pub mod reports;
 pub mod requests;
 pub mod reread;
+pub mod resolution;
 pub mod reviewed;
 pub mod reviewer_admission;
 pub mod rounds;

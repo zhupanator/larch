@@ -229,13 +229,12 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     // The very hand-back written once more is still the one that was recorded,
     // also when something else of the step was recorded since.
     let receipt = if again {
-        fs::read_to_string(dir.join(RECORDED))
-            .unwrap_or_default()
+        read_optional_file(&dir.join(RECORDED))?
             .lines()
             .filter_map(RecordLine::parse)
             .rfind(|line| line.digest == digest)
     } else {
-        last_receipt(dir, &digest, modified(&file)?)
+        last_receipt(dir, &digest, modified(&file)?)?
     };
     if let Some(last) = receipt
         // Refused when another hand-back's recording is unfinished.
@@ -703,9 +702,17 @@ pub(super) fn read_handback(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
 
 /// The last receipt in the step directory `dir`, when it is that of the
 /// hand-back of `digest`, last written at `written`, and not written since.
-fn last_receipt(dir: &Path, digest: &str, written: jiff::Timestamp) -> Option<RecordLine> {
-    let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
-    recording::last_record(&recorded).filter(|last| last.replays(digest, written))
+///
+/// # Errors
+/// Names a file that can't be read: whether the hand-back was recorded is then
+/// unknown.
+fn last_receipt(
+    dir: &Path,
+    digest: &str,
+    written: jiff::Timestamp,
+) -> Result<Option<RecordLine>, String> {
+    let recorded = read_optional_file(&dir.join(RECORDED))?;
+    Ok(recording::last_record(&recorded).filter(|last| last.replays(digest, written)))
 }
 
 /// Whether the hand-back in `dir` was recorded whole and not written since, by
@@ -717,10 +724,11 @@ pub(super) fn is_recorded(dir: &Path, receipts: &[PathBuf]) -> Result<bool, Stri
     let (file, bytes) = read_handback(dir)?;
     let (digest, written) = (recording::digest(&bytes), modified(&file)?);
     let begun = unfinished::read(dir)?.is_some_and(|kept| kept.digest == digest);
-    Ok(!begun
-        && receipts
-            .iter()
-            .any(|dir| last_receipt(dir, &digest, written).is_some()))
+    let mut recorded = false;
+    for dir in receipts {
+        recorded |= last_receipt(dir, &digest, written)?.is_some();
+    }
+    Ok(!begun && recorded)
 }
 
 /// The line for a hand-back at `resolved` recorded whole as `last` and not

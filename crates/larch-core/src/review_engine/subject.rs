@@ -329,7 +329,7 @@ impl EvidenceKind {
     pub(super) const ALL: [Self; 4] = [Self::Test, Self::Contract, Self::Code, Self::Run];
 
     /// The word an answer names it by.
-    pub(super) const fn word(self) -> &'static str {
+    pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Test => "test",
             Self::Contract => "contract",

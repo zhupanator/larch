@@ -451,6 +451,25 @@ pub struct Map {
 }
 
 impl Map {
+    /// It with other ids for the carried items: `names` has the new one by the old.
+    #[must_use]
+    pub fn with_items(mut self, names: &BTreeMap<ItemId, ItemId>) -> Self {
+        let linked = self.requirements.iter_mut().flat_map(|it| &mut it.carried);
+        let ids = linked.map(|it| &mut it.item).chain(&mut self.carried);
+        let ids = ids.chain(self.areas.iter_mut().flat_map(|it| &mut it.carried));
+        for id in ids {
+            if let Some(other) = names.get(id) {
+                *id = other.clone();
+            }
+        }
+        for (id, other) in names {
+            if let Some(about) = self.about.remove(id.as_str()) {
+                self.about.insert(other.to_string(), about);
+            }
+        }
+        self
+    }
+
     /// The map of `snapshot`, whose id is `id`, as `judged` has it.
     ///
     /// # Errors

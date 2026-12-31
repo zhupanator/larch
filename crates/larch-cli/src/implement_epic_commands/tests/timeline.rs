@@ -308,6 +308,7 @@ mod timeline_tests {
                     let mut state = world.forge.state();
                     let settings = state.settings.get_mut(project).expect("settings");
                     settings.public_files = public;
+                    drop(state);
                 }
                 let step = Step::new("s1", StepKind::Issue, None);
                 let table = StateTable::new(vec![step]);

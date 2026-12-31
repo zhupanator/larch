@@ -634,12 +634,13 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         patch.as_deref(),
     );
     let hidden = hidden_words(forge, run.as_ref(), epic).await?;
-    let public = shown(&hidden, withheld_words::costs, Some(text)).unwrap_or_default();
+    let public = shown(&hidden, withheld_words::costs, text);
     write_comments(forge, epic, "costs", key, &public).await?;
     // The loop driver's cut is recorded once its comment is written.
     priced.driver.record()?;
-    if let Some(anomalies) = &shown(&hidden, withheld_words::anomalies, anomalies) {
-        write_comments(forge, epic, "anomalies", key, anomalies).await?;
+    if let Some(anomalies) = anomalies {
+        let public = shown(&hidden, withheld_words::anomalies, anomalies);
+        write_comments(forge, epic, "anomalies", key, &public).await?;
     }
     let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));
     Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))

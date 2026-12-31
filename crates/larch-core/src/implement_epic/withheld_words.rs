@@ -19,7 +19,7 @@ use super::{
     reports::SkillSteps,
     shared_notes, split, sync,
     table::{WaitingRow, is_issue_ref, reference_parts},
-    timeline::{Form as _, LandingNote, PHASES_2, Start, Text, parse},
+    timeline::{Form as _, PHASES_2, Start, Text, parse},
     unreviewed::{self, Accepted},
     waiting::question_number,
     withheld_paths,
@@ -385,8 +385,7 @@ fn formed(form: Text, said: &str) -> String {
             it.jobs = [format!("{} checks withheld", it.jobs.len())].into();
             it.to_string()
         }
-        Text::Landing(LandingNote::Conflict { .. })
-        | Text::Rows(_)
+        Text::Rows(_)
         | Text::Conflict(_)
         | Text::Start(_)
         | Text::Wait(_)
@@ -707,8 +706,8 @@ mod tests {
                 "escalate: words withheld".to_owned(),
             ),
         ];
-        let lines = |texts: &mut dyn Iterator<Item = &str>| -> String {
-            texts.map(|text| format!("{time} {text}\n")).collect()
+        let lines = |texts: &mut dyn Iterator<Item = &str>| {
+            texts.fold(String::new(), |all, text| format!("{all}{time} {text}\n"))
         };
         let own = lines(
             &mut kept

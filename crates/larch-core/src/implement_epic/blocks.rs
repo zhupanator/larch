@@ -655,9 +655,11 @@ pub fn plan_rows(
 /// The mark a plan row's What carries while it is its step's note.
 pub const NO_TITLE: &str = " (the note: no title yet)";
 
-/// The What text the epic `body` already gives each step: its plan block's
-/// rows, less those still marked [`NO_TITLE`] or withheld; before the first checkpoint
-/// (no plan or state block), the body's own first `Step` table's.
+/// The What text the epic `body` already gives each step.
+///
+/// These are its plan block's rows, less those still marked [`NO_TITLE`] or
+/// withheld; before the first checkpoint (no plan or state block), the body's
+/// own first `Step` table's.
 #[must_use]
 pub fn known_what(body: &str) -> BTreeMap<String, String> {
     let plan = read_block(body, "plan");

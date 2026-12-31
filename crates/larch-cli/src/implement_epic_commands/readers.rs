@@ -103,7 +103,7 @@ pub(super) fn marks(run: &Run, hidden: &Hidden) -> Result<Marks, String> {
         Ok(mut file) => {
             let key = uuid::Uuid::new_v4().simple().to_string();
             file.write_all(key.as_bytes()).map_err(failed)?;
-            file.sync_all().map_err(failed)?;
+            larch_core::durable::flush(&file).map_err(failed)?;
             Ok(Marks::new(key))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

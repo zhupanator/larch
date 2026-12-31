@@ -151,8 +151,8 @@ fn start_run_with(
         }
         let body = parts::unfold(forge, &epic, &view.body).await?;
         // What this session reads; what it may write over is judged as it is.
-        let whole = readers::whole(Some(&args.scratch.join("implement-epic")), &body);
-        let loaded = blocks::read_state(&whole, &super::bindings::runs())?;
+        let read = readers::whole(Some(&args.scratch.join("implement-epic")), &body);
+        let loaded = blocks::read_state(&read, &super::bindings::runs())?;
         progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
         let slug = run_slug(&epic);
@@ -197,8 +197,8 @@ fn start_run_with(
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
-        let unread = readable_continuation(&whole).is_none()
-            && blocks::read_block(&whole, "continuation").is_some();
+        let unread = readable_continuation(&read).is_none()
+            && blocks::read_block(&read, "continuation").is_some();
         let missing = readers::missing_line(loaded.as_ref(), unread);
         match loaded {
             Some(state) => {
@@ -209,13 +209,13 @@ fn start_run_with(
             None => lines.push("state none".to_owned()),
         }
         lines.extend(missing);
-        relist(&run, args, &whole)?;
+        relist(&run, args, &read)?;
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
         }
         lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
-        let continuation = readable_continuation(&whole);
+        let continuation = readable_continuation(&read);
         lines.push(keep_continuation(&run, continuation.as_deref())?);
         if let Some(text) = continuation {
             let whose = "the epic's continuation";
@@ -897,12 +897,8 @@ pub(super) async fn write_comments(
 type Update = Result<Option<String>, String>;
 
 /// `text` of a comment about the whole session, as the epic shows it.
-pub(super) fn shown(
-    hidden: &Hidden,
-    withheld: fn(&str) -> String,
-    text: Option<String>,
-) -> Option<String> {
-    text.map(|text| if hidden.any() { withheld(&text) } else { text })
+pub(super) fn shown(hidden: &Hidden, withheld: fn(&str) -> String, text: String) -> String {
+    if hidden.any() { withheld(&text) } else { text }
 }
 
 /// A run file as an update of the comment it fills: `None` when the run has
@@ -1734,23 +1730,18 @@ pub async fn checkpoint_with(
             .filter(|line| line.starts_with("driver "))
             .cloned(),
     );
-    lines.push(
-        notes
-            .lines()
-            .next()
-            .unwrap_or("continuation none")
-            .to_owned(),
-    );
+    let continued = notes.lines().next();
+    lines.push(continued.unwrap_or("continuation none").to_owned());
     let comments = [
         ("timeline", timeline_text),
         (
             "anomalies",
             update_from(run, "anomalies.md")
-                .map(|text| shown(&hidden, withheld_words::anomalies, text)),
+                .map(|text| text.map(|text| shown(&hidden, withheld_words::anomalies, text))),
         ),
         (
             "costs",
-            Ok(shown(&hidden, withheld_words::costs, costs_text)),
+            Ok(costs_text.map(|text| shown(&hidden, withheld_words::costs, text))),
         ),
     ];
     lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);

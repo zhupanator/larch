@@ -729,10 +729,9 @@ pub fn start_session(
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
     let body = super::readers::whole(dir.parent(), start.body);
     let state = blocks::read_state(&body, &super::bindings::runs())?;
-    let steps = state.as_ref().map_or_else(
-        || "steps\tnone".to_owned(),
-        |state| tabbed(&blocks::steps_line(&state.table)),
-    );
+    let steps = state
+        .as_ref()
+        .map(|state| tabbed(&blocks::steps_line(&state.table)));
     let given = delivery(dir, state.as_ref(), &body)?;
     let spend = spend_line(start.comments);
     let transcript = start.transcript.display().to_string();
@@ -816,7 +815,7 @@ pub fn start_session(
         format!("id\t{}", issued.id),
         format!("continuation\t{continuation}"),
         format!("answers\t{answers}"),
-        steps,
+        steps.unwrap_or_else(|| "steps\tnone".to_owned()),
         spend,
         format!("limit\t{limit}"),
         format!("tripwire\t{tripwire}"),

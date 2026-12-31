@@ -131,11 +131,12 @@ mod readers_tests {
         let state = world.forge.state();
         let issue = &state.issues[&world.run.epic()];
         let comments = issue.comments.iter().map(|comment| comment.body.as_str());
-        [issue.body.as_str()]
-            .into_iter()
+        let shown = std::iter::once(issue.body.as_str())
             .chain(comments)
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        drop(state);
+        shown
     }
 
     /// A public epic with a private step, a private group whose projects are

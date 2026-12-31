@@ -95,6 +95,7 @@ mod review_engine_discussing_tests {
                     })
                     .collect(),
                 maybe_same: Vec::new(),
+                same: Vec::new(),
             },
         }
     }

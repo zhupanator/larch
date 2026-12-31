@@ -108,6 +108,7 @@ mod review_engine_discussion_tests {
                     })
                     .collect(),
                 maybe_same: pairs.iter().map(|(a, b)| (id(*a), id(*b))).collect(),
+                same: Vec::new(),
             },
         }
     }

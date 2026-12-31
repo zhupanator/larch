@@ -7,15 +7,15 @@
 
 use super::{
     call::{CallId, Duty},
+    decision::{Decision, Route},
     record::Record,
     subject::{
         Assignment, ClaimId, Evidence, FindingRef, Obligation, Party, Place, Revision,
         check_evidence, distinct, filled,
     },
 };
-use crate::implement_epic::sorting::Decision;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A round's claims.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -84,7 +84,58 @@ pub enum Sorting {
         /// Pairs of groups, each by its first claim, that may be one defect
         /// and that no judge could tell apart.
         maybe_same: Vec<(ClaimId, ClaimId)>,
+        /// Each claim that a judge found to be the same defect as another.
+        same: Vec<Same>,
     },
+}
+
+/// One claim that lies in the group of another.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Same {
+    pub claim: ClaimId,
+    /// Another claim of its group.
+    pub of: ClaimId,
+    pub why: String,
+    /// What its own part had made of it before the last call joined the parts.
+    /// The group's outcome is what counts.
+    pub was: Option<Outcome>,
+}
+
+/// One finding as the inventory takes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Proposal<'a> {
+    pub from: FindingRef,
+    pub title: &'a str,
+    pub at: &'a str,
+    pub text: &'a str,
+    pub older: Option<&'a str>,
+}
+
+/// The lines of a finding's text that come behind its failure.
+const BEHIND: [&str; 3] = ["Rules:", "Assumption:", "Repair:"];
+
+impl Proposal<'_> {
+    /// The path or requirement, then the line: claims in this order show
+    /// neither who raised them nor how serious a finder thought them.
+    fn order(&self) -> (&str, u64, &str, String) {
+        let at = self.at.trim();
+        let (place, line) = (at.split_once(':'))
+            .and_then(|(place, rest)| {
+                let end = rest.find(|it: char| !it.is_ascii_digit());
+                Some((place, rest[..end.unwrap_or(rest.len())].parse().ok()?))
+            })
+            .unwrap_or((at, 0));
+        (place, line, self.title, failure(self.text))
+    }
+}
+
+/// What goes wrong by `text`, without what its finder cites, assumes and would
+/// do: up to the first such line, its spaces evened out.
+pub(super) fn failure(text: &str) -> String {
+    let own = |line: &&str| !BEHIND.iter().any(|label| line.starts_with(label));
+    let words = text.lines().take_while(own).flat_map(str::split_whitespace);
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Claims of one defect.
@@ -108,6 +159,32 @@ pub enum Outcome {
     },
     /// Every attempt of its part failed: it goes to the discussion undecided.
     Unfiltered,
+}
+
+impl Outcome {
+    /// Where its claims go. What no judge could decide goes to the discussion.
+    #[must_use]
+    pub const fn route(&self) -> Route {
+        match self {
+            Self::Decided { decision, .. } => decision.route(),
+            Self::Unfiltered => Route::Keep,
+        }
+    }
+}
+
+/// Where the groups of a sorted inventory go.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Routed<'a> {
+    /// To settlement: the kept ones, and those no judge could decide.
+    pub kept: Vec<&'a Group>,
+    /// To the caller's deduplicated filing route.
+    pub file: Vec<&'a Group>,
+    /// To be filed unless settlement finds them to be one defect with a kept
+    /// one. [`Settlement::released`](super::settled::Settlement::released) then
+    /// names those that go on to be filed.
+    pub held: Vec<&'a Group>,
+    /// Nowhere. Only the count and the judge's lines are told.
+    pub discarded: Vec<&'a Group>,
 }
 
 /// A decision as the judge writes it: `KEEP harm`.
@@ -159,6 +236,120 @@ fn check_calls(
 }
 
 impl Inventory {
+    /// The undecided claims of `proposals`, all that the calls `answered` raised
+    /// in the round `place`. Those of the same place and the same failure text,
+    /// the title included, are one claim. The judge names the other duplicates.
+    /// Without a claim there is nothing to decide.
+    ///
+    /// The same proposals give the same inventory, in whatever order they come.
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses.
+    pub fn collect(
+        (place, revisions): (&Place, &[Revision]),
+        answered: Vec<CallId>,
+        coverage: Vec<Coverage>,
+        mut proposals: Vec<Proposal<'_>>,
+    ) -> Result<Self, String> {
+        proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
+        let mut claims: Vec<Claim> = Vec::new();
+        let mut known: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+        for one in proposals {
+            let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let key = (even(one.at), even(one.title), failure(one.text));
+            let text = one.text.trim().to_owned();
+            let older = one.older.map(|it| it.trim().to_owned());
+            if let Some(at) = known.get(&key).copied() {
+                let claim = &mut claims[at];
+                claim.from.push(one.from);
+                if !claim.texts.contains(&text) {
+                    claim.texts.push(text);
+                }
+                claim.older = match (claim.older.take(), older) {
+                    (Some(before), Some(older)) if before != older => {
+                        Some(format!("{before}\n{older}"))
+                    }
+                    (before, older) => before.or(older),
+                };
+                continue;
+            }
+            known.insert(key, claims.len());
+            claims.push(Claim {
+                id: ClaimId::new(&format!("B{:03}", claims.len() + 1))?,
+                title: one.title.trim().to_owned(),
+                at: one.at.trim().to_owned(),
+                texts: vec![text],
+                from: vec![one.from],
+                older,
+            });
+        }
+        let inventory = Self {
+            place: place.clone(),
+            revisions: revisions.to_vec(),
+            answered,
+            coverage,
+            sorting: if claims.is_empty() {
+                Sorting::Ended {
+                    calls: Vec::new(),
+                    groups: Vec::new(),
+                    maybe_same: Vec::new(),
+                    same: Vec::new(),
+                }
+            } else {
+                Sorting::Pending
+            },
+            claims,
+        };
+        Record::check(&inventory)?;
+        Ok(inventory)
+    }
+
+    /// Where each group goes.
+    ///
+    /// # Errors
+    /// Claims that no judge's work has ended on.
+    pub fn routed(&self) -> Result<Routed<'_>, String> {
+        let Sorting::Ended {
+            groups, maybe_same, ..
+        } = &self.sorting
+        else {
+            return Err(format!("the claims of {} are not sorted yet", self.place));
+        };
+        let kept = |id: &ClaimId| {
+            let mut all = groups.iter();
+            all.any(|it| it.claims.first() == Some(id) && it.outcome.route() == Route::Keep)
+        };
+        let mut routed = Routed::default();
+        for group in groups {
+            let first = group.claims.first();
+            let held = maybe_same.iter().any(|(one, other)| {
+                (Some(one) == first && kept(other)) || (Some(other) == first && kept(one))
+            });
+            match group.outcome.route() {
+                Route::Keep => routed.kept.push(group),
+                Route::File if held => routed.held.push(group),
+                Route::File => routed.file.push(group),
+                Route::Discard => routed.discarded.push(group),
+            }
+        }
+        Ok(routed)
+    }
+
+    /// Whether positions are to be asked for: something is kept, or went on
+    /// undecided.
+    ///
+    /// # Errors
+    /// As [`Self::routed`]: claims not sorted yet are never nothing to discuss.
+    pub fn needs_discussion(&self) -> Result<bool, String> {
+        Ok(!self.routed()?.kept.is_empty())
+    }
+
+    /// The claim `id`.
+    #[must_use]
+    pub fn claim(&self, id: &ClaimId) -> Option<&Claim> {
+        self.claims.iter().find(|claim| claim.id == *id)
+    }
+
     fn check_coverage(&self) -> Result<(), String> {
         distinct(
             "an obligation of one reviewer",
@@ -226,6 +417,7 @@ impl Record for Inventory {
             calls,
             groups,
             maybe_same,
+            same,
         } = &self.sorting
         else {
             return Ok(());
@@ -250,6 +442,20 @@ impl Record for Inventory {
         for (one, other) in maybe_same {
             if one == other || !heads.contains(one) || !heads.contains(other) {
                 return Err(format!("{one} and {other} are no two groups"));
+            }
+        }
+        distinct("a duplicate", same.iter().map(|it| &it.claim))?;
+        for one in same {
+            let (claim, of) = (&one.claim, &one.of);
+            filled(
+                &format!("claim {claim}"),
+                "reason to be one defect",
+                &one.why,
+            )?;
+            let together =
+                |group: &Group| group.claims.contains(claim) && group.claims.contains(of);
+            if claim == of || !groups.iter().any(together) {
+                return Err(format!("{claim} and {of} are not in one group"));
             }
         }
         Ok(())

@@ -332,6 +332,7 @@ new: 1";
                     },
                 }],
                 maybe_same: Vec::new(),
+                same: Vec::new(),
             },
         }
     }
@@ -427,6 +428,7 @@ new: 1";
             }],
             groups,
             maybe_same: Vec::new(),
+            same: Vec::new(),
         };
         write(&judged).expect("an inventory its reader takes");
         let role = Party::new("child-generic").expect("party");
@@ -444,6 +446,8 @@ new: 1";
         let mut second = check(SPLIT).expect("round 2");
         let mut newer = second.raised[0].clone();
         newer.older = None;
+        // Another defect: two of the same place and text would be one claim.
+        newer.title.push_str(", newly");
         second.raised.push(newer);
         let mut part = second.clone();
         part.call.part = 2;
@@ -460,6 +464,7 @@ new: 1";
                 calls: Vec::new(),
                 groups: groups.collect(),
                 maybe_same: Vec::new(),
+                same: Vec::new(),
             };
             judged
         });

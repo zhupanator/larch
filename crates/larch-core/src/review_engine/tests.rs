@@ -147,6 +147,7 @@ mod review_engine_tests {
                     },
                 ],
                 maybe_same: vec![(claim_id("B001"), claim_id("B002"))],
+                same: Vec::new(),
             },
         }
     }
@@ -159,6 +160,7 @@ mod review_engine_tests {
                 calls: Vec::new(),
                 groups: Vec::new(),
                 maybe_same: Vec::new(),
+                same: Vec::new(),
             },
             ..inventory()
         }

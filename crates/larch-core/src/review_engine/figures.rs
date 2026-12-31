@@ -3,14 +3,14 @@
 use super::{
     call::Duty,
     checked::Checked,
-    claims::{Inventory, Outcome, Sorting},
+    claims::{Inventory, Sorting},
     conversation::role,
+    decision::Route,
     evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
     subject::{FindingRef, ItemId, Party, Place},
 };
-use crate::implement_epic::sorting::Route;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The figures of one review.
@@ -117,10 +117,7 @@ fn kept(inventory: &Inventory) -> Vec<&FindingRef> {
     let Sorting::Ended { groups, .. } = &inventory.sorting else {
         return Vec::new();
     };
-    let taken = groups.iter().filter(|group| match &group.outcome {
-        Outcome::Decided { decision, .. } => decision.route() == Route::Keep,
-        Outcome::Unfiltered => true,
-    });
+    let taken = (groups.iter()).filter(|group| group.outcome.route() == Route::Keep);
     let first = taken.filter_map(|group| {
         let claim =
             (inventory.claims.iter()).find(|claim| group.claims.first() == Some(&claim.id))?;

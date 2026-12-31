@@ -8,6 +8,8 @@
 pub mod measure;
 pub mod record;
 
+use crate::review_engine::decision::read_verdicts;
+pub use crate::review_engine::decision::{Decision, Route, Subject, Verdict};
 use std::collections::BTreeMap;
 
 /// The instruction for the new findings of a change.
@@ -132,113 +134,6 @@ impl Inventory {
     }
 }
 
-/// Which decisions a judge may give.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Subject {
-    /// The new findings of a change.
-    Change,
-    /// Claims about existing code: no `requirement`, and nothing to file.
-    Existing,
-}
-
-/// Where a claim goes.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Route {
-    Keep,
-    File,
-    Discard,
-}
-
-/// A permitted decision and reason, as the judge writes the pair.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Decision {
-    KeepRequirement,
-    KeepHarm,
-    KeepOrdinary,
-    FileOlder,
-    DiscardFalse,
-    DiscardOlder,
-    DiscardMinor,
-}
-
-impl Decision {
-    pub const ALL: [Self; 7] = [
-        Self::KeepRequirement,
-        Self::KeepHarm,
-        Self::KeepOrdinary,
-        Self::FileOlder,
-        Self::DiscardFalse,
-        Self::DiscardOlder,
-        Self::DiscardMinor,
-    ];
-
-    /// The two words of the answer's line.
-    #[must_use]
-    pub const fn words(self) -> (&'static str, &'static str) {
-        match self {
-            Self::KeepRequirement => ("KEEP", "requirement"),
-            Self::KeepHarm => ("KEEP", "harm"),
-            Self::KeepOrdinary => ("KEEP", "ordinary"),
-            Self::FileOlder => ("FILE", "older"),
-            Self::DiscardFalse => ("DISCARD", "false"),
-            Self::DiscardOlder => ("DISCARD", "older"),
-            Self::DiscardMinor => ("DISCARD", "minor"),
-        }
-    }
-
-    #[must_use]
-    pub const fn route(self) -> Route {
-        match self {
-            Self::KeepRequirement | Self::KeepHarm | Self::KeepOrdinary => Route::Keep,
-            Self::FileOlder => Route::File,
-            Self::DiscardFalse | Self::DiscardOlder | Self::DiscardMinor => Route::Discard,
-        }
-    }
-
-    const fn allowed(self, subject: Subject) -> bool {
-        match subject {
-            Subject::Change => true,
-            Subject::Existing => matches!(
-                self,
-                Self::KeepHarm | Self::KeepOrdinary | Self::DiscardFalse | Self::DiscardMinor
-            ),
-        }
-    }
-}
-
-/// The judge's line for one claim.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Verdict {
-    pub id: String,
-    pub decision: Decision,
-    pub evidence: String,
-}
-
-impl Verdict {
-    /// The line as the judge gives it.
-    #[must_use]
-    pub fn line(&self) -> String {
-        let (decision, reason) = self.decision.words();
-        format!("{} | {decision} | {reason} | {}", self.id, self.evidence)
-    }
-}
-
-/// One line of an answer.
-fn verdict(line: &str, subject: Subject) -> Option<Verdict> {
-    let cells: Vec<&str> = line.splitn(4, '|').map(str::trim).collect();
-    let [id, decision, reason, evidence] = cells[..] else {
-        return None;
-    };
-    let decision = Decision::ALL
-        .into_iter()
-        .find(|known| known.words() == (decision, reason) && known.allowed(subject))?;
-    (!evidence.is_empty()).then(|| Verdict {
-        id: id.to_owned(),
-        decision,
-        evidence: evidence.to_owned(),
-    })
-}
-
 /// Read a judge's whole answer: exactly one valid line a claim, and no other.
 /// Blank lines are skipped.
 ///
@@ -249,40 +144,10 @@ pub fn read_answer(
     subject: Subject,
     answer: &str,
 ) -> Result<Vec<Verdict>, String> {
-    let mut faults = Vec::new();
-    let mut given: BTreeMap<String, Verdict> = BTreeMap::new();
-    for (at, line) in answer.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let number = at + 1;
-        match verdict(line, subject) {
-            None => faults.push(format!(
-                "line {number} is no `<id> | <decision> | <reason> | <evidence>` with a permitted pair"
-            )),
-            Some(verdict) if !inventory.claims.iter().any(|claim| claim.id == verdict.id) => {
-                faults.push(format!("line {number} decides a claim it was not given"));
-            }
-            Some(verdict) if given.contains_key(&verdict.id) => {
-                faults.push(format!("{} is decided twice", verdict.id));
-            }
-            Some(verdict) => {
-                given.insert(verdict.id.clone(), verdict);
-            }
-        }
-    }
-    let mut verdicts = Vec::new();
-    for claim in &inventory.claims {
-        match given.remove(&claim.id) {
-            Some(verdict) => verdicts.push(verdict),
-            None => faults.push(format!("{} is not decided", claim.id)),
-        }
-    }
-    if faults.is_empty() {
-        Ok(verdicts)
-    } else {
-        Err(faults.join("; "))
-    }
+    let ids: Vec<&str> = (inventory.claims.iter())
+        .map(|claim| claim.id.as_str())
+        .collect();
+    read_verdicts(&ids, subject, answer)
 }
 
 #[cfg(test)]

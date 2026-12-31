@@ -1378,7 +1378,14 @@ mod tests {
     #[test]
     fn a_read_of_a_review_brief_is_measured() {
         let repo = Path::new("/repo");
-        for name in ["sort.md", "sort-existing.md", "search.md", "focus.md"] {
+        for name in [
+            "sort.md",
+            "sort-same.md",
+            "sort-join.md",
+            "sort-existing.md",
+            "search.md",
+            "focus.md",
+        ] {
             let path = format!("skills/shared/review/{name}");
             assert_eq!(super::normalize_read_path(&json!(path), repo), Some(path));
         }

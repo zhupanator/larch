@@ -1,0 +1,439 @@
+#[cfg(test)]
+mod review_engine_sorting_tests {
+    use super::super::{
+        call::{CallId, Duty},
+        claims::{Group, Inventory, Outcome, Proposal, Sorting},
+        decision::{Decision, Line},
+        panel::Panel,
+        record::{RecordRef, write},
+        sorting::{
+            Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
+            read_part, tokens,
+        },
+        subject::{Assignment, ClaimId, Commit, Digest, FindingRef, Party, Place, Revision, Unit},
+    };
+
+    const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\n";
+
+    fn place() -> Place {
+        Place {
+            subject: "acme/widgets#7".to_owned(),
+            unit: Unit::Child {
+                step: "7b".to_owned(),
+            },
+            round: 1,
+        }
+    }
+
+    fn party(id: &str) -> Party {
+        Party::new(id).expect("party")
+    }
+
+    fn id(number: usize) -> ClaimId {
+        ClaimId::new(&format!("B{number:03}")).expect("claim id")
+    }
+
+    fn from(finder: &str, number: u32) -> FindingRef {
+        FindingRef {
+            place: place(),
+            finder: party(finder),
+            assignment: Assignment::new("whole").expect("assignment"),
+            number,
+            record: Digest::of(finder),
+        }
+    }
+
+    fn proposal<'a>(finder: &str, number: u32, at: &'a str, text: &'a str) -> Proposal<'a> {
+        Proposal {
+            from: from(finder, number),
+            title: "it is lost",
+            at,
+            text,
+            older: None,
+        }
+    }
+
+    fn collect(proposals: Vec<Proposal<'_>>) -> Inventory {
+        let search = CallId {
+            duty: Duty::Search,
+            assignment: Assignment::new("whole").expect("assignment"),
+            ..call(&place(), &party("child-generic"), Duty::Sort, 1).expect("call")
+        };
+        let revision = Revision {
+            of: "acme/widgets#12".to_owned(),
+            base: Commit::new(&"a".repeat(40)).expect("commit"),
+            head: Commit::new(&"b".repeat(40)).expect("commit"),
+        };
+        Inventory::collect((&place(), &[revision]), vec![search], Vec::new(), proposals)
+            .expect("claims")
+    }
+
+    const MATERIAL: Material<'_> = Material {
+        scope: "`issue.md` is the issue.",
+        files: &[],
+        spec: &["issue.md"],
+    };
+
+    fn planned(inventory: &Inventory, limit: usize) -> Plan {
+        let panel = Panel::shipped().expect("panel");
+        let of = |id: &str| &panel.reviewer(&party(id)).expect("reviewer").setup;
+        let claims = RecordRef::of(inventory, &write(inventory).expect("claims"));
+        let judges = (of("child-judge"), of("child-judge-substitute"));
+        plan((inventory, claims), &MATERIAL, judges, limit)
+    }
+
+    /// Acceptance 4: the command joins the same place and failure text alone,
+    /// with both finders and both texts.
+    #[test]
+    fn only_the_same_place_and_failure_text_are_one_claim() {
+        let one =
+            "Situation: a cut file.\nIt reads  as empty.\nAssumption: none\nRepair: refuse it";
+        let two = "Situation: a cut file. It reads as empty.\nRepair: ask for its length";
+        let other = "Situation: a cut file. It reads as whole.\nRepair: refuse it";
+        let mut aged = proposal("child-proposer", 4, "src/a.rs:3", two);
+        aged.older = Some("the base has it at src/a.rs:2");
+        let proposals = vec![
+            proposal("child-generic", 1, "src/b.rs:1", one),
+            proposal("child-generic", 2, "src/a.rs:20", one),
+            proposal("child-generic", 3, "src/a.rs:3", one),
+            aged,
+            proposal("child-proposer", 5, "src/a.rs:3", other),
+        ];
+        let inventory = collect(proposals.clone());
+        let told: Vec<(&str, usize, usize)> = (inventory.claims.iter())
+            .map(|it| (it.at.as_str(), it.from.len(), it.texts.len()))
+            .collect();
+        // By place, so that no order tells the finder.
+        assert_eq!(
+            told,
+            [
+                ("src/a.rs:3", 2, 2),
+                ("src/a.rs:3", 1, 1),
+                ("src/a.rs:20", 1, 1),
+                ("src/b.rs:1", 1, 1)
+            ]
+        );
+        assert_eq!(
+            inventory.claims[0].older.as_deref(),
+            Some("the base has it at src/a.rs:2")
+        );
+        assert_eq!(collect(proposals.into_iter().rev().collect()), inventory);
+        let clean = collect(Vec::new());
+        assert_eq!(clean.needs_discussion(), Ok(false));
+        assert!(inventory.needs_discussion().is_err(), "not sorted yet");
+    }
+
+    #[test]
+    fn the_judge_reads_everything_but_who_found_it() {
+        let mut one = proposal("child-generic", 7, "src/a.rs:3", "Situation: x");
+        one.older = Some("the base has it");
+        let inventory = collect(vec![one]);
+        let material = Material {
+            files: &[("issue.md".to_owned(), SPEC.to_owned())],
+            ..MATERIAL
+        };
+        let files = part_files(&inventory, &[id(1)], &material, Some("B001 is not decided"));
+        assert_eq!(files[1], ("issue.md".to_owned(), SPEC.to_owned()));
+        let brief = &files[0].1;
+        for part in [
+            "Would we regret merging without this repair?",
+            "`B007 | SAME | B003 |",
+            "Something you haven't opened is no evidence.",
+            "`issue.md` is the issue.",
+            &format!("before the change `{}`", "a".repeat(40)),
+            "## B001 it is lost\n\nsrc/a.rs:3\nSaid to be older than the change: the base has it\n\nSituation: x",
+            "It could not be taken: B001 is not decided.",
+        ] {
+            assert!(brief.contains(part), "{part}\n{brief}");
+        }
+        for hidden in ["child-", "generic", "proposer"] {
+            assert!(!brief.contains(hidden), "{hidden}");
+        }
+        let first = part_files(&inventory, &[id(1)], &material, None);
+        assert!(!first[0].1.contains("Your last answer"));
+    }
+
+    fn read(count: usize, answer: &str) -> Result<Vec<Line>, String> {
+        let lines = |path: &str| {
+            Ok(match path {
+                "src/a.rs" | "a.rs" | "Makefile" => 9,
+                _ => 0,
+            })
+        };
+        let ground = Ground {
+            lines: &lines,
+            spec: vec![SPEC],
+        };
+        let part: Vec<ClaimId> = (1..=count).map(id).collect();
+        read_part(&part, &ground, answer).map_err(|fault| fault.correction())
+    }
+
+    /// Acceptance 4 and 10: every invalid line is told, so that a retry knows.
+    #[test]
+    fn an_answer_with_one_fault_decides_nothing() {
+        let good = "B001 | KEEP | harm | a.rs:3\nB002 | SAME | B001 | one lock\nB003 | DISCARD | minor | x";
+        assert_eq!(read(3, good).map(|lines| lines.len()), Ok(3));
+        let copied: Vec<String> = good.lines().map(|line| format!("`{line}`")).collect();
+        assert!(read(3, &format!("```text\n{}\n```", copied.join("\n"))).is_ok());
+        for (line, why) in [
+            ("B002 | SAME | B002 | x", "B002 is the SAME"),
+            ("B002 | SAME | B009 | x", "B002 is the SAME"),
+            ("B002 | SAME | B001 | ", "line 2 is no"),
+            ("B002 | KEEP | older | x", "line 2 is no"),
+            ("B002 | KEEP | harm | ", "line 2 is no"),
+            ("B001 | KEEP | harm | x", "B001 is decided twice"),
+            ("B009 | KEEP | harm | x", "line 2 decides a claim"),
+            ("Here they are:", "line 2 is no"),
+            ("", "B002 is not decided"),
+        ] {
+            let answer = good.replace("B002 | SAME | B001 | one lock", line);
+            let told = read(3, &answer).expect_err(line);
+            assert!(told.contains(why), "{line}: {told}");
+        }
+        let chain = "B001 | KEEP | harm | x\nB002 | SAME | B001 | x\nB003 | SAME | B002 | x";
+        assert!(read(3, chain).is_err_and(|why| why.contains("B003 is the SAME")));
+        assert!(read(1, "").is_err());
+    }
+
+    /// Acceptance 10, and the lesson of this epic's own reviews: a shortened
+    /// quote is found, an invented one is not.
+    #[test]
+    fn a_false_names_evidence_that_is_there() {
+        let false_by = |fact: &str| read(1, &format!("B001 | DISCARD | false | {fact}"));
+        for there in [
+            "a guard at `src/a.rs:9` stops it",
+            "`src/a.rs`:3-5 stops it",
+            "Makefile:2 runs it",
+            "the issue says \"Save one checked result before routing.\"",
+            "\u{201c}accept KEEP with requirement, harm ... FILE with older\u{201d}",
+            "\"Accept KEEP with \u{2026} DISCARD with false\"",
+        ] {
+            assert!(false_by(there).is_ok(), "{there}");
+        }
+        for gone in [
+            "Not run",
+            "a guard stops it",
+            "src/gone.rs:1 stops it",
+            "src/a.rs:10 stops it",
+            "src/a.rs:0 stops it",
+            "src/a.rs stops it",
+            "\"There is an appeal for every claim\"",
+            "\"There is no appeal ... Accept KEEP with requirement\"",
+            "\"KEEP ... FILE\"",
+            "Save one checked result before routing.",
+        ] {
+            let why = false_by(gone).expect_err(gone);
+            assert!(why.starts_with("B001: `false` names no file"), "{why}");
+        }
+        assert!(read(1, "B001 | DISCARD | minor | Not run").is_ok());
+        let ground = Ground {
+            lines: &|_| Err("the clone is gone".to_owned()),
+            spec: Vec::new(),
+        };
+        let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1");
+        assert!(read.is_err_and(|why| why.to_string().contains("the clone is gone")));
+    }
+
+    fn sizes(plan: &Plan) -> Vec<usize> {
+        plan.parts.iter().map(Vec::len).collect()
+    }
+
+    /// Acceptance 12: related claims stay together while they fit, and one
+    /// crowded file is split.
+    #[test]
+    fn too_many_claims_are_split_with_related_ones_together() {
+        let text = |other: &str| format!("Situation: {} {other}", "word ".repeat(40));
+        let (alone, both) = (text(""), text("read by src/c.rs:9"));
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:1", &both),
+            proposal("child-generic", 2, "src/b.rs:1", &alone),
+            proposal("child-generic", 3, "src/c.rs:1", &alone),
+        ]);
+        let one = tokens(&alone) + 20;
+        assert_eq!(sizes(&planned(&inventory, 100 * one)), [3]);
+        let two = planned(&inventory, 2 * one + 10);
+        assert_eq!(two.parts, [vec![id(1), id(3)], vec![id(2)]]);
+
+        let places: Vec<String> = (1..=5).map(|line| format!("src/a.rs:{line}")).collect();
+        let crowded: Vec<Proposal<'_>> = (1..)
+            .zip(&places)
+            .map(|(number, at)| proposal("child-generic", number, at, &alone))
+            .collect();
+        let crowded = planned(&collect(crowded), 2 * one + 10);
+        assert_eq!(sizes(&crowded), [2, 2, 1]);
+        assert_eq!(
+            crowded.parts.concat(),
+            (1..=5).map(id).collect::<Vec<_>>(),
+            "every claim once, neighbours together"
+        );
+        // One claim above the limit has a part of its own.
+        assert_eq!(sizes(&planned(&inventory, 1)), [1, 1, 1]);
+    }
+
+    /// Three claims in a part each, whose judges gave `lines`; `-` failed.
+    fn judged(lines: [&str; 3]) -> (Inventory, Plan, Judged) {
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:1", "Situation: x"),
+            proposal("child-proposer", 1, "src/b.rs:1", "Situation: y"),
+            proposal("child-proposer", 2, "src/c.rs:1", "Situation: z"),
+        ]);
+        let plan = planned(&inventory, 1);
+        let parts: Vec<Option<Vec<Line>>> = (plan.parts.iter().zip(lines))
+            .map(|(part, line)| {
+                let ground = Ground {
+                    lines: &|_| Ok(1),
+                    spec: Vec::new(),
+                };
+                let answer = format!("{} | {line}", part[0]);
+                (line != "-").then(|| read_part(part, &ground, &answer).expect("lines"))
+            })
+            .collect();
+        let judged = Judged::new(&plan, &parts).expect("groups");
+        (inventory, plan, judged)
+    }
+
+    /// The inventory that `answer` to the last call makes, `None` for a failed
+    /// one.
+    fn ended(lines: [&str; 3], answer: Option<&str>) -> Inventory {
+        let (inventory, plan, judged) = judged(lines);
+        let twins = answer.map(|answer| {
+            let open = judged.open();
+            read_join(&plan, &open, answer).expect("twins")
+        });
+        let calls = vec![call(&place(), &party("child-judge"), Duty::Sort, 1).expect("call")];
+        let sorted = Inventory {
+            sorting: judged.sorted(calls, twins.as_deref()),
+            ..inventory
+        };
+        write(&sorted).expect("a whole record");
+        sorted
+    }
+
+    fn heads(groups: &[&Group]) -> Vec<String> {
+        let ids = |it: &&Group| {
+            let ids: Vec<&str> = it.claims.iter().map(ClaimId::as_str).collect();
+            ids.join("+")
+        };
+        groups.iter().map(ids).collect()
+    }
+
+    const KEEP: &str = "KEEP | harm | x";
+    const FILE: &str = "FILE | older | x";
+    const DROP: &str = "DISCARD | minor | x";
+
+    /// Item 10: one defect in two parts has one outcome, and what each judge
+    /// decided stays on record.
+    #[test]
+    fn the_last_call_joins_one_defect_across_parts() {
+        let sorted = ended([FILE, KEEP, "-"], Some("B002 | SAME | B001 | one lock"));
+        let routed = sorted.routed().expect("routed");
+        assert_eq!(heads(&routed.kept), ["B002+B001", "B003"]);
+        assert!(routed.file.is_empty() && routed.held.is_empty());
+        let Sorting::Ended { same, .. } = &sorted.sorting else {
+            panic!("not ended");
+        };
+        assert_eq!((&same[0].claim, &same[0].of), (&id(1), &id(2)));
+        assert_eq!(same[0].why, "one lock");
+        assert!(matches!(
+            same[0].was,
+            Some(Outcome::Decided {
+                decision: Decision::FileOlder,
+                ..
+            })
+        ));
+
+        // An undecided claim holds one that was to be filed.
+        let undecided = ended([FILE, DROP, "-"], Some("B003 | SAME | B001 | one lock"));
+        let routed = undecided.routed().expect("routed");
+        assert_eq!(heads(&routed.kept), ["B003+B001"]);
+        assert_eq!(heads(&routed.discarded), ["B002"]);
+        // Two to be filed are one filing.
+        let filed = ended([FILE, FILE, DROP], Some("B002 | SAME | B001 | one lock"));
+        assert_eq!(heads(&filed.routed().expect("routed").file), ["B001+B002"]);
+        assert_eq!(filed.needs_discussion(), Ok(false));
+        let apart = ended([KEEP, FILE, DROP], Some("none"));
+        assert_eq!(heads(&apart.routed().expect("routed").file), ["B002"]);
+    }
+
+    /// Acceptance 12: when the last call fails, nothing that may be a kept defect
+    /// is filed.
+    #[test]
+    fn a_failed_last_call_holds_back_what_may_be_one_defect() {
+        let sorted = ended([KEEP, FILE, "-"], None);
+        let routed = sorted.routed().expect("routed");
+        assert_eq!(heads(&routed.kept), ["B001", "B003"]);
+        assert_eq!(heads(&routed.held), ["B002"]);
+        assert!(routed.file.is_empty());
+        let both = ended([FILE, FILE, DROP], None);
+        let routed = both.routed().expect("routed");
+        assert_eq!(heads(&routed.file), ["B001", "B002"], "the filing's search");
+        assert!(routed.held.is_empty());
+    }
+
+    #[test]
+    fn the_last_call_compares_only_what_was_taken_up_in_several_parts() {
+        let (inventory, plan, one) = judged([KEEP, DROP, DROP]);
+        assert!(one.open().is_empty(), "one part has all that is left");
+        assert!(plan.parts.len() == 3 && inventory.claims.len() == 3);
+        let (inventory, plan, two) = judged([KEEP, DROP, FILE]);
+        let open = two.open();
+        assert_eq!(heads(&open), ["B001", "B003"]);
+        let brief = &join_files(&inventory, &open, &MATERIAL, None)[0].1;
+        assert!(brief.contains("## B001") && brief.contains("## B003"));
+        assert!(!brief.contains("B002") && !brief.contains("child-"));
+        assert!(!brief.contains("KEEP") && !brief.contains("FILE"));
+        for (answer, why) in [
+            ("", "no `SAME` line"),
+            ("B001 | SAME | B001 | x", "itself the SAME"),
+            ("B001 | SAME | B002 | x", "a claim it was not given"),
+            ("B001 | KEEP | harm | x", "line 1 is no"),
+            (
+                "B001 | SAME | B003 | x\nB001 | SAME | B003 | y",
+                "named twice",
+            ),
+            (
+                "B001 | SAME | B003 | x\nB003 | SAME | B001 | y",
+                "itself the SAME",
+            ),
+        ] {
+            let told = read_join(&plan, &open, answer).expect_err(answer);
+            assert!(told.to_string().contains(why), "{answer}: {told}");
+        }
+        // One judge saw both and kept them apart.
+        let mut plan = plan;
+        plan.parts = vec![vec![id(1), id(3)], vec![id(2)]];
+        assert!(read_join(&plan, &open, "B001 | SAME | B003 | x").is_err());
+    }
+
+    /// No two pieces of a judge's work share a conversation.
+    #[test]
+    fn each_piece_of_work_has_a_conversation_of_its_own() {
+        let judge = party("epic-judge");
+        let at = |unit: Unit, round| Place {
+            unit,
+            round,
+            ..place()
+        };
+        let repairs = |check: &str| Unit::Repairs {
+            cycle: 1,
+            check: check.to_owned(),
+        };
+        let names: Vec<String> = [
+            (at(Unit::Epic { cycle: 1 }, 1), Duty::Sort, 1),
+            (at(Unit::Epic { cycle: 1 }, 1), Duty::Sort, 2),
+            (at(Unit::Epic { cycle: 1 }, 1), Duty::Join, 1),
+            (at(Unit::Epic { cycle: 1 }, 2), Duty::Sort, 1),
+            (at(repairs("F1"), 1), Duty::Sort, 1),
+            (at(repairs("f1"), 1), Duty::Sort, 1),
+        ]
+        .iter()
+        .map(|(place, duty, part)| {
+            let call = call(place, &judge, *duty, *part).expect("call");
+            call.assignment.to_string()
+        })
+        .collect();
+        assert_eq!(names[..4], ["sort-1-1", "sort-1-2", "join-1-1", "sort-2-1"]);
+        assert_ne!(names[4], names[5]);
+        assert_ne!(names[4], names[0]);
+    }
+}

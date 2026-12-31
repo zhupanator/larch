@@ -15,6 +15,7 @@ use crate::implement_epic::{
     reviewed::reviewer_file,
     rounds,
 };
+use crate::review_engine::{claims, subject::ClaimRef};
 use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
 
 type Files = BTreeMap<String, String>;
@@ -413,6 +414,57 @@ impl Older {
             .collect();
         words.join(" ").chars().take(TITLE_LIMIT).collect()
     }
+}
+
+/// What the judge of protocol 3 sent to be filed (#9553): every group to be
+/// filed that nothing holds back, and of those held back beside a kept claim
+/// the ones that settlement `released`. Each is one issue, whatever its claims.
+///
+/// # Errors
+/// Claims not sorted to the end, and a released claim that was not held back.
+pub fn to_file(
+    inventory: &claims::Inventory,
+    released: &[&ClaimRef],
+) -> Result<Vec<Older>, String> {
+    let routed = inventory.routed()?;
+    let mut groups = routed.file;
+    for one in released.iter().filter(|it| it.place == inventory.place) {
+        let held = (routed.held.iter()).find(|it| it.claims.first() == Some(&one.claim));
+        groups.push(held.ok_or_else(|| format!("{} was not held back", one.claim))?);
+    }
+    let older = groups.into_iter().filter_map(|group| {
+        let all: Vec<&claims::Claim> = group
+            .claims
+            .iter()
+            .filter_map(|id| inventory.claim(id))
+            .collect();
+        let first = all.first()?;
+        let line = match &group.outcome {
+            claims::Outcome::Decided { decision, fact } => {
+                let (decision, reason) = decision.words();
+                format!("{} | {decision} | {reason} | {fact}", first.id)
+            }
+            claims::Outcome::Unfiltered => return None,
+        };
+        let text = |claim: &&claims::Claim| {
+            let mut text = format!("{}\n\n{}", claim.at, claim.texts.join("\n\n"));
+            if let Some(older) = &claim.older {
+                let _ = write!(text, "\n\nOlder than the change: {older}");
+            }
+            text
+        };
+        Some(Older {
+            round: u32::from(inventory.place.round),
+            claim: Claim {
+                id: first.id.to_string(),
+                title: first.title.clone(),
+                texts: all.iter().map(text).collect(),
+                from: Vec::new(),
+            },
+            line,
+        })
+    });
+    Ok(older.collect())
 }
 
 /// The most characters of an issue's title, under the 255 both forges take.

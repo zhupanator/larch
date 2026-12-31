@@ -999,10 +999,14 @@ fn unmoved(now: &Step, row: &Step) -> bool {
         && (now.state == row.state && now.mr == row.mr && now.head == row.head)
 }
 
-/// Why the landing of the step read as `row` may not go on, by the table as
-/// it is now: the step changed, or a step it waits for is no
-/// longer free.
+/// Why the landing of the step read as `row` may not go on: the operator cancelled
+/// its session (#10628), or by the table as it is now the step changed, or a step it
+/// waits for is no longer free.
 fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
+    if super::ledger::is_cancelled(run)? {
+        let why = "the operator cancelled the invocation".to_owned();
+        return Ok(Some(Landing::Blocked(why)));
+    }
     let table = run.table()?;
     let same = |now: &&Step| unmoved(now, row);
     let why = table.get(&row.name).filter(same).map_or_else(

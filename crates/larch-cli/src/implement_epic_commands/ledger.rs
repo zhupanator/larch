@@ -68,6 +68,9 @@ pub const APPROVALS_LEFT: &str = "approvals-left";
 /// [`MOVED`] (#10130).
 pub const STOPPED: &str = "stopped";
 const CANCELLED: &str = "cancelled";
+/// The run's record of the operator's cancellation (#10628), which the ledger loses
+/// sight of once the next session is in it.
+const CANCELLED_RUN: &str = "cancelled";
 const MOVED: &str = "moved";
 
 fn read(dir: &Path, name: &str) -> String {
@@ -1723,14 +1726,69 @@ fn moved_end(
     (lines, BROKEN.to_owned(), why, handback.continuation)
 }
 
-/// The lines of an end that the operator cancelled, whose own were `lines`: a
-/// `valid` hand-back's last one names its continuation, else `resume` does.
-fn cancelled_lines(mut lines: Vec<String>, valid: bool, resume: String) -> Vec<String> {
+/// Wind the cancelled session down, and give the lines of its end, whose own were
+/// `lines`, with what still works: a `valid` hand-back's last one names its
+/// continuation, else `resume` does.
+///
+/// # Errors
+/// As [`wind_down`].
+fn cancelled_lines(
+    mut lines: Vec<String>,
+    valid: bool,
+    resume: String,
+    (dir, epic, row): (&Path, &str, &LedgerRow),
+) -> Result<Vec<String>, String> {
     let resume = lines.pop().filter(|_| valid).unwrap_or(resume);
-    vec![
-        "stop\tcancelled\tthe operator cancelled the invocation".to_owned(),
-        resume,
-    ]
+    let mut cancelled = vec!["stop\tcancelled\tthe operator cancelled the invocation".to_owned()];
+    cancelled.extend(wind_down(dir, epic, row)?);
+    cancelled.push(resume);
+    Ok(cancelled)
+}
+
+/// Have the runs of the cancelled session `row` begin nothing more and merge nothing
+/// that is not sent yet (#10628): what is under way ends at its next safe point. A
+/// `still` line for each agent and job of it that may work until then.
+///
+/// # Errors
+/// Names a run that can't be read or marked.
+fn wind_down(dir: &Path, epic: &str, row: &LedgerRow) -> Result<Vec<String>, String> {
+    let runs = session_runs(dir, epic, row.session, &row.id)?;
+    for run in &runs {
+        let run = Run { dir: run.clone() };
+        run.write(CANCELLED_RUN, "\n")?;
+        if !run.exists("draining") {
+            run.write("draining", "\n")?;
+        }
+    }
+    let working = runs.last().map_or_else(
+        || {
+            let may_work = super::addressing::may_work(row.session, &row.id, epic);
+            let named = may_work.map(|why| format!("`session {}`: {why}", row.session));
+            Ok(named.into_iter().collect())
+        },
+        |newest| {
+            let run = Run {
+                dir: newest.clone(),
+            };
+            super::recovering::at_work(&run, dir, row)
+        },
+    );
+    // The cancellation holds, whatever can be told of what works.
+    let working = working.unwrap_or_else(|why| vec![format!("it can't be told: {why}")]);
+    Ok(working
+        .iter()
+        .map(|what| format!("still\t{}", one_line(what)))
+        .collect())
+}
+
+/// Whether the operator cancelled the session of `run`.
+///
+/// # Errors
+/// Names the record when it can't be told whether it is there.
+pub(super) fn is_cancelled(run: &Run) -> Result<bool, String> {
+    let file = run.path(CANCELLED_RUN);
+    file.try_exists()
+        .map_err(|error| format!("{}: {error}", file.display()))
 }
 
 /// [`conclude`], or with `relocated` [`conclude_moved`].
@@ -1811,7 +1869,7 @@ fn conclude_as(
         && (goes_on(&lines) || verdict == BROKEN)
     {
         stop = Some(CANCELLED);
-        lines = cancelled_lines(lines, verdict != BROKEN, resume);
+        lines = cancelled_lines(lines, verdict != BROKEN, resume, (dir, &epic, &rows[at]))?;
     }
     let ended = Ended {
         dir,

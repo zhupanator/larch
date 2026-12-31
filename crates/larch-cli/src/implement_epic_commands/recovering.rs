@@ -148,6 +148,25 @@ fn broken_before(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
         .collect())
 }
 
+/// What of the session `row`, whose newest run is `run`, may still act: each of its
+/// agents and jobs that is not proven to have ended.
+///
+/// # Errors
+/// Names a run file that can't be read.
+pub(super) fn at_work(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<String>, String> {
+    let broken = Broken::read(run, dir, row)?;
+    let mut holds = broken.agent_holds(false)?;
+    for old in &broken.runs {
+        for (step, dir) in swept(old, None)? {
+            holds.extend(broken.job_holds(&step, &dir));
+        }
+    }
+    Ok(holds
+        .iter()
+        .map(|hold| format!("{}: {}", hold.who, hold.what))
+        .collect())
+}
+
 /// The sessions before this run's own that broke off and whose costs are not
 /// known to be recorded whole.
 ///

@@ -3,8 +3,10 @@
 #[cfg(test)]
 mod told_tests {
     use super::super::*;
+    use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
+        call::{CallId, Duty},
         claims::{Claim, Known, Sorting},
         left::Cause,
         localizing::{request, take},
@@ -571,6 +573,53 @@ mod told_tests {
         let all = two.findings(None).expect("second");
         let private: Vec<bool> = all[0].findings.iter().map(|it| it.private).collect();
         assert_eq!(private, [true, true, false]);
+    }
+
+    /// Acceptance 5 of #9565: what the discussion settles as older and serious is
+    /// to be filed in its one project, and anything about security isn't.
+    #[test]
+    fn an_older_defect_that_was_settled_on_is_filed_in_its_project() {
+        let at = place(1, 1);
+        let texts = ["it is slow", "any user may exploit it", "small", "late"];
+        let mut round = Round::new(&at, &[APP, WEB], &texts);
+        let blocking = Some(Severity::Blocking);
+        let ways = [blocking, blocking, None, blocking];
+        for (item, severity) in round.settlement.items.iter_mut().zip(ways) {
+            item.outcome = Settled::File { severity };
+        }
+        for claim in &mut round.inventory.claims {
+            "acme~app@main/src/a.rs:3 and acme~app@main/b/c.py:7".clone_into(&mut claim.at);
+        }
+        round.inventory.claims[3]
+            .texts
+            .push("acme/app-web waits".to_owned());
+        round.inventory.answered.push(CallId {
+            place: at.clone(),
+            reviewer: party("epic-data"),
+            stands_for: None,
+            assignment: Assignment::whole(),
+            duty: Duty::Search,
+            part: 1,
+            attempt: 1,
+        });
+        let older = |round: &Round| round.sources(|it| settled_to_file(&round.settlement, it));
+        let refused = older(&round).expect_err("not these claims");
+        assert!(refused.contains("settles other claims"), "{refused}");
+        let text = write(&round.inventory).expect("claims");
+        round.settlement.claims = RecordRef::of(&round.inventory, &text);
+        let all = older(&round).expect("filings");
+        let told: Vec<_> = (all.iter())
+            .map(|it| (it.private, it.project.as_deref()))
+            .collect();
+        assert_eq!(told, [(false, Some(APP)), (true, Some(APP)), (false, None)]);
+        let files: Vec<&str> = all[0].files.iter().map(String::as_str).collect();
+        assert_eq!(files, ["b/c.py", "src/a.rs"]);
+        assert!(all[0].older.line.contains("settled as older and blocking"));
+        // What a negotiator said counts too.
+        let mut said = evidence(APP);
+        said.shows = "a credential is printed".to_owned();
+        round.settlement.items[0].evidence = vec![said];
+        assert!(older(&round).expect("filings")[0].private);
     }
 
     /// Items of two epics have the same names.

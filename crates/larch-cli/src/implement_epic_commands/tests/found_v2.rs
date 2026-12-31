@@ -18,7 +18,7 @@ mod found_v2_tests {
         table::{StateTable, Step, StepKind, StepState},
         utc_now,
     };
-    use larch_test_support::CallHook;
+    use larch_test_support::{CallHook, FakeIssue, run_account};
 
     fn issue(kind: ForgeKind, number: u32) -> String {
         format!("{}#{number}", names(kind).app)
@@ -296,6 +296,34 @@ mod found_v2_tests {
         assert_eq!(world.run.table().expect("table").steps.len(), 5);
     }
 
+    /// #9565: a filing is known by its marker, though its issue has another title
+    /// now. A marker that another account copied counts for nothing.
+    fn a_marked_issue_is_found_whatever_its_title(kind: ForgeKind) {
+        let world = world(kind);
+        let mut bug = args(&world, kind, "A leak");
+        let marker = "<!-- a mark -->";
+        bug.marker = Some(marker.to_owned());
+        std::fs::write(&bug.body_file, format!("Found.\n\n{marker}\n")).expect("body");
+        let copied = format!("{}#40", names(kind).app);
+        world.forge.add_issue(&copied, "Another", marker);
+        let retitle = |name: &str, title: &str, login: &str| {
+            let edited = |issue: &mut FakeIssue| {
+                title.clone_into(&mut issue.title);
+                if let Some(author) = &mut issue.author {
+                    login.clone_into(&mut author.login);
+                }
+            };
+            (world.forge.state().issues.get_mut(name)).map_or_else(|| panic!("{name}"), edited);
+        };
+        retitle(&copied, "Another", "mallory");
+        let filed = lines(found(&bug));
+        assert!(filed[0].starts_with("filed\t"), "{filed:?}");
+        let filed = named(&filed[0]);
+        retitle(&filed, "A leak of handles", &run_account().login);
+        assert_eq!(named(&lines(found(&bug))[0]), filed);
+        assert_eq!(world.forge.state().issues[&filed].comments.len(), 0);
+    }
+
     fn marked(world: &World, kind: ForgeKind, filed: &str) -> usize {
         world.forge.state().issues[names(kind).epic]
             .comments
@@ -465,6 +493,7 @@ mod found_v2_tests {
         a_retry_comments_on_its_own_issue(kind);
         comments_on_a_named_issue(kind);
         an_open_issue_with_the_title_gets_a_comment(kind);
+        a_marked_issue_is_found_whatever_its_title(kind);
         at_the_child_limit(kind);
         an_issue_already_a_child_is_adopted(kind);
         an_issue_with_another_parent_is_not_adopted(kind);

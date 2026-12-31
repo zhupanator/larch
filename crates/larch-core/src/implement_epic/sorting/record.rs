@@ -10,20 +10,32 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
+    grand_review::{projects, settled_private},
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
     reviewed::reviewer_file,
     rounds,
+    table::project_of,
 };
 use crate::{
     redact_issue_text_outbound,
     review_engine::{
+        asking::severity as grade,
         claims,
-        subject::{ClaimRef, FindingRef},
+        discussion::Sources,
+        localizing::{names, project_in},
+        record::{RecordRef, write},
+        settled::{Settled, Settlement},
+        sorting::places,
+        subject::{ClaimRef, FindingRef, Unit},
     },
     triage_text_is_security_sensitive,
 };
-use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 type Files = BTreeMap<String, String>;
 
@@ -430,6 +442,82 @@ pub struct Filing {
     /// It is about security, or may be. Then it goes to no forge: it stays in
     /// the review's own record.
     pub private: bool,
+    /// The one project that it is about, `None` when that can't be told, or when
+    /// its text names another project of the epic. Then it isn't filed.
+    pub project: Option<String>,
+    /// The files it lies in, by their paths in the project.
+    pub files: BTreeSet<String>,
+}
+
+/// The files that a claim lies in, `at` as it says so, without a tree's name.
+fn files(at: &str) -> impl Iterator<Item = String> {
+    let words = at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'));
+    words.flat_map(|word| {
+        let inside = project_in(word).and_then(|_| word.split_once('/'));
+        places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
+    })
+}
+
+/// The older defects that the discussion settled on: serious, outside the
+/// required work, and so to be filed (#9565). Each is one issue.
+///
+/// # Errors
+/// A settlement of other claims, positions that aren't there, and a text that
+/// can't be redacted.
+pub fn settled_to_file(
+    settlement: &Settlement,
+    sources: &Sources<'_>,
+) -> Result<Vec<Filing>, String> {
+    let inventory = sources.inventory;
+    if settlement.claims != RecordRef::of(inventory, &write(inventory)?) {
+        return Err(format!("{} settles other claims", settlement.place));
+    }
+    let mut all = Vec::new();
+    for item in &settlement.items {
+        let Settled::File {
+            severity: Some(severity),
+        } = item.outcome
+        else {
+            continue;
+        };
+        let claims: Vec<_> = (item.claims.iter())
+            .filter_map(|it| inventory.claim(&it.claim))
+            .collect();
+        let mut lines = vec![format!(
+            "{} | settled as older and {} | not repaired here",
+            item.id,
+            grade(severity)
+        )];
+        lines.extend((item.evidence.iter()).map(|it| format!("{}: {}", it.reference, it.shows)));
+        if let Some(mut one) = filing(inventory, &claims, lines, false)? {
+            one.private |= settled_private(item, settlement, sources)?;
+            all.push(one);
+        }
+    }
+    Ok(all)
+}
+
+/// The project of `claims`: that of the round's first PR, or, in an epic's
+/// review, the one whose tree they all lie in, unless what was `said` of them
+/// names another.
+fn project_of_claims(
+    inventory: &claims::Inventory,
+    claims: &[&claims::Claim],
+    said: &str,
+) -> Option<String> {
+    if !matches!(inventory.place.unit, Unit::Epic { .. }) {
+        let first = inventory.revisions.first()?;
+        return project_of(&first.of).map(str::to_owned);
+    }
+    let projects = projects(&inventory.revisions).ok()?;
+    if let [one] = projects.as_slice() {
+        return Some(one.clone());
+    }
+    let own = project_in(&claims.first()?.at).filter(|it| projects.contains(it))?;
+    let mut others = projects.iter().filter(|it| **it != own);
+    let crosses = others.any(|other| names(said, other, &own));
+    let in_own = |it: &&claims::Claim| project_in(&it.at).as_ref() == Some(&own);
+    (!crosses && claims.iter().all(in_own)).then_some(own)
 }
 
 /// What the judge of protocol 3 sent to be filed (#9553).
@@ -485,21 +573,18 @@ pub fn to_file(
     }
     issues.sort_by(|a, b| a[0].claims[0].cmp(&b[0].claims[0]));
     (issues.iter())
-        .filter_map(|issue| filing(inventory, issue).transpose())
+        .filter_map(|issue| judged(inventory, issue).transpose())
         .collect()
 }
 
 /// The one issue of `groups`.
-fn filing(
+fn judged(
     inventory: &claims::Inventory,
     groups: &[&claims::Group],
 ) -> Result<Option<Filing>, String> {
     let ids = groups.iter().flat_map(|group| &group.claims);
-    let all: Vec<&claims::Claim> = ids.filter_map(|id| inventory.claim(id)).collect();
-    let Some(first) = all.first() else {
-        return Ok(None);
-    };
-    let mut lines: Vec<String> = (groups.iter())
+    let all: Vec<_> = ids.filter_map(|id| inventory.claim(id)).collect();
+    let lines = (groups.iter())
         .filter_map(|group| match &group.outcome {
             claims::Outcome::Decided { decision, fact } => {
                 let (decision, reason) = decision.words();
@@ -509,6 +594,20 @@ fn filing(
             claims::Outcome::Unfiltered => None,
         })
         .collect();
+    filing(inventory, &all, lines, groups.len() > 1)
+}
+
+/// The one issue of the claims `all`, with the `lines` of who decided on them.
+/// They are `several` when nobody could tell whether they are one defect.
+fn filing(
+    inventory: &claims::Inventory,
+    all: &[&claims::Claim],
+    mut lines: Vec<String>,
+    several: bool,
+) -> Result<Option<Filing>, String> {
+    let Some(first) = all.first() else {
+        return Ok(None);
+    };
     let mut texts: Vec<String> = (all.iter())
         .map(|claim| {
             let mut text = format!("{}\n\n{}", claim.at, claim.texts.join("\n\n"));
@@ -523,7 +622,9 @@ fn filing(
         .chain(lines.iter().map(String::as_str))
         .collect();
     let finders = all.iter().flat_map(|claim| &claim.from);
-    let private = is_private(&whole.join("\n"), finders);
+    let whole = whole.join("\n");
+    let private = is_private(&whole, finders);
+    let project = project_of_claims(inventory, all, &whole);
     // Redacted whole first: a cut could leave a piece of a secret that no
     // pattern knows.
     for text in texts.iter_mut().chain(&mut lines) {
@@ -533,7 +634,7 @@ fn filing(
         let note = "The reports are cut to fit an issue, where `…` stands at their end. The review's own record has them whole.";
         texts.insert(0, note.to_owned());
     }
-    if groups.len() > 1 {
+    if several {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
         texts.insert(0, note.to_owned());
     }
@@ -549,6 +650,8 @@ fn filing(
             line: lines.join("\n"),
         },
         private,
+        project,
+        files: all.iter().flat_map(|claim| files(&claim.at)).collect(),
     }))
 }
 

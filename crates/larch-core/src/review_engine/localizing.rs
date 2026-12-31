@@ -177,7 +177,7 @@ impl Local {
 
 /// Whether `text` names the project `other`, by its path or by its tree. `own`,
 /// the project that is told, may begin with the other's name.
-fn names(text: &str, other: &str, own: &str) -> bool {
+pub(crate) fn names(text: &str, other: &str, own: &str) -> bool {
     let within = |last: char| last.is_ascii_alphanumeric() || matches!(last, '_' | '-');
     let text = text.to_lowercase();
     let forms = |project: &str| {

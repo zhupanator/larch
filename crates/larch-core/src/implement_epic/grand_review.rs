@@ -425,7 +425,7 @@ fn about_security(
 
 /// Whether what the finders and the negotiators of a round said of `item` is
 /// about security, also what the settlement left out or overruled.
-fn settled_private(
+pub(super) fn settled_private(
     item: &Item,
     settlement: &Settlement,
     sources: &Sources<'_>,

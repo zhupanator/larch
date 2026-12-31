@@ -9,7 +9,10 @@
 #[cfg(test)]
 mod owner_brief_v2_tests {
     use super::super::{World, lines, names, without_digest, writes_golden_briefs};
-    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, handles, steps};
+    use crate::implement_epic_commands::{
+        BriefArgs, ImplementEpicCommand, Run, handles, recording::StateLock,
+        replying::jobs_stopped, steps,
+    };
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
         brief::{self, Role},
@@ -121,6 +124,72 @@ mod owner_brief_v2_tests {
             }
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new());
             golden(kind, "owner.md", &text);
+        }
+    }
+
+    /// #9971: a step that another command puts on the lists while an owner's
+    /// brief is made stays there beside the owner's.
+    #[test]
+    fn a_brief_takes_its_slot_beside_another_commands_change() {
+        for kind in KINDS {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.run.write("protocol", "2\n").expect("protocol");
+            let issue = format!("{}#5", n.app);
+            world.forge.add_project(n.app);
+            world.forge.add_issue(&issue, "Do it", "Make X.");
+            let step = |name| Step::new(name, StepKind::Issue, Some(&issue));
+            world
+                .run
+                .save_table(&StateTable::new(vec![step("s1"), step("s2")]))
+                .expect("table");
+            let (run, held) = (&world.run, std::sync::Barrier::new(2));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let lock = StateLock::take(run, "s2").expect("lock");
+                    let mut lists = run.lists().expect("lists");
+                    lists.running.push("s2".to_owned());
+                    lists.finished.push("s2".to_owned());
+                    held.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    run.save_lists(&lists).expect("saved");
+                    drop(lock);
+                });
+                held.wait();
+                lines(steps::brief_at(&owner_args(run, "s1", None), Some(ROOT)));
+            });
+            let lists = world.run.lists().expect("lists");
+            assert_eq!(lists.running, ["s2", "s1"]);
+            assert_eq!(lists.finished, ["s2"]);
+        }
+    }
+
+    /// #9971: two commands that log an anomaly at once, one of them the
+    /// `record --reply` of an owner with no hand-back, keep both entries.
+    #[test]
+    fn anomalies_logged_at_once_are_all_kept() {
+        let n = names(ForgeKind::GitHub);
+        let world = World::new(ForgeKind::GitHub, n.epic);
+        world.run.write("protocol", "2\n").expect("protocol");
+        let (run, dir) = (&world.run, world.run.step_dir("s1").expect("dir"));
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for what in ["first", "second"] {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    steps::log_anomaly(run, what, "here", "that", "-").expect("logged");
+                });
+            }
+            start.wait();
+            jobs_stopped(run, "s1", &dir, "s1 own", "gone", Vec::new()).expect("logged");
+        });
+        let kept = run.read("anomalies.md");
+        for what in ["first", "second", "returned with no hand-back"] {
+            assert_eq!(kept.matches(what).count(), 1, "{kept}");
+        }
+        for entry in ["A1", "A2", "A3"] {
+            assert!(kept.contains(entry), "{kept}");
         }
     }
 

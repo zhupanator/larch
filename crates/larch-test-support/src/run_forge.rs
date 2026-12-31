@@ -597,6 +597,7 @@ impl FakeRunForge {
                 merge_without_checks: false,
                 clone_url: format!("https://forge.test/{project}.git"),
                 squash: SquashPolicy::DefaultOff,
+                public_files: false,
             },
         );
     }

@@ -25,6 +25,7 @@ use larch_core::{
         left::{Change, Gaps, Touched},
         material::Origin,
         position::Positions,
+        posted::{Posted, bundle_comments},
         record::{Fault, RecordRef, read_at, write},
         remainder::file_name,
         repairs::{Push, Repairs},
@@ -42,7 +43,7 @@ use std::{
 };
 
 const CHECKED: &str = "checked.json";
-const GAPS: &str = "gaps.json";
+pub(super) const GAPS: &str = "gaps.json";
 
 /// The records of a child's review.
 pub struct Child {
@@ -198,16 +199,22 @@ impl Child {
         ]
     }
 
+    /// The positions that `named` refers to.
+    ///
+    /// # Errors
+    /// They aren't there.
+    pub fn given(&self, named: &RecordRef) -> Result<Positions, Fault> {
+        let own = self.positions.iter().find(|(record, _)| record == named);
+        own.map(|(_, positions)| positions.clone())
+            .ok_or_else(|| Fault::Unreadable {
+                name: "the positions that a settlement refers to".to_owned(),
+                why: "they aren't there".to_owned(),
+            })
+    }
+
     /// Ask the review's history something, as for the next operation.
     pub fn history<T>(&self, ask: impl FnOnce(&History<'_>) -> T) -> T {
-        let positions = |named: &RecordRef| {
-            let own = self.positions.iter().find(|(record, _)| record == named);
-            own.map(|(_, positions)| positions.clone())
-                .ok_or_else(|| Fault::Unreadable {
-                    name: "the positions that a settlement refers to".to_owned(),
-                    why: "they aren't there".to_owned(),
-                })
-        };
+        let positions = |named: &RecordRef| self.given(named);
         ask(&History {
             place: &self.first,
             rounds: &self.rounds,
@@ -324,10 +331,14 @@ pub async fn keep_repairs(
         let causes = agreed.outside.last().map_or(&[][..], Vec::as_slice);
         hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
     }
+    let file = Posted::at("answer", write(&push)?);
+    bundle_comments(&place.unit, &[file]).map_err(|why| {
+        format!("the answer, or the name of a file that it changed, can't be posted: {why}")
+    })?;
     save(&own, &repairs_file(number), &push)
 }
 
-fn begin(dir: &Path) -> Result<PathBuf, String> {
+pub(super) fn begin(dir: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     Ok(dir.to_path_buf())
 }
@@ -418,7 +429,7 @@ fn numbered(dir: &Path, before: &str, after: &str) -> Result<Vec<usize>, String>
 }
 
 /// The names in `dir`, in order; none when it isn't there.
-fn names(dir: &Path) -> Result<Vec<String>, String> {
+pub(super) fn names(dir: &Path) -> Result<Vec<String>, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,

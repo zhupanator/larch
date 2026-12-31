@@ -16,15 +16,16 @@ use super::{
         review_cli::{ReviewClone, context},
         round_files::write_durable,
     },
+    child_requests::Commits,
     dispatch::{Effects, LOCK, under_way},
 };
 use crate::review_engine_commands::{
     child_rounds::folder,
     driving::{load, save, text},
-    keeping::REVIEWS,
+    keeping::{INPUTS, REVIEWS},
     searching::rule_files,
 };
-use larch_adapters::GixRepository;
+use larch_adapters::{GixRepository, remove_file_if_present};
 use larch_core::{
     Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
@@ -45,8 +46,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The record of the inputs, in the round's directory. It is written last.
-const INPUTS: &str = "inputs.json";
 /// The texts, and below `rules/` the rule files.
 const TEXTS: &str = "inputs";
 const RULES: &str = "rules";
@@ -66,6 +65,12 @@ pub struct Inputs {
 }
 
 impl Inputs {
+    /// Whether the texts and the commits are here too. They aren't in what came back
+    /// from the comments, until they are made again.
+    pub fn is_whole(&self) -> bool {
+        self.commits.is_dir() && !self.dir.join(AGAIN).exists()
+    }
+
     /// Those of the round `place` of the step in `step_dir`, `None` before they
     /// are fixed.
     ///
@@ -332,11 +337,11 @@ async fn copied(copy: &Path, all: &[Own]) -> Result<Vec<Revision>, String> {
     Ok(revisions)
 }
 
-/// Where the owner's clones have the changes of `before` now, in its order, each
-/// pushed. Their commits are in the clone of `inputs` then.
+/// Where the owner's clones have the changes of `before` now, in its order. One may
+/// still wait for what goes before its push. Their commits are in the clone of `inputs` then.
 ///
 /// # Errors
-/// A change without a clone, a head that isn't on its PR yet, and what can't be read
+/// A change without a clone, a head that doesn't go on from its PR's, and what can't be read
 /// or copied.
 pub async fn heads_of(
     forge: &dyn RunForge,
@@ -366,9 +371,10 @@ pub async fn heads_of(
         let own =
             all.swap_remove(own.ok_or_else(|| format!("--clone names no clone of {}", old.of))?);
         let head = commit(&own.dir, "HEAD")?;
-        if own.pushed.as_deref() != Some(head.as_str()) {
+        let pushed = own.pushed.as_deref().unwrap_or_default();
+        if pushed != head.as_str() && !Commits::of(&own.dir)?.goes_on(pushed, head.as_str()) {
             return Err(format!(
-                "{}: the forge has {} and the clone {head}: push it first, or call again in a minute",
+                "{}: the forge has {}, and the clone {head}, which doesn't go on from it: bring them together, or call again in a minute",
                 old.of,
                 own.pushed.as_deref().unwrap_or("no head")
             ));
@@ -426,8 +432,67 @@ fn left_at(own: &Own, head: &Commit) -> Result<Commit, String> {
     Commit::new(&base.to_hex())
 }
 
+/// The changes of `all` in the order of those that were reviewed, with their commits as
+/// they were then, which the clone `copy` has to have.
+fn as_reviewed(all: &[Own], fixed: &Fixed, copy: &Path) -> Result<Vec<Revision>, String> {
+    let mut revisions = Vec::new();
+    for change in &fixed.changes {
+        let revision = &change.revision;
+        let own = |it: &&Own| it.pr.as_ref() == Some(&revision.of);
+        if !all.iter().any(|it| own(&it)) {
+            return Err(format!("--clone names no clone of {}", revision.of));
+        }
+        for at in [&revision.base, &revision.head] {
+            commit(copy, at.as_str()).map_err(|why| {
+                format!(
+                    "{why}: the review of {} read it, so fetch it there first",
+                    revision.of
+                )
+            })?;
+        }
+        revisions.push(revision.clone());
+    }
+    Ok(revisions)
+}
+
+/// The changes of `fixed` that aren't among `all` since they were merged. The review
+/// has them on record, so none needs a clone of its own.
+async fn merged(forge: &dyn RunForge, fixed: &Fixed, all: &[Own]) -> Result<Vec<Own>, String> {
+    let mut found = Vec::new();
+    for change in &fixed.changes {
+        let Some(pr) = change.pr.as_ref() else {
+            continue;
+        };
+        if all.iter().any(|it| it.pr.as_ref() == Some(pr)) {
+            continue;
+        }
+        let now = forge.read_change(pr).await;
+        let now = now.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        if now.state != ChangeState::Merged {
+            continue;
+        }
+        found.push(Own {
+            dir: PathBuf::new(),
+            project: change.project.clone(),
+            source: change.source.clone(),
+            branch: change.branch.clone(),
+            target: change.target.clone(),
+            pr: Some(pr.clone()),
+            title: now.title,
+            description: now.description,
+            left: None,
+            pushed: None,
+        });
+    }
+    Ok(found)
+}
+
+/// The mark of inputs whose texts and commits are being made again.
+const AGAIN: &str = "inputs-again";
+
 /// Fix the inputs of the round `place`, of what is checked out in the owner's
-/// clones now. Nothing of the round is asked before.
+/// clones now. Nothing of the round is asked before. Those that are `known` came back
+/// from another machine without their texts and commits, which are made again.
 ///
 /// # Errors
 /// What `args` lacks, and what can't be read, copied or written.
@@ -436,9 +501,12 @@ pub async fn fix(
     run: &Run,
     args: &ReviewFirstArgs,
     place: &Place,
+    known: Option<&Fixed>,
 ) -> Result<Inputs, String> {
     let step_dir = run.step_dir(&args.step)?;
-    let all = changes(forge, run, args, &[]).await?;
+    let mut all = changes(forge, run, args, &known.map_or_else(Vec::new, Fixed::prs)).await?;
+    let at = |own: &Own| known.and_then(|it| it.changes.iter().position(|it| it.pr == own.pr));
+    all.sort_by_key(at);
     let table = run.table()?;
     let row = (table.get(&args.step)).ok_or_else(|| format!("no step `{}`", args.step))?;
     let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;
@@ -454,8 +522,16 @@ pub async fn fix(
 
     let dir = folder(&step_dir, place.round);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if known.is_some() {
+        write_durable(&dir, AGAIN, b"", None)?;
+    }
     let commits = commits(&step_dir, place)?;
-    let revisions = copied(&commits, &all).await?;
+    let here = copied(&commits, &all).await?;
+    if let Some(known) = known {
+        all.extend(merged(forge, known, &all).await?);
+        all.sort_by_key(at);
+    }
+    let revisions = known.map_or(Ok(here), |known| as_reviewed(&all, known, &commits))?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);
     let (mut changes, mut rules, mut accepted) = (Vec::new(), Vec::new(), BTreeMap::new());
@@ -494,11 +570,12 @@ pub async fn fix(
     let texts_dir = dir.join(TEXTS);
     let fixed = Fixed {
         place: place.clone(),
-        changes,
+        changes: known.map_or(changes, |it| it.changes.clone()),
         texts: kept(&texts_dir, &texts)?,
         rules: kept(&texts_dir.join(RULES), &named(rules))?,
     };
     save(&dir, INPUTS, &fixed)?;
+    remove_file_if_present(&dir.join(AGAIN))?;
     Ok(Inputs {
         dir,
         commits,
@@ -535,7 +612,7 @@ pub fn adopt(
     let step_dir = run.step_dir(step)?;
     let own = Inputs::of(&step_dir, place)?;
     let to = commits(&step_dir, place)?;
-    if own.is_some() && to.is_dir() {
+    if own.as_ref().is_some_and(Inputs::is_whole) {
         return Ok(None);
     }
     // `<run>/steps/<step>` has its answers in `<run>/reviews/<step>`.

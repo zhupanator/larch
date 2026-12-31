@@ -148,6 +148,7 @@ mod review_engine_launching_tests {
         let mut launching = Launching::new((run, child), clone, (&limits, &given), stop);
         launching.over = Some(&over);
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: &Keeper {

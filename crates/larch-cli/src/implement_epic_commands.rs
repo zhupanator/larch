@@ -429,10 +429,10 @@ pub enum ImplementEpicCommand {
     /// for one filed before, `unread <why>` for a record that tells nothing.
     #[command(name = "found-sorted")]
     FoundSorted(StepOnlyArgs),
-    /// File the older defects that the epic's own review sent to be filed (#9574),
-    /// each once.
+    /// File the older defects that the epic's own review (#9574) or a step's (#9738)
+    /// sent to be filed, each once.
     ///
-    /// Prints a line for each, after its review's name: `filed`, `kept`, `same`,
+    /// Prints a line for each, that of the epic's after its review's name: `filed`, `kept`, `same`,
     /// `private`, or `look`, `maybe` and `word`, which ask for an answer.
     #[command(name = "file-older")]
     FileOlder(OlderArgs),
@@ -832,7 +832,7 @@ pub struct GrandTurnArgs {
 pub struct OlderArgs {
     #[arg(long)]
     run: PathBuf,
-    /// The review that is meant, such as `@cycle-1`. Without it all of the epic's own.
+    /// The review that is meant: `@cycle-1` or a step. Without it all of the epic's own.
     #[arg(long)]
     step: Option<String>,
     /// What the agent says of the filings that wait: under `## <round> <claim>` the lines

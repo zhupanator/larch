@@ -123,6 +123,7 @@ mod review_engine_searching_tests {
             .map(|one| (party(one.role.id), whole.clone()))
             .collect();
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: &Keeper {

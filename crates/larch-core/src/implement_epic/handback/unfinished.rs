@@ -138,10 +138,8 @@ fn same(one: &Step, two: &Step) -> bool {
 impl Unfinished {
     #[must_use]
     pub fn render(&self) -> String {
-        let table = StateTable {
-            steps: self.rows.clone(),
-            protocol: 2,
-        };
+        let mut table = StateTable::new(self.rows.clone());
+        table.protocol = 2;
         let form = Form {
             version: VERSION,
             run: self.run.clone(),

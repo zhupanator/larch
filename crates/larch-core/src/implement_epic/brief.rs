@@ -1020,7 +1020,7 @@ pub const HANDBACK_KEYS: [&str; 22] = [
 
 /// The verbs that write the state tables or the limits of the run's projects,
 /// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 17] = [
+pub const STATE_VERBS: [&str; 18] = [
     "add",
     "checkpoint",
     "continuation",
@@ -1034,6 +1034,7 @@ pub const STATE_VERBS: [&str; 17] = [
     "reopen",
     "set",
     "settle-merged",
+    "shared-note",
     "skill-record",
     "split",
     "step",

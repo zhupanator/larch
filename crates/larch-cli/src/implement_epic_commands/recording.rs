@@ -27,6 +27,7 @@ use super::{
     checkpoint::marked_by_run,
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
+    named_step,
     recovering::refuse_hiding,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs, succeeded},
     reviewing, round_files, round_inputs,
@@ -161,6 +162,7 @@ impl CheckedResult<'_> {
                 "step {name} changed while its result was checked: record it again"
             ));
         }
+        named_step(&table, name)?;
         (self.accept)()?;
         Ok((lock, table))
     }

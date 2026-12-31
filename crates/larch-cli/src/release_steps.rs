@@ -26,6 +26,7 @@ use crate::{
     github_repository_resolution::{ambient_repo, repository_ref},
     oos_commands::atomic_write,
     release_common::{main_fetch_request, release_tag},
+    release_mac_tests,
     release_worktree::{has_unchecked, release_cache_root, whole_status},
 };
 
@@ -402,8 +403,8 @@ pub fn redact_notes(pr_list: &Path) -> Step {
     Notes::beside(pr_list)?.redact()
 }
 
-/// Commit the candidate in a worktree of its own, record it, and start the
-/// early build.
+/// Commit the candidate in a worktree of its own, record it, and start the tests
+/// on this Mac and the early build.
 pub fn cut(candidate: &Candidate, baseline_tag: &str, release_sha: &str) -> Step {
     let version = &candidate.version;
     checked_version(version)?;
@@ -450,23 +451,19 @@ pub fn cut(candidate: &Candidate, baseline_tag: &str, release_sha: &str) -> Step
 
     let directory = notes.directory.to_string_lossy();
     let larch = checkout.root.join("scripts/larch.sh");
-    let prebuild = [
-        "bgjob",
-        "start",
-        "--step",
-        "release-prebuild",
-        "--tmpdir",
-        &directory,
-        "--budget-s",
-        "3600",
-        "--",
-        &larch.to_string_lossy(),
-        "release",
-        "prebuild",
-        "--commit",
-        &commit,
-    ];
-    if checkout.succeed(&checkout.root, &prebuild).is_err() {
+    let larch = larch.to_string_lossy();
+    let start = |step: &str, budget: &str, verb: &str| {
+        let job = ["bgjob", "start", "--step", step, "--tmpdir", &directory];
+        let command = ["--budget-s", budget, "--", &larch, "release", verb];
+        let words = [&job[..], &command, &["--commit", &commit]].concat();
+        checkout.succeed(&checkout.root, &words)
+    };
+    if start("release-mac-tests", "7200", "mac-tests").is_err() {
+        eprintln!(
+            "**⚠ /release: the Mac tests did not start; run the start fence of `## Mac tests` with MAC_TESTS_COMMIT={commit}.**"
+        );
+    }
+    if start("release-prebuild", "3600", "prebuild").is_err() {
         eprintln!(
             "**⚠ /release: the early build did not start; the asset build will start from scratch.**"
         );
@@ -538,11 +535,17 @@ pub fn open_pr(candidate: &Candidate) -> Step {
     checkout.succeed(&worktree, &command).map(|_| ())
 }
 
-/// Merge the candidate once its CI passed, never with the admin bypass.
+/// Merge the candidate once the tests on this Mac and its CI passed, never with the
+/// admin bypass.
 pub fn merge_candidate(candidate: &Candidate, pr: &str) -> Step {
     checked_version(&candidate.version)?;
     let checkout = Checkout::current()?;
     let notes = Notes::beside(&candidate.pr_list)?;
+    let worktree = release_worktree(&candidate.version);
+    release_mac_tests::require(
+        &GixRepository::open(&worktree).map_err(|error| error.to_string())?,
+        "HEAD",
+    )?;
     let of_pr = ["--pr", pr, "--repo", &candidate.repository];
     let waited = checkout.succeed(&checkout.root, &[&["ci", "wait"], &of_pr[..]].concat())?;
     write(&notes.file("ci-wait.env"), &waited)?;
@@ -553,7 +556,6 @@ pub fn merge_candidate(candidate: &Candidate, pr: &str) -> Step {
         ));
     }
     let merge = [&["merge", "pr"], &of_pr[..], &["--no-admin-fallback"]].concat();
-    let worktree = release_worktree(&candidate.version);
     checkout.succeed(&worktree, &merge).map(|_| ())
 }
 

@@ -223,6 +223,9 @@ pub struct Request {
     pub asked: Option<i64>,
     /// What may still act, once the agent has no more time.
     pub over: Option<String>,
+    /// Whether the session was asked for the last reply of its ended agent.
+    #[serde(default)]
+    pub reply_asked: bool,
     pub ended: Option<Ended>,
 }
 
@@ -255,6 +258,7 @@ impl Request {
             acknowledged: None,
             asked: None,
             over: None,
+            reply_asked: false,
             ended: None,
         }
     }
@@ -346,6 +350,13 @@ impl Request {
         known.or(self.agent.as_deref())
     }
 
+    /// Whether the host was asked to make its call, and never said that it did.
+    #[must_use]
+    pub fn is_unconfirmed(&self) -> bool {
+        let asks_host = self.channel != Channel::Serve;
+        asks_host && self.given.is_some() && self.acknowledged.is_none()
+    }
+
     /// How the open request stands, its agent `seen` so and its answer `back`.
     #[must_use]
     pub fn stands(&self, seen: &Seen, back: Back) -> Stands {
@@ -358,17 +369,15 @@ impl Request {
         match (back, seen) {
             (Back::Unrecorded, _) => Stands::Returned,
             // The host knows whether it made the call, whatever its records say.
-            (_, Seen::Nothing | Seen::Unread(_)) if self.agent_id().is_none() => {
-                Stands::Unconfirmed
-            }
+            (_, Seen::Nothing | Seen::Unread(_)) if self.is_unconfirmed() => Stands::Unconfirmed,
             (_, Seen::Nothing) => {
                 Stands::Uncertain("the host's records don't show its agent".to_owned())
             }
             (_, Seen::Unread(why)) => Stands::Uncertain(why.clone()),
-            (Back::Read, Seen::Running(_)) => Stands::Leaving,
+            (Back::Read | Back::Refused, Seen::Running(_)) => Stands::Leaving,
             (Back::Nothing, Seen::Running(_)) => Stands::Live,
             (Back::Read, Seen::Ended(_)) => Stands::Done,
-            (Back::Nothing, Seen::Ended(_)) => Stands::NoResult,
+            (Back::Nothing | Back::Refused, Seen::Ended(_)) => Stands::NoResult,
         }
     }
 }
@@ -389,7 +398,7 @@ pub fn failed_starts(requests: &[Request], session: u32) -> usize {
     requests
         .iter()
         .rev()
-        .filter(|request| request.session == session)
+        .filter(|request| request.session == session && request.channel == Channel::Start)
         .map_while(|request| request.ended.as_ref())
         .take_while(|ended| ended.how == How::Failed)
         .count()
@@ -410,8 +419,10 @@ pub enum Seen {
 pub enum Back {
     Nothing,
     Unrecorded,
-    /// `record` read it, recorded or refused.
+    /// `record` took it.
     Read,
+    /// `record` read it and refused it: it is no result.
+    Refused,
 }
 
 /// How an open request stands.
@@ -430,7 +441,7 @@ pub enum Stands {
     Leaving,
     /// Its hand-back was read, and it has ended.
     Done,
-    /// It has ended with no hand-back.
+    /// It has ended with no hand-back, or with a refused one.
     NoResult,
     /// What may still act can't be told.
     Uncertain(String),
@@ -445,6 +456,8 @@ pub const OPERATION_FILE: &str = "operation.json";
 #[serde(deny_unknown_fields)]
 pub struct Operation {
     version: u32,
+    /// The id of the session that started it.
+    pub key: String,
     pub step: String,
     pub verb: String,
     pub job: String,
@@ -453,9 +466,10 @@ pub struct Operation {
 
 impl Operation {
     #[must_use]
-    pub fn new(step: &str, verb: &str, job: &str, started: i64) -> Self {
+    pub fn new(key: &str, (step, verb, job): (&str, &str, &str), started: i64) -> Self {
         Self {
             version: VERSION,
+            key: key.to_owned(),
             step: step.to_owned(),
             verb: verb.to_owned(),
             job: job.to_owned(),

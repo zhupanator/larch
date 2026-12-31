@@ -64,6 +64,8 @@ mod requests_tests {
             (&known, running(), Back::Unrecorded, Stands::Returned),
             (&known, running(), Back::Read, Stands::Leaving),
             (&known, ended(), Back::Read, Stands::Done),
+            (&known, running(), Back::Refused, Stands::Leaving),
+            (&known, ended(), Back::Refused, Stands::NoResult),
             (&known, ended(), Back::Nothing, Stands::NoResult),
             (
                 &known,
@@ -88,6 +90,12 @@ mod requests_tests {
         requests[2].end(1, How::Failed, "-");
         assert_eq!(failed_starts(&requests, 2), 1);
         assert_eq!(failed_starts(&requests, 3), 0);
+        // A wake that failed is no failed start.
+        let mut wake = given(4);
+        wake.channel = Channel::Wake;
+        wake.end(1, How::Failed, "-");
+        requests.push(wake);
+        assert_eq!(failed_starts(&requests, 2), 1);
     }
 
     #[test]

@@ -628,7 +628,68 @@ pub struct SessionAgent {
     pub chain: Vec<String>,
     /// When its transcript started, when it says.
     pub started: Option<jiff::Timestamp>,
+    /// When its `.meta.json` was last written: the host writes it anew when it
+    /// goes on with an agent, and when that turn ends.
+    pub changed: Option<i64>,
     pub end: AgentEnd,
+}
+
+impl SessionAgent {
+    pub(super) fn id(&self) -> &str {
+        agent_id(&self.stem)
+    }
+
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.id() == id
+    }
+}
+
+/// The agent `id` of any session under the session directory `dir`.
+///
+/// # Errors
+/// Names an unreadable `subagents/`.
+pub(super) fn agent_by_id(dir: &Path, id: &str) -> Result<Option<SessionAgent>, String> {
+    if !dir.join("subagents").exists() {
+        return Ok(None);
+    }
+    let (metas, unread) = agent_metas(dir)?;
+    let now = jiff::Timestamp::now().as_second();
+    let read = metas.iter().find(|meta| meta.id == id);
+    Ok(read
+        .map(|meta| session_agent(dir, meta, vec![meta.description.clone()], now))
+        .or_else(|| {
+            let unread = unread.into_iter().find(|meta| meta.id == id)?;
+            Some(unread_agent(dir, unread))
+        }))
+}
+
+fn session_agent(dir: &Path, meta: &AgentMeta, chain: Vec<String>, now: i64) -> SessionAgent {
+    let end = if meta.finished == Finished::Ended {
+        AgentEnd::Ended
+    } else {
+        unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
+    };
+    SessionAgent {
+        started: started_at(dir, &meta.stem).ok(),
+        changed: meta_changed(dir, &meta.stem),
+        stem: meta.stem.clone(),
+        chain,
+        end,
+    }
+}
+
+fn unread_agent(dir: &Path, meta: UnreadMeta) -> SessionAgent {
+    SessionAgent {
+        started: started_at(dir, &meta.stem).ok(),
+        changed: meta_changed(dir, &meta.stem),
+        stem: meta.stem,
+        chain: vec!["an agent larch can't name".to_owned()],
+        end: AgentEnd::Unread(meta.error),
+    }
+}
+
+fn meta_changed(dir: &Path, stem: &str) -> Option<i64> {
+    mtime(&dir.join("subagents").join(format!("{stem}.meta.json")))
 }
 
 /// The agent described `session <session>` under the session directory `dir`
@@ -683,36 +744,19 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
                 .filter(|_| meta.finished != Finished::Ended && !older(&meta.stem));
             if let Some(parent) = lost {
                 agents.push(SessionAgent {
-                    started: started(&meta.stem),
-                    stem: meta.stem.clone(),
-                    chain,
                     end: AgentEnd::Unread(format!(
                         "has no end, and the agent {parent} above it has no readable .meta.json"
                     )),
+                    ..session_agent(dir, meta, chain, now)
                 });
             }
             continue;
         }
-        let end = if meta.finished == Finished::Ended {
-            AgentEnd::Ended
-        } else {
-            unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
-        };
-        agents.push(SessionAgent {
-            started: started(&meta.stem),
-            stem: meta.stem.clone(),
-            chain,
-            end,
-        });
+        agents.push(session_agent(dir, meta, chain, now));
     }
     for meta in unread {
         if !older(&meta.stem) {
-            agents.push(SessionAgent {
-                started: started(&meta.stem),
-                stem: meta.stem,
-                chain: vec!["an agent larch can't name".to_owned()],
-                end: AgentEnd::Unread(meta.error),
-            });
+            agents.push(unread_agent(dir, meta));
         }
     }
     Ok(agents)

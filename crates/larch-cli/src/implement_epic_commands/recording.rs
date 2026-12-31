@@ -348,6 +348,9 @@ fn record_anew(
     unfinished::adopt(run, step)?;
     let going_on = unfinished::resumed(run, step, dir, digest)?.is_some();
     let given = parse_owner_v2(&text, step)?;
+    if matches!(given.owner.verdict, Verdict::More | Verdict::Agreed) {
+        super::one_owner::hold_to_account(run, dir)?;
+    }
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
     let mut handback = prepare(&table, &given)?;

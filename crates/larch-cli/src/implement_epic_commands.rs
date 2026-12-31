@@ -60,6 +60,7 @@ mod record_session;
 mod recording;
 mod recovering;
 mod red_main;
+mod red_round;
 mod relocating;
 mod removing;
 mod replying;
@@ -687,6 +688,17 @@ pub struct SessionArgs {
     /// The job whose result is recorded.
     #[arg(long)]
     done: Option<String>,
+    /// Whether this session can message an agent whose turn has ended.
+    #[arg(long, value_enum, conflicts_with_all = ["started", "failed", "done"])]
+    host: Option<HostMode>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum HostMode {
+    /// It has a tool for that, such as `SendMessage`.
+    Wakes,
+    /// It has none: an owner waits in its turn.
+    Waits,
 }
 
 #[derive(Args)]

@@ -8,7 +8,7 @@ mod context_tier_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         BriefArgs, ContextArgs, JobWaitArgs, Run,
-        bindings::set_test_var,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         steps::{self, keep_next_phase},
         watching::{context, job_wait},
     };
@@ -161,6 +161,23 @@ mod context_tier_tests {
             Ok(vec!["fixer 200000 1".to_owned()])
         );
         assert_eq!(notes(&world.run, "s4", "context ").len(), 4);
+    }
+
+    /// #9829: no size of its context ends or replaces an owner under protocol 3.
+    #[test]
+    fn a_kept_owner_passes_both_limits() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, StepState::Doing, true);
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            world.run.write("protocol", "3\n").expect("protocol");
+            for tokens in [150_000, 900_000] {
+                let dir = one_owner(&world, &format!("t{tokens}"), tokens);
+                assert_eq!(
+                    read_context(&world.run, "s4", &dir),
+                    Ok(vec![format!("go-on {tokens} 1 s4 own")])
+                );
+            }
+        }
     }
 
     #[test]

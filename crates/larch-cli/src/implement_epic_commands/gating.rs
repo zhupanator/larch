@@ -406,6 +406,7 @@ impl<'a> Waiter<'a> {
             lines,
             waived: self.patience.waived.clone(),
             absence: None,
+            waited_out: self.elapsed() >= limits::CI_LIMIT_SECONDS,
         }
     }
 

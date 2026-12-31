@@ -14,7 +14,7 @@ use super::{
     ledger::ledger,
     named_step, read_file, read_optional_file,
     recovering::loop_of,
-    session_requests::{back, count, requests_of},
+    session_requests::{back, count, last_request, requests_of},
     steps::unanswered_fix_round,
     watching::mtime,
     write_atomic,
@@ -25,27 +25,26 @@ use larch_core::{
         advance::evidence,
         brief::{NextPhase, Phase, RoundWork},
         conflict_round::Record,
-        one_owner::{Mode, Owner, join, owed_file, owed_of, owner, still_counts},
+        one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
-        requests::{Back, Cause, Channel, Due, Reason, Request, owner_of},
+        requests::{Back, Cause, Due, How, Reason, Request, owner_of},
         settings::Settings,
         table::{Step, one_line},
         utc_now,
     },
     read_optional_text,
 };
-use std::{
-    fs,
-    io::{ErrorKind, Write as _},
-    path::Path,
-};
+use std::{fs, io::ErrorKind, path::Path};
+
+pub(super) use larch_core::implement_epic::one_owner::join;
 
 /// How the host reaches an owner, in the run's directory: the mode, when it
 /// was told and why.
 const MODE: &str = "owner-mode";
 /// The owner's account, by the headings of a transfer's evidence.
 pub(super) const ACCOUNT: &str = "account.md";
-/// The agent that waits in its turn, and the run it waits in.
+/// The agent that waits in its turn, the last request that it answered, and the
+/// run it waits in.
 const WAITS: &str = "owner-waits";
 /// [`super::session_requests::count`]'s name for the waits of owners in their
 /// turns, apart from what they are woken for.
@@ -121,11 +120,6 @@ pub(super) fn owe(dir: &Path, due: &Due) -> Result<(), String> {
     kept
 }
 
-/// Whether something due waits that no request has.
-pub(super) fn owes(dir: &Path) -> Result<bool, String> {
-    Ok(owed(dir)?.iter().any(|(_, by, _)| by.is_none()))
-}
-
 /// Everything that request `number` took of what is due, the free ones taken
 /// now. A red of a head that the step's PRs have left is put aside.
 ///
@@ -194,43 +188,35 @@ fn is_red(findings: &str) -> bool {
     lines.any(|line| line.starts_with("## ") && line.contains(" blocking: the job "))
 }
 
-/// The mark that request `number` of a waiting owner is taken, by its owner or,
-/// to withdraw it, by the session.
-fn served_file(number: u32) -> String {
-    format!("served-{number}")
-}
-
-/// Take request `number` for `who`; whether nobody had.
-pub(super) fn claim(dir: &Path, number: u32, who: &str) -> Result<bool, String> {
-    let path = dir.join(served_file(number));
-    match fs::File::create_new(&path) {
-        Ok(mut file) => file
-            .write_all(who.as_bytes())
-            .map(|()| true)
-            .map_err(|error| unread(&path, &error)),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(unread(&path, &error)),
-    }
-}
-
-/// When its owner took request `number`.
-pub(super) fn served(dir: &Path, number: u32) -> Option<i64> {
-    let path = dir.join(served_file(number));
-    let who = fs::read_to_string(&path).ok()?;
-    (who == OWNER).then(|| mtime(&path)).flatten()
-}
-
-const OWNER: &str = "owner";
+/// [`Request::role`] of a step's owner.
+pub(super) const OWNER: &str = "owner";
 
 /// The agent that waits in its turn for the next request of the step directory
-/// `dir` of `run`, its last answer written before: it acts on nothing.
+/// `dir` of `run`, its newest one answered: it acts on nothing.
 pub(super) fn waiting(run: &Run, dir: &Path) -> Option<String> {
-    let path = dir.join(WAITS);
-    let text = fs::read_to_string(&path).ok()?;
-    let (agent, of) = text.trim_end().split_once('\t')?;
-    let since = mtime(&path)?;
-    let quiet = mtime(&dir.join("handback.md")).is_none_or(|answer| answer <= since);
-    (of == run.dir.display().to_string() && quiet).then(|| agent.to_owned())
+    let text = fs::read_to_string(dir.join(WAITS)).ok()?;
+    let cells: Vec<&str> = text.trim_end().split('\t').collect();
+    let [agent, answered, of] = cells[..] else {
+        return None;
+    };
+    let last = last_request(dir).ok()??.number.to_string();
+    (of == run.dir.display().to_string() && answered == last).then(|| agent.to_owned())
+}
+
+/// Hold the owner of the step directory `dir` to its account, when its hand-back
+/// there answers the open request.
+///
+/// # Errors
+/// As [`accounted`].
+pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
+    if !protocol::keeps_owner(run.protocol()?) {
+        return Ok(());
+    }
+    let last = last_request(dir)?.filter(|last| last.is_open() && last.role == OWNER);
+    // An older one, recorded again after a break, had its own account.
+    let answers = |last: &Request| mtime(&dir.join(&last.expects)) >= last.given;
+    let last = last.filter(|last| last.given.is_some() && answers(last));
+    last.map_or(Ok(()), |request| accounted(dir, &request))
 }
 
 /// Whether the account of the owner of request `request` is there, in form and
@@ -238,7 +224,7 @@ pub(super) fn waiting(run: &Run, dir: &Path) -> Option<String> {
 ///
 /// # Errors
 /// Says what is missing, and what to do.
-pub(super) fn accounted(dir: &Path, request: &Request) -> Result<(), String> {
+fn accounted(dir: &Path, request: &Request) -> Result<(), String> {
     let path = dir.join(ACCOUNT);
     let written = mtime(&path).zip(request.given);
     if !written.is_some_and(|(written, given)| written >= given) {
@@ -275,7 +261,8 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
     let mut ended = args.account.is_none();
     loop {
         let requests = requests_of(&dir)?;
-        let open = requests.last().filter(|last| last.is_open());
+        let open = requests.last();
+        let open = open.filter(|last| last.is_open() && last.given.is_some());
         let answered = match open {
             Some(open) => back(&run, &dir, open)? != Back::Nothing,
             None => true,
@@ -290,11 +277,8 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             ended = true;
         }
         if let Some(open) = open.filter(|_| !answered) {
-            let first = open.channel == Channel::Serve && claim(&dir, open.number, OWNER)?;
-            if first || open.channel != Channel::Serve || served(&dir, open.number).is_some() {
-                remove_file_if_present(&dir.join(WAITS))?;
-                return shown(&run, &dir, &args.step, &requests, open);
-            }
+            remove_file_if_present(&dir.join(WAITS))?;
+            return shown(&run, &dir, &args.step, &requests, open);
         }
         if mode(&run)? != Some(Mode::Waits) {
             return Ok(Outcome::ok(vec![
@@ -305,8 +289,8 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             remove_file_if_present(&dir.join(WAITS))?;
             return Ok(Outcome::ok(vec![format!("end: {why}. End your turn")]));
         }
-        if let Some((_, agent)) = owner_of(&requests) {
-            let line = format!("{agent}\t{}\n", run.dir.display());
+        if let (Some((_, agent)), Some(last)) = (owner_of(&requests), requests.last()) {
+            let line = format!("{agent}\t{}\t{}\n", last.number, run.dir.display());
             write_atomic(&dir.join(WAITS), &line)?;
         }
         if pace.now() - began >= most {
@@ -364,9 +348,13 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     }
     let before = requests.iter().rev().skip(1).find_map(|request| {
         let end = request.ended.as_ref()?;
-        (end.why != "-").then(|| format!("before {} {}", request.name(), one_line(&end.why)))
+        (end.how != How::Result)
+            .then(|| format!("before {} {}", request.name(), one_line(&end.why)))
     });
     lines.extend(before);
+    if open.asked.is_some() {
+        lines.push("stop: you have no more time: hand back `more` now".to_owned());
+    }
     lines.push(format!("expects {}", dir.join(&open.expects).display()));
     Ok(Outcome::ok(lines))
 }

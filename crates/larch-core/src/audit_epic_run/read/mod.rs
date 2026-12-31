@@ -446,11 +446,13 @@ impl Records {
             .iter()
             .filter_map(transcripts::session_agent)
             .collect();
+        let wakes = agents::wakes(&self.sessions);
         let read: Vec<_> = self
             .sessions
             .iter()
             .map(|session| {
-                let found = find(session);
+                let mut found = find(session);
+                agents::cut(&mut found, &wakes);
                 (
                     DriverTables::read(session, &found, epics, &agents, limit),
                     AgentTables::read(session, &found),

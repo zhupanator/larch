@@ -20,6 +20,7 @@ use super::{
     costs::{Row, cell, checkpoint_rows, drain_rows},
     shell::epic_verbs,
 };
+use crate::fluff_analysis::parse_ascii_digits;
 use crate::implement_epic::{
     bindings::{Binding, session_number},
     cost::driver::{ROLE as LOOP_ROLE, decode_id},
@@ -69,7 +70,7 @@ pub struct Found {
     pub loop_driver: Option<String>,
     pub session_agent: Option<String>,
     /// The text of each owner's, fixer's and skill-step agent's transcript,
-    /// by id.
+    /// by its cost row's id.
     pub agents: BTreeMap<String, String>,
     /// The same of each agent a skill-step agent was told waits.
     pub children: BTreeMap<String, String>,
@@ -120,6 +121,17 @@ fn agent_row<'a>(session: &'a Session, role: &str) -> Option<&'a Row> {
 /// `id`, when it is a plain name: it names a file.
 fn plain_id(id: &str) -> Option<&str> {
     Some(id).filter(|id| is_token(id) && !id.contains('.'))
+}
+
+/// The agent a cost row's `id` names, and the line where its part begins.
+///
+/// `<agent>.<line>` is one that another session's agent woke, by the lines
+/// before the message that did (#9551); `<agent>` begins at the start.
+#[must_use]
+pub fn agent_and_line(id: &str) -> (&str, usize) {
+    id.rsplit_once('.')
+        .and_then(|(agent, line)| Some((agent, parse_ascii_digits(line)?)))
+        .unwrap_or((id, 0))
 }
 
 /// The id of the session's agent, when it is a plain name.

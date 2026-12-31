@@ -8,6 +8,7 @@
 //! question 4: commands from issue text stay behind that guard).
 
 use super::attempt::digest;
+use super::lift::{NOTE_SEPARATOR, note_without};
 use super::staging::parse_paths;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -292,22 +293,37 @@ pub fn check_output(recheck: bool, output: &str) -> Result<Option<MrLine<'_>>, S
     }
 }
 
-/// The note of a step that fell back with no proof of what its PR holds
+const FAILED: &str = "reformat failed:";
+const PATHS: &str = "reformat paths:";
+
+/// `note` for a step that fell back with no proof of what its PR holds
 /// beyond the formatters: an ordinary issue step from then on.
 #[must_use]
-pub fn failed_note(why: &str) -> String {
-    format!("reformat failed: {}", note_text(why))
+pub fn failed_note(note: &str, why: &str) -> String {
+    fallen_back(note, FAILED, why)
 }
 
-/// The note of a step whose formatters ran again and made another tree than
+/// `note` for a step whose formatters ran again and made another tree than
 /// its PR's head, on `paths` alone.
 #[must_use]
-pub fn paths_note(paths: &[String]) -> String {
-    format!("reformat paths: {}", note_text(&paths.join(", ")))
+pub fn paths_note(note: &str, paths: &[String]) -> String {
+    fallen_back(note, PATHS, &paths.join(", "))
 }
 
-fn note_text(text: &str) -> String {
-    super::table::one_line(text).replace('|', "/")
+/// `note` with the directive `word` and its `text` ahead, where [`may_limit`] looks
+/// for it, in place of the one of an earlier fallback. The rest stays as it is.
+fn fallen_back(note: &str, word: &str, text: &str) -> String {
+    // One part of the note, so that the next fallback finds all of it.
+    let text = super::table::one_line(text).replace('|', "/");
+    let directive = format!("{word} {}", text.replace("; ", ", "));
+    let rest = note_without(note, |part| {
+        part.starts_with(FAILED) || part.starts_with(PATHS)
+    });
+    if rest.is_empty() || rest == "-" {
+        directive
+    } else {
+        format!("{directive}{NOTE_SEPARATOR}{rest}")
+    }
 }
 
 /// Whether `note` can stand for a review limited to the paths a recheck
@@ -316,7 +332,7 @@ fn note_text(text: &str) -> String {
 #[must_use]
 pub fn may_limit(note: &str) -> bool {
     let note = note.trim_start();
-    note.starts_with("reformat paths:") || note.starts_with("reformat:")
+    note.starts_with(PATHS) || note.starts_with("reformat:")
 }
 
 /// What two trees made of one base changed: each path's new mode and object,
@@ -561,12 +577,35 @@ mod tests {
 
     #[test]
     fn two_fallback_notes_and_an_older_one() {
-        let failed = failed_note("a command\tfailed | x");
+        let failed = failed_note("", "a command\tfailed | x");
         assert_eq!(failed, "reformat failed: a command failed / x");
-        let paths = paths_note(&["a".to_owned(), "b/c".to_owned()]);
+        let paths = paths_note("-", &["a".to_owned(), "b/c".to_owned()]);
         assert_eq!(paths, "reformat paths: a, b/c");
         assert!(may_limit(&paths) && may_limit("reformat: check differs in a"));
         assert!(!may_limit(&failed) && !may_limit("left: x"));
+    }
+
+    #[test]
+    fn a_fallback_changes_its_own_directive_alone() {
+        let own = "Leave a.rs alone; it is made. ; reformat: only src ; commits kept";
+        let first = paths_note(own, &["a".to_owned()]);
+        assert_eq!(first, format!("reformat paths: a ; {own}"));
+        assert!(may_limit(&first));
+        let second = failed_note(&first, "x; then y");
+        assert_eq!(second, format!("reformat failed: x, then y ; {own}"));
+        assert_eq!(failed_note(&second, "x; then y"), second);
+        assert_eq!(
+            failed_note(&second, "red CI"),
+            format!("reformat failed: red CI ; {own}")
+        );
+        // An older run's, behind the rest, moves to where it is looked for.
+        let behind = "commits kept; reformat failed: red CI";
+        assert_eq!(
+            failed_note(behind, "z"),
+            "reformat failed: z ; commits kept"
+        );
+        let alone = failed_note("reformat paths: a", "red CI");
+        assert_eq!(alone, "reformat failed: red CI");
     }
 
     #[test]

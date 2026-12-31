@@ -12,6 +12,7 @@
 use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, all_file_names, bindings,
     file_names, read_file, read_optional_file,
+    recording::RECORDED,
     session_requests::{back, last_request},
     steps,
     watching::mtime,
@@ -70,6 +71,8 @@ pub fn record(args: &RecordArgs) -> Verb {
         let handback = reply::check(&run.table()?, &text, step)?;
         return Ok(Outcome::ok(vec![form_line(step, &handback)]));
     }
+    // One that can't be read stops this before the reply takes the file's place.
+    read_optional_file(&dir.join(RECORDED))?;
     let (owner, brief) = newest_owner(&dir, step)?;
     let file = dir.join("handback.md");
     let open = last_request(&dir)?.filter(|last| last.is_open() && last.given.is_some());

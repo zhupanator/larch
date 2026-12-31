@@ -1,0 +1,193 @@
+//! Runs the calls of protocol 3's reviewers (#9552), whatever their duty.
+//!
+//! Each call first waits for a place at its CLI, then for its clone. Only then
+//! is its launch put on record and its time counted. The place is held until
+//! the call returned and its processes ended.
+
+use super::{
+    CallEnvironment, Stop, apart, require_vendor, run_call_by, still_admitted, vendor_handle,
+};
+use crate::{
+    implement_epic_commands::{
+        Run,
+        account::EpicAccount,
+        admission::{Place, Places},
+        programs::programs_watched,
+    },
+    review_engine_commands::driving::Brought,
+};
+use larch_adapters::{runtime::LarchRuntime, vendor_reviewers::PanelCall};
+use larch_core::{
+    implement_epic::{panel_pins::Cli, settings::ProbeLimits, staging::prompt},
+    review_engine::{
+        call::{CallId, Duty},
+        conversation::Launch,
+        subject::Digest,
+    },
+    reviewer_panel::PanelUsage,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
+use tokio::sync::watch;
+
+/// Whose calls these are, and what they run with.
+pub struct Launching<'a> {
+    pub run: &'a Run,
+    /// Whose turn it is among the children that wait for places.
+    pub child: &'a str,
+    /// The clone that the call's reviewer reads, at the head under review. It is
+    /// the same one for all calls of a conversation: Claude Code finds a session
+    /// only in the directory that it began in.
+    pub clone: &'a (dyn Fn(&CallId) -> Result<PathBuf, String> + Sync),
+    pub limits: &'a ProbeLimits,
+    pub given: &'a CallEnvironment,
+    /// Turns true when the command is to stop.
+    pub stop: watch::Receiver<bool>,
+    ready: Mutex<BTreeMap<CallId, Ready>>,
+}
+
+/// A call that may start.
+struct Ready {
+    place: Option<Place>,
+    clone: PathBuf,
+}
+
+impl<'a> Launching<'a> {
+    pub const fn new(
+        (run, child): (&'a Run, &'a str),
+        clone: &'a (dyn Fn(&CallId) -> Result<PathBuf, String> + Sync),
+        (limits, given): (&'a ProbeLimits, &'a CallEnvironment),
+        stop: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            run,
+            child,
+            clone,
+            limits,
+            given,
+            stop,
+            ready: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Wait for the place of `call`, then make its clone. It is
+    /// [`Ledger::admit`](crate::review_engine_commands::driving::Ledger::admit).
+    ///
+    /// # Errors
+    /// Why the call can't start. It has no place then.
+    pub fn admit(&self, call: &CallId, launch: &Launch) -> Result<(), String> {
+        let goes_on = || !*self.stop.borrow();
+        let stopped = || format!("the command was stopped before {call} started");
+        let places = Places::of(&self.run.epic(), launch.runs_on.setup.cli)?;
+        let place = match places {
+            None => None,
+            Some(places) => {
+                let first = call.duty != Duty::Search;
+                let name = call.to_string();
+                let place = places.wait((self.child, &name), first, &goes_on)?;
+                Some(place.ok_or_else(stopped)?)
+            }
+        };
+        // It may have waited for long.
+        require_vendor(&self.given.accounts, launch.runs_on.setup.cli)?;
+        still_admitted(self.run, Cli::from(launch.runs_on.setup.cli))?;
+        let clone = (self.clone)(call).map_err(|why| format!("its clone: {why}"))?;
+        if !goes_on() {
+            return Err(stopped());
+        }
+        let ready = Ready { place, clone };
+        self.ready().insert(call.clone(), ready);
+        Ok(())
+    }
+
+    /// Run the call that [`Self::admit`] let in, with the files in `stage`.
+    ///
+    /// # Errors
+    /// Why nothing was started.
+    pub fn launch(&self, call: &CallId, launch: &Launch, stage: &Path) -> Result<Brought, String> {
+        let ready = self.ready().remove(call);
+        let ready = ready.ok_or_else(|| format!("{call} has no place"))?;
+        let setup = &launch.runs_on.setup;
+        let cli = Cli::from(setup.cli);
+        let session = (launch.resume.as_deref())
+            .map(|id| vendor_handle(cli, "the conversation", id))
+            .transpose()?;
+        let clone = fs::canonicalize(&ready.clone)
+            .map_err(|error| format!("{}: {error}", ready.clone.display()))?;
+        let name = format!("call-{}", &Digest::of(&call.to_string()).as_str()[..16]);
+        let scratch = clone.join(".git").join("scratch");
+        let (stage, output) = apart::write_stage(&scratch, &name, &files(stage)?)?;
+        let panel_call = PanelCall {
+            cli,
+            model: &setup.model,
+            effort: setup.effort.as_deref().unwrap_or("-"),
+            workdir: &clone,
+            prompt: &prompt(&stage.to_string_lossy(), &clone.to_string_lossy()),
+            session: session.as_ref(),
+            limits: self.limits,
+            output_dir: &output,
+            environment: &self.given.variables,
+            codex_env_key: self.given.codex_env_key,
+            codex_route: self.given.codex_route,
+            // The conversation keeps each thread's total and takes it off.
+            codex_baseline: PanelUsage::default(),
+        };
+        if let Some(place) = &ready.place {
+            place.starting()?;
+        }
+        let runner = programs_watched(ready.place.as_ref().map(Place::watch));
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        let mut stop = self.stop.clone();
+        let called = runtime.block_on(async {
+            let stopped = async move {
+                // Without a sender nobody can stop it any more.
+                if stop.wait_for(|stop| *stop).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            run_call_by(&runner, &panel_call, &mut Stop::new(stopped)).await
+        })?;
+        if let Some(id) = &called.result.session_id
+            && let Err(why) = EpicAccount::of(self.run)?.keep_conversation(id)
+        {
+            // Its next call begins a new session.
+            eprintln!("the session of {call} was not kept: {why}");
+        }
+        Ok(called.result.into())
+    }
+
+    /// Free the place of `call` if [`Self::launch`] didn't come to it.
+    pub fn leave(&self, call: &CallId) {
+        let left = self.ready().remove(call);
+        drop(left);
+    }
+
+    fn ready(&self) -> std::sync::MutexGuard<'_, BTreeMap<CallId, Ready>> {
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Every file below `stage`, by its path there.
+fn files(stage: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut files = Vec::new();
+    let mut below = vec![stage.to_path_buf()];
+    while let Some(dir) = below.pop() {
+        let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", dir.display());
+        for entry in fs::read_dir(&dir).map_err(|error| failed(&error))? {
+            let path = entry.map_err(|error| failed(&error))?.path();
+            if path.is_dir() {
+                below.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(stage).map_err(|error| failed(&error))?;
+            let text = fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            files.push((name.to_string_lossy().into_owned(), text));
+        }
+    }
+    Ok(files)
+}

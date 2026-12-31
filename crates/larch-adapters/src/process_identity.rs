@@ -795,16 +795,13 @@ fn direct_child_process_ids(parent: i32) -> io::Result<Vec<i32>> {
         else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(process.path().join("stat")) else {
+        let Ok(stat) = fs::read(process.path().join("stat")) else {
             continue;
         };
-        let Some((_command, fields)) = stat.rsplit_once(") ") else {
+        let Some(fields) = fields_in_stat(&stat) else {
             continue;
         };
-        let process_parent = fields
-            .split_whitespace()
-            .nth(1)
-            .and_then(|value| value.parse::<i32>().ok());
+        let process_parent = fields.get(1).and_then(|value| value.parse::<i32>().ok());
         if process_parent == Some(parent) {
             children.insert(process_id);
         }
@@ -1064,9 +1061,8 @@ fn read_process(process_id: i32) -> Option<Reading> {
 /// One process, or `None` when the kernel doesn't tell.
 #[cfg(not(target_os = "macos"))]
 fn read_process(process_id: i32) -> Option<Reading> {
-    // The program's name can be any bytes, also half a character.
     match fs::read(format!("/proc/{process_id}/stat")) {
-        Ok(stat) => reading_in_stat(process_id, &String::from_utf8_lossy(&stat)),
+        Ok(stat) => reading_in_stat(process_id, &stat),
         // A process that ends between the open and the read gives `ESRCH`.
         Err(error)
             if error.kind() == io::ErrorKind::NotFound
@@ -1078,12 +1074,20 @@ fn read_process(process_id: i32) -> Option<Reading> {
     }
 }
 
-/// [`read_process`] from the text of `/proc/<pid>/stat`. The program's name may
-/// itself contain `)`. A process whose first thread alone has ended is alive.
+/// The fields of `/proc/<pid>/stat` after the program's name. The name is in
+/// parentheses and can be any bytes, also half a letter, spaces and `)`.
 #[cfg(any(test, not(target_os = "macos")))]
-fn reading_in_stat(process_id: i32, stat: &str) -> Option<Reading> {
-    let (_, fields) = stat.rsplit_once(") ")?;
-    let fields: Vec<&str> = fields.split_whitespace().collect();
+fn fields_in_stat(stat: &[u8]) -> Option<Vec<String>> {
+    let stat = String::from_utf8_lossy(stat);
+    let (_name, fields) = stat.rsplit_once(") ")?;
+    Some(fields.split_whitespace().map(str::to_owned).collect())
+}
+
+/// [`read_process`] from `/proc/<pid>/stat`. A process whose first thread alone has
+/// ended is alive.
+#[cfg(any(test, not(target_os = "macos")))]
+fn reading_in_stat(process_id: i32, stat: &[u8]) -> Option<Reading> {
+    let fields = fields_in_stat(stat)?;
     let number = |index: usize| fields.get(index)?.parse::<i32>().ok();
     let started = fields.get(19)?.parse().ok()?;
     let row = ProcessRow {
@@ -1093,7 +1097,7 @@ fn reading_in_stat(process_id: i32, stat: &str) -> Option<Reading> {
         sid: number(3)?,
         started,
     };
-    Some(match fields[0] {
+    Some(match fields[0].as_str() {
         "Z" if number(17)? <= 1 => Reading::Ended(started),
         "X" | "x" => Reading::Ended(started),
         // The kernel no longer finds the group of one that is going.
@@ -1338,7 +1342,7 @@ fn darwin_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOu
 #[cfg(target_os = "linux")]
 fn linux_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOutput {
     let stat_path = format!("/proc/{process_id}/stat");
-    let stat = match fs::read_to_string(stat_path) {
+    let stat = match fs::read(stat_path) {
         Ok(value) => value,
         // A process that ends between the open and the read gives `ESRCH`.
         Err(error)
@@ -1349,15 +1353,8 @@ fn linux_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOut
         }
         Err(_) => return ProcessBirthIdentityProbeOutput::Error,
     };
-    // `comm` is parenthesized and may itself contain whitespace or `)`, so
-    // split from the final delimiter before indexing fields 3 through 22.
-    let Some((_comm, fields)) = stat.rsplit_once(") ") else {
-        return ProcessBirthIdentityProbeOutput::Error;
-    };
-    let Some(start_ticks) = fields
-        .split_whitespace()
-        .nth(19)
-        .and_then(|value| value.parse::<u64>().ok())
+    let Some(start_ticks) =
+        fields_in_stat(&stat).and_then(|fields| fields.get(19)?.parse::<u64>().ok())
     else {
         return ProcessBirthIdentityProbeOutput::Error;
     };
@@ -1786,10 +1783,9 @@ mod tests {
     #[test]
     fn a_stat_line_of_linux_tells_the_living_from_the_ended() {
         let line = |state: &str, session: i32, threads: u32| {
-            let line = format!(
-                "20 (a) Z (b) {state} 7 9 {session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 5 0"
-            );
-            super::reading_in_stat(20, &line)
+            let line = format!("{state} 7 9 {session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 5 0");
+            // A name can hold what follows a name, and end in half a letter.
+            super::reading_in_stat(20, &[b"20 (a) Z (b\xc3) ", line.as_bytes()].concat())
         };
         let row = larch_core::ProcessRow {
             pid: 20,
@@ -1805,7 +1801,7 @@ mod tests {
         assert_eq!(line("Z", 10, 1), Some(Reading::Ended(5)));
         assert_eq!(line("X", -1, 0), Some(Reading::Ended(5)));
         assert_eq!(line("R", -1, 0), Some(Reading::Unsettled));
-        assert_eq!(super::reading_in_stat(20, "20 (a) S 7 9"), None);
+        assert_eq!(super::reading_in_stat(20, b"20 (a) S 7 9"), None);
     }
 
     /// The kernel's own answers: this process, and a child that ended and that

@@ -231,6 +231,7 @@ mod review_engine_repair_check_tests {
                 repairs: &round.repairs,
                 changes: &round.changes,
                 review: &review,
+                before: &[],
             };
             check(
                 &Asked {

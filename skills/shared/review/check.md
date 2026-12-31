@@ -21,6 +21,7 @@ Beside this brief:
 - `own-<i>.patch`: PR `<i>`'s change since the commit reviewed last, without the files that only the target branch changed;
 - `target-<i>.patch`: the rest of that change, which came from the target branch. It is no part of a repair;
 - `resolution-<i>.patch`: how the PR's merges differ from what git makes of their parents, where they do;
+- `raised.md`: every claim raised before in this review, whoever raised it, and what the judge decided on it;
 - `review/`: the full material of the review;
 - `earlier/`: where it exists, what your role answered in this review without this session.
 
@@ -39,6 +40,6 @@ Judge each repair by its condition, not by its answer:
 
 For a conflict with the target branch, judge whether the merge keeps both the agreed change and the target's.
 
-Raise a new claim for every defect you find in the change under review: first what the change since the last review broke or made reachable, then anything else that nobody raised before. Don't raise again what is in `settled.md`, or what your role raised earlier. A claim about something older than the whole change says so, with its evidence. A repair that falls short is no new claim. Report all of them, the most serious first, each with what you could not verify and a repair in proportion to the harm. Give no severity: an independent judge decides which claims are taken up.
+Raise a new claim for every defect you find in the change under review: first what the change since the last review broke or made reachable, then anything else that nobody raised before. Don't raise again a defect that is in `raised.md`, in other words neither, whoever raised it. One that was discarded stays discarded. A claim about something older than the whole change says so, with its evidence. A repair that falls short is no new claim. Report all of them, the most serious first, each with what you could not verify and a repair in proportion to the harm. Give no severity: an independent judge decides which claims are taken up.
 
 If you can't read something you need for a verdict, don't guess: give a line `unread: <what, and why>` below `heads:` in place of all verdicts. The check then has no result, and is made again.

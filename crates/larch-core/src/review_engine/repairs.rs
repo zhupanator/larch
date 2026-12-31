@@ -131,7 +131,7 @@ impl Due {
 }
 
 /// `text` with every further line set in, so that none of them is a heading.
-fn inset(text: &str) -> String {
+pub(super) fn inset(text: &str) -> String {
     text.trim().replace('\n', "\n  ")
 }
 

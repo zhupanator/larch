@@ -2,8 +2,9 @@
 
 use super::{
     checked::form,
+    claims::{Claim, Inventory, Outcome, Sorting},
     conversation::{Began, Launch, Launched},
-    repairs::{Repairs, asked},
+    repairs::{Repairs, asked, inset},
     subject::{Commit, Revision, Unit},
 };
 use crate::implement_epic::brief::shared_text;
@@ -20,6 +21,9 @@ pub struct Material<'a> {
     pub changes: &'a [PrChange],
     /// The full material of the review: paths and texts.
     pub review: &'a [(String, String)],
+    /// The claims of every round and search before this check, whoever raised
+    /// them.
+    pub before: &'a [Inventory],
 }
 
 /// One PR since the commit reviewed last.
@@ -85,6 +89,7 @@ pub fn files(
         ("settled.md".to_owned(), asked(&material.repairs.due)),
         ("answers.md".to_owned(), material.repairs.text()),
         ("revisions.md".to_owned(), since(material.changes)),
+        ("raised.md".to_owned(), raised(material.before)),
     ];
     for (number, change) in (1..).zip(material.changes) {
         files.push((format!("own-{number}.patch"), change.own.clone()));
@@ -163,6 +168,42 @@ fn earlier(launch: &Launch) -> String {
         let _ = writeln!(text, "- `{}`, by {}", earlier_file(of), of.call.reviewer);
     }
     text
+}
+
+/// `raised.md`: what was raised before, and what became of it.
+fn raised(before: &[Inventory]) -> String {
+    let mut text = String::new();
+    for inventory in before {
+        let _ = writeln!(text, "# Round {}\n", inventory.place.round);
+        for claim in &inventory.claims {
+            let _ = writeln!(text, "## {}. {}\n", claim.id, inset(&claim.title));
+            let _ = writeln!(text, "at: {}", inset(&claim.at));
+            let _ = writeln!(text, "decision: {}", became(inventory, claim));
+            for one in &claim.texts {
+                let _ = writeln!(text, "text: {}", inset(one));
+            }
+            text.push('\n');
+        }
+    }
+    if text.is_empty() {
+        text.push_str("Nothing was raised before.\n");
+    }
+    text
+}
+
+fn became(inventory: &Inventory, claim: &Claim) -> String {
+    let Sorting::Ended { groups, .. } = &inventory.sorting else {
+        return "none yet".to_owned();
+    };
+    let group = groups.iter().find(|group| group.claims.contains(&claim.id));
+    match group.map(|group| &group.outcome) {
+        Some(Outcome::Decided { decision, fact }) => {
+            let (decision, reason) = decision.words();
+            format!("{decision} {reason}: {}", inset(fact))
+        }
+        Some(Outcome::Unfiltered) => "none, it went to the discussion undecided".to_owned(),
+        None => "none yet".to_owned(),
+    }
 }
 
 /// `revisions.md`.

@@ -3,14 +3,16 @@ mod review_engine_checked_tests {
     use super::super::{
         call::{CallId, Duty},
         checked::{Checked, form, read_answer},
-        claims::{Group, Outcome, Sorting},
+        claims::{Claim, Group, Inventory, Outcome, Sorting},
         conversation::{Began, Launch, Launched, RunsOn, Setup},
         figures::{Checks, figures},
         left::Cause,
         material::{Material, Origin, PrChange, Push, files},
         record::{RecordRef, read, write},
         repairs::{Due, Repairs, answered},
-        subject::{Assignment, ClaimId, Commit, ItemId, Party, Place, Revision, Severity, Unit},
+        subject::{
+            Assignment, ClaimId, Commit, FindingRef, ItemId, Party, Place, Revision, Severity, Unit,
+        },
     };
     use crate::{VendorProgram, implement_epic::sorting::Decision};
     use std::slice::from_ref;
@@ -241,6 +243,7 @@ new: 1";
             repairs: &repairs,
             changes: &[change],
             review: &review,
+            before: &[discarded()],
         };
         let launch = Launch {
             runs_on: RunsOn {
@@ -263,6 +266,42 @@ new: 1";
             },
         };
         files(&material, &launch, refused)
+    }
+
+    /// A round in which the proposer alone raised something, and the judge
+    /// discarded it.
+    fn discarded() -> Inventory {
+        let id = ClaimId::new("B007").expect("claim id");
+        Inventory {
+            place: place(1),
+            revisions: revisions(),
+            answered: Vec::new(),
+            coverage: Vec::new(),
+            claims: vec![Claim {
+                id: id.clone(),
+                title: "the name is long".to_owned(),
+                at: "src/a.rs:9".to_owned(),
+                texts: vec!["it wraps\n# twice".to_owned()],
+                from: vec![FindingRef {
+                    place: place(1),
+                    finder: Party::new("child-proposer").expect("party"),
+                    assignment: Assignment::new("whole").expect("assignment"),
+                    number: 1,
+                }],
+                older: None,
+            }],
+            sorting: Sorting::Ended {
+                calls: Vec::new(),
+                groups: vec![Group {
+                    claims: vec![id],
+                    outcome: Outcome::Decided {
+                        decision: Decision::DiscardMinor,
+                        fact: "a wrapped name harms nothing".to_owned(),
+                    },
+                }],
+                maybe_same: Vec::new(),
+            },
+        }
     }
 
     fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
@@ -290,6 +329,10 @@ new: 1";
             assert!(brief.contains("the most serious first") && brief.contains("`unread: <"));
             assert!(file(&files, "settled.md").contains("required: it is refused by name"));
             assert!(file(&files, "answers.md").contains("## 7b-2. fixed in"));
+            assert_eq!(
+                file(&files, "raised.md"),
+                "# Round 1\n\n## B007. the name is long\n\nat: src/a.rs:9\ndecision: DISCARD minor: a wrapped name harms nothing\ntext: it wraps\n  # twice\n\n"
+            );
             assert_eq!(file(&files, "review/diff-1.patch"), "the whole");
             assert_eq!(file(&files, "target-1.patch"), "theirs");
             let since = file(&files, "revisions.md");

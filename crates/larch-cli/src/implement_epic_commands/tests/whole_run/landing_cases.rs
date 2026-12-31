@@ -267,33 +267,40 @@ mod landing_tests {
     /// The operator has answered for the approval that a landing owes. Then the PR
     /// conflicts, and its owner is gone. The successor's repair changes nothing of the
     /// step, so its landing goes past the approval by that answer, and nobody asks again.
-    #[test]
-    fn an_answered_approval_outlives_its_owner() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let mut play = Command::start(kind);
-            play.loses_its_owner();
-            for event in [
-                Event::HandBack,
-                Event::Record,
-                Event::Agree,
-                Event::OweApproval,
-                Event::SessionLands,
-                Event::Restart,
-                Event::AnswerLift,
-                Event::Conflict,
-                Event::SessionLands,
-                Event::Resolve,
-                Event::HandBack,
-                Event::Record,
-                Event::Agree,
-                Event::SessionLands,
-                Event::Close,
-            ] {
-                play.play(event);
-            }
-            assert_eq!(play.lifted(), 1);
-            play.end();
+    fn an_answered_approval(kind: ForgeKind) {
+        let mut play = Command::start(kind);
+        play.loses_its_owner();
+        for event in [
+            HandBack,
+            Record,
+            Agree,
+            OweApproval,
+            SessionLands,
+            Restart,
+            AnswerLift,
+            Conflict,
+            SessionLands,
+            Resolve,
+            HandBack,
+            Record,
+            Agree,
+            SessionLands,
+            Close,
+        ] {
+            play.play(event);
         }
+        assert_eq!(play.lifted(), 1);
+        play.end();
+    }
+
+    #[test]
+    fn an_answered_approval_outlives_its_owner_on_github() {
+        an_answered_approval(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_answered_approval_outlives_its_owner_on_gitlab() {
+        an_answered_approval(ForgeKind::GitLab);
     }
 
     #[test]

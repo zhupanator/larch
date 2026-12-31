@@ -171,6 +171,84 @@ mod move_out_tests {
         }
     }
 
+    fn parent(world: &World, kind: ForgeKind) -> Option<String> {
+        world.forge.state().issues[&issue(kind)].parent.clone()
+    }
+
+    /// #9971: the new epic refuses the issue, which goes back to the old one.
+    #[test]
+    fn a_refused_add_gives_the_issue_back_to_its_epic() {
+        for kind in KINDS {
+            let [other, _] = others(kind);
+            let epic = names(kind).epic;
+            for failure in [FailureKind::Denied, FailureKind::Timeout] {
+                let world = world(kind, Some(epic));
+                world.forge.script_refusal("add_child", failure, "no");
+                let refused = steps::move_out(&args(&world, Some(other))).expect_err("refused");
+                assert!(
+                    refused.contains(&format!("it is {epic}'s child again")),
+                    "{refused}"
+                );
+                assert_eq!(parent(&world, kind).as_deref(), Some(epic));
+                assert_eq!(world.run.table().expect("table").steps.len(), 1);
+                assert_eq!(world.run.moved().expect("moved"), []);
+            }
+        }
+    }
+
+    /// The add landed and its answer was lost: the move is done, with no
+    /// second write.
+    #[test]
+    fn an_add_whose_answer_was_lost_is_seen_to_have_landed() {
+        for kind in KINDS {
+            let [other, _] = others(kind);
+            let world = world(kind, Some(names(kind).epic));
+            let forge = world.forge.clone();
+            let lands = CallHook(Box::new(move || set_parent(&forge, kind, Some(other))));
+            world
+                .forge
+                .state()
+                .before
+                .insert("add_child".to_owned(), lands);
+            world
+                .forge
+                .script_refusal("add_child", FailureKind::Timeout, "no answer");
+            lines(steps::move_out(&args(&world, Some(other))));
+            assert_moved(&world, kind, Some(other), Some(other));
+        }
+    }
+
+    /// Neither epic takes the issue, or its parent can't be read: the error
+    /// says that the move is unresolved, and the move made again completes it.
+    #[test]
+    fn an_unresolved_move_says_so_and_completes_when_run_again() {
+        for kind in KINDS {
+            let [other, _] = others(kind);
+            for unread in [false, true] {
+                let world = world(kind, Some(names(kind).epic));
+                world
+                    .forge
+                    .script_refusal("add_child", FailureKind::Other, "502");
+                if unread {
+                    let mut state = world.forge.state();
+                    state.pass_first.insert("parent_of".to_owned(), 1);
+                    state.fail_times.insert("parent_of".to_owned(), 1);
+                } else {
+                    world
+                        .forge
+                        .script_refusal("add_child", FailureKind::Other, "502");
+                }
+                let refused = steps::move_out(&args(&world, Some(other))).expect_err("refused");
+                assert!(refused.contains("the move is unresolved"), "{refused}");
+                assert!(refused.contains("may"), "{refused}");
+                assert_eq!(parent(&world, kind), None);
+                assert_eq!(world.run.table().expect("table").steps.len(), 1);
+                lines(steps::move_out(&args(&world, Some(other))));
+                assert_moved(&world, kind, Some(other), Some(other));
+            }
+        }
+    }
+
     #[test]
     fn a_third_epic_keeps_its_child() {
         for kind in KINDS {

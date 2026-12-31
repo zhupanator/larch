@@ -54,8 +54,9 @@ use larch_adapters::{
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CodexEnvAuth, ExternalProcessRunner, RepositoryRead as _, Revision,
-    StatusOptions, VendorProgram, VendorSessionHandle, account_vendors,
+    ChildEnvironment, CodexEnvAuth, ExternalProcessRunner, RepositoryErrorKind,
+    RepositoryRead as _, Revision, StatusOptions, VendorProgram, VendorSessionHandle,
+    account_vendors,
     accounts::{AccountDecision, AccountRoute},
     codex_env_auth_from_key,
     implement_epic::{
@@ -622,7 +623,7 @@ pub async fn review_cli(
     let session = &taken.session;
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
-    let mut staged = stage(forge, run, (&request, setup.runner), &read, source).await?;
+    let mut staged = stage(forge, run, (&mut request, setup.runner), &read, source).await?;
     apart::tell_fault(&mut staged, &target, &request, session.resume.as_deref());
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
@@ -2601,13 +2602,19 @@ fn last_head(heads: &[Option<String>]) -> Result<String, String> {
 async fn stage(
     forge: &dyn RunForge,
     run: &Run,
-    (request, runner): (&Request, &dyn ExternalProcessRunner),
+    (request, runner): (&mut Request, &dyn ExternalProcessRunner),
     read: &StepRead,
     source: Option<u32>,
 ) -> Result<Staged, String> {
     let changes = &read.changes;
     let (clone, heads, bases) = checked_clone(request, changes, runner)?;
     let dir = run.step_dir(&request.step)?;
+    if let (Some(source), Some(before)) = (source, request.before.as_mut()) {
+        let read = inputs::last_read(&round_inputs::trusted(&dir)?, source, &request.prs)?;
+        clone
+            .unhide(before, &read.unwrap_or_default(), &bases)
+            .await?;
+    }
     if let Some(paths) = &request.paths {
         let limited = Limited {
             step: &request.step,
@@ -3066,6 +3073,17 @@ impl<'a> ReviewClone<'a> {
         before: &str,
         head: &str,
     ) -> Result<String, String> {
+        let resolved = self.resolved(base, before, head).await?;
+        Ok(resolved.into_iter().map(|(_, text)| text).collect())
+    }
+
+    /// Each of [`Self::resolutions`], with its merge's first parent.
+    async fn resolved(
+        &self,
+        base: &str,
+        before: &str,
+        head: &str,
+    ) -> Result<Vec<(String, String)>, String> {
         let merges = {
             let repository = self.repository()?;
             let id = |name: &str| {
@@ -3093,7 +3111,7 @@ impl<'a> ReviewClone<'a> {
             }
             merges
         };
-        let mut text = String::new();
+        let mut resolved = Vec::new();
         for [merge, first, second] in merges {
             let request = MergeTreeRequest {
                 first: git_ref(&first)?,
@@ -3109,21 +3127,68 @@ impl<'a> ReviewClone<'a> {
             if diff.is_empty() && conflicts.is_empty() {
                 continue;
             }
-            let _ = writeln!(text, "merge {merge} of {second} into {first}");
+            let mut text = format!("merge {merge} of {second} into {first}\n");
             text.push_str(&String::from_utf8_lossy(&diff));
-            if conflicts.is_empty() {
-                continue;
-            }
-            // Git's tree can hold the very side the resolution kept.
+            // Git's tree can hold the very side the resolution kept. No path
+            // here would be every path.
+            let sides = if conflicts.is_empty() {
+                &[][..]
+            } else {
+                &[&first, &second]
+            };
             let listed = path_list(&conflicts);
             let conflicts = literal(&conflicts);
-            for parent in [&first, &second] {
+            for parent in sides {
                 let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
                 let side = self.diff(parent, &merge, &conflicts, false).await?;
                 text.push_str(&String::from_utf8_lossy(&side));
             }
+            resolved.push((first, text));
         }
-        Ok(text)
+        Ok(resolved)
+    }
+
+    /// Start the check at the head `read` last where a merge resolved by hand
+    /// came in between that one and its start in `before`: the heads of a
+    /// red's or conflict's file prove no reading of it (#9971). Where the
+    /// start doesn't hold that head, a rebase left it behind, and nobody read
+    /// any such merge the PR has now: it starts before the oldest.
+    async fn unhide(
+        &self,
+        before: &mut [Option<String>],
+        read: &[String],
+        bases: &[Option<String>],
+    ) -> Result<(), String> {
+        for ((start, read), base) in before.iter_mut().zip(read).zip(bases) {
+            let (Some(at), Some(base)) = (start.as_ref(), base) else {
+                continue;
+            };
+            if at.eq_ignore_ascii_case(read) {
+                continue;
+            }
+            let held = {
+                let repository = self.repository()?;
+                match repository.resolve_revision(&Revision::new(read.as_str())) {
+                    Ok(_) => super::same::is_ancestor(&repository, read, at)?,
+                    Err(error) if error.kind() == RepositoryErrorKind::RevisionNotFound => false,
+                    Err(error) => return Err(format!("cannot read {read}: {error}")),
+                }
+            };
+            let from = if held { read } else { base };
+            let merges = self.resolved(base, from, at).await?;
+            let Some((mut oldest, _)) = merges.first().cloned() else {
+                continue;
+            };
+            let repository = self.repository()?;
+            for (parent, _) in &merges {
+                // By history: the walk's order and the dates prove none.
+                if super::same::is_ancestor(&repository, parent, &oldest)? {
+                    oldest.clone_from(parent);
+                }
+            }
+            *start = Some(if held { read.clone() } else { oldest });
+        }
+        Ok(())
     }
 
     /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,

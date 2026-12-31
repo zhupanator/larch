@@ -851,8 +851,7 @@ fn darwin_open_file_holder(path: &Path, given_up: impl Fn() -> bool) -> OpenFile
     let holds = |pid| {
         darwin_open_vnodes(pid).map(|vnodes| {
             let is_file = |vnode: &OpenVnode| {
-                // The kernel gives the device in 32 bits, `stat` with its sign.
-                u64::from(vnode.stat.vst_dev) == file.dev() & u64::from(u32::MAX)
+                darwin_same_device(vnode.stat.vst_dev, file.dev())
                     && vnode.stat.vst_ino == file.ino()
             };
             vnodes.iter().any(is_file)
@@ -1000,7 +999,14 @@ fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
         .collect();
     let path = std::path::PathBuf::from(OsString::from_vec(path));
     let at = directory.vip_vi.vi_stat;
-    darwin_leads_to(&path, u64::from(at.vst_dev), at.vst_ino).then_some(path)
+    darwin_leads_to(&path, at.vst_dev, at.vst_ino).then_some(path)
+}
+
+/// Whether the kernel's number of a device is the one that `stat` gives: the kernel
+/// gives it in 32 bits, `stat` with its sign.
+#[cfg(target_os = "macos")]
+fn darwin_same_device(kernel: u32, stat: u64) -> bool {
+    u64::from(kernel) == stat & u64::from(u32::MAX)
 }
 
 /// Whether `path` is where the directory `inode` of the device `device` is.
@@ -1009,7 +1015,7 @@ fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
 /// while its own is still there (#10567). One that was deleted keeps its old path,
 /// and one that this account may not look at can't be compared.
 #[cfg(target_os = "macos")]
-fn darwin_leads_to(path: &Path, device: u64, inode: u64) -> bool {
+fn darwin_leads_to(path: &Path, device: u32, inode: u64) -> bool {
     use std::{io::ErrorKind, os::unix::fs::MetadataExt as _};
 
     let gone = |path: &Path| {
@@ -1017,7 +1023,7 @@ fn darwin_leads_to(path: &Path, device: u64, inode: u64) -> bool {
             .is_err_and(|error| error.kind() == ErrorKind::NotFound)
     };
     match path.metadata() {
-        Ok(there) if (there.dev(), there.ino()) == (device, inode) => true,
+        Ok(there) if darwin_same_device(device, there.dev()) && there.ino() == inode => true,
         Err(error) if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             true
         }
@@ -3162,7 +3168,9 @@ mod tests {
         let own = top.join("clone/usr/lib");
         std::fs::create_dir_all(&own).expect("folder");
         let at = own.metadata().expect("folder");
-        let leads = |path: &Path| darwin_leads_to(path, at.dev(), at.ino());
+        // As the kernel gives it.
+        let device = u32::try_from(at.dev() & u64::from(u32::MAX)).expect("32 bits");
+        let leads = |path: &Path| darwin_leads_to(path, device, at.ino());
         assert!(leads(&own));
         // The end of the path alone, which leads to another one or nowhere.
         assert!(!leads(Path::new("/usr/lib")));
@@ -3173,6 +3181,20 @@ mod tests {
         std::fs::create_dir(&own).expect("folder");
         let now = own.metadata().expect("folder").ino();
         assert!(now == at.ino() || leads(&own));
+    }
+
+    /// #10403: `stat` gives a number with the high bit set as a negative one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_device_with_the_high_bit_set_is_the_same_in_both_forms() {
+        let stat = |device: i32| i64::from(device).cast_unsigned();
+        for device in [0x0100_000f, i32::MIN + 5, -1] {
+            assert!(super::darwin_same_device(
+                device.cast_unsigned(),
+                stat(device)
+            ));
+        }
+        assert!(!super::darwin_same_device(5, stat(i32::MIN + 5)));
     }
 
     #[cfg(target_os = "macos")]

@@ -110,7 +110,7 @@ const SECTIONS: [&str; 5] = [
 ];
 
 /// `text` as a quotation, so that no line of it is a heading or a label.
-pub(super) fn cited(text: &str) -> String {
+pub(crate) fn cited(text: &str) -> String {
     let lines = text.trim().lines().map(|line| format!("> {line}\n"));
     lines.collect()
 }
@@ -132,7 +132,7 @@ fn heading(view: &View) -> String {
     }
 }
 
-pub(super) fn shown(evidence: &Evidence) -> String {
+pub(crate) fn shown(evidence: &Evidence) -> String {
     format!(
         "{} {}: {}",
         evidence.kind.word(),
@@ -759,6 +759,18 @@ pub(super) fn sections<'a>(
     request: &Request,
     answer: &'a str,
 ) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
+    let known = |label: &str| {
+        LABELS.contains(&label) || REPAIRS.contains(&label) || label.starts_with("same as B")
+    };
+    labelled(request, answer, &known)
+}
+
+/// As [`sections`], for a form whose labels are those `known`.
+pub(super) fn labelled<'a>(
+    request: &Request,
+    answer: &'a str,
+    known: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
     let lines = between_markers(answer).map_err(Fault::new)?;
     if lines[0].trim() != request.binding() {
         return Err(Fault::new(format!(
@@ -778,7 +790,7 @@ pub(super) fn sections<'a>(
         }
         match sections.last_mut() {
             Some((heading, fields)) => {
-                if !fields.line(line, plain) {
+                if !fields.line(line, plain, known) {
                     faults.push(format!(
                         "line {} of the answer, below {}, begins with no label of the form, and a further line of a text is set in by two spaces: {}",
                         at + 2,
@@ -987,12 +999,10 @@ const REPAIRS: [&str; 4] = ["repair", "adequate", "known", "title"];
 
 impl Fields {
     /// Take one line, unless it neither has a label nor goes on with a text.
-    fn line(&mut self, line: &str, plain: bool) -> bool {
+    fn line(&mut self, line: &str, plain: bool, known: &dyn Fn(&str) -> bool) -> bool {
         if plain
             && let Some((label, rest)) = line.split_once(':')
-            && (LABELS.contains(&label)
-                || REPAIRS.contains(&label)
-                || label.starts_with("same as B"))
+            && known(label)
         {
             self.0.push((label.to_owned(), rest.trim().to_owned()));
             return true;
@@ -1131,7 +1141,7 @@ impl Fields {
             .map(|(_, text)| text.trim())
     }
 
-    fn one(&self, label: &str, what: &str, faults: &mut Vec<String>) -> Option<String> {
+    pub(super) fn one(&self, label: &str, what: &str, faults: &mut Vec<String>) -> Option<String> {
         let mut all = self.all(label);
         let first = all.next().map(str::to_owned);
         if all.next().is_some() {

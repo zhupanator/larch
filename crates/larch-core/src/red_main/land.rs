@@ -48,8 +48,9 @@ pub enum Merge {
 
 /// What [`land`] asks of the forge beside the claim.
 pub trait LandForge: Send + Sync {
-    /// Without `needs_checks` the queue and the checks aren't read.
-    fn look(&self, number: u64, needs_checks: bool) -> RunFuture<'_, Look>;
+    /// The queue and the checks are read only for a merge, which gives the
+    /// seconds that it has `waited` for them.
+    fn look(&self, number: u64, waited: Option<u64>) -> RunFuture<'_, Look>;
     /// Merge the pull request if `head` is still its head and nothing is owed.
     /// A right to bypass a rule is never used.
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
@@ -61,6 +62,8 @@ pub struct Own<'a> {
     pub token: &'a str,
     /// In seconds since 1970.
     pub now: i64,
+    /// For how many seconds it has waited to merge.
+    pub waited: u64,
 }
 
 /// What a reviewer agreed to.
@@ -195,7 +198,7 @@ pub async fn land(
         return Ok(Landing::Unfit(why.to_owned()));
     }
     let Agreed { number, head, .. } = agreed;
-    let look = changes.look(number, true).await?;
+    let look = changes.look(number, Some(own.waited)).await?;
     if let Err(why) = check_change(&claim, number, &look) {
         return Ok(Landing::Unfit(why));
     }

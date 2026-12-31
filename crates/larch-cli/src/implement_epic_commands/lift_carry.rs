@@ -585,14 +585,11 @@ impl CarryGit for BareGit<'_> {
             .repository
             .tree_changes(&self.id(old_tree)?, &self.id(new_tree)?)
             .map_err(text)?;
-        let mut paths = Vec::new();
-        for change in changes.entries() {
-            paths.push(String::from_utf8_lossy(change.path.as_bytes()).into_owned());
-            if let Some(source) = &change.source_path {
-                paths.push(String::from_utf8_lossy(source.as_bytes()).into_owned());
-            }
-        }
-        Ok(paths)
+        let files = changes.entries().iter().filter(|change| is_file(change));
+        Ok(files
+            .flat_map(|change| change.source_path.iter().chain([&change.path]))
+            .map(|path| String::from_utf8_lossy(path.as_bytes()).into_owned())
+            .collect())
     }
 }
 
@@ -627,15 +624,7 @@ impl LandedGit for BareGit<'_> {
     }
 
     fn files(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
-        let changes = self
-            .repository
-            .tree_changes(&self.id(&self.tree(from)?)?, &self.id(&self.tree(to)?)?)
-            .map_err(text)?;
-        let files = changes.entries().iter().filter(|change| is_file(change));
-        Ok(files
-            .flat_map(|change| change.source_path.iter().chain([&change.path]))
-            .map(|path| String::from_utf8_lossy(path.as_bytes()).into_owned())
-            .collect())
+        self.changed_paths(&self.tree(from)?, &self.tree(to)?)
     }
 
     fn signed(&self, commit: &str) -> Result<[String; 2], String> {

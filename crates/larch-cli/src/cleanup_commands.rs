@@ -9,8 +9,9 @@
 use crate::child_process::run_host_utility;
 use larch_adapters::{
     PathIntent, SessionSetupOwnerObserver, SessionSetupOwnerProbe, SessionSetupState,
-    SystemProcessIdentityHost, TemporaryRoot, lock_session_activity, probe_working_directories,
-    progress_state, read_utf8, remove_session_tmpdir_if, session_setup_state,
+    SystemProcessIdentityHost, TemporaryRoot, UNCOMMITTED_SESSION_SETUP_MARKER,
+    lock_session_activity, probe_working_directories, progress_state, read_utf8,
+    remove_session_tmpdir_if, session_setup_state,
 };
 use larch_core::{
     HostUtilityProgram, KeyPolicy, cleanup_cache_sessions_root, parse_allowlisted_env_line,
@@ -21,7 +22,7 @@ use std::{
     env,
     ffi::OsString,
     fs, io,
-    os::unix::fs::MetadataExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -316,7 +317,8 @@ fn live_sessions(pointers: &Path) -> Result<BTreeSet<PathBuf>, PathBuf> {
         } else {
             continue;
         };
-        if values.is_empty() {
+        // A value that is no whole path tells no directory, so the pointer is damaged.
+        if values.is_empty() || !values.iter().all(|value| Path::new(value).is_absolute()) {
             // Its session may just have ended.
             if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
                 continue;
@@ -333,16 +335,31 @@ fn live_sessions(pointers: &Path) -> Result<BTreeSet<PathBuf>, PathBuf> {
                 Ok(directory) => {
                     live.insert(directory);
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) => {}
+                Err(error) if is_absent(&error) => {}
                 Err(_) => return Err(pointer),
             }
         }
     }
     Ok(live)
+}
+
+/// Whether `error` proves that nothing is at a path. Any other tells nothing.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Whether there is proven to be no directory at `value`, a pointer's. A value that
+/// is no whole path proves nothing.
+fn names_no_directory(value: &str) -> bool {
+    let path = Path::new(value);
+    path.is_absolute()
+        && match fs::metadata(path) {
+            Ok(metadata) => !metadata.is_dir(),
+            Err(error) => is_absent(&error),
+        }
 }
 
 fn is_implement_pointer_name(name: &str) -> bool {
@@ -501,7 +518,7 @@ impl Cleaning<'_> {
             if !(abandoned || !self.temporary || matches_temporary_pattern(&name)) {
                 continue;
             }
-            let stays = || self.stays(&path, session_setup_state(&root, &path, self.observer));
+            let stays = || self.stays(&root, &path);
             let result = stays().and_then(|()| {
                 if !test_pause_before_removal(self.pointers) {
                     return Err(Stay::Quiet);
@@ -521,12 +538,13 @@ impl Cleaning<'_> {
         Ok(())
     }
 
-    /// Whether `path`, whose session setup is in the state `setup`, may go. This
-    /// alone decides it.
+    /// Whether `path`, which lies directly below `root`, may go. This alone decides
+    /// it.
     ///
     /// # Errors
     /// Why it stays.
-    fn stays(&self, path: &Path, setup: SessionSetupState) -> Result<(), Stay> {
+    fn stays(&self, root: &TemporaryRoot, path: &Path) -> Result<(), Stay> {
+        let setup = session_setup_state(root, path, self.observer);
         let abandoned = setup == SessionSetupState::Abandoned;
         let metadata = fs::symlink_metadata(path).map_err(|_| Stay::Quiet)?;
         if !(metadata.is_dir() || (metadata.is_file() && self.temporary)) {
@@ -549,7 +567,10 @@ impl Cleaning<'_> {
         if metadata.is_file() {
             return Ok(());
         }
-        match look_into(path, cutoff, self.temporary || abandoned) {
+        let unfinished = |directory: &Path| {
+            session_setup_state(root, directory, self.observer) == SessionSetupState::Unfinished
+        };
+        match look_into(path, cutoff, self.temporary || abandoned, &unfinished) {
             Look::Old => {}
             Look::Fresh => return Err(Stay::Quiet),
             Look::Unsure(why) => return Stay::needed(why),
@@ -605,8 +626,14 @@ impl Cleaning<'_> {
             last = stays();
             last.is_ok()
         });
-        last?;
-        removed.map_err(Stay::Needed)
+        match last {
+            // It was old at the first look.
+            Err(Stay::Quiet) if fs::symlink_metadata(path).is_ok() => Stay::needed(
+                "something in it is new since the first look, which can be the end of a background job recorded for it",
+            ),
+            Err(stay) => Err(stay),
+            Ok(()) => removed.map_err(Stay::Needed),
+        }
     }
 }
 
@@ -701,19 +728,32 @@ enum Look {
     Unsure(String),
 }
 
-/// Look into `path` for what is newer than `cutoff`, five levels deep. With
-/// `whole` it is looked through at every depth, and a git repository makes it
-/// unsure: a clone with a name of larch's may be a person's, and hold work.
-fn look_into(path: &Path, cutoff: Option<SystemTime>, whole: bool) -> Look {
-    look_through(path, cutoff, whole)
+/// Look through `path` for what is newer than `cutoff`. Below it a lock that is
+/// held makes it unsure, and so does a directory whose session setup is
+/// `unfinished`: `TMPDIR` or the cache of a session may lie in `path`. With
+/// `spare_git` a git repository does too: a clone with a name of larch's may be a
+/// person's, and hold work.
+fn look_into(
+    path: &Path,
+    cutoff: Option<SystemTime>,
+    spare_git: bool,
+    unfinished: &dyn Fn(&Path) -> bool,
+) -> Look {
+    look_through(path, cutoff, spare_git, unfinished)
         .unwrap_or_else(|error| Look::Unsure(format!("it can't be read: {error}")))
 }
 
-fn look_through(path: &Path, cutoff: Option<SystemTime>, whole: bool) -> Result<Look, io::Error> {
+fn look_through(
+    path: &Path,
+    cutoff: Option<SystemTime>,
+    spare_git: bool,
+    unfinished: &dyn Fn(&Path) -> bool,
+) -> Result<Look, io::Error> {
     let mut unsure = None;
-    let mut pending = vec![(path.to_path_buf(), 0_usize)];
+    let mut pending = vec![path.to_path_buf()];
     let mut scanned = 0;
-    while let Some((current, depth)) = pending.pop() {
+    while let Some(current) = pending.pop() {
+        let below = current != path;
         scanned += 1;
         if scanned > MAX_ACTIVITY_ENTRIES {
             return Ok(Look::Unsure(format!(
@@ -727,22 +767,53 @@ fn look_through(path: &Path, cutoff: Option<SystemTime>, whole: bool) -> Result<
         if cutoff.is_some_and(|cutoff| !older_than(&metadata, cutoff)) {
             return Ok(Look::Fresh);
         }
-        if !metadata.is_dir() || (depth == 5 && !whole) {
+        if below && may_be_held(&current, &metadata)? {
+            unsure = Some("a lock that may be held is in it");
+        }
+        if !metadata.is_dir() {
             continue;
         }
         let mut names = BTreeSet::new();
         for child in fs::read_dir(&current)? {
             let child = child?;
             names.insert(child.file_name());
-            pending.push((child.path(), depth + 1));
+            pending.push(child.path());
         }
         let has = |name: &str| names.contains(std::ffi::OsStr::new(name));
         // A bare one has its parts side by side.
-        if whole && (has(".git") || ["HEAD", "objects", "refs"].into_iter().all(has)) {
+        if spare_git && (has(".git") || ["HEAD", "objects", "refs"].into_iter().all(has)) {
             unsure = Some("a git repository is in it");
+        }
+        if below && has(UNCOMMITTED_SESSION_SETUP_MARKER) && unfinished(&current) {
+            unsure = Some("a session's setup below it isn't finished");
         }
     }
     Ok(unsure.map_or(Look::Old, |why| Look::Unsure(why.to_owned())))
+}
+
+/// Whether `path` is a lock that somebody may hold.
+///
+/// Sessions leave their lock files behind, so the name alone would keep nearly all
+/// of them. Whether one is locked by `flock` can be asked. The other kind of larch's
+/// lock files names its holder and is written when it is taken, so its age tells.
+/// A directory that is a lock is held as long as it is there.
+fn may_be_held(path: &Path, metadata: &fs::Metadata) -> Result<bool, io::Error> {
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+    if !name.ends_with(b".lock") || metadata.is_symlink() {
+        return Ok(false);
+    }
+    if !metadata.is_file() {
+        return Ok(true);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 fn matches_temporary_pattern(name: &str) -> bool {
@@ -804,15 +875,16 @@ fn reap_design_links(cache_root: &Path) -> usize {
         .count()
 }
 
-/// A design pointer is stale when its target vanished or a verified env file
-/// names a session directory that no longer exists.
+/// A design pointer is stale when its target is proven gone, or a verified env file
+/// names a session directory that is.
 ///
 /// The check intentionally happens again immediately before unlinking the
 /// pointer. We never follow a target for removal; only the link itself can be
 /// unlinked below the canonical cache root.
 fn stale_design_link(path: &Path) -> bool {
-    let Ok(target) = fs::canonicalize(path) else {
-        return true;
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) => return is_absent(&error),
     };
     let Some(tmpdir) =
         read_env_key(&target, "DESIGN_TMPDIR").or_else(|| read_env_key(&target, "SESSION_TMPDIR"))
@@ -821,7 +893,7 @@ fn stale_design_link(path: &Path) -> bool {
         // name a live session. Retain it; only a missing target is dangling.
         return false;
     };
-    !Path::new(&tmpdir).is_dir()
+    names_no_directory(&tmpdir)
 }
 
 fn reap_implement_pointers(cache_root: &Path) -> usize {
@@ -856,7 +928,7 @@ fn reap_implement_pointers(cache_root: &Path) -> usize {
                 return false;
             };
             !named.is_empty()
-                && !named.iter().any(|tmpdir| Path::new(tmpdir).is_dir())
+                && named.iter().all(|tmpdir| names_no_directory(tmpdir))
                 && confined.revalidate().is_ok()
                 && fs::remove_file(confined.path()).is_ok()
         })
@@ -1224,6 +1296,142 @@ mod tests {
         );
         assert!(folder.is_dir());
         assert_eq!(asked.get(), 2);
+    }
+
+    /// #10403: the end of a job that died is written into its old folder, right
+    /// before the last look. That it stays is told.
+    #[test]
+    fn a_folder_that_is_written_to_after_the_first_look_stays_and_is_named() {
+        let fixture = Fixture::new();
+        let folder = fixture.made("larch-job");
+        age_all(&folder);
+        let result = folder.join("result.env");
+        work_in(move || {
+            fs::write(&result, "BGJOB_RC=143").expect("result");
+            Some(Vec::new())
+        });
+        let told = fixture.clean();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let why = "Warning: kept 'larch-job': something in it is new since the first look, ";
+        assert!(told[0].starts_with(why), "{told:?}");
+        assert!(folder.is_dir());
+        // From now on it is a new one, of which nothing is told.
+        assert_eq!(fixture.clean(), [""; 0]);
+    }
+
+    /// #10403: `TMPDIR` or the cache of a session can lie in an old folder.
+    #[test]
+    fn a_held_lock_and_an_unfinished_setup_are_found_at_every_depth() {
+        let fixture = Fixture::new();
+        let deep = "1/2/3/4/5/6";
+        let below = |name: &str| {
+            let path = fixture.made(name).join(deep);
+            fs::create_dir_all(&path).expect("folder");
+            path
+        };
+        let mut held = Vec::new();
+        for (name, lock) in [("larch-held", "x.lock"), ("larch-held-too", ".lock")] {
+            let file = fs::File::create(below(name).join(lock)).expect("lock");
+            file.lock().expect("lock");
+            held.push(file);
+        }
+        fs::create_dir(below("larch-made").join("x.lock")).expect("lock");
+        // What an ended session leaves.
+        fs::write(below("larch-free").join("x.lock"), "").expect("lock");
+        below("larch-setup");
+        fixture.setup(&format!("larch-setup/{deep}/claude-implement-x"), LIVES);
+        below("larch-setup-gone");
+        fixture.setup(&format!("larch-setup-gone/{deep}/claude-implement-x"), GONE);
+        age_all(&fixture.temporary);
+        assert_eq!(
+            fixture.clean(),
+            [
+                "Removed 'larch-free'.",
+                "Removed 'larch-setup-gone'.",
+                "Warning: kept 'larch-held': a lock that may be held is in it.",
+                "Warning: kept 'larch-held-too': a lock that may be held is in it.",
+                "Warning: kept 'larch-made': a lock that may be held is in it.",
+                "Warning: kept 'larch-setup': a session's setup below it isn't finished.",
+            ]
+        );
+        // The sessions' cache is looked through as deep.
+        let cached = fixture.registry.with_file_name("cache");
+        fs::rename(&fixture.temporary, &cached).expect("folder");
+        let cleaned = cleaning(&fixture.pointers, false).clean(&cached);
+        assert_eq!((cleaned.removed.len(), cleaned.kept.len()), (0, 4));
+        drop(held);
+        let cleaned = cleaning(&fixture.pointers, false).clean(&cached);
+        assert_eq!((cleaned.removed.len(), cleaned.kept.len()), (2, 2));
+    }
+
+    /// #10403: a path that can't be looked up may be a living session's.
+    #[test]
+    fn a_pointer_goes_only_when_what_it_names_is_proven_gone() {
+        let fixture = Fixture::new();
+        let looped = fixture.registry.join("loop");
+        symlink(&looped, &looped).expect("link");
+        let file = fixture.registry.join("file");
+        fs::write(&file, "").expect("file");
+        // The first two can't be told, the others are gone.
+        let named = [
+            looped.join("session"),
+            PathBuf::from("session"),
+            fixture.registry.join("none"),
+            file.join("session"),
+        ];
+        for (pid, directory) in (1..).zip(&named) {
+            fixture.session(pid, directory);
+            let source = fixture.registry.join(format!("design-{pid}.env"));
+            let text = format!("export DESIGN_TMPDIR={}\n", directory.display());
+            fs::write(&source, text).expect("design environment");
+            let pointer = format!("current-design-env-{pid}.sh");
+            symlink(&source, fixture.pointers.join(pointer)).expect("pointer");
+        }
+        let design = |name: &str| {
+            fixture
+                .pointers
+                .join(format!("current-design-env-{name}.sh"))
+        };
+        symlink(&looped, design("loop")).expect("pointer");
+        symlink(fixture.registry.join("none"), design("none")).expect("pointer");
+        assert_eq!(reap_implement_pointers(&fixture.pointers), 2);
+        assert_eq!(reap_design_links(&fixture.pointers), 3);
+        assert_eq!(
+            names(&fixture.pointers)
+                .into_iter()
+                .filter(|name| !name.starts_with('.'))
+                .collect::<Vec<_>>(),
+            [
+                "current-design-env-1.sh",
+                "current-design-env-2.sh",
+                "current-design-env-loop.sh",
+                "current-implement-env-1.sh",
+                "current-implement-env-2.sh",
+            ]
+        );
+    }
+
+    /// #10403: such a value tells no directory, so all stays that it may protect.
+    #[test]
+    fn an_empty_or_relative_value_makes_a_pointer_unreadable() {
+        for value in ["", "session"] {
+            for (name, key) in [
+                ("current-implement-env-1.sh", "IMPLEMENT_TMPDIR"),
+                ("current-design-env-1.sh", "DESIGN_TMPDIR"),
+                (
+                    "current-complete-umbrella-1.env",
+                    "COMPLETE_UMBRELLA_TMPDIR",
+                ),
+            ] {
+                let fixture = Fixture::new();
+                age_all(&fixture.made("larch-old"));
+                let pointer = fixture.pointers.join(name);
+                fs::write(&pointer, format!("{key}={value}\n")).expect("pointer");
+                assert_eq!(live_sessions(&fixture.pointers), Err(pointer.clone()));
+                assert_eq!(fixture.clean_as(own()).removed, []);
+                assert!(pointer.is_file());
+            }
+        }
     }
 
     /// #10567: the writer takes any existing folder, by any path to it.

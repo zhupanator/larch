@@ -7,7 +7,7 @@ mod repair_children_tests {
     use crate::{
         implement_epic::{
             forge::Issue,
-            grand_review::{Finding, Findings, Reference, Repair, Told},
+            grand_review::{Finding, Findings, Reference, Repair, Told, operation},
             table::{StateTable, Step, StepKind},
         },
         review_engine::{
@@ -301,6 +301,19 @@ mod repair_children_tests {
         let table = StateTable::new(vec![step("b5", &noted("", &names(&["C1-V-F1"])))]);
         let again = Left::Again(name("C2-R1-F1"), &all[2].findings[0], "b5".to_owned());
         assert_eq!(left(&all, &other, &table, &none), [again]);
+    }
+
+    #[test]
+    fn an_operation_of_the_resolution_counts_on_no_repair_of_another() {
+        let defect = finding(&place(1, 1), 1);
+        let of = |number| findings(&operation(EPIC, number), vec![defect.clone()]);
+        let all = [of(1), of(2)];
+        let table = StateTable::new(vec![step("b3", &noted("", &names(&["X1-F1"])))]);
+        let none = std::collections::BTreeSet::new();
+        assert_eq!(left(&all, &all[0].place, &table, &none), []);
+        let second = left(&all, &all[1].place, &table, &none);
+        let name = names(&["X2-F1"]).remove(0);
+        assert_eq!(second, [Left::Group(name, &all[1].findings[0])]);
     }
 
     #[test]

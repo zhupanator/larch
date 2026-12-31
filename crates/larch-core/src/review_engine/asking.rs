@@ -115,7 +115,7 @@ pub(super) fn cited(text: &str) -> String {
     lines.collect()
 }
 
-pub(super) const fn severity(severity: Severity) -> &'static str {
+pub(crate) const fn severity(severity: Severity) -> &'static str {
     match severity {
         Severity::Critical => "critical",
         Severity::Blocking => "blocking",

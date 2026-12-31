@@ -36,6 +36,15 @@ pub fn project_in(tree: &str) -> Option<String> {
     named.then(|| project.replace('~', "/"))
 }
 
+/// The projects of every tree that `text` names, whatever stands around them.
+pub(crate) fn projects_in(text: &str) -> BTreeSet<String> {
+    let of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '~' | '.' | '_' | '-');
+    let before = text.match_indices('@').map(|(at, _)| &text[..at]);
+    let names = before.map(|it| &it[it.trim_end_matches(of_name).len()..]);
+    let trees = names.filter(|it| it.contains('~'));
+    trees.map(|it| it.replace('~', "/")).collect()
+}
+
 /// A settled item that is to be repaired: a defect of the epic.
 #[derive(Clone, Copy)]
 pub struct Defect<'a> {
@@ -154,25 +163,39 @@ impl Local {
     /// Refuse a word of another of the `projects`.
     fn stays_in(&self, projects: &[String]) -> Result<(), String> {
         let what = format!("{} in {}", self.item, self.project);
-        for other in projects.iter().filter(|it| **it != self.project) {
-            if self.texts().any(|text| names(text, other, &self.project)) {
-                return Err(format!(
-                    "{what} names another project of the epic: say it without that one's name, files and text"
-                ));
-            }
-        }
-        for one in &self.evidence {
-            let of = project_in(&one.reference);
-            let own = of.as_ref() == Some(&self.project);
-            if !own && (of.is_some() || one.kind == EvidenceKind::Code) {
-                return Err(format!(
-                    "{what}: evidence {} is not in this project's tree",
-                    quoted(&one.reference)
-                ));
-            }
-        }
-        Ok(())
+        let texts: Vec<&str> = self.texts().collect();
+        stays_in(&what, &self.project, (&texts, &self.evidence), projects)
     }
+}
+
+/// Refuse `texts` and `evidence` that are of another of the `projects` than
+/// `own`, whose people are told `what`. In an epic of one project a place that
+/// names no tree is that one's.
+pub(crate) fn stays_in(
+    what: &str,
+    own: &str,
+    (texts, evidence): (&[&str], &[Evidence]),
+    projects: &[String],
+) -> Result<(), String> {
+    for other in projects.iter().filter(|it| *it != own) {
+        if texts.iter().any(|text| names(text, other, own)) {
+            return Err(format!(
+                "{what} names another project of the epic: say it without that one's name, files and text"
+            ));
+        }
+    }
+    let several = projects.iter().any(|it| it != own);
+    for one in evidence {
+        let of = projects_in(&one.reference);
+        let nowhere = of.is_empty() && several && one.kind == EvidenceKind::Code;
+        if nowhere || of.iter().any(|it| it != own) {
+            return Err(format!(
+                "{what}: evidence {} is not in this project's tree",
+                quoted(&one.reference)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `text` names the project `other`, by its path or by its tree. `own`,

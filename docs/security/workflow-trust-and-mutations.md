@@ -213,7 +213,10 @@ before its decisions are kept. What it sends to be filed goes through the same
 redacting route as protocol 2's, and nothing is filed from claims whose sorting
 hasn't ended. A claim of the security specialist, and one whose text names
 security or a known kind of vulnerability, is neither filed nor commented. No
-option changes that. It stays in the review's own record. See
+option changes that. It stays in the review's own record. The same holds for an
+older defect that the discussion settled on, also when it is an earlier private
+one come back. In an epic over several projects an issue has the session agent's
+own words, and those that name another project are refused. See
 [Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
 
 A landing under protocol 3 rests on independent evidence for the revision that a

@@ -302,6 +302,7 @@ pub struct Beside {
 }
 
 /// A group with the findings that it repairs.
+#[derive(Clone)]
 pub struct Repaired<'a> {
     pub epic: &'a str,
     pub group: &'a Group,

@@ -396,9 +396,19 @@ impl<'a> Work<'a> {
             if group.findings.iter().any(|it| self.moved.contains(it)) {
                 continue;
             }
-            // One that may have been made already is found first.
-            if !grouping.full && self.is_full()? && !self.is_pending()? {
-                let left: Vec<&Group> = ordered[at..].iter().map(|it| it.group).collect();
+            let table = self.run.table()?;
+            let has_step = |it: &Group| {
+                let held = |step: &Step| {
+                    repaired_by(step)
+                        .iter()
+                        .any(|one| it.findings.contains(one))
+                };
+                table.steps.iter().any(held)
+            };
+            // What was begun is finished first, and one that may have been made is found.
+            if !grouping.full && !has_step(group) && self.is_full()? && !self.is_pending()? {
+                let rest = ordered[at..].iter().map(|it| it.group);
+                let left: Vec<&Group> = rest.filter(|it| !has_step(it)).collect();
                 let critical = |it: &Group| it.findings.iter().any(|one| self.is_critical(one));
                 if !combinable(&left, critical).is_empty() {
                     // The driver puts the rest together, now that the epic is full.
@@ -698,12 +708,10 @@ impl<'a> Work<'a> {
         {
             return Ok(false);
         }
-        let Some(text) = repaired.added_to(&read.body, all.len())? else {
-            return Ok(false);
-        };
         if had == all.len() && there {
             return Ok(true);
         }
+        let mut taken = NewStep::default();
         let changed = table.get_mut(step)?;
         changed.note = noted(&changed.note, &repaired.group.findings);
         for other in new.blocked_by.iter().filter(|it| *it != step) {
@@ -714,6 +722,7 @@ impl<'a> Work<'a> {
             }
             if after.validate().is_ok() {
                 table = after;
+                taken.blocked_by.push(other.clone());
             } else if !there {
                 return Ok(false);
             }
@@ -727,8 +736,17 @@ impl<'a> Work<'a> {
             // One that waits for this step already can't land before it.
             if after.validate().is_ok() {
                 table = after;
+                taken.merge_after.push(other.clone());
             }
         }
+        // The issue names the order that the step has, and never the step itself.
+        let repaired = &Repaired {
+            waits: waits(&taken, &table),
+            ..repaired.clone()
+        };
+        let Some(text) = repaired.added_to(&read.body, all.len())? else {
+            return Ok(false);
+        };
         room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
         if !there {
             let written = self.forge.write_issue_body(&issue, &read.body, &text).await;
@@ -771,6 +789,10 @@ impl<'a> Work<'a> {
             let _lock = StateLock::take(self.run, "repairs")?;
             let mut table = self.run.table()?;
             let changed = table.get_mut(&step)?;
+            if changed.state.is_finished() && finding.private && finding.told.is_none() {
+                // `keep_private` looks at no finished step.
+                (self.lines).push(format!("untold\t{}\t{step}", group.findings[0]));
+            }
             changed.note = noted(&changed.note, &group.findings);
             room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
             self.keep_back(&step, &repaired.kept_back())?;
@@ -781,16 +803,20 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Record what another machine wrote for findings of this round and recorded
+    /// Record what another machine wrote for findings of the review and recorded
     /// nowhere: first what it added to a repair, then the issues that it made, each
     /// waiting for what its text names.
     async fn recover(&mut self) -> Result<bool, String> {
         let epic = self.run.epic();
         let table = self.run.table()?;
         let mut unheld: BTreeSet<Reference> = BTreeSet::new();
-        for one in self.left(&table) {
-            if let Left::Group(it, _) | Left::Again(it, ..) | Left::Untold(it) = one {
-                unheld.insert(it);
+        // The state may lack what an earlier round filed too.
+        let places: BTreeSet<&Place> = self.reviewed.all.iter().map(|it| &it.place).collect();
+        for place in places {
+            for one in left(self.reviewed.all, place, &table, &self.moved) {
+                if let Left::Group(it, _) | Left::Again(it, ..) | Left::Untold(it) = one {
+                    unheld.insert(it);
+                }
             }
         }
         let known = |it: &Reference| self.finding(it).is_some();
@@ -820,6 +846,8 @@ impl<'a> Work<'a> {
                 }
             }
         }
+        let of_added = added.iter().map(|(_, _, it, _)| it.clone()).collect();
+        self.used(&table, of_added, &mut orphans).await?;
         orphans.sort_by_key(|(it, _)| number_of(&it.reference).unwrap_or_default());
         while !orphans.is_empty() {
             let missing: BTreeSet<String> = (orphans.iter())
@@ -863,6 +891,63 @@ impl<'a> Work<'a> {
             self.join(&step, &repaired, &new, true).await?;
         }
         Ok(true)
+    }
+
+    /// Add to `orphans` the issues that they or `waits` wait for and that this run
+    /// used but didn't write: only a comment there has the marker.
+    async fn used(
+        &self,
+        table: &StateTable,
+        waits: Vec<Waits>,
+        orphans: &mut Vec<(Box<Issue>, Vec<Reference>)>,
+    ) -> Result<(), String> {
+        let epic = self.run.epic();
+        let mut named: Vec<String> = Vec::new();
+        for one in waits {
+            named.extend(one.blocked_by.into_iter().chain(one.merge_after));
+        }
+        let mut read = 0;
+        let mut open: Option<Vec<(String, String)>> = None;
+        loop {
+            for (issue, _) in &orphans[read..] {
+                let one = Waits::read(&issue.body);
+                named.extend(one.blocked_by.into_iter().chain(one.merge_after));
+            }
+            read = orphans.len();
+            let steps = table.steps.iter().filter_map(|it| it.issue.as_deref());
+            let known: BTreeSet<String> = (steps
+                .chain(orphans.iter().map(|(it, _)| it.reference.as_str())))
+            .map(|it| waited(&epic, it))
+            .collect();
+            named.retain(|it| !known.contains(it));
+            if named.is_empty() {
+                return Ok(());
+            }
+            if open.is_none() {
+                let mut all = Vec::new();
+                for project in self.reviewed.projects {
+                    let listed = self.forge.open_issues(project).await;
+                    for issue in listed.map_err(|why| why.to_string())? {
+                        all.push((project.clone(), issue.reference));
+                    }
+                }
+                open = Some(all);
+            }
+            for (project, reference) in open.iter().flatten() {
+                if named.contains(&waited(&epic, reference))
+                    && let Usable::Yes(_) = self.usable(project, reference).await?
+                {
+                    let issue = self.whole(reference).await?;
+                    let findings = marked(&issue.body, &epic, project);
+                    if !findings.is_empty() {
+                        orphans.push((Box::new(issue), findings));
+                    }
+                }
+            }
+            if orphans.len() == read {
+                return Ok(());
+            }
+        }
     }
 
     /// The steps of `table` that `waits`, read from `issue`, names. One that was

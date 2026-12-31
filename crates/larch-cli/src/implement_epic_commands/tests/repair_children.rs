@@ -13,7 +13,7 @@ mod repair_children_tests {
         repair_children::{Next, Reviewed, answered, next},
     };
     use larch_core::implement_epic::{
-        forge::{Account, FailureKind, ForgeKind},
+        forge::{AccessTier, Account, FailureKind, ForgeKind},
         grand_review::{Finding, Findings},
         landed::Landed,
         panel_answer::{CLOSE, OPEN},
@@ -600,6 +600,104 @@ mod repair_children_tests {
             assert_eq!(rounds.table().sharing(&elsewhere).len(), 0);
             assert_eq!(rounds.created().len(), 4);
         }
+    }
+
+    /// Two that wait for each other's issue by a used one and by a join: both are
+    /// found again from a state that knows neither.
+    #[test]
+    fn another_machine_finds_a_used_issue_and_a_joined_one() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let n = names(kind);
+            let before = rounds.table();
+            let there = format!("{}#11", n.app);
+            (rounds.epic.world.forge).add_issue(&there, "pages", "text");
+            (rounds.epic.world.forge.state().issues.get_mut(&there))
+                .expect("issue")
+                .author = Some(Account {
+                id: "8".to_owned(),
+                login: "member".to_owned(),
+            });
+            (rounds.epic.world.forge.state().tiers)
+                .entry(n.app.to_owned())
+                .or_default()
+                .insert("member".to_owned(), AccessTier::Write);
+            let heading = |number: u32| format!("{number} in {}", n.app);
+            let same = ["changes: a.rs", "same as: #11: the same"];
+            let first = [
+                group(&heading(1), 1, &[1], &same),
+                group(
+                    &heading(2),
+                    1,
+                    &[2],
+                    &["changes: b.rs", "needs: 1: its api"],
+                ),
+            ];
+            rounds.answer(&first).expect("filed");
+            let (used, own) = (rounds.step(1, 1), rounds.step(1, 2));
+            assert_eq!(own.blocked_by, std::slice::from_ref(&used.name));
+            rounds.again(2, some(2, 1, &[]));
+            let more = ["changes: b.rs", &format!("joins: {}", own.name)];
+            (rounds.answer(&[group(&heading(1), 2, &[1], &more)])).expect("joined");
+            assert_eq!(rounds.step(2, 1).name, own.name);
+            let run = &rounds.epic.world.run;
+            run.save_table(&before).expect("table");
+            run.save_found(&[]).expect("found");
+            rounds.forget();
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            let (again, joined) = (rounds.step(1, 1), rounds.step(2, 1));
+            assert_eq!((again.issue, &joined.issue), (Some(there), &own.issue));
+            assert_eq!(joined.blocked_by, [again.name]);
+            assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
+    /// A limit that is known after a stop breaks no filing off that was begun.
+    #[test]
+    fn what_was_begun_is_finished_before_the_rest_is_grouped_again() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let there = format!("{}#11", n.app);
+            (rounds.epic.world.forge).add_issue(&there, "pages", "text");
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let all = [
+                own(1, &["changes: a.rs"]),
+                own(2, &["changes: a.rs"]),
+                own(3, &["changes: b.rs", "same as: #11: the same"]),
+            ];
+            rounds.answer(&all).expect("filed");
+            let run = &rounds.epic.world.run;
+            let mut found = run.found().expect("found");
+            found.retain(|it| it.issue != there);
+            found[0].child_limit = true;
+            run.save_found(&found).expect("found");
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            let found = run.found().expect("found");
+            assert!(found.iter().any(|it| it.issue == there), "{found:?}");
+        }
+    }
+
+    /// A private defect is back after its repair, and its text is elsewhere.
+    #[test]
+    fn a_private_finding_of_a_finished_repair_is_told_to_be_elsewhere() {
+        let mut rounds = Rounds::new(ForgeKind::GitHub, some(1, 1, &[]), Vec::new());
+        let one = format!("1 in {}", rounds.epic.names().app);
+        (rounds.answer(&[group(&one, 1, &[1], &["changes: a.rs"])])).expect("filed");
+        rounds.set(&rounds.step(1, 1).name, StepState::Merged);
+        let mut again = some(2, 1, &[]);
+        again[0].first = Some(rounds.all[0].findings[0].defect.clone());
+        again[0].private = true;
+        again[0].told = None;
+        rounds.again(2, again);
+        let (next, lines) = rounds.next().expect("next");
+        assert_eq!(next, Next::Filed);
+        assert!(
+            lines.iter().any(|it| it.starts_with("untold\t")),
+            "{lines:?}"
+        );
     }
 
     /// What the operator moved out of the epic stays out.

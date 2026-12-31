@@ -10,7 +10,8 @@ mod bound_ending_tests {
     use crate::implement_epic_commands::{
         binding::Pace,
         carrying::{CONTINUATION_READ, CONTINUED},
-        outcomes::keep,
+        outcomes::{forget, keep, read},
+        session_command::results::asked,
         session_requests::{requests_of, save},
     };
     use larch_core::implement_epic::{
@@ -235,26 +236,77 @@ mod bound_ending_tests {
     }
 
     /// What the last checkpoint asks for is in the end, the hand-back and the
-    /// continuation.
+    /// continuation, however much it is.
     #[test]
     fn a_child_without_a_step_is_told_at_the_end() {
         for kind in KINDS {
-            let n = names(kind);
-            let host = Host::new(kind, &[("a", "")]).begun();
-            let child = format!("{}#909", n.app);
-            let forge = &host.looped.world.forge;
-            forge.add_issue(&child, "New", "text");
-            let parent = Some(n.epic.to_owned());
-            forge.state().issues.get_mut(&child).expect("child").parent = parent;
-            host.run.write("draining", "\n").expect("drain");
-            let end = host.call(&[]);
-            assert_eq!(end[0], "action end wind-down", "{end:?}");
-            let told = format!("nostep {child}");
-            assert!(end.iter().any(|line| line.contains(&told)), "{end:?}");
-            let back = fs::read_to_string(hand_back_file(&host, 1)).expect("hand-back");
-            assert!(back.contains(&told), "{back}");
-            let text = host.run.read("continue.md");
-            assert_eq!(text.matches(&told).count(), 1, "{text}");
+            for many in [1, 70] {
+                let n = names(kind);
+                let host = Host::new(kind, &[("a", "")]).begun();
+                let child = |at: u32| format!("{}#{}", n.app, 900 + at);
+                let forge = &host.looped.world.forge;
+                for at in 1..=many {
+                    forge.add_issue(&child(at), "New", "text");
+                    let mut state = forge.state();
+                    let issue = state.issues.get_mut(&child(at)).expect("child");
+                    issue.parent = Some(n.epic.to_owned());
+                }
+                host.run.write("draining", "\n").expect("drain");
+                let end = host.call(&[]);
+                assert_eq!(end[0], "action end wind-down", "{end:?}");
+                let text = host.run.read("continue.md");
+                for at in [1, many] {
+                    let told = format!("nostep {} ", child(at));
+                    assert!(end.iter().any(|line| line.contains(&told)), "{end:?}");
+                    assert_eq!(text.matches(&told).count(), 1, "{text}");
+                }
+                let back = fs::read_to_string(hand_back_file(&host, 1)).expect("hand-back");
+                assert!(back.contains(&format!("nostep {}", child(1))), "{back}");
+            }
         }
+    }
+
+    /// What a checkpoint repaired, asked of the operator or left so is not asked
+    /// of the session.
+    #[test]
+    fn a_line_that_asks_nothing_is_not_told() {
+        let lines = [
+            "unadopted a/app#1 child limit",
+            "differs a a/app#1 closed, step is doing",
+            "differs a a/app#1 not adopted: another parent",
+            "repaired a a/app#1 open",
+            "differs a a/app#2 not repaired: no answer",
+            "comment costs refused too long",
+            "comment costs written",
+        ];
+        assert_eq!(
+            asked(&lines.map(str::to_owned)),
+            [
+                "note checkpoint: differs a a/app#2 not repaired: no answer",
+                "note checkpoint: comment costs refused too long",
+            ]
+        );
+    }
+
+    /// A job of this session is none of an earlier one with the same name.
+    #[test]
+    fn a_job_that_begins_forgets_its_namesake() {
+        let host = Host::new(KINDS[0], &[("a", "")]);
+        let dir = host.step_dir("a");
+        fs::create_dir_all(&dir).expect("step");
+        let names = || read(&dir).expect("read").map(|kept| kept.name);
+        keep(&dir, "a.1", &[]).expect("kept");
+        for name in ["a:land-10", "a:land-1", "a:land-1:refused"] {
+            keep(&dir, name, &[]).expect("kept");
+        }
+        forget(&dir, "a:land-1").expect("forgotten");
+        assert_eq!(names().as_deref(), Some("a:land-10"));
+        forget(&dir, "a:land-10").expect("forgotten");
+        assert_eq!(names().as_deref(), Some("a.1"));
+        forget(&dir, "a.1").expect("forgotten");
+        assert_eq!(names(), None);
+        keep(&dir, "a:land-1", &["refused x".to_owned()]).expect("kept");
+        forget(&dir, "a:land-1").expect("it waits");
+        assert_eq!(names().as_deref(), Some("a:land-1"));
     }
 }

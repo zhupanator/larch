@@ -60,7 +60,7 @@ const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
 mod ending;
-mod results;
+pub(super) mod results;
 use ending::Ending;
 use results::Of;
 
@@ -192,7 +192,13 @@ impl View {
     /// What isn't settled: the actions given before, the steps that no agent
     /// could be started for, and the waiting list.
     fn left(&self, pass: &Pass) -> Vec<String> {
-        let open = self.acts.iter().map(|act| format!("open {}", act.key));
+        let open = self.acts.iter().map(|act| {
+            let why = act.lines.iter().find_map(|line| line.strip_prefix("why "));
+            match why.filter(|why| !act.key.contains(why)) {
+                Some(why) => format!("open {}: {why}", act.key),
+                None => format!("open {}", act.key),
+            }
+        });
         let broken = self.broken.iter();
         open.chain(self.recovering.iter().cloned())
             .chain(broken.map(|(step, why)| format!("unstartable {step} {why}")))
@@ -1741,6 +1747,7 @@ impl Driver<'_> {
             }
             let (_, key) = self.run.session();
             let operation = Operation::new(&key, (step, verb, &job), self.pace.now());
+            super::outcomes::forget(&dir, &operation.name())?;
             save_operation(&dir, &operation)?;
         }
         if let Err(why) = (self.ports.start)(&dir, &job, &words, budget)

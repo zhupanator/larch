@@ -4,7 +4,7 @@ mod short_tests {
     use crate::implement_epic::{
         handback::{
             Verdict,
-            recording::{Move, make},
+            recording::{Move, known_count, make},
             v2::{OwnerHandbackV2, parse_owner_v2},
         },
         landed::left,
@@ -60,14 +60,14 @@ mod short_tests {
         make(&mut table, &mut RunLists::default(), &short, &Move::Fields).expect("made");
         let row = table.get("a").expect("a");
         assert_eq!((row.rounds, row.decided_alone), (2, None));
-        assert!(row.note.contains("counts unknown: decided_alone rounds"));
+        assert!(row.note.contains("counts unknown: rounds decided_alone"));
         let why = read(&(agreed() + "risk: unknown\n")).expect_err("no count");
         assert!(why.contains("only a count"), "{why}");
         assert!(read(&(agreed() + "rounds:\n")).is_err());
     }
 
-    /// What was known stays, and what is told later is known again; a count of one
-    /// hand-back alone never is.
+    /// What was known stays, and what one hand-back couldn't tell stays unknown,
+    /// whatever a later one says or leaves out.
     #[test]
     fn an_unknown_count_takes_nothing_away() {
         let mut step = Step::new("a", StepKind::Issue, Some("a/app#2"));
@@ -83,9 +83,39 @@ mod short_tests {
         let after = row(unknown);
         assert_eq!(after.decided_alone, Some(2));
         assert_eq!(left(&after), ["capped:unknown", "alone:2", "alone:unknown"]);
+        let note = "counts unknown: red_after capped decided_alone";
+        assert_eq!(after.note, note);
         let after = row("decided_alone: 3\ncapped: 1\n");
-        assert_eq!(left(&after), ["capped:1", "alone:3"]);
-        assert_eq!(after.note, "counts unknown: red_after");
+        let want = ["capped:1", "capped:unknown", "alone:3", "alone:unknown"];
+        assert_eq!(left(&after), want);
+        assert_eq!(after.note, note);
+        assert_eq!(known_count(&after, "capped", 1), Some(1));
+        assert_eq!(known_count(&after, "capped", 0), None);
+        assert_eq!(known_count(&after, "rounds", 0), Some(0));
+    }
+
+    /// The words of a note that no hand-back of this form wrote stay.
+    #[test]
+    fn a_long_hand_back_leaves_the_note_alone() {
+        let mut step = Step::new("a", StepKind::Issue, Some("a/app#2"));
+        step.state = StepState::Doing;
+        step.note = "counts unknown: rounds; counts unknown: ask them".to_owned();
+        let note = step.note.clone();
+        let mut table = StateTable::new(vec![step]);
+        for unknown in ["", "other: unknown\n"] {
+            let mut given = read(&(agreed() + unknown)).expect("read");
+            if unknown.is_empty() {
+                given.request = None;
+            }
+            make(&mut table, &mut RunLists::default(), &given, &Move::Fields).expect("made");
+            let now = &table.get("a").expect("a").note;
+            if unknown.is_empty() {
+                assert_eq!(*now, note);
+            } else {
+                assert!(now.contains("counts unknown: ask them"), "{now}");
+                assert!(now.contains("counts unknown: rounds other"), "{now}");
+            }
+        }
     }
 
     #[test]

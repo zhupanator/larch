@@ -127,15 +127,19 @@ mod bound_checkpoint_tests {
     fn a_copied_run_directory_writes_nothing() {
         for kind in KINDS {
             let host = Host::new(kind, &[("a", "-")]).begun();
-            let copy = host.run.dir.with_file_name("copied");
-            copy_tree(&host.run.dir, &copy);
-            let copy = Run { dir: copy };
+            let name = host.run.dir.file_name().expect("name").to_owned();
+            let name = name.into_string().expect("text");
             host.run.log("-", "- a line").expect("log");
             let before = body(&host, kind);
-            for _ in 0..2 {
-                let why = checkpoint(&host, &copy).expect_err("a copy");
-                assert!(why.contains("was copied or moved"), "{why}");
-                assert_eq!(body(&host, kind), before);
+            for copied in ["copied".to_owned(), format!("{name} ")] {
+                let dir = host.run.dir.with_file_name(copied);
+                copy_tree(&host.run.dir, &dir);
+                let copy = Run { dir };
+                for _ in 0..2 {
+                    let why = checkpoint(&host, &copy).expect_err("a copy");
+                    assert!(why.contains("was copied or moved"), "{why}");
+                    assert_eq!(body(&host, kind), before);
+                }
             }
             let link = host.run.dir.with_file_name("linked");
             std::os::unix::fs::symlink(&host.run.dir, &link).expect("link");

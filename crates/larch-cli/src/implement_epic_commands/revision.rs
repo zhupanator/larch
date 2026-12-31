@@ -28,11 +28,14 @@ fn of(body: &str) -> String {
 /// go on no more.
 pub(super) const SUPERSEDED: &str = "superseded";
 
-/// The line that names where `run` is.
+/// The line for the place where `run` is: a digest, so that no two are alike.
 fn place(run: &Run) -> Result<String, String> {
     let dir = std::fs::canonicalize(&run.dir)
         .map_err(|error| format!("{}: {error}", run.dir.display()))?;
-    Ok(format!("run {}", one_line(&dir.display().to_string())))
+    Ok(format!(
+        "run {}",
+        digest(dir.as_os_str().as_encoded_bytes())
+    ))
 }
 
 fn binds(run: &Run) -> Result<bool, String> {

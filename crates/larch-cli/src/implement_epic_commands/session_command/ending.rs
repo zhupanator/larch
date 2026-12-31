@@ -3,7 +3,10 @@
 //! loop driver reads. Why it ends is on disk before that, so an end that was cut
 //! off, or whose checkpoint failed, is made again as the same one.
 
-use super::{Act, Driver, Kind, approvals_left, results::asked};
+use super::{
+    Act, Driver, Kind, approvals_left,
+    results::{NOTE, asked},
+};
 use crate::implement_epic_commands::{
     Run, instructions, outcomes, progress,
     recovering::loop_of,
@@ -29,6 +32,8 @@ const OPEN: &str = "open ";
 const UNSETTLED: &str = "Not settled by the session before: ";
 /// The run's file with what the last checkpoint left to the session.
 const ASKED: &str = "checkpoint-asked";
+/// How often the last checkpoint is made until the continuation agrees with it.
+const PASSES: usize = 4;
 /// The hand-back's lines that are neither of its report nor of the notices.
 const KEY_LINES: usize = 6;
 
@@ -128,7 +133,7 @@ impl Driver<'_> {
                 Ok(lines) => lines,
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
-            let asked = match self.last_records(&ending, false) {
+            let asked = match self.last_records(&ending) {
                 Ok(asked) => asked,
                 Err(why) if self.run.exists(SUPERSEDED) => return Err(why),
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
@@ -221,7 +226,7 @@ impl Driver<'_> {
 
     /// Write and check the continuation, and make the last checkpoint: what that
     /// leaves to a session.
-    fn last_records(&self, ending: &Ending, again: bool) -> Result<Vec<String>, String> {
+    fn last_records(&self, ending: &Ending) -> Result<Vec<String>, String> {
         let run = self.run_dir();
         if ending.verdict() == SessionVerdict::Done {
             return self
@@ -230,19 +235,22 @@ impl Driver<'_> {
         }
         let file = self.run.dir.join("continue.md");
         let path = file.display().to_string();
-        let before = self.run.read_kept(ASKED)?;
-        write_atomic(&file, &self.continuation_text(ending)?)?;
-        let kept = self.verb(&["continuation", "--run", &run, "--file", &path])?;
-        if let Some(left) = kept.lines.iter().find(|line| line.starts_with("left ")) {
-            return Err(format!("the continuation dropped an entry: {left}"));
+        // The continuation says what the checkpoint asks for, so it is written
+        // again until both say the same.
+        for _ in 0..PASSES {
+            let before = self.run.read_kept(ASKED)?;
+            write_atomic(&file, &self.continuation_text(ending)?)?;
+            let kept = self.verb(&["continuation", "--run", &run, "--file", &path])?;
+            if let Some(left) = kept.lines.iter().find(|line| line.starts_with("left ")) {
+                return Err(format!("the continuation dropped an entry: {left}"));
+            }
+            let done = self.verb(&["checkpoint", "--run", &run])?;
+            let asked = self.keep_asked(&done.lines)?;
+            if self.run.read_kept(ASKED)? == before {
+                return Ok(asked);
+            }
         }
-        let done = self.verb(&["checkpoint", "--run", &run])?;
-        let asked = self.keep_asked(&done.lines)?;
-        if !again && self.run.read_kept(ASKED)? != before {
-            // The continuation says it too, for the next session.
-            return self.last_records(ending, true);
-        }
-        Ok(asked)
+        Err("what the checkpoint asks for changed at each try".to_owned())
     }
 
     /// The continuation: where the run stands from its own records, and the open
@@ -269,47 +277,70 @@ impl Driver<'_> {
             }
             Ok(lines)
         };
-        let [mut first, mut rest] = instructions::open_entries(self.run)?;
+        let [first, rest] = instructions::open_entries(self.run)?;
         let file = self.run.dir.join("continue.md");
+        let holds = |text: &str| check_continuation_file(self.run, &file, text).is_ok();
         // The next session settles what this one was asked and didn't answer. A
-        // line that no continuation can hold is in the hand-back. A result's own
-        // file comes along with its step's directory.
+        // line that no continuation can hold is in the hand-back.
+        let mut unsettled = Vec::new();
+        for open in self.unsettled(ending)? {
+            let entry = format!("- {UNSETTLED}{open}");
+            let held = holds(&render([
+                stands(&ending.cause)?,
+                vec![entry.clone()],
+                Vec::new(),
+            ]));
+            let short = open.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            let entry = if held {
+                entry
+            } else {
+                format!("- {UNSETTLED}{short}; its hand-back says more")
+            };
+            if !first.contains(&entry) && !unsettled.contains(&entry) {
+                unsettled.push(entry);
+            }
+        }
+        // Many of them share one line.
+        let all: Vec<&str> = (unsettled.iter())
+            .filter_map(|entry| entry.strip_prefix("- ")?.strip_prefix(UNSETTLED))
+            .collect();
+        let joined = match all.len() {
+            0 => Vec::new(),
+            _ => vec![format!("- {UNSETTLED}{}", all.join("; "))],
+        };
+        // A reason may quote what a continuation can't hold, too.
+        let short = format!("{}; the session's hand-back says more", ending.cause);
+        let mut text = String::new();
+        for why in [&ending.why, &short] {
+            for open in [&unsettled, &joined] {
+                let mut parts = [stands(why)?, first.clone(), rest.clone()];
+                parts[1].extend(open.iter().cloned());
+                text = render(parts.clone());
+                if text.lines().count() > CONTINUATION_LINES {
+                    // Every word stays, one line for each entry.
+                    for entry in parts[1..].iter_mut().flatten() {
+                        *entry = one_line(entry);
+                    }
+                    text = render(parts);
+                }
+                if holds(&text) {
+                    return Ok(text);
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// What the session was asked and didn't settle, one line for each. A result's
+    /// own file comes along with its step's directory.
+    fn unsettled(&self, ending: &Ending) -> Result<Vec<String>, String> {
         let kept = self.asked_by_results()?;
         let open = (ending.left.iter())
             .filter_map(|line| line.strip_prefix(OPEN))
-            .filter(|open| !kept.iter().any(|key| open.starts_with(key.as_str())))
-            .map(str::to_owned);
+            .filter(|open| !kept.iter().any(|key| open.starts_with(key.as_str())));
         let asked = self.run.read_kept(ASKED)?;
-        for open in open.chain(asked.lines().map(|line| {
-            let line = line.strip_prefix("note checkpoint: ").unwrap_or(line);
-            line.to_owned()
-        })) {
-            let entry = format!("- {UNSETTLED}{}", one_line(&open));
-            let alone = render([stands(&ending.cause)?, vec![entry.clone()], Vec::new()]);
-            let entry = if check_continuation_file(self.run, &file, &alone).is_ok() {
-                entry
-            } else {
-                let short = open.split(' ').take(2).collect::<Vec<_>>().join(" ");
-                format!("- {UNSETTLED}{short}; its hand-back says more")
-            };
-            if !first.contains(&entry) {
-                first.push(entry);
-            }
-        }
-        let mut text = render([stands(&ending.why)?, first.clone(), rest.clone()]);
-        if text.lines().count() > CONTINUATION_LINES {
-            // Every word stays, one line for each entry.
-            for entry in first.iter_mut().chain(&mut rest) {
-                *entry = one_line(entry);
-            }
-            text = render([stands(&ending.why)?, first.clone(), rest.clone()]);
-        }
-        if check_continuation_file(self.run, &file, &text).is_ok() {
-            return Ok(text);
-        }
-        // A reason may quote what a continuation can't hold. The hand-back has it.
-        let why = format!("{}; the session's hand-back says more", ending.cause);
-        Ok(render([stands(&why)?, first, rest]))
+        let asked = (asked.lines()).map(|line| line.strip_prefix(NOTE).unwrap_or(line));
+        Ok(open.chain(asked).map(one_line).collect())
     }
 
     /// Write the hand-back for the loop driver, last of all.

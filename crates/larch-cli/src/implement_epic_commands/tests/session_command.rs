@@ -773,6 +773,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let of = "handback: 3\nrequest: a.1\nstep: a\nverdict: agreed\nend: handback\n";
         answering::settle(&host.run, &dir, of).expect("settled");
         outcomes::keep(&dir, "a.1", &[]).expect("kept");
+        // An earlier session's landing had the name of this one's, and was refused.
+        outcomes::keep(&dir, "a:land-1:refused", &[]).expect("kept");
         host.ask("a");
         assert_eq!(host.next(), "start c.1");
         assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");

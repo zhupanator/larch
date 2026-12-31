@@ -133,6 +133,14 @@ pub(super) fn is_of_another(run: &Run, request: &Request, text: &str) -> Result<
         && short::body(text).is_ok_and(|(name, _)| name != request.name()))
 }
 
+/// Check the frame of the short hand-back `text`.
+///
+/// # Errors
+/// As [`short::body`].
+pub(super) fn in_form(text: &str) -> Result<(), String> {
+    short::body(text).map(drop)
+}
+
 /// Keep that the hand-back `text` in `dir` was recorded whole.
 ///
 /// # Errors

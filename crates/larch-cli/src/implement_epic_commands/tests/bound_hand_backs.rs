@@ -238,14 +238,16 @@ mod bound_hand_backs_tests {
             write(&host, "k", &name, "finished: yes\n");
             let file = host.step_dir("k").join("handback.md");
             let whole = fs::read_to_string(&file).expect("whole");
-            fs::write(&file, whole.replace("end: handback\n", "")).expect("cut");
-            let asked = requests_of(&host.step_dir("k"))
-                .expect("requests")
-                .remove(0);
-            let answer = || back(&host.run, &host.step_dir("k"), &asked);
-            assert_eq!(answer(), Ok(Back::Unrecorded));
-            assert!(record(&host, "skill-record", "k").is_err());
-            assert_eq!(answer(), Ok(Back::Refused));
+            let asked = requests_of(&host.step_dir("k")).expect("requests");
+            let answer = || back(&host.run, &host.step_dir("k"), &asked[0]);
+            let cut = whole.replace("end: handback\n", "");
+            let long = "step: k\nfinished: yes\nmerged: -\nwaiting: -\ntargets: 0\nstopped: none\n";
+            for text in [cut.as_str(), long] {
+                fs::write(&file, text).expect("out of form");
+                assert_eq!(answer(), Ok(Back::Unrecorded));
+                assert!(record(&host, "skill-record", "k").is_err());
+                assert_eq!(answer(), Ok(Back::Refused));
+            }
         }
     }
 }

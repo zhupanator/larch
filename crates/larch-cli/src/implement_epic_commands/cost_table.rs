@@ -15,6 +15,7 @@ use larch_core::implement_epic::{
     cost::{Pricing, render_agents},
     cost_table::{Charged, Inputs, StepInput, none_line, render},
     forge::RunForge,
+    handback::recording::known_count,
     parse_utc,
     records::{CostRow, Costs, gather, parse_costs},
     reviewed::reviewer_file,
@@ -337,10 +338,10 @@ async fn steps(
             kind,
             lines,
             counts: [
-                Some(step.rounds),
-                Some(step.blocking),
-                Some(step.other),
-                Some(step.capped),
+                known_count(step, "rounds", step.rounds),
+                known_count(step, "blocking", step.blocking),
+                known_count(step, "other", step.other),
+                known_count(step, "capped", step.capped),
                 step.decided_alone,
             ],
         });

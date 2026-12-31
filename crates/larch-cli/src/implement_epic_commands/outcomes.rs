@@ -76,6 +76,27 @@ pub(super) fn waits(dir: &Path) -> Result<bool, String> {
     Ok(read(dir)?.is_some_and(|kept| !kept.lines.is_empty()))
 }
 
+/// Forget the settled result `name` in `dir`: a job of that name begins anew, and
+/// has none. An earlier session's jobs had the same names.
+///
+/// # Errors
+/// Names the file when it can't be read or written.
+pub(super) fn forget(dir: &Path, name: &str) -> Result<(), String> {
+    let Some(mut kept) = read(dir)?.filter(|kept| kept.lines.is_empty()) else {
+        return Ok(());
+    };
+    kept.before.push(kept.name);
+    kept.before.retain(|had| {
+        had.strip_prefix(name)
+            .is_none_or(|rest| !rest.is_empty() && !rest.starts_with(':'))
+    });
+    let path = dir.join(OUTCOME);
+    if kept.before.is_empty() {
+        return larch_adapters::remove_file_if_present(&path);
+    }
+    write_atomic(&path, &(kept.before.join("\t") + "\n"))
+}
+
 /// Whether a recording's line leaves the session something to do. What the
 /// scheduler or the waiting list tells by itself does not, and a line that isn't
 /// known here does.

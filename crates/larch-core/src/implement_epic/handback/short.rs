@@ -22,7 +22,7 @@ pub const UNKNOWN: &str = "unknown";
 /// The fields that every hand-back gives.
 const GIVEN: [&str; 2] = ["step", "verdict"];
 /// The counts, which may be unknown.
-const COUNTS: [&str; 7] = [
+pub(super) const COUNTS: [&str; 7] = [
     "red_after",
     "contested",
     "rounds",

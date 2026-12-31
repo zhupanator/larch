@@ -1419,7 +1419,7 @@ pub fn check_start(
 /// It is a merge that the operator accepted unread (`unread:<question>`), and how many
 /// findings stayed open past the cap (`capped:<n>`), were settled by the owner
 /// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). A count
-/// that the last hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
+/// that a hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
 /// Under protocol 3 it is also the file that says all this, with its digest
 /// (`remainder:<file>:<digest>[+<digest>...]`), one that says `none` too.
 #[must_use]

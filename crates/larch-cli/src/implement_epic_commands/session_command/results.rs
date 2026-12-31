@@ -194,12 +194,17 @@ impl Driver<'_> {
     }
 }
 
+/// How a note of a checkpoint begins.
+pub(super) const NOTE: &str = "note checkpoint: ";
+
 /// A note for each line of a checkpoint that asks the session for something.
-pub(super) fn asked(lines: &[String]) -> Vec<String> {
+pub(in crate::implement_epic_commands) fn asked(lines: &[String]) -> Vec<String> {
     let asks = |line: &&String| {
         let mut words = line.split(' ');
         match words.next() {
-            Some("nostep" | "unadopted" | "differs") => true,
+            Some("nostep") => true,
+            // Any other difference is repaired, asked of the operator, or left so.
+            Some("differs") => line.contains(" not repaired: "),
             Some("comment" | "driver.tsv" | "entries" | "plan") => {
                 words.any(|word| matches!(word, "refused" | "unkept" | "unnoted"))
             }
@@ -207,7 +212,7 @@ pub(super) fn asked(lines: &[String]) -> Vec<String> {
         }
     };
     (lines.iter().filter(asks))
-        .map(|line| format!("note checkpoint: {}", one_line(line)))
+        .map(|line| format!("{NOTE}{}", one_line(line)))
         .collect()
 }
 

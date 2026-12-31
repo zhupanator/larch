@@ -2081,8 +2081,16 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let dir = run.step_dir(&args.step)?;
     let file = dir.join("handback.md");
     let text = read_file(&file)?;
-    let handback = skill_step::parse_for(&text, &args.step, protocol).map_err(|why| {
-        if !protocol::names_requests(protocol) {
+    let names = protocol::names_requests(protocol);
+    let read = if names {
+        // One of the long form names no request.
+        super::answering::in_form(&text)
+    } else {
+        Ok(())
+    };
+    let read = read.and_then(|()| skill_step::parse_for(&text, &args.step, protocol));
+    let handback = read.map_err(|why| {
+        if !names {
             return why;
         }
         // Its agent is asked again once it has ended, as an owner is.

@@ -1641,14 +1641,70 @@ fn entry_text(entry: &RegistryEntry) -> Result<String, BgjobError> {
     render_rows(&rows)
 }
 
-/// Decode one registry entry, returning `None` for malformed or unsafe rows.
-#[must_use]
-pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
+/// The keys and values of one registry row, `None` when it can't be trusted.
+fn read_registry_rows(path: &Path) -> Option<BTreeMap<String, String>> {
     private_registry_file(&fs::symlink_metadata(path).ok()?).ok()?;
     private_registry_root(path.parent()?).ok()?;
     let text = fs::read_to_string(path).ok()?;
     let document = KvDocument::parse(&text, ParseOptions::legacy()).ok()?;
-    let rows = document.select(DuplicatePolicy::First);
+    Some(document.select(DuplicatePolicy::First))
+}
+
+/// What is left to know of a job whose session directory is gone (#9940).
+/// [`read_entry`] needs that directory, so it can't read such a row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StrandedEntry {
+    pub daemon: RecordedProcessIdentity,
+    pub child: RecordedProcessIdentity,
+    child_policy: ProcessIdentityValidationPolicy,
+}
+
+impl StrandedEntry {
+    /// Decode the row at `path`, or `None` when its session directory may be
+    /// there or its processes can't be told.
+    #[must_use]
+    pub fn read(path: &Path) -> Option<Self> {
+        let rows = read_registry_rows(path)?;
+        let tmpdir = Path::new(rows.get("TMPDIR")?);
+        let is_gone = tmpdir.is_absolute()
+            && fs::symlink_metadata(tmpdir)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if !is_gone {
+            return None;
+        }
+        Some(Self {
+            daemon: parse_identity(&rows, "DAEMON")?,
+            child: parse_identity(&rows, "CHILD")?,
+            child_policy: child_policy(child_allows_exec(&rows)),
+        })
+    }
+
+    /// As [`daemon_liveness`].
+    #[must_use]
+    pub fn daemon_liveness(&self, host: &dyn ProcessIdentityHost) -> LivenessVerdict {
+        liveness(
+            host,
+            &self.daemon,
+            ProcessIdentityValidationPolicy::ExactCommand,
+        )
+    }
+
+    /// As [`job_groups`].
+    #[must_use]
+    pub fn groups(&self, registry: &Path) -> JobGroups<'_> {
+        JobGroups::new(
+            &self.child,
+            self.child_policy,
+            &self.daemon,
+            stop_evidence_path(registry),
+        )
+    }
+}
+
+/// Decode one registry entry, returning `None` for malformed or unsafe rows.
+#[must_use]
+pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
+    let rows = read_registry_rows(path)?;
     let daemon = parse_identity(&rows, "DAEMON")?;
     let child = parse_identity(&rows, "CHILD")?;
     let tmpdir = resolved_directory(rows.get("TMPDIR")?)?;
@@ -1686,12 +1742,7 @@ pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
         clone_path: resolve_candidate(Path::new(clone_raw)).ok()?,
         daemon,
         child,
-        // Legacy rows predate the explicit marker but were launched through
-        // the same wrapper boundary, so preserve exec-capable recovery for
-        // them. An explicit non-true marker opts into exact command matching.
-        child_allows_exec: rows
-            .get("CHILD_ALLOW_COMMAND_TRANSITION")
-            .is_none_or(|value| value == "true"),
+        child_allows_exec: child_allows_exec(&rows),
         owner: parse_identity(&rows, "OWNER"),
         start_epoch,
         heartbeat_epoch,
@@ -1709,6 +1760,14 @@ pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
         terminal_stdout_key,
         sentinel_paths,
     })
+}
+
+/// Legacy rows predate the explicit marker but were launched through the same
+/// wrapper boundary, so preserve exec-capable recovery for them. An explicit
+/// non-true marker opts into exact command matching.
+fn child_allows_exec(rows: &BTreeMap<String, String>) -> bool {
+    rows.get("CHILD_ALLOW_COMMAND_TRANSITION")
+        .is_none_or(|value| value == "true")
 }
 
 /// Read the registry row for the requested run and step.
@@ -1974,7 +2033,11 @@ pub fn child_liveness(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> 
 /// Return the validation policy persisted with a job child identity.
 #[must_use]
 pub const fn child_identity_policy(entry: &RegistryEntry) -> ProcessIdentityValidationPolicy {
-    if entry.child_allows_exec {
+    child_policy(entry.child_allows_exec)
+}
+
+const fn child_policy(allows_exec: bool) -> ProcessIdentityValidationPolicy {
+    if allows_exec {
         ProcessIdentityValidationPolicy::AllowCommandTransition
     } else {
         ProcessIdentityValidationPolicy::ExactCommand
@@ -2030,7 +2093,9 @@ pub fn has_live_entry(host: &dyn ProcessIdentityHost, repo_root: &Path, run_id: 
     has_live_entry_at(host, repo_root, run_id, &root)
 }
 
-fn has_live_entry_at(
+/// [`has_live_entry`] under an explicit registry root.
+#[must_use]
+pub fn has_live_entry_at(
     host: &dyn ProcessIdentityHost,
     repo_root: &Path,
     run_id: &str,
@@ -3723,6 +3788,35 @@ mod tests {
         assert!(!job_is_gone(&unread_daemon, &record));
         let verdict = daemon_liveness(&unread_daemon, &record);
         assert_eq!((verdict.live, verdict.gone), (false, false));
+    }
+
+    #[test]
+    fn a_job_is_live_only_for_its_run_with_a_fresh_heartbeat_and_a_proven_process() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let registry = sandbox.path().join("registry");
+        let mut job = entry(sandbox.path(), None);
+        job.daemon = live_identity(11);
+        job.child = live_identity(12);
+        job.heartbeat_epoch = epoch_now();
+        let is_live = |job: &RegistryEntry, run_id: &str, live: bool| {
+            write_entry_at(job, Some(&registry)).expect("row");
+            let host = LivenessHost {
+                live,
+                current_pid: 0,
+                probe_error_pid: None,
+            };
+            has_live_entry_at(&host, &env::current_dir().expect("cwd"), run_id, &registry)
+        };
+        assert!(is_live(&job, "run-1", true));
+        assert!(!is_live(&job, "another-run", true));
+        assert!(!is_live(&job, "run-1", false));
+        let mut old = job.clone();
+        old.heartbeat_epoch -= super::BGJOB_HEARTBEAT_STALE_AFTER_S + 60;
+        assert!(!is_live(&old, "run-1", true));
+        // A row from before birth identities proves no process to be its own.
+        job.daemon.birth_identity = None;
+        job.child.birth_identity = None;
+        assert!(!is_live(&job, "run-1", true));
     }
 
     #[test]

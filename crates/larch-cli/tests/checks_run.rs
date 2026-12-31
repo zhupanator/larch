@@ -1311,6 +1311,7 @@ fn no_secret_of_the_owner_is_kept_or_shown() {
         assert!(!answer.contains(&secret), "{answer}");
     }
 }
+<<<<<<< HEAD
 
 /// The calls of `## Checks` in the brief of protocol 3's owner, filled in.
 struct Brief(Vec<Vec<String>>);
@@ -1488,3 +1489,5 @@ fn the_owners_brief_leaves_no_way_round_a_missing_check() {
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(owner.owed().0, Some(8));
 }
+=======
+>>>>>>> origin/main

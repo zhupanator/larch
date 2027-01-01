@@ -22,7 +22,7 @@ use super::{
     operator_answers::pending,
     replying::{jobs_of_drivers, modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::{dir_of, last_request, never_given, requests_of},
+    session_requests::{RED, dir_of, last_request, never_given, requests_of},
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
@@ -100,6 +100,8 @@ struct Hold {
     steps: Vec<String>,
     /// The finished ones, held against `clean` alone.
     finished: Vec<String>,
+    /// Whether it may act on anything, since no step is known to be its own.
+    any: bool,
     /// The agent's file stem, or the job's name.
     who: String,
     what: String,
@@ -554,6 +556,7 @@ impl<'a> Broken<'a> {
             kind,
             steps,
             finished,
+            any: name.is_none(),
             who: who.to_owned(),
             what: one_line(what),
             old: None,
@@ -992,6 +995,7 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
                     kind: Kind::Files,
                     steps: vec![step.to_owned()],
                     finished: Vec::new(),
+                    any: false,
                     who: files,
                     what: one_line(&what),
                     old: Some(old.clone()),
@@ -1227,6 +1231,18 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
         .flat_map(|hold| hold.steps.iter().cloned())
         .collect();
     Ok((steps, holds.iter().map(Hold::line).collect()))
+}
+
+/// The steps of [`held`], and [`RED`] while an agent of an earlier session may still
+/// repair a red default branch: such an agent has no step.
+///
+/// # Errors
+/// As [`held`].
+pub(super) fn held_with_red(run: &Run) -> Result<BTreeSet<String>, String> {
+    let holds = all_holds(run)?;
+    let has_red = holds.iter().any(|hold| hold.any && hold.kind.agent());
+    let steps = holds.into_iter().flat_map(|hold| hold.steps);
+    Ok(steps.chain(has_red.then(|| RED.to_owned())).collect())
 }
 
 /// The `recovering` lines `start-run` prints, or why they can't be read.

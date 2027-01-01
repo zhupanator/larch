@@ -189,6 +189,8 @@ struct View {
     broken: BTreeMap<String, String>,
     /// The projects that an agent of no request of this run repairs.
     red: Vec<String>,
+    /// Whether an agent of an earlier session may still repair one.
+    red_before: bool,
     /// The steps whose next request can't be prepared or given.
     failed: Vec<String>,
     /// Something is settled before anything else, so nothing is recorded yet:
@@ -721,6 +723,7 @@ impl Driver<'_> {
     /// Judge the repairs of a red default branch that the host was given: its
     /// agent hands nothing back, so its end is all of its result.
     fn repairs(&self, evidence: &Evidence, view: &mut View) -> Result<(), String> {
+        view.red_before = evidence.holds(RED);
         let dir = self.dir(RED);
         for mut request in requests_of(&dir)? {
             if !request.is_open() || request.given.is_none() {
@@ -1571,6 +1574,12 @@ impl Driver<'_> {
         }
         for (key, project, issues) in red {
             if held.contains(&key) {
+                continue;
+            }
+            if view.red_before {
+                let why = "an agent of an earlier session may still repair it";
+                view.hold(&format!("red-main:{key}"), why);
+                held.push(key);
                 continue;
             }
             let failed = tries_of(self.run, &key)?;

@@ -173,7 +173,7 @@ pub(super) fn save_operation(dir: &Path, operation: &Operation) -> Result<(), St
 pub(super) struct Evidence {
     key: String,
     own: Result<Vec<SessionAgent>, String>,
-    /// The steps on which something of an earlier session may still act.
+    /// The steps, [`RED`] too, on which something of an earlier session may still act.
     held: BTreeSet<String>,
 }
 
@@ -184,7 +184,7 @@ impl Evidence {
         Ok(Self {
             key: run.session().1,
             own: recovering::own_agents(run),
-            held: recovering::held(run)?.0,
+            held: recovering::held_with_red(run)?,
         })
     }
 

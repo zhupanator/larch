@@ -512,6 +512,43 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         }
     }
 
+    /// The session breaks off while its repair is under way. The next one waits for that
+    /// agent, and starts no second.
+    fn a_repair_outlives_its_session(kind: ForgeKind) {
+        let app = names(kind).app;
+        let mut whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
+        let branch = DefaultBranch::new(kind, true);
+        answers(&branch);
+        called_by(&whole, FAKE_DAEMON_PID);
+        let halts = |it: &str| it.starts_with("action start ") || it == "action wait -";
+        *whole.halts.borrow_mut() = Box::new(halts);
+        assert_eq!(whole.goes()[0], "action start @red-main.1");
+        let described = format!("red-main {app}");
+        whole.host.agent("id-red", &described, Says::Working);
+        let words = ["--started", "@red-main.1", "--agent", "id-red"];
+        assert_eq!(whole.host.after(&words), "wait -");
+
+        whole.takes_over();
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert!(!whole.host.run.dir.join("red-main").exists());
+
+        branch.repaired();
+        whole.host.agent("id-red", &described, Says::Ended);
+        assert_eq!(whole.goes()[0], "action start s1.1");
+        assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    #[test]
+    fn a_repair_outlives_its_session_on_github() {
+        a_repair_outlives_its_session(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_repair_outlives_its_session_on_gitlab() {
+        a_repair_outlives_its_session(ForgeKind::GitLab);
+    }
+
     /// One session repairs a failure after another, each proven green (#10634). One
     /// whose repairs fail is given up, and the next, after a green branch, is
     /// repaired again.

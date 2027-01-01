@@ -39,6 +39,16 @@ impl Duty {
             Self::Check | Self::Confirm => Right::Check,
         }
     }
+
+    /// Whether its brief asks for the answer between markers, and not for lines
+    /// alone. Whoever speaks to the reviewer of markers asks this (#10722).
+    #[must_use]
+    pub const fn has_markers(self) -> bool {
+        match self {
+            Self::Sort | Self::Join => false,
+            Self::Search | Self::Position | Self::Discuss | Self::Check | Self::Confirm => true,
+        }
+    }
 }
 
 /// One attempt of one reviewer at one duty of one assignment.

@@ -16,7 +16,7 @@ use larch_core::{
             AccessTier, ChangeState, Failure, FailureKind, MergeMethod, Mergeability, RunForge,
             RunFuture,
         },
-        landing::MergeCall,
+        landing::{MergeCall, leave_queue},
     },
     red_main::{
         checks,
@@ -326,6 +326,10 @@ impl LandForge for GitLabRepair<'_> {
             let answer = forge.merge(&name, head, MergeMethod::Merge, None).await;
             settled(forge, &name, head, MergeCall::Merge, answer).await
         })
+    }
+
+    fn leave_queue(&self, number: u64) -> RunFuture<'_, ()> {
+        Box::pin(async move { leave_queue(self.run_forge(), &self.change_name(number)).await })
     }
 }
 

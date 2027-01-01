@@ -329,7 +329,8 @@ pub use github::{
     select_release_for_staging, select_release_for_tag,
 };
 pub use github_actions::{
-    COMPLETED, RunLogsOutput, run_logs, run_logs_setup_failure, settled_status, workflow_path,
+    COMPLETED, RunLogsOutput, run_logs, run_logs_setup_failure, settled_status, unknown_result,
+    workflow_path,
 };
 pub use github_auth::{GitHubToken, GitHubTokenError, GitHubTokenErrorKind, acquire_github_token};
 pub use held_file::HeldFile;

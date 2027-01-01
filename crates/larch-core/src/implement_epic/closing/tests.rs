@@ -60,7 +60,7 @@ mod closing_tests {
                 position: END,
                 due: vec![Action::Resolve(vec![harm("C1-R1-B001")])],
                 decided: vec![
-                    (round(), "round 1: C1 B0 = 12, enough".to_owned()),
+                    (round(), "round 1: C1 B0".to_owned()),
                     (
                         check_place("acme/app#7", 1),
                         "cycle 1: repairs 0, critical 0 = the last cycle".to_owned(),
@@ -69,6 +69,8 @@ mod closing_tests {
             },
             findings: vec!["acme/app C1-R1-F1 \"a slow page\": no repair".to_owned()],
             unfiled: vec!["a password is printed (a security matter)".to_owned()],
+            unseen: vec!["requirement R3: nobody saw it".to_owned()],
+            smaller: vec!["a.rs:3: a long log: it fills a page".to_owned()],
             private: vec!["steps/b1/private-C1-R1-F2.md".to_owned()],
             taken: BTreeSet::from([item("C1-R1-B001")]),
             resolution: Some(Account {
@@ -180,6 +182,15 @@ mod closing_tests {
             missing(round_two, Ok(&over())),
             ["missing review cycle 1 round 2: it isn't the last on record"]
         );
+        // The last cycle has no round of its own, and follows the second one's.
+        let third = Position { cycle: 3, ..END };
+        assert_eq!(
+            missing(third, Ok(&over())),
+            ["missing review cycle 3 round 1: it isn't the last on record"]
+        );
+        let mut searched = over();
+        searched.course.decided[0].0.unit = Unit::Epic { cycle: 2 };
+        assert_eq!(missing(third, Ok(&searched)), [""; 0]);
         case(
             &|review| review.course.decided.clear(),
             &["missing review cycle 1 round 1: it isn't the last on record"],
@@ -265,11 +276,17 @@ mod closing_tests {
         let want = "Shipped the settings.
 
 The final review: 1 cycle, 1 round.
-- cycle 1, round 1: C1 B0 = 12, enough
+- cycle 1, round 1: C1 B0
 - cycle 1: repairs 0, critical 0 = the last cycle
 
 What became of each finding, for you alone:
 - acme/app C1-R1-F1 \"a slow page\": no repair
+
+Nobody could examine 1 obligation of the epic, so nothing shows that it is met. For you alone:
+- requirement R3: nobody saw it
+
+The checks of repairs saw 1 smaller defect beside them, which nobody repaired. For you alone:
+- a.rs:3: a long log: it fills a page
 
 The next lines are for you alone: they tell of findings, which other readers may not see.
 
@@ -304,11 +321,19 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             "the page is slow",
             "loads in a second",
             "password",
+            "nobody saw it",
+            "a long log",
             "C1-R1-F2",
         ] {
             assert!(!public.contains(private), "{public}");
         }
         assert!(public.contains("- R1 in acme/app, blocking"), "{public}");
+        assert!(
+            public.contains(
+                "Nobody could examine 1 obligation of the epic, so nothing shows that it is met.\n"
+            ),
+            "{public}"
+        );
         assert!(
             public.contains("can read more: 2 private records."),
             "{public}"

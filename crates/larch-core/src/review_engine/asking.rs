@@ -915,6 +915,13 @@ fn proposals(text: &mut String, what: &str, claim: &Claim) {
     if let Some(older) = &claim.older {
         let _ = writeln!(text, "Its finder calls it older:\n\n{}", cited(older));
     }
+    if let Some(beside) = &claim.beside {
+        let _ = writeln!(
+            text,
+            "It lies beside the repairs that were checked, and its finder calls it ultra-serious:\n\n{}\n\nIt is repaired only when the code shows that: then it is `repair critical`. One that is real and smaller is `not needed: smaller`.\n",
+            cited(beside)
+        );
+    }
 }
 
 fn body(
@@ -959,6 +966,13 @@ fn claims(text: &mut String, item: &Kept<'_>) {
             let _ = writeln!(
                 text,
                 "Claim {} says that `{own}`, which an earlier review handed on, still fails. That review settled what it is and what has to hold. Say whether it holds now.\n",
+                claim.id
+            );
+        }
+        if claim.unseen.is_some() {
+            let _ = writeln!(
+                text,
+                "Claim {} says only that nobody could examine this, so it counts as not shown to be met. Look yourself, and take one of three views. `no defect`, with evidence that it is met. A repair, with evidence of a defect that you saw: that nobody could look is none. Or `not needed: nobody could examine it`, with where you looked: then it stays open by its name, and nobody repairs anything for it.\n",
                 claim.id
             );
         }

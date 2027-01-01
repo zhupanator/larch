@@ -39,6 +39,9 @@ pub mod phases_tests {
                     let next = format!("grand-review cycle {} round 1", cycle + 1);
                     moves.push((at("repairs"), next));
                 }
+                if cycle == 2 {
+                    moves.push((at("repairs"), "repairs cycle 3 round 1".to_owned()));
+                }
             }
         }
         moves

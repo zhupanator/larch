@@ -482,6 +482,7 @@ impl Owing {
             revisions: self.revisions.clone(),
             due,
             answers,
+            only_repairs: false,
         })
     }
 

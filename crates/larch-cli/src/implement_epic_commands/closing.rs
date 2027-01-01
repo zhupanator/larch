@@ -158,6 +158,8 @@ pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, S
         findings,
         open,
         unfiled: of_epic::withheld(run)?,
+        unseen: epic_check::named_unseen(run)?,
+        smaller: epic_check::named_smaller(run)?,
         private: kept_private(run)?,
         taken: state.known(),
         resolution: account.frozen.then_some(account),

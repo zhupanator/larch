@@ -180,6 +180,7 @@ mod epic_snapshot_tests {
             earlier: Vec::new(),
             left_out: Vec::new(),
             later: Vec::new(),
+            told: Vec::new(),
             touches: Vec::new(),
             missing: Vec::new(),
         }
@@ -1231,6 +1232,18 @@ After the list.
             reviewed: Vec::new(),
             changes: Vec::new(),
         };
+        // What the author says of a repair doesn't make it one of the PR's words.
+        let mut code = repair(Cause::Job("CI".to_owned()));
+        code.fix.change = "the call, and the PR description too".to_owned();
+        let of = |it: LastRepair| Carried {
+            id: ItemId::new("s1.q3").expect("an item"),
+            step: None,
+            what: Handed::Repair(it),
+            demands: None,
+        };
+        assert!(!of(code.clone()).is_about_words());
+        code.due.failure = "the PR description is wrong".to_owned();
+        assert!(of(code).is_about_words());
         let left = Left {
             place: Place {
                 unit: Unit::Child {
@@ -1282,5 +1295,29 @@ After the list.
             ..left
         };
         assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+    }
+
+    #[test]
+    fn only_an_item_about_a_prs_words_is_about_words() {
+        for (fact, is_it) in [
+            ("The description of the pull request hides it", true),
+            ("The merge request's title says another thing", true),
+            ("The PR description names the finding", true),
+            ("The commit message names no issue", true),
+            ("The description of a product is cut off", false),
+            ("The pull request loses an order", false),
+            ("The prose of the title is wrong", false),
+            ("The PR body omits the issue", true),
+            ("The title of pull request a/app#14 is cut off", true),
+            ("A PR loses an order. Its title says so", false),
+        ] {
+            let item = Carried {
+                id: ItemId::new("s1.q3").expect("an item"),
+                step: None,
+                what: Handed::Named(fact.to_owned()),
+                demands: None,
+            };
+            assert_eq!(item.is_about_words(), is_it, "{fact}");
+        }
     }
 }

@@ -83,10 +83,18 @@ pub struct Claim {
     /// The evidence of a finder that marks the defect as older than the
     /// change.
     pub older: Option<String>,
+    /// Where every finder says that it lies beside the repairs that were checked: why it
+    /// is ultra-serious. It gets a repair only if it is critical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
     /// The items that an earlier review settled and handed on, and that still fail
     /// by this claim. No judge decides it again: it goes to the discussion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub carried: BTreeSet<ItemId>,
+    /// What nobody could examine, where the claim says only that. No judge can
+    /// decide it: it goes to the discussion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<Obligation>,
     /// It came of something that is kept on this machine, so it stays here too,
     /// whatever its words are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -170,8 +178,12 @@ pub struct Proposal<'a> {
     pub at: &'a str,
     pub text: &'a str,
     pub older: Option<&'a str>,
+    /// As in [`Claim::beside`].
+    pub beside: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
+    /// As in [`Claim::unseen`].
+    pub unseen: Option<Obligation>,
     /// As in [`Claim::kept`].
     pub kept: bool,
 }
@@ -199,10 +211,23 @@ impl Proposal<'_> {
 }
 
 impl Claim {
+    /// Another finder raised it too. One of them is enough to call it `older`, and all
+    /// have to say that it lies `beside` the repairs.
+    fn also(&mut self, older: Option<String>, beside: Option<String>) {
+        self.older = match (self.older.take(), older) {
+            (Some(before), Some(older)) if before != older => Some(format!("{before}\n{older}")),
+            (before, older) => before.or(older),
+        };
+        self.beside = match (self.beside.take(), beside) {
+            (Some(before), Some(beside)) if before != beside => Some(format!("{before}\n{beside}")),
+            (before, beside) => before.and(beside),
+        };
+    }
+
     /// Whether a judge decides it.
     #[must_use]
     pub fn is_new(&self) -> bool {
-        self.carried.is_empty()
+        self.carried.is_empty() && self.unseen.is_none()
     }
 
     fn order(&self) -> (&str, u64, &str, String) {
@@ -319,7 +344,7 @@ mod words {
 }
 
 /// `text` with its spaces evened out.
-fn even(text: &str) -> String {
+pub(super) fn even(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -343,7 +368,11 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
         };
         for group in groups {
             let rank = group.outcome.rank();
-            for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
+            let claims = group.claims.iter().filter_map(|id| inventory.claim(id));
+            // What nobody saw of one cycle's trees says nothing of another's.
+            let claims =
+                claims.filter(|it| it.unseen.is_none() || inventory.place.same_unit(place));
+            for claim in claims {
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
                     if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
@@ -473,6 +502,7 @@ impl Inventory {
             let key = (at, even(one.title), failure);
             let text = one.text.trim().to_owned();
             let older = one.older.map(|it| it.trim().to_owned());
+            let beside = one.beside.map(str::to_owned);
             if let Some(at) = seen.get(&key).copied() {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
@@ -481,12 +511,7 @@ impl Inventory {
                 if !claim.texts.contains(&text) {
                     claim.texts.push(text);
                 }
-                claim.older = match (claim.older.take(), older) {
-                    (Some(before), Some(older)) if before != older => {
-                        Some(format!("{before}\n{older}"))
-                    }
-                    (before, older) => before.or(older),
-                };
+                claim.also(older, beside);
                 continue;
             }
             seen.insert(key, claims.len());
@@ -497,7 +522,9 @@ impl Inventory {
                 texts: vec![text],
                 from: vec![one.from],
                 older,
+                beside,
                 carried: one.carried,
+                unseen: one.unseen,
                 kept: one.kept,
             });
         }
@@ -758,7 +785,9 @@ mod carried_tests {
                 at,
                 text: "Actual: the tail is lost",
                 older: None,
+                beside: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
+                unseen: None,
                 kept: false,
             });
         Inventory::collect(
@@ -826,6 +855,8 @@ mod carried_tests {
     #[test]
     fn a_claim_is_kept_with_what_says_the_same() {
         let of = |round, number, title, kept| Proposal {
+            beside: None,
+            unseen: None,
             from: FindingRef {
                 place: place(round),
                 finder: call(round).reviewer,
@@ -897,6 +928,34 @@ mod carried_tests {
             assert_eq!(both.known.len(), 2 * (1 - told), "{decision:?}");
             let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
             assert_eq!(new.known.len(), 1, "{decision:?}");
+        }
+    }
+
+    /// What nobody saw on one cycle's trees is matched in that cycle alone; what
+    /// somebody found is matched in the next one too.
+    #[test]
+    fn an_unseen_claim_is_matched_in_its_own_cycle_alone() {
+        let all = [("x/a.rs:1", "a loss", false), ("x/b.rs:1", "unseen", false)];
+        let mut first = found(1, &all, &[]);
+        first.claims[1].unseen = Some(Obligation::Requirement("r1".to_owned()));
+        let groups = vec![Group {
+            claims: vec![first.claims[0].id.clone()],
+            outcome: Outcome::Unfiltered,
+        }];
+        let sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups,
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        first.sorting = sorting.with_carried(&first.claims);
+        for (cycle, round, matched) in [(1, 2, 2), (2, 1, 1)] {
+            let later = Place {
+                unit: Unit::Epic { cycle },
+                ..place(round)
+            };
+            let earlier = decided(&later, &[first.clone()]).expect("the earlier ones");
+            assert_eq!(earlier.len(), matched, "cycle {cycle}");
         }
     }
 }

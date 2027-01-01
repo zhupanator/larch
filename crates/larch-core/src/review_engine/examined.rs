@@ -18,6 +18,9 @@ pub const HEADING: &str = "## Examined";
 /// The reference of what was looked for and isn't there.
 pub const NONE: &str = "none";
 
+/// Where the material has what each landed PR says of itself.
+pub const DESCRIPTIONS: &str = "epic/changes/";
+
 const BROKEN: &str = "broken, finding ";
 
 /// One assigned thing, and what the answer says of it.
@@ -72,7 +75,7 @@ pub fn read(lines: &[&str], owes: &[Obligation], findings: usize) -> Vec<Looked>
     let one = |(number, what): (usize, &Obligation)| {
         let result = match said.get(&number).map(Vec::as_slice) {
             None => Err("the answer says nothing of it".to_owned()),
-            Some([one]) => one.result(findings),
+            Some([one]) => one.result(findings, matches!(what, Obligation::Carried(_))),
             Some(_) => Err("the answer speaks of it more than once".to_owned()),
         };
         let finding = match said.get(&number).map(Vec::as_slice) {
@@ -100,8 +103,9 @@ impl Said<'_> {
     /// The error says why the thing counts as not examined.
     ///
     /// The evidence shows by itself that code and tests were examined, so nothing
-    /// hangs on what a judge makes of the finding.
-    fn result(&self, findings: usize) -> Result<Examined, String> {
+    /// hangs on what a judge makes of the finding. An item that was `handed_on` can be
+    /// about what a PR says of itself, and no code or test shows that.
+    fn result(&self, findings: usize, handed_on: bool) -> Result<Examined, String> {
         let word = self.word;
         let evidence: Vec<_> = self.lines.iter().filter_map(|line| piece(line)).collect();
         let without = |what: &str| format!("the answer says `{word}` of it without {what}");
@@ -120,8 +124,13 @@ impl Said<'_> {
             }
             Ok(())
         };
+        let is_told = |it: &super::subject::Evidence| {
+            it.kind == EvidenceKind::Contract && it.reference.starts_with(DESCRIPTIONS)
+        };
         if word == "holds" {
-            both(false)?;
+            if !(handed_on && evidence.iter().any(is_told)) {
+                both(false)?;
+            }
         } else if word.starts_with(BROKEN) {
             if self.finding(findings).is_none() {
                 return Err(without("a finding of the answer"));
@@ -208,6 +217,26 @@ mod tests {
         ] {
             assert!(said(&bad, 1)[0].is_err(), "{bad}");
         }
+    }
+
+    /// What a landed PR says of itself shows no more than what an item that was handed on
+    /// asks about it.
+    #[test]
+    fn a_pr_says_only_what_it_says_of_itself() {
+        let told = "1: holds\ncontract epic/changes/a~app+11.md:3: it says so";
+        let lines: Vec<&str> = told.lines().collect();
+        let is_read = |what: Obligation, lines: &[&str]| {
+            let all = read(lines, &[what], 0);
+            matches!(all[0].result, Examined::Yes { .. })
+        };
+        let item =
+            || Obligation::Carried(super::super::subject::ItemId::new("x").expect("an item"));
+        assert!(is_read(item(), &lines));
+        assert!(!is_read(Obligation::Interface("run".to_owned()), &lines));
+        assert!(!is_read(
+            item(),
+            &["1: holds", "contract a/app#2: it says so"]
+        ));
     }
 
     /// The form that the brief shows is one that is read.

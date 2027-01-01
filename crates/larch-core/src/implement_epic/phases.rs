@@ -9,13 +9,15 @@ use std::fmt;
 
 /// The most cycles of an epic's review, and rounds of a cycle.
 pub const LIMIT: u8 = crate::review_engine::subject::LIMIT;
+pub use crate::review_engine::subject::SEARCHES;
 
 /// A phase, in the order an epic goes through them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     /// The epic's own steps.
     Children,
-    /// A cycle's rounds search. Its first repairs run beside them.
+    /// The cycle's round searches, in the first [`SEARCHES`] cycles. What the last
+    /// check left is repaired beside it.
     GrandReview,
     /// The rest of the cycle's repairs, and their verification.
     Repairs,
@@ -50,7 +52,8 @@ impl Phase {
 }
 
 /// A phase with its cycle and the round in it. Before the first review both
-/// are 0. After it they stay those of the last round.
+/// are 0. After it they stay those of the last round. A cycle that searches nothing
+/// has round 1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Position {
     pub phase: Phase,
@@ -84,7 +87,7 @@ impl Position {
             round,
         };
         let Self { cycle, round, .. } = self;
-        let all = match self.phase {
+        let mut all = match self.phase {
             Phase::Children => vec![to(Phase::GrandReview, 1, 1)],
             Phase::GrandReview => vec![
                 to(Phase::GrandReview, cycle, round + 1),
@@ -93,12 +96,16 @@ impl Position {
                 to(Phase::Resolution, cycle, round),
             ],
             Phase::Repairs => vec![
+                // The records of an earlier larch can have a search in each cycle.
                 to(Phase::GrandReview, cycle + 1, 1),
                 to(Phase::Resolution, cycle, round),
             ],
             Phase::Resolution => vec![to(Phase::Closing, cycle, round)],
             Phase::Closing => Vec::new(),
         };
+        if self.phase == Phase::Repairs && cycle >= SEARCHES {
+            all.push(to(Phase::Repairs, cycle + 1, 1));
+        }
         all.into_iter().filter(|next| next.exists()).collect()
     }
 

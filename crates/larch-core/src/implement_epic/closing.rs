@@ -9,7 +9,7 @@ use super::{
     cost_table::{DOLLAR, Spent, dollars, ratio, short_reference},
     going_on::{Action, Course},
     grand_review::Reference,
-    phases::{Phase, Position},
+    phases::{Phase, Position, SEARCHES},
     repair_children::repaired_by,
     resolution::Account,
     table::Step,
@@ -43,6 +43,12 @@ pub struct Review {
     /// The older defects that go to no tracker, each with why. Only the operator may
     /// read of them.
     pub unfiled: Vec<String>,
+    /// What nobody could examine to the end, by its name and why. It doesn't count as
+    /// met. Only the operator may read of it.
+    pub unseen: Vec<String>,
+    /// The smaller defects that the checks saw beside the repairs. Only the operator may
+    /// read of them.
+    pub smaller: Vec<String>,
     /// The files on this machine that hold the private findings.
     pub private: Vec<String>,
 }
@@ -64,10 +70,15 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
     };
     let last = review.course.decided.iter().rev();
     let last = last.map(|(place, _)| (&place.unit, place.round));
-    let last = last.filter(|(unit, _)| matches!(unit, Unit::Epic { .. }));
+    let mut last = last.filter(|(unit, _)| matches!(unit, Unit::Epic { .. }));
     let Position { cycle, round, .. } = position;
-    if last.map(|(unit, round)| (unit.clone(), round)).next() != Some((Unit::Epic { cycle }, round))
-    {
+    let is_last = |(unit, its): (&Unit, u8)| match unit {
+        Unit::Epic { cycle: of } if *of == cycle => its == round,
+        // The last cycle searches nothing.
+        Unit::Epic { cycle: of } => *of == SEARCHES && cycle > SEARCHES,
+        _ => false,
+    };
+    if !last.next().is_some_and(is_last) {
         lines.push(format!(
             "missing review cycle {cycle} round {round}: it isn't the last on record"
         ));
@@ -217,6 +228,36 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
             let _ = writeln!(text, "- {one}");
         }
     }
+    if !review.unseen.is_empty() {
+        let count = counted(review.unseen.len(), "obligation");
+        let _ = writeln!(
+            text,
+            "\nNobody could examine {count} of the epic, so nothing shows that it is met{}",
+            if said.is_some() {
+                ". For you alone:"
+            } else {
+                "."
+            }
+        );
+        for one in review.unseen.iter().filter(|_| said.is_some()) {
+            let _ = writeln!(text, "- {one}");
+        }
+    }
+    if !review.smaller.is_empty() {
+        let count = counted(review.smaller.len(), "smaller defect");
+        let _ = writeln!(
+            text,
+            "\nThe checks of repairs saw {count} beside them, which nobody repaired{}",
+            if said.is_some() {
+                ". For you alone:"
+            } else {
+                "."
+            }
+        );
+        for one in review.smaller.iter().filter(|_| said.is_some()) {
+            let _ = writeln!(text, "- {one}");
+        }
+    }
     if let Some(resolved) = &review.resolution {
         text += &ended(resolved, said.is_some());
     }
@@ -250,14 +291,18 @@ fn rounds(course: &Course) -> String {
         Unit::Epic { cycle } => Some(*cycle),
         _ => None,
     };
-    let own: Vec<u8> = (course.decided.iter())
-        .filter_map(|(place, _)| cycle(&place.unit))
+    let places = || course.decided.iter().map(|(place, _)| &place.unit);
+    let searches = places().filter_map(cycle).count();
+    let cycles: BTreeSet<u8> = places()
+        .filter_map(|unit| match unit {
+            Unit::Repairs { cycle, .. } => Some(*cycle),
+            unit => cycle(unit),
+        })
         .collect();
-    let cycles: BTreeSet<&u8> = own.iter().collect();
     let mut text = format!(
         "The final review: {}, {}.\n",
         counted(cycles.len(), "cycle"),
-        counted(own.len(), "round")
+        counted(searches, "round")
     );
     for (place, line) in &course.decided {
         let _ = match cycle(&place.unit) {

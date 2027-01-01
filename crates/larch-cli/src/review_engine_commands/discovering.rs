@@ -28,12 +28,12 @@ use larch_core::{
         call::CallId,
         claims::Examined,
         evidence::Findings,
-        examined::{Looked, NONE},
+        examined::{DESCRIPTIONS, Looked, NONE},
         left::Gap,
         material::PrChange,
         record::write,
         searching::{Material, StillFails, collect_with, is_architecture, staged},
-        subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
+        subject::{Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
 use std::{
@@ -72,11 +72,12 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             }
             Err(held) => return Ok(Discovered::Held(held)),
         }
-        let seen = looked(given.trees, &answers);
+        let seen = looked(given, &answers);
         let own = by_assignment(&plan, &answers, &seen)?;
         let next = plan.next(&own)?;
         if next.is_empty() {
-            missing.extend(plan.gaps(&own));
+            // What an answer couldn't tell holds nobody up: the caller looks at who else
+            // examined it. Only an assignment without an answer does.
             if !missing.is_empty() {
                 return Ok(Discovered::Held(Held::Incomplete(missing)));
             }
@@ -186,14 +187,29 @@ fn searched(
             due.push(call);
         }
     }
+    let lacks: BTreeSet<&str> = (briefs.iter())
+        .flat_map(|it| it.lacks.iter().map(String::as_str))
+        .collect();
+    let lacks = (!lacks.is_empty()).then(|| {
+        let names: Vec<&str> = lacks.into_iter().collect();
+        format!(
+            "these patches are not in the cycle's `changes/`: {}; `epic-snapshot` for the same cycle writes them again",
+            names.join(", ")
+        )
+    });
+    // Nobody is asked to review what the brief would leave out without a word.
+    let begin = |calls: &[CallId]| {
+        let why = lacks.clone();
+        why.map_or_else(|| (given.calls.begin)(calls), |why| Ok(Some(why)))
+    };
     if !due.is_empty()
-        && let Some(why) = (given.calls.begin)(&due)?
+        && let Some(why) = begin(&due)?
     {
         return Ok(Err(Held::Refused(why)));
     }
     let refused = Mutex::new(None);
     let begin = |calls: &[CallId]| {
-        let why = (given.calls.begin)(calls)?;
+        let why = begin(calls)?;
         if why.is_some() {
             (refused.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&why);
         }
@@ -269,6 +285,8 @@ struct Brief {
     scope: String,
     files: Vec<(String, String)>,
     rules: Vec<(String, String)>,
+    /// The patches that the snapshot names and its folder lacks.
+    lacks: Vec<String>,
 }
 
 impl Brief {
@@ -289,20 +307,24 @@ impl Brief {
             whole || paths.any(|one| about.contains(&one.path))
         };
         let changes = given.snapshot.gathered.changes.iter();
-        let changes = changes.filter(|it| own(&it.paths)).map(Change::patch);
+        // One whose commits nobody knows has no patch.
+        let changes = changes.filter(|it| own(&it.paths) && it.patched().is_some());
+        let changes = changes.map(Change::patch);
         // What others changed there since, as context.
         let since = given.snapshot.later.iter();
         let since = since.filter(|it| own(&it.paths)).map(LaterEdit::patch);
+        let mut lacks = Vec::new();
         for name in changes.chain(since) {
-            // One whose commits nobody knows has no patch.
-            if let Some(patch) = text(&given.changes.join(&name))? {
-                files.push((format!("epic/changes/{name}"), patch));
+            match text(&given.changes.join(&name))? {
+                Some(patch) => files.push((format!("epic/changes/{name}"), patch)),
+                None => lacks.push(name),
             }
         }
         Ok(Self {
             scope: it.scope(given.scope, later)?,
             files,
             rules: rules(given, it)?,
+            lacks,
         })
     }
 
@@ -433,16 +455,43 @@ pub fn add_architecture(
 
 /// What each answer says of what it was assigned, where its evidence is in the
 /// frozen trees.
-fn looked(trees: &Path, answers: &[Findings]) -> Vec<Vec<Looked>> {
+fn looked(given: &Discovering<'_>, answers: &[Findings]) -> Vec<Vec<Looked>> {
     let one = |looked: &Looked| {
         let mut looked = looked.clone();
         if let Examined::Yes { evidence } = &looked.result {
-            let mut code = evidence.iter().filter(|it| {
-                matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test) && it.reference != NONE
+            let told = |it: &Evidence| {
+                let (file, _) = it.reference.split_once(':').unwrap_or((&it.reference, ""));
+                given.material.iter().any(|(name, _)| name == file)
+            };
+            // Its author's words show nothing of what the code does.
+            let has = |kind| {
+                let mut own = evidence.iter().filter(|it| it.kind == kind);
+                own.any(|it| it.reference != NONE)
+            };
+            let of_words = || {
+                let mut carried = given.snapshot.gathered.carried.iter();
+                let own = carried.find(|it| looked.what == Obligation::Carried(it.id.clone()));
+                own.is_some_and(Carried::is_about_words)
+            };
+            let is_told = (evidence.iter()).any(|it| {
+                it.kind == EvidenceKind::Contract && it.reference.starts_with(DESCRIPTIONS)
             });
-            if let Some(bad) = code.find(|it| !is_there(trees, &it.reference)) {
+            if is_told && !(has(EvidenceKind::Code) && has(EvidenceKind::Test)) && !of_words() {
                 looked.result = Examined::No {
-                    why: format!("its evidence `{}` is not in the trees", bad.reference),
+                    why: "it asks for more than what a pull request or a commit says, so it needs a `code` and a `test` line".to_owned(),
+                };
+                return looked;
+            }
+            let mut wrong = evidence.iter().filter(|it| match it.kind {
+                EvidenceKind::Code | EvidenceKind::Test => {
+                    it.reference != NONE && !is_there(given.trees, &it.reference)
+                }
+                EvidenceKind::Contract => it.reference.starts_with(DESCRIPTIONS) && !told(it),
+                EvidenceKind::Run => false,
+            });
+            if let Some(bad) = wrong.next() {
+                looked.result = Examined::No {
+                    why: format!("its evidence `{}` is not there", bad.reference),
                 };
             }
         }

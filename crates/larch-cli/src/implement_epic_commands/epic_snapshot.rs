@@ -32,11 +32,12 @@ use larch_core::{
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
-            Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
-            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
-            found_wrong, is_elsewhere, is_group_epic, is_source, kept_private, later_edits,
+            Carried, Change, Child, Collected, Criterion, Gathered, Grown, Handed, LaterEdit,
+            LeftOut, Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from,
+            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
+            later_edits,
             map::{Interface, Judged, Map, inventory},
-            named_in, place, renamed, unknown_rest,
+            named_in, place, renamed, tree_name, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
         going_on::Harm,
@@ -47,9 +48,9 @@ use larch_core::{
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
-        left::Left,
+        left::{Gap, Left},
         record::{self, Record},
-        subject::{Commit, Digest, Place, Unit},
+        subject::{Commit, Digest, Obligation, Place, SEARCHES, Unit},
     },
 };
 use std::{
@@ -164,6 +165,25 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     let at = place(&run.epic(), cycle);
     let found = saved(&cycle_dir(run, cycle), &at, &relocating::moves(run)?)?;
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
+}
+
+/// The cycle whose snapshot the work of `cycle` reads. One after the last search
+/// freezes none of its own. In the records of an earlier larch it can have one, which
+/// counts once its map says that the search began.
+pub(super) fn searched(run: &Run, cycle: u8) -> u8 {
+    if cycle > SEARCHES && !cycle_dir(run, cycle).join(MAP).exists() {
+        SEARCHES
+    } else {
+        cycle
+    }
+}
+
+/// Whether the snapshot that the work of `cycle` reads is there, whole.
+///
+/// # Errors
+/// As [`of_cycle`].
+pub(super) fn is_frozen(run: &Run, cycle: u8) -> Result<bool, String> {
+    Ok(of_cycle(run, searched(run, cycle))?.is_some())
 }
 
 /// The whole snapshot of `cycle` with its map, the one that its reviewers read, both
@@ -405,6 +425,19 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         epic: &epic,
     };
     let checked = records.verified(args.cycle.saturating_sub(1))?;
+    // An item that nobody could examine goes on as it was, with its facts.
+    for item in &mut left {
+        if let Handed::Gap(Gap {
+            what: Some(Obligation::Carried(id)),
+            ..
+        }) = &item.what
+            && let Some(known) = earlier
+                .last()
+                .and_then(|it| it.gathered.carried.iter().find(|it| it.id == *id))
+        {
+            *item = known.clone();
+        }
+    }
     // The commits that were read stay those of the cycle.
     let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {
@@ -593,8 +626,8 @@ fn patches(
         }
     };
     let changes = snapshot.gathered.changes.iter();
-    for change in changes.filter(|it| it.tree == name && !it.paths.is_empty()) {
-        if let (Some(before), Some(last)) = (&change.before, &change.last) {
+    for change in changes.filter(|it| it.tree == name) {
+        if let Some((before, last)) = change.patched() {
             write(change.patch(), &change.pr, before.as_str(), last.as_str())?;
         }
     }
@@ -623,10 +656,41 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     write_atomic(&dir.join("items.tsv"), &items)
 }
 
+/// The messages of the commits that `landing` brought, as the tree `bare` has them.
+pub(super) fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
+    let all = match (&landing.within, landing.range(), bare) {
+        (Some(outer), ..) => return format!("\n\n# Its commits came with {outer}\n"),
+        (None, Some((before, last)), Some(bare)) => {
+            BareGit::open(bare).and_then(|git| git.messages(before, last))
+        }
+        _ => Err("nobody knows them".to_owned()),
+    };
+    match all {
+        Ok(all) => {
+            let mut told = String::new();
+            for (id, text) in all {
+                let _ = write!(told, "\n\n# Commit {id}\n\n{text}\n");
+            }
+            told
+        }
+        Err(why) => format!("\n\n# Its commits can't be read: {why}\n"),
+    }
+}
+
 pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
     let [first, last] = criterion.lines;
     let lines = body.lines().skip(first - 1).take(last + 1 - first);
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Add to `carried` what the last cycle `left`. An item of it can be there already:
+/// once the commits of its landing are known, its review is read anew.
+pub(super) fn and_left(carried: &mut Vec<Carried>, left: &[Carried]) {
+    for one in left {
+        if !carried.iter().any(|it| it.id == one.id) {
+            carried.push(one.clone());
+        }
+    }
 }
 
 /// One freeze of a cycle.
@@ -945,7 +1009,7 @@ impl Freeze<'_> {
             sources: std::mem::take(&mut read.sources),
             ..Gathered::default()
         };
-        self.changes(&mut read, &trees, &mut all)?;
+        let told = self.changes(&mut read, &trees, &mut all)?;
         let landed = |step: &Option<String>| {
             let mut changes = all.changes.iter();
             changes.any(|it| Some(&it.step) == step.as_ref())
@@ -953,7 +1017,7 @@ impl Freeze<'_> {
         let rest = std::mem::take(&mut read.carried).into_iter();
         let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
         all.carried.extend(rest);
-        all.carried.extend(self.left.iter().cloned());
+        and_left(&mut all.carried, &self.left);
         found_wrong(&mut all.carried, &self.harms)?;
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
@@ -978,6 +1042,7 @@ impl Freeze<'_> {
             },
             left_out: read.left_out,
             later,
+            told,
             touches: Vec::new(),
             missing: Vec::new(),
         };
@@ -1013,14 +1078,37 @@ impl Freeze<'_> {
     }
 
     /// Add to `all` each landing that no earlier cycle read, as the `trees` show
-    /// it.
-    fn changes(&self, read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<(), String> {
+    /// it. Gives what every landed PR says of itself, those of earlier cycles too.
+    fn changes(
+        &self,
+        read: &mut Read,
+        trees: &Trees,
+        all: &mut Gathered,
+    ) -> Result<Vec<Told>, String> {
         let landed = &read.look.landed;
         let late = self.late(landed, &read.revisions, trees)?;
-        for landing in landed.landings.iter().filter(|it| self.is_new(it)) {
+        let mut said = Vec::new();
+        for landing in &landed.landings {
+            let is_new = self.is_new(landing);
             if late.contains(&landing.pr) {
-                let line = format!("later {}: it landed after the freeze", landing.pr);
-                read.lines.push(line);
+                if is_new {
+                    let line = format!("later {}: it landed after the freeze", landing.pr);
+                    read.lines.push(line);
+                }
+                continue;
+            }
+            let tree = tree_name(landing.project(), &landing.branch);
+            said.push(Told {
+                pr: landing.pr.clone(),
+                description: read
+                    .look
+                    .texts
+                    .get(&landing.pr)
+                    .cloned()
+                    .unwrap_or_default(),
+                messages: messages(landing, trees.get(&tree)),
+            });
+            if !is_new {
                 continue;
             }
             let child = child_of(&self.table, &landing.step);
@@ -1048,7 +1136,7 @@ impl Freeze<'_> {
                 ..Gathered::default()
             });
         }
-        Ok(())
+        Ok(said)
     }
 
     /// The commits of others on what the epic landed, that no earlier cycle read.

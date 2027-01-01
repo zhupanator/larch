@@ -24,7 +24,7 @@ pub mod review_engine_verifying_tests {
             call::{CallId, Duty},
             conversation::Ran,
             material::{Origin, PrChange},
-            record::take,
+            record::{take, write},
             subject::{Commit, Place, Revision, Severity},
         },
     };
@@ -47,7 +47,11 @@ pub mod review_engine_verifying_tests {
     /// The one item that a request is about. That of a check names an earlier defect
     /// too.
     fn item_of(request: &str) -> &'static str {
-        let own = ["C1-repairs-repairs-R1-B001", "closing-late-1-R1-B001"];
+        let own = [
+            "C1-repairs-repairs-R1-B001",
+            "C2-repairs-repairs-R1-B001",
+            "closing-late-1-R1-B001",
+        ];
         let own = own.into_iter().find(|it| request.contains(it));
         own.unwrap_or("C1-R1-B001")
     }
@@ -186,6 +190,7 @@ pub mod review_engine_verifying_tests {
                 left: Vec::new(),
                 described: BTreeMap::from([(REPAIR.to_owned(), "# It holds\n".to_owned())]),
                 kept: false,
+                only_repairs: false,
             }
         }
 
@@ -362,6 +367,47 @@ pub mod review_engine_verifying_tests {
         let duties = duties.into_inner().expect("duties");
         for duty in ["Check", "Sort", "Position"] {
             assert!(duties.contains(duty), "{duties:?}");
+        }
+    }
+
+    /// #10655: the checkers and the judge of a check of repairs alone are told so by larch
+    /// itself, whatever a PR says of its own. What an earlier larch froze is asked as then.
+    #[test]
+    fn a_check_of_repairs_alone_is_told_which_round_it_is() {
+        for only in [false, true] {
+            let cycle = Cycle::new();
+            let mut subject = cycle.subject(check_place(EPIC, 2));
+            subject.only_repairs = only;
+            let frozen = write(&subject).expect("written");
+            assert_eq!(frozen.contains("only_repairs"), only);
+            assert!(!subject.note().contains("Which kind of round"));
+            let duties = Mutex::new(BTreeSet::new());
+            let says = |call: &CallId, stage: &Path| {
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+                let told = match call.duty {
+                    Duty::Check => "## Which kind of round this is",
+                    Duty::Sort => "only when the code shows that it loses or damages data",
+                    _ => return agrees(call, stage),
+                };
+                assert_eq!(brief.contains(told), only, "{call}: {brief}");
+                duties.lock().expect("duties").insert(call.duty);
+                if call.duty == Duty::Sort {
+                    return agrees(call, stage);
+                }
+                let due = fs::read_to_string(stage.join("settled.md")).expect("settled");
+                assert_eq!(due.contains("exit criteria of the epic"), only, "{due}");
+                let reach = if only { "\nchange: src/a.rs:2\n" } else { "\n" };
+                checks(
+                    stage,
+                    |_| true,
+                    &LOCK.replacen("\nA stop", &format!("{reach}A stop"), 1),
+                )
+            };
+            let stand = cycle.with(&says, |merged, calls| {
+                merged.verify(&subject, calls, &|_| Ok(()))
+            });
+            assert!(matches!(stand, Ok(Err(Stand::Asked(_)))), "{stand:?}");
+            assert_eq!(duties.into_inner().expect("duties").len(), 2);
         }
     }
 

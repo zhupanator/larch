@@ -16,7 +16,7 @@ pub mod review_engine_verifying_tests {
             epic_snapshot::map::Map,
             going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
-            repair_children::noted,
+            repair_children::{Searched, noted},
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
@@ -319,6 +319,7 @@ pub mod review_engine_verifying_tests {
                     ..StateTable::default()
                 },
                 moved: &BTreeSet::new(),
+                searched: &Searched::default(),
                 late: &[],
                 late_checked: &read.late_checked,
                 ended: None,

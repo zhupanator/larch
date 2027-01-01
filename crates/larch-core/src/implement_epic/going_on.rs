@@ -14,7 +14,7 @@ use super::{
     epic_snapshot::{TreePath, map::Interface},
     grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
     phases::{LIMIT, Phase, Position, SEARCHES},
-    repair_children::{Left, left, moved_defects, repaired_by},
+    repair_children::{Left, Searched, left, moved_defects, repaired_by},
     sorting::record::is_private,
     table::{StateTable, Step},
 };
@@ -239,6 +239,8 @@ pub struct Review<'a> {
     pub table: &'a StateTable,
     /// The findings of children that the operator moved out of the epic.
     pub moved: &'a BTreeSet<Reference>,
+    /// What the code had that each cycle searched.
+    pub searched: &'a Searched,
     /// What landed after the last snapshot, but for the remedies of the resolution,
     /// which has checks of its own.
     pub late: &'a [Late],
@@ -403,7 +405,7 @@ impl Review<'_> {
             }
         }
         all.retain(|place| {
-            let left = left(self.findings, place, self.table, self.moved);
+            let left = left(self.findings, place, self.table, self.moved, self.searched);
             (left.iter()).any(|it| matches!(it, Left::Group(..) | Left::Again(..)))
         });
         all
@@ -613,7 +615,13 @@ impl Review<'_> {
         let mut verdicts: BTreeMap<(&ItemId, &str), &Condition> = BTreeMap::new();
         for one in conditions {
             if let Some(finding) = named(self.findings, &one.finding) {
-                verdicts.insert((finding.known_as(), &one.finding.project), one);
+                // An earlier repair of the defect is judged beside the one after it.
+                let newest = verdicts
+                    .entry((finding.known_as(), &one.finding.project))
+                    .or_insert(one);
+                if newest.finding.order() <= one.finding.order() {
+                    *newest = one;
+                }
             }
         }
         let repairs = self.verified.iter().flat_map(|it| &it.repairs);

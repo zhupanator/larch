@@ -37,11 +37,10 @@ Add `--may-merge` only when the person who started this run gave it the right to
    - `failed`: try once more with `--tool cursor`, then give up.
    - `limit`: give up.
 5. Run `red-main land --change <number>`, with `--may-merge` as above:
-   - `merged`: go on with your own work. The next `enter` proves the repair or asks for another one.
+   - `merged` or `waiting` for its end: go on with your own work. The next `enter` proves the repair or asks again.
    - `ready`: tell the person the pull request and `RED_MAIN_DETAIL`. Go on with your own work.
-   - `waiting`: GitHub has the merge and hasn't said how it ended. Go on with your own work. The next `enter` asks again.
    - `unfit`: repair what `RED_MAIN_DETAIL` says, commit, check and push as in step 3, then go back to step 4.
-   - `gone`: the pull request is closed, or merged at another head. Push nothing to it. Run `enter` again. On `mine`, repair what is still red, with a new pull request.
+   - `gone`: it is closed, or merged at another head. Push nothing to it. Run `enter` again, and on `mine` repair with a new one.
    - `unreviewed`: go back to step 4.
 6. Remove the worktree.
 

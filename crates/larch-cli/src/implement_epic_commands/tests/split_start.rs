@@ -272,6 +272,24 @@ mod split_start_tests {
         assert_eq!(missing.forge.state().calls.len(), 0);
     }
 
+    /// A repair of what the review found has its size from the grouping.
+    fn refuses_a_repair(kind: ForgeKind) {
+        let world = world(kind);
+        let mut table = world.run.table().expect("table");
+        let step = table.get_mut("s4").expect("step");
+        step.note = "size: 400 changed lines ; repairs C1-R1-F1".to_owned();
+        world.run.save_table(&table).expect("table");
+        let before = world.forge.state().calls.len();
+        let refused = split_start(&world).expect("refused");
+        assert_eq!(refused.code, 1);
+        assert_eq!(
+            refused.lines,
+            ["split refused step s4 repairs what the epic's review found: do it whole, in one PR"]
+        );
+        assert_eq!(world.forge.state().calls.len(), before);
+        assert_eq!(world.run.table().expect("table"), table);
+    }
+
     /// Acceptance 3: a stop after part 2's issue is filed and before its row
     /// is written; the run again finds it by its marker and first line, past
     /// another epic's part that comes first.
@@ -718,6 +736,7 @@ mod split_start_tests {
     fn every_case(kind: ForgeKind) {
         splits_and_runs_again(kind);
         refuses_a_faulty_split(kind);
+        refuses_a_repair(kind);
         finds_a_part_filed_before_a_stop(kind);
         keeps_a_part_written_before_a_stop(kind);
         an_unmarked_issue_is_no_part(kind);

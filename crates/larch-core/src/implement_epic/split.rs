@@ -9,6 +9,7 @@ use super::forge::{Issue, Parent};
 use super::handback::recording::digest;
 use super::is_token;
 use super::lift::{NOTE_SEPARATOR, note_without};
+use super::repair_children::repaired_by;
 use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
@@ -528,6 +529,12 @@ pub fn plan(
     }
     let (_, number) =
         reference_parts(&issue, '#').ok_or_else(|| format!("`{issue}` is no issue"))?;
+    // Its size was settled when the findings were grouped.
+    if (table.sharing(&issue).into_iter()).any(|it| !repaired_by(it).is_empty()) {
+        return Err(format!(
+            "step {name} repairs what the epic's review found: do it whole, in one PR"
+        ));
+    }
     for part in parts.iter().skip(1) {
         let body = bodies
             .get(part.number as usize - 2)

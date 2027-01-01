@@ -51,6 +51,8 @@ fn larch(plugin: &Path, tmpdir: &Path) -> AssertCommand {
     command
         .env("CLAUDE_PLUGIN_ROOT", plugin)
         .env("IMPLEMENT_TMPDIR", tmpdir)
+        // The home of a test may be none, and then it has no registry of jobs.
+        .env("LARCH_BGJOB_REGISTRY_ROOT", plugin.join("registry"))
         .current_dir(tmpdir);
     command
 }

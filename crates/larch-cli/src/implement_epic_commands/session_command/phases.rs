@@ -170,6 +170,7 @@ impl Driver<'_> {
         };
         // Nothing is asked about records that are gone, and none are made in their place.
         if at.phase != Phase::Children && !review_anew::is_lost(self.run, at).unwrap_or(true) {
+            review_anew::had(self.run)?;
             self.works_told(at.cycle, view)?;
             self.driver_asked(at.cycle, pass, view)?;
             self.older_filed(view);

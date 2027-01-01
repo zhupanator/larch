@@ -44,6 +44,8 @@ const OUTSTANDING: &str = "outstanding";
 /// `cli:<review>:<answer>:<attempt>.<launch>:<run>`, `<answer>` being the
 /// name of its [`AnswerFile`] without the ending, and `<run>` that of the run
 /// directory it was launched in.
+///
+/// In the epic's review `<n>`, from the second on, `<run>` ends with `.r<n>`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionKey {
     pub unit: Unit,
@@ -114,8 +116,11 @@ pub fn conversation(name: &str, text: &str) -> Result<Conversation, String> {
 
 /// The cost rows of the launches in `conversation` that `session` made. Another
 /// session's are in its own costs.
+///
+/// `review` is the number of the epic's review that the conversation is of: a later one
+/// begins with the units of the first, so its number is in the keys.
 #[must_use]
-pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
+pub fn rows(conversation: &Conversation, session: &str, review: u32) -> Vec<AgentRow> {
     let launches = (conversation.calls.iter())
         .flat_map(|call| (1..).zip(&call.executions).map(move |it| (call, it)));
     launches
@@ -123,7 +128,11 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
         .filter_map(|(call, (launch, one))| {
             let on = &conversation.generations.get(one.generation)?.runs_on;
             let (model, billing) = (&on.setup.model, on.billing);
-            let key = key(&call.id, launch, &one.run);
+            let run = match review {
+                0 | 1 => one.run.clone(),
+                review => format!("{}.r{review}", one.run),
+            };
+            let key = key(&call.id, launch, &run);
             let (usage, whole) = match one.charge {
                 Charge::Known(usage) => (usage, true),
                 Charge::AtLeast(usage) => (usage, false),

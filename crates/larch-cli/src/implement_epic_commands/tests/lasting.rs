@@ -292,7 +292,7 @@ mod lasting_tests {
         let public = whole.public();
         assert!(!public.contains("directory was lost"));
         assert!(!public.contains("a run directory of the session is gone"));
-        assert!(public.contains(&format!("implement-epic:costs:{left}")));
+        assert!(public.contains("broke off: recorded by a later session"));
     }
 
     #[test]

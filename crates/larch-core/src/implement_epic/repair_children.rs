@@ -281,9 +281,10 @@ pub(super) fn moved_defects<'a>(
     gone
 }
 
-/// What of the findings at `place` no step of `table` repairs yet. `all` are the
-/// findings of every round, whole, and `moved` those of children that left the epic.
-/// A repair that is in the code which `place` read, by `searched`, didn't hold, so it
+/// What of the findings at `place` no step of `table` repairs yet.
+///
+/// `all` are the findings of every round, whole, and `moved` those of children that left
+/// the epic. A repair that is in the code which `place` read, by `searched`, didn't hold, so it
 /// repairs nothing that was found there.
 #[must_use]
 pub fn left<'a>(
@@ -370,8 +371,7 @@ pub fn outlived(all: &[Findings], reference: &Reference, table: &StateTable) -> 
         let prs = prs.chain(already_done::of(&step.note));
         let mut prs = prs.filter(|it| project_of(it) == Some(&reference.project));
         if let Some(first) = prs.next() {
-            let more: String = prs.map(|it| format!(", {it}")).collect();
-            told.push(format!("{issue}, by {first}{more}"));
+            told.push(prs.fold(format!("{issue}, by {first}"), |all, it| all + ", " + it));
         }
     }
     told

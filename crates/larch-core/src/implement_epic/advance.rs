@@ -8,11 +8,8 @@
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
 use super::{
-    handback::{
-        recording::digest,
-        remainder::{LEFT, NOTHING},
-    },
-    remainder_record,
+    handback::remainder::{LEFT, NOTHING},
+    note_entries::changed,
     timeline::is_full_sha,
 };
 use serde::{Deserialize, Serialize};
@@ -52,8 +49,9 @@ pub struct Transfer {
     pub targets: Vec<String>,
     /// The reviewers a rule of the run adds.
     pub add: Vec<String>,
-    /// The digest of the step's note in the state table, which carries the
-    /// operator's rules of the step, as it was at the push.
+    /// The [`words`](super::note_entries::words) of the step's note in the state
+    /// table, which carries the operator's rules of the step, as they were at the
+    /// push.
     pub note: String,
     /// The evidence, as [`evidence`] checked it.
     pub evidence: String,
@@ -64,7 +62,7 @@ pub struct Transfer {
 
 impl Transfer {
     /// A transfer of `prs`, each a reference, a head and a target branch, made
-    /// while the step's note was `note`.
+    /// while the words of the step's note were `note`.
     ///
     /// # Errors
     /// Names what of it is missing or out of form.
@@ -85,7 +83,7 @@ impl Transfer {
             heads: Vec::new(),
             targets: Vec::new(),
             add,
-            note: digest(note.as_bytes()),
+            note: note.to_owned(),
             evidence: text.to_owned(),
             merged: Vec::new(),
         };
@@ -141,13 +139,11 @@ impl Transfer {
             .map(|(pr, (head, target))| (pr, head, target))
     }
 
-    /// Whether the step's note is still `note`, as at the push. What the review
-    /// left on the PR since is no rule, whatever the note names of it.
+    /// What is new and what is gone in the words of the step's note, `now`, since
+    /// the push. `None` while they are the same.
     #[must_use]
-    pub fn has_note(&self, note: &str) -> bool {
-        let is = |note: &str| self.note == digest(note.as_bytes());
-        let own = remainder_record::without(note);
-        is(note) || is(&own) || own.is_empty() && is("-")
+    pub fn changed(&self, now: &str) -> Option<String> {
+        changed(&self.note, now)
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
@@ -462,11 +458,30 @@ mod tests {
         landed.merged.clone_from(&landed.prs);
         assert!(landed.is_of("s1", "s1 own", &made.prs, &["-".to_owned()]));
         assert_eq!((landed.open().count(), made.open().count()), (0, 1));
-        assert!(made.has_note("a rule"));
-        assert!(!made.has_note("a rule; another"));
-        let left = format!("review left review-remainder-1.md:{}", "1a".repeat(32));
-        assert!(made.has_note(&format!("a rule; {left}")));
-        assert!(!made.has_note(&format!("another; {left}")));
+    }
+
+    #[test]
+    fn a_changed_note_names_what_is_new_and_what_is_gone() {
+        let made = transfer("a");
+        assert_eq!(made.changed("a rule"), None);
+        for (now, told) in [
+            ("a rule ; another", "new: another"),
+            ("first; a rule", "new: first"),
+            ("", "gone: a rule"),
+            ("its rule", "new: its rule ; gone: a rule"),
+        ] {
+            assert_eq!(made.changed(now).as_deref(), Some(told));
+        }
+        let more = Transfer {
+            note: "a; b; c; d".to_owned(),
+            ..made
+        };
+        assert_eq!(more.changed("a ; b ; c ; d"), None);
+        assert_eq!(
+            more.changed("a; c; b; d").as_deref(),
+            Some("new: c ; b ; gone: b ; c")
+        );
+        assert_eq!(more.changed("a; b; b; c; d").as_deref(), Some("new: b"));
     }
 
     #[test]

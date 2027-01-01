@@ -31,7 +31,7 @@ pub fn question_number(reference: &str) -> Option<u32> {
 }
 
 /// What a person step's note begins the steps it holds with.
-const NOTE_HOLDS: &str = "holds: ";
+pub(super) const NOTE_HOLDS: &str = "holds: ";
 
 /// The steps a person step's `note` records that it holds (#9773): its part
 /// `holds: <steps or ->`, one of [`note_parts`]. `None` when the

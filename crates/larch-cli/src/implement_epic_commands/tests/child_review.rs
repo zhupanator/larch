@@ -8,7 +8,7 @@ pub mod child_review_tests {
         evidence_gate::evidence_gate_tests::lint_fails,
         names,
         session_command::session_command_tests::{KINDS, verb},
-        whole_run::panel::Call,
+        whole_run::panel::{Call, marked},
     };
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Verb,
@@ -32,8 +32,8 @@ pub mod child_review_tests {
     use std::{
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
-        sync::{Arc, atomic::Ordering},
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex, atomic::Ordering},
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
@@ -174,9 +174,13 @@ pub mod child_review_tests {
             Self::begun_on(ForgeKind::GitHub)
         }
 
-        fn begun_on(kind: ForgeKind) -> (Self, String) {
-            let child = Self::on(kind);
-            let pr = child.open(TEXT);
+        pub fn begun_on(kind: ForgeKind) -> (Self, String) {
+            Self::on(kind).opened(TEXT)
+        }
+
+        fn opened(self, text: &str) -> (Self, String) {
+            let child = self;
+            let pr = child.open(text);
             child.served();
             child.listed(&pr);
             let first = child.first();
@@ -330,6 +334,203 @@ pub mod child_review_tests {
         let note = fs::read_to_string(note).expect("the note");
         assert!(note.contains("Keep the old form too."), "{note}");
         agreed(&child.first(), 2);
+    }
+
+    const INVARIANTS: &str = "ARCHITECTURAL_INVARIANTS.md";
+    const GUIDELINES: &str = "ARCHITECTURAL_GUIDELINES.md";
+    const RULES: [(&str, &str); 2] = [
+        (
+            INVARIANTS,
+            "# Invariants\n\n### I-1: login() calls keep_both()\n",
+        ),
+        (
+            GUIDELINES,
+            "# Guidelines\n\n### G-1: Say why a login is kept\n- Deviate when: there is one login.\n",
+        ),
+    ];
+
+    /// A reviewer's whole answer, whose lines are `body`.
+    fn answer_of(body: &str) -> String {
+        format!("<<<IMPLEMENT-EPIC-ANSWER\n{body}\nIMPLEMENT-EPIC-ANSWER>>>")
+    }
+
+    /// Whether `text` names the exception of G-1, which holds in every change here.
+    fn is_excused(text: &str) -> bool {
+        text.contains("Departs from G-1: there is one login.")
+    }
+
+    /// What a judge that goes by its brief in `stage` says of the one claim, that the
+    /// change breaks line 3 of the rule file `name` and does no other harm.
+    fn by_its_brief(stage: &Path, name: &str) -> String {
+        let read = |name: &str| fs::read_to_string(stage.join(name));
+        let brief = read("brief.md").expect("the judge's brief");
+        let file = name.rsplit('/').next().expect("a file");
+        let kept = format!("an entry of an `{file}`: `KEEP | requirement`");
+        let is_told = brief.contains(&kept) && brief.contains(&format!("\n- `rules/{name}`\n"));
+        if !is_told || !read(&format!("rules/{name}")).is_ok_and(|text| text.contains("-1: ")) {
+            "B001 | DISCARD | minor | only a rule is broken".to_owned()
+        } else if name == GUIDELINES && is_excused(&read("pr-1.md").expect("the PR")) {
+            format!(
+                "B001 | DISCARD | false | rules/{name}:4 has the exception, and the PR names it"
+            )
+        } else {
+            format!("B001 | KEEP | requirement | {name}:3 is broken by src/auth.rs:1")
+        }
+    }
+
+    /// The first round of a child whose PR has the `text`, in which one finding rests on
+    /// the rule file `name` alone.
+    fn breaks(
+        (kind, rules): (ForgeKind, &[(&str, &str)]),
+        name: &'static str,
+        text: &str,
+    ) -> (Child, String) {
+        let (child, pr) = Child::under(kind, rules).opened(text);
+        let head = child.head();
+        let finding = FINDING.replace("Rules: none", &format!("Rules: {name}:3"));
+        child.says("codex", &format!("heads: {head}\n{finding}"));
+        child.finds_nothing("sonnet", &head);
+        (child.machine.panel).answer_by(move |program, stage| {
+            (program == "claude").then(|| by_its_brief(stage, name))
+        });
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        (child, pr)
+    }
+
+    /// Acceptance 1 of #10626: a change that breaks an invariant and does no other harm
+    /// is kept, repaired and checked.
+    #[test]
+    fn a_broken_invariant_is_repaired() {
+        for kind in KINDS {
+            let (child, pr) = breaks((kind, &RULES), INVARIANTS, TEXT);
+            let first = request(&child.first());
+            let text = fs::read_to_string(&first.evidence).expect("the request");
+            assert!(text.contains("Never call either `not needed`."), "{text}");
+            let asks = child.settled(&first);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            let answer = repaired(ITEM, &head);
+            child.answers(&asks.id, &answer).expect("taken");
+            child.checked(&head, ITEM);
+            agreed(&child.first(), 2);
+        }
+    }
+
+    /// Acceptance 2 of #10626: so is one that departs from a guideline. Its exception
+    /// holds here, so naming it in the description is the repair, and an empty commit
+    /// stands for that. The checker reads the description as it is then.
+    #[test]
+    fn a_guidelines_exception_is_named_afterwards() {
+        for kind in KINDS {
+            let (child, pr) = breaks((kind, &RULES), GUIDELINES, TEXT);
+            let asks = child.settled(&request(&child.first()));
+            child.reword(
+                &pr,
+                &format!("{TEXT}\nDeparts from G-1: there is one login.\n"),
+            );
+            let says = "Name the exception of G-1";
+            git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+            child.served();
+            child.stands(&child.own, &pr);
+            let head = child.head();
+            let answer = repaired(ITEM, &head);
+            child.answers(&asks.id, &answer).expect("taken");
+            (child.machine.panel).answer_by(move |_, stage| {
+                let note = fs::read_to_string(stage.join("note.md")).expect("the note");
+                let done = if is_excused(&note) {
+                    "done"
+                } else {
+                    "not done"
+                };
+                Some(answer_of(&format!(
+                    "heads: {head}\n## {ITEM}. {done}: its name\nnew: 0"
+                )))
+            });
+            assert_eq!(child.job().code, 0);
+            agreed(&child.first(), 2);
+        }
+    }
+
+    /// Acceptance 1 of #10645: a finding is about the description itself, and the owner
+    /// repairs that text alone. The check reads the new one.
+    #[test]
+    fn a_repair_of_the_description_alone_is_checked() {
+        const WRONG: &str = "It keeps one login.";
+        let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{WRONG}\n"));
+        let asks = child.settled(&child.asked().1);
+        child.reword(&pr, &format!("{TEXT}\nIt keeps both logins.\n"));
+        let says = "Correct the description";
+        git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+        child.served();
+        child.stands(&child.own, &pr);
+        let head = child.head();
+        let answer = repaired(ITEM, &head);
+        child.answers(&asks.id, &answer).expect("taken");
+        (child.machine.panel).answer_by(move |_, stage| {
+            let note = fs::read_to_string(stage.join("note.md")).expect("the note");
+            let is_right = note.contains("It keeps both logins.") && !note.contains(WRONG);
+            let done = if is_right { "done" } else { "not done" };
+            Some(answer_of(&format!(
+                "heads: {head}\n## {ITEM}. {done}: the text\nnew: 0"
+            )))
+        });
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 2);
+    }
+
+    /// Acceptance 2 and 4 of #10626: only the exception by its name saves a departure.
+    /// Without the files a finding that names one is judged as any other.
+    #[test]
+    fn a_departure_from_a_guideline_needs_its_exception() {
+        let with = |line: &str| format!("{TEXT}\n{line}\n");
+        let excused = with("Departs from G-1: there is one login.");
+        for (kind, rules, text, is_kept) in [
+            (ForgeKind::GitHub, &RULES[..], with("G-1"), true),
+            (
+                ForgeKind::GitHub,
+                &RULES[..],
+                with("Departs from G-1: it is a test."),
+                true,
+            ),
+            (ForgeKind::GitHub, &RULES[..], excused.clone(), false),
+            (ForgeKind::GitLab, &RULES[..], excused, false),
+            (ForgeKind::GitHub, &[], TEXT.to_owned(), false),
+        ] {
+            let (child, _) = breaks((kind, rules), GUIDELINES, &text);
+            let after = child.first();
+            assert_eq!(has(&after, "request "), is_kept, "{:?}", after.lines);
+            if !is_kept {
+                agreed(&after, 1);
+            }
+        }
+    }
+
+    /// Behavior 6 of #10626: a repair that goes to a directory with rules of its own is
+    /// checked and judged by them, as they stood before the change.
+    #[test]
+    fn a_repair_is_held_to_the_rules_where_it_goes() {
+        const THERE: &str = "db/ARCHITECTURAL_INVARIANTS.md";
+        let rule = "# Invariants\n\n### I-1: Nothing is written here\n";
+        let (child, pr) = Child::under(ForgeKind::GitHub, &[(THERE, rule)]).opened(TEXT);
+        let (_, first) = child.asked();
+        let repair = child.settled(&first);
+        write(&child.own, "db/log.rs", "fn log() {}\n");
+        write(&child.own, THERE, "# Invariants\n");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
+        (child.machine.panel).answer_by(move |program, stage| {
+            Some(if program == "claude" {
+                by_its_brief(stage, THERE)
+            } else {
+                let beside = stage.join("review/rules").join(THERE);
+                assert_eq!(fs::read_to_string(beside).expect("the rules"), rule);
+                answer_of(&format!("heads: {head}\n## {ITEM}. done: it is\n## new 1. db is written\nat: db/log.rs:1\nIt breaks {THERE}:3.\nAssumption: none\nRepair: write elsewhere\nnew: 1"))
+            })
+        });
+        assert_eq!(child.job().code, 0);
+        let again = request(&child.first());
+        let text = fs::read_to_string(&again.evidence).expect("the request");
+        assert!(text.contains("R2-B001"), "{text}");
     }
 
     /// Acceptance 5: a red CI goes to the owner with the settled findings, one that
@@ -1014,10 +1215,9 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
-    /// The judge of a later round is cut off, and another machine goes on: the claims
-    /// follow from the check, which isn't asked again.
-    #[test]
-    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+    /// A child whose second round was checked, with a new finding, and whose judge was
+    /// cut off.
+    fn cut_off_after_the_check() -> (Child, String) {
         let (child, pr) = Child::begun();
         let (_, first) = child.asked();
         let repair = child.settled(&first);
@@ -1036,8 +1236,45 @@ pub mod child_review_tests {
             names.iter().any(|it| it == "at:review-2/sorting.json"),
             "{names:?}"
         );
+        (child, pr)
+    }
+
+    /// #10626: the judge reads the description that the checker of its round had, also
+    /// where the next session goes on and the PR says something else by then.
+    #[test]
+    fn the_next_session_judges_by_the_description_that_was_checked() {
+        let (mut child, pr) = cut_off_after_the_check();
+        child.reword(&pr, "Another title\n\nAnother description.\n");
+        child.next_session();
+        let open = child.first();
+        child.spent(&open);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let own = Arc::clone(&seen);
+        (child.machine.panel).answer_by(move |_, stage| {
+            let read = |name: &str| fs::read_to_string(stage.join(name)).expect(name);
+            *own.lock().expect("one judge") = read("pr-1.md") + "|" + &read("round-2/pr-1.md");
+            Some("B001 | KEEP | harm | src/auth.rs:1 holds it".to_owned())
+        });
+        assert_eq!(child.job().code, 0);
+        let seen = seen.lock().expect("one judge").clone();
+        let (first, second) = seen.split_once('|').expect("both");
+        assert_eq!(first, second);
+    }
+
+    /// The judge of a later round is cut off, and another machine goes on: the claims
+    /// follow from the check, which isn't asked again. It counts only while the PR says
+    /// what the checker read.
+    #[test]
+    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+        let (child, pr) = cut_off_after_the_check();
         let asked = child.machine.panel.reads().len();
         moves_away(&child);
+        child.reword(&pr, "Another title\n\nAnother description.\n");
+        let refused = child.first_by(&child.args(), &[]);
+        let why = refused.expect_err("another description");
+        assert!(why.contains("another title or description"), "{why}");
+        assert_eq!(child.machine.panel.reads().len(), asked);
+        child.reword(&pr, TEXT);
         let again = child.first();
         assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
         child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 holds it");
@@ -1186,6 +1423,35 @@ pub mod child_review_tests {
                 moves_away(&child);
                 assert_eq!(request(&child.first()).id, first.id);
             }
+        }
+    }
+
+    /// The operator cancels while the reviewers search: nobody else is called, and nothing
+    /// goes to the PR.
+    #[test]
+    fn a_cancelled_review_calls_and_posts_nothing_more() {
+        for kind in KINDS {
+            let (child, pr) = Child::begun_on(kind);
+            let head = child.head();
+            child.finds_nothing("sonnet", &head);
+            let mark = child.run.path("cancelled");
+            child.machine.panel.answer_by(move |_, stage| {
+                fs::write(&mark, "\n").expect("the mark");
+                let found = format!("heads: {head}\n{FINDING}");
+                Some(marked(&stage.display().to_string(), found))
+            });
+            let args = ReviewFirstArgs {
+                in_job: true,
+                ..child.args()
+            };
+            let job = child.first_by(&args, &[]);
+            let why = job.map(drop).expect_err("the job goes on");
+            assert_eq!(why, "the operator cancelled the invocation");
+            let reads = child.machine.panel.reads();
+            let judged = reads.iter().any(|read| read.starts_with("claude "));
+            assert!(!judged, "{reads:?}");
+            // What is reviewed went there before the calls.
+            assert_eq!(posted(&child, &pr), ["at:review-1/inputs.json"]);
         }
     }
 

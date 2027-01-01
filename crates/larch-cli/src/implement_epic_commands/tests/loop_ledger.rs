@@ -11,7 +11,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         bindings::bindings_dir,
         checkpoint::start_run,
         debugging::from_debugger,
-        ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
+        ledger::{self, RUN_TSV, StartedBy, read_pairs, v2_loop_dir},
         looping::{
             LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir, record_answer,
             start_loop,
@@ -38,7 +38,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     };
     use sha2::{Digest, Sha256};
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -69,6 +69,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
         /// `--parent-context` of each `loop-start` (#9915).
         parent: RefCell<Option<PathBuf>>,
+        /// Who runs the next `loop-start`.
+        started_by: Cell<StartedBy>,
     }
 
     impl Loop {
@@ -102,6 +104,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript,
                 epic,
                 parent: RefCell::new(None),
+                started_by: Cell::new(StartedBy::Loop),
             }
         }
 
@@ -190,6 +193,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     workdir: scratch,
                     limit,
                     asap: false,
+                    started_by: self.started_by.get(),
                     debugged: from_debugger(self.parent.borrow().as_deref())?,
                 },
                 given,
@@ -1169,6 +1173,48 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         fs::write(&file, CONTINUATION).expect("continuation");
         looped.hand_back(n, verdict, &run, &file.display().to_string(), "none");
         (run, file)
+    }
+
+    /// What a session gave up stays so until a person comes back to the loop
+    /// (#10622), which its command says: neither its process nor its lock does.
+    #[test]
+    fn a_red_branch_given_up_is_tried_again_only_when_a_person_comes_back() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let (left, mark) = (
+            looped.dir().join("red-main-left"),
+            looped.dir().join("by-person"),
+        );
+        let read = |file: &Path| fs::read_to_string(file).unwrap_or_default();
+        session_with(&looped, 1, "next", &[]);
+        let first = read(&mark);
+        assert_ne!(first, "");
+        fs::write(&left, "o/r\n").expect("left");
+        assert_eq!(looped.end()[0].split('\t').next(), Some("start"));
+        session_with(&looped, 2, "next", &[]);
+        assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
+        looped.end();
+        // The pass after an answer finds no lock.
+        let locks = epic_locks(looped.epic, &|_| None).expect("the epic's locks");
+        fs::remove_file(&locks.looping).expect("the lock");
+        session_with(&looped, 3, "next", &[]);
+        assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
+        looped.end();
+        looped.started_by.set(StartedBy::Person);
+        // A start that fails keeps what it found.
+        fs::remove_file(&mark).expect("the mark");
+        fs::create_dir(&mark).expect("no file");
+        assert!(looped.start_in_scratch().is_err());
+        assert_eq!(read(&left), "o/r\n");
+        fs::remove_dir(&mark).expect("removed");
+        // So does one that can't take it away.
+        let aside = left.with_extension("before");
+        fs::create_dir(&aside).expect("in the way");
+        assert!(looped.start_in_scratch().is_err());
+        assert_eq!(read(&left), "o/r\n");
+        fs::remove_dir(&aside).expect("removed");
+        let id = value(&looped.start(), "id").to_owned();
+        assert_ne!(id, first);
+        assert_eq!((read(&mark), read(&left)), (id, String::new()));
     }
 
     fn answer(looped: &Loop, reference: &str, text: &str) -> Result<Vec<String>, String> {

@@ -791,7 +791,7 @@ pub fn next(run: &Run) -> Verb {
         waiting: &waiting,
         running: &running,
         agents: settings.agents,
-        draining: run.exists("draining"),
+        draining: run.drains(),
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
@@ -1522,7 +1522,7 @@ fn owner_number(
         if values.contains_key("start_line") {
             return Err(format!(
                 "the start line comes from {} under --why more: drop --set start_line",
-                dir.join("next-phase").display()
+                dir.join(brief::NEXT_PHASE).display()
             ));
         }
         if template.contains("{{start_line}}") {
@@ -1603,7 +1603,7 @@ fn next_phase_start(
     briefs: &[(u32, &str)],
     step: &Step,
 ) -> Result<Option<String>, String> {
-    let path = dir.join("next-phase");
+    let path = dir.join(brief::NEXT_PHASE);
     let Ok(written) = fs::metadata(&path).and_then(|meta| meta.modified()) else {
         return Ok(None);
     };
@@ -1636,7 +1636,7 @@ pub fn keep_next_phase(
     verdict: Verdict,
     next: Option<&brief::NextPhase>,
 ) -> Result<(), String> {
-    let path = dir.join("next-phase");
+    let path = dir.join(brief::NEXT_PHASE);
     match next {
         Some(next) if verdict == Verdict::More => super::write_atomic(&path, &next.render_file()),
         _ => larch_adapters::remove_file_if_present(&path),

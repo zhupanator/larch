@@ -1,8 +1,8 @@
 #[cfg(test)]
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
-        ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
-        red_run,
+        ChangeNow, Checked, Entered, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
+        Retry, enter,
     };
     use crate::{
         WorkflowRun,
@@ -11,12 +11,13 @@ pub(in crate::red_main) mod enter_tests {
             forge::{Failure, FailureKind, RunFuture},
         },
         red_main::{
-            FailureKey, SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
-            checks::{BranchState, Passed, Verdict},
+            FailureKey,
+            checks::{BranchState, CHECKS, Failed, Passed, Verdict},
             claim::{
                 self, Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash,
             },
             issue,
+            land::{Own, give_up},
         },
     };
     use std::{
@@ -44,8 +45,6 @@ pub(in crate::red_main) mod enter_tests {
     pub(in crate::red_main) struct State {
         /// Newest first.
         runs: Vec<PushRun>,
-        /// Those of the scan, newest first.
-        scans: Vec<PushRun>,
         /// By run and attempt.
         failed: BTreeMap<(u64, u32), Vec<Job>>,
         claim: Option<StoredClaim>,
@@ -54,6 +53,8 @@ pub(in crate::red_main) mod enter_tests {
         pub(in crate::red_main) rival: Option<Claim>,
         is_reader: bool,
         pub(in crate::red_main) checks: BranchState,
+        unread: Option<String>,
+        names: BTreeSet<String>,
         /// Whether the checks can't be read.
         no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
@@ -71,8 +72,9 @@ pub(in crate::red_main) mod enter_tests {
         reads: usize,
     }
 
-    /// The first run of the second workflow.
+    /// The first run of the second workflow, and the names of both.
     const BESIDE: u64 = 1000;
+    const NAMES: [&str; 2] = ["Ship it", "Proofs"];
 
     /// GitHub with one repository. Commits are numbers, and each run contains the
     /// commits up to its own.
@@ -100,7 +102,7 @@ pub(in crate::red_main) mod enter_tests {
         /// The same for the run of commit `at`. The runs from [`BESIDE`] on are
         /// those of the second workflow.
         fn run_at(&self, id: u64, at: u64, attempt: u32, status: &str, conclusion: Option<&str>) {
-            let workflow = &WORKFLOWS[usize::from(id >= BESIDE)];
+            let name = NAMES[usize::from(id >= BESIDE)];
             let run = PushRun {
                 run: WorkflowRun {
                     database_id: id,
@@ -108,7 +110,7 @@ pub(in crate::red_main) mod enter_tests {
                     conclusion: conclusion.map(str::to_owned),
                     head_sha: commit(at),
                     event: "push".to_owned(),
-                    workflow_name: workflow.name.to_owned(),
+                    workflow_name: name.to_owned(),
                     attempt,
                 },
                 is_recent: true,
@@ -126,17 +128,6 @@ pub(in crate::red_main) mod enter_tests {
         pub(in crate::red_main) fn red(&self, id: u64, test: &'static str) {
             self.run(id, 1, "completed", Some("failure"));
             self.fail(id, 1, &[("tests", false, test)]);
-        }
-
-        /// Add the newest run of the scan.
-        fn scan(&self, id: u64, conclusion: &str, jobs: &[Job]) {
-            self.run(id, 1, "completed", Some(conclusion));
-            self.fail(id, 1, jobs);
-            self.state(|state| {
-                let mut run = state.runs.remove(0);
-                SCAN.name.clone_into(&mut run.run.workflow_name);
-                state.scans.insert(0, run);
-            });
         }
 
         fn fail(&self, id: u64, attempt: u32, jobs: &[Job]) {
@@ -187,17 +178,17 @@ pub(in crate::red_main) mod enter_tests {
             }))
         }
 
-        fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
-            done(self.state(|state| state.scans.clone()))
-        }
-
-        fn checks<'a>(&'a self, _: Option<&'a str>) -> RunFuture<'a, BranchState> {
+        fn checks(&self, _: Reach) -> RunFuture<'_, Checked> {
             let failed = || Err(Failure::new(FailureKind::Denied, "no"));
             let state = self.state(|own| {
                 if own.no_checks {
                     failed()
                 } else {
-                    Ok(own.checks.clone())
+                    Ok(Checked {
+                        state: own.checks.clone(),
+                        unread: own.unread.clone(),
+                        names: own.names.clone(),
+                    })
                 }
             });
             Box::pin(std::future::ready(state))
@@ -226,14 +217,7 @@ pub(in crate::red_main) mod enter_tests {
                 let failed = state.failed.get(&(seen.run, seen.attempt))?;
                 let mut log = String::new();
                 for (job, _, test) in failed {
-                    if *job == SCAN_JOB {
-                        for number in test.split_whitespace() {
-                            let _ = writeln!(
-                                log,
-                                "{job}\trun\t##[error]new alert {number}: https://x/{number}"
-                            );
-                        }
-                    } else if jobs.iter().any(|name| name == job) {
+                    if jobs.iter().any(|name| name == job) {
                         let _ = writeln!(log, "{job}\trun\t     Summary [ 1s] 1 test run");
                         let _ = writeln!(log, "{job}\trun\t        FAIL [   0.1s] {test}");
                     }
@@ -508,7 +492,7 @@ pub(in crate::red_main) mod enter_tests {
                 merge_commit: commit(3),
             };
         });
-        // CI alone proves nothing about it.
+        // The other one alone proves nothing about it.
         fake.green(3);
         fake.run_at(BESIDE + 2, 3, 1, "in_progress", None);
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
@@ -540,13 +524,13 @@ pub(in crate::red_main) mod enter_tests {
     #[test]
     fn the_same_test_red_in_two_workflows_is_one_emergency() {
         let (fake, a) = (Fake::default(), session("a"));
-        fake.red(2, "x::bin one");
         fake.run_at(BESIDE + 1, 2, 1, "completed", Some("failure"));
         let failed = [
             ("tests", false, "x::bin one"),
             ("more", false, "x::bin two"),
         ];
         fake.fail(BESIDE + 1, 1, &failed);
+        fake.red(2, "x::bin one");
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
         let claim = fake.claim().expect("a claim");
         let shared = &claim.incidents[0];
@@ -564,7 +548,7 @@ pub(in crate::red_main) mod enter_tests {
         });
         fake.run_at(BESIDE + 2, 3, 1, "completed", Some("success"));
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
-        // The first run of `CI` that is green doesn't have it.
+        // The first run of the other one that is green doesn't have it.
         fake.run_at(50, 2, 1, "completed", Some("success"));
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Verifying);
         fake.green(60);
@@ -676,31 +660,17 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!((entered.entry, entered.run), (Entry::Mine, Some(2)));
     }
 
-    #[test]
-    fn a_merge_sees_the_same_red_main_and_none_without_a_result() {
-        let fake = Fake::default();
-        let red = || block_on(red_run(&fake, 0));
-        assert_eq!(red().expect("no runs"), None);
-        fake.run(1, 2, "in_progress", None);
-        assert!(red().is_err(), "the first try was cancelled");
-        fake.run(1, 1, "in_progress", None);
-        assert!(red().is_err());
-        fake.green(2);
-        assert_eq!(red().expect("green"), None);
-        // Cancelled, tried again and cancelled again, it says nothing.
-        fake.run(3, 2, "completed", Some("cancelled"));
-        assert_eq!(red().expect("green"), None);
-        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
-        fake.red(4, "x::bin one");
-        assert_eq!(red().expect("red"), Some("run 4".to_owned()));
-    }
-
     /// The checks of commit `at`, which ended at `ended`.
     fn checks(at: u64, ended: u64, failed: &[&str]) -> BranchState {
         BranchState::Known(Verdict {
             commit: commit(at),
             ended,
-            failed: (failed.iter().map(|name| missing_check((*name).to_owned()))).collect(),
+            failed: (failed.iter())
+                .map(|name| Failed {
+                    commit: commit(at),
+                    check: missing_check((*name).to_owned()),
+                })
+                .collect(),
             passed: if failed.is_empty() {
                 vec![passed("buildkite/build", at, ended)]
             } else {
@@ -718,34 +688,32 @@ pub(in crate::red_main) mod enter_tests {
     }
 
     #[test]
-    fn without_larchs_workflows_the_checks_of_the_commits_decide() {
+    fn without_a_workflow_the_checks_of_the_commits_decide() {
         let (a, b) = (session("a"), session("b"));
         let fake = Fake::default();
         let now = |checks: BranchState| fake.state(|state| state.checks = checks);
-        let red = |at| block_on(red_run(&fake, at)).expect("an answer");
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::NoRuns);
         now(BranchState::Open(Vec::new()));
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
         fake.state(|state| state.no_checks = true);
-        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
-        assert_eq!(red(0), None);
+        let unread = fake.enter(&a.at(0));
+        assert_eq!(
+            (unread.entry, unread.unread),
+            (Entry::Unknown, Some("no".to_owned()))
+        );
         fake.state(|state| state.no_checks = false);
-        // Red, and nobody at work on it: no merge waits.
         now(checks(3, 100, &["buildkite/build"]));
-        assert_eq!(red(0), None);
         let entered = fake.enter(&a.at(0));
         assert_eq!(entered.entry, Entry::Mine);
         assert_eq!((entered.run, entered.commit), (None, Some(commit(3))));
         assert_eq!(fake.enter(&b.at(0)).entry, Entry::Claimed);
-        assert_eq!(red(60), Some(format!("commit {}", commit(3))));
-        assert_eq!(red(3600), None, "the owner is silent");
         assert_eq!(fake.issues().len(), 1);
         assert!(fake.issues()[0].0.contains("buildkite/build"));
         // Its merge is proven by a green commit that has it, and by no other.
         fake.change_claim(|claim| {
             for incident in &mut claim.incidents {
                 incident.in_repair = true;
-                // The same failure in a job of `CI`, whose runs prove that one.
+                // The same failure in a job of a workflow, whose runs prove that one.
                 incident.failures.push(claim::Failure::from(&FailureKey {
                     job: "unit".to_owned(),
                     test: "x::bin one".to_owned(),
@@ -756,8 +724,7 @@ pub(in crate::red_main) mod enter_tests {
                 merge_commit: commit(5),
             };
         });
-        // The next commits may be what shows it, so no merge waits for them.
-        assert_eq!(red(60), None);
+        fake.state(|own| own.names = BTreeSet::from(["check required/buildkite/build".to_owned()]));
         // The check that failed proves it, and no other one does.
         let lint = |at| passed("lint", at, 300);
         for (state, entry) in [
@@ -775,20 +742,208 @@ pub(in crate::red_main) mod enter_tests {
         assert!(issues.len() == 1 && !issues[0].1.open, "{issues:?}");
     }
 
+    /// The claim of session `a` on the red checks `docs` and `build`, whose repair
+    /// is the commit 5.
+    fn repaired(fake: &Fake) {
+        fake.state(|state| state.checks = checks(3, 100, &["docs", "build"]));
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+    }
+
+    /// Checks may have been run in another order than that of the commits.
     #[test]
-    fn larchs_own_workflows_leave_the_checks_unread() {
-        let fake = Fake::default();
-        fake.state(|state| state.checks = checks(3, 100, &["deploy"]));
-        fake.green(3);
-        fake.run_at(BESIDE, 3, 1, "completed", Some("success"));
-        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
-        // With only a workflow of that name, the other checks count too.
+    fn a_repair_is_proven_only_by_checks_that_all_have_it() {
+        let (fake, a) = (Fake::default(), session("a"));
+        repaired(&fake);
+        for (docs, entry) in [(4, Entry::Verifying), (6, Entry::Green)] {
+            let good = vec![passed("docs", docs, 300), passed("build", 5, 200)];
+            fake.state(|state| state.checks = BranchState::Open(good));
+            assert_eq!(fake.enter(&a.at(60)).entry, entry, "{docs}");
+        }
+    }
+
+    /// Nothing proves the repair of a check that the branch has no more, so its
+    /// claim ends without a proof once nobody holds it. Another one's is proven.
+    #[test]
+    fn the_claim_on_a_check_that_is_gone_ends_when_it_is_free() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        let of = |names: &[&str]| {
+            let names = names.iter().map(|name| format!("check required/{name}"));
+            names.collect::<BTreeSet<_>>()
+        };
+        let red = |at: u64, name: &str| {
+            fake.state(|state| state.checks = checks(at, 100 + at, &[name]));
+            let incident = claim::short_hash(name);
+            let me = Me {
+                incident: &incident,
+                ..a.at(0)
+            };
+            assert_eq!(fake.enter(&me).entry, Entry::Mine);
+        };
+        red(3, "docs");
+        red(4, "build");
+        fake.change_claim(|claim| {
+            assert_eq!(claim.incidents.len(), 2);
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+        let good = |name: &str| BranchState::Open(vec![passed(name, 6, 300)]);
+        for (state, names, unread, entry) in [
+            // The other one has no result yet.
+            (good("lint"), of(&["lint", "build"]), None, Entry::Unknown),
+            // Whether it is gone isn't known.
+            (good("build"), of(&["build"]), Some("no"), Entry::Unknown),
+            (good("build"), of(&["build", "docs"]), None, Entry::Unknown),
+            (good("build"), of(&["build"]), None, Entry::Verifying),
+        ] {
+            fake.state(|own| {
+                (own.checks, own.names) = (state, names);
+                own.unread = unread.map(str::to_owned);
+            });
+            assert_eq!(fake.enter(&a.at(60)).entry, entry);
+        }
+        let free = fake.enter(&b.at(3700));
+        assert_eq!((free.entry, free.run), (Entry::Green, None));
+        assert_eq!(free.claim, None);
+        for (title, issue) in fake.issues() {
+            assert_eq!(issue.open, title.contains("docs"), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_red_check_counts_beside_green_workflows() {
         let fake = Fake::default();
         fake.state(|state| state.checks = checks(3, 100, &["job"]));
         fake.green(3);
+        fake.run_at(BESIDE, 3, 1, "completed", Some("success"));
         assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Mine);
         // The log names what failed in it.
         assert!(fake.issues()[0].0.contains("job: unit"));
+    }
+
+    /// Checks that failed at different commits are one repair, each told with its
+    /// own commit.
+    #[test]
+    fn a_check_that_is_red_since_an_earlier_commit_is_of_the_same_claim() {
+        let fake = Fake::default();
+        let of = |at: u64, name: &str| match checks(at, 100 + at, &[name]) {
+            BranchState::Known(own) => own,
+            state => panic!("{state:?}"),
+        };
+        let (mut docs, build) = (of(5, "docs"), of(3, "build"));
+        docs.failed.extend(build.failed);
+        fake.state(|state| state.checks = BranchState::Known(docs));
+        let entered = fake.enter(&session("a").at(0));
+        assert_eq!(entered.entry, Entry::Mine);
+        assert_eq!(entered.commit, Some(commit(5)));
+        assert_eq!(entered.red_commits, [commit(5), commit(3)]);
+        let claim = entered.claim.expect("a claim");
+        let failures: Vec<_> = (claim.incidents.iter())
+            .flat_map(|one| &one.failures)
+            .map(claim::Failure::display)
+            .collect();
+        for name in ["docs", "build"] {
+            assert!(
+                failures.iter().any(|own| own.contains(name)),
+                "{failures:?}"
+            );
+        }
+        assert_eq!(fake.enter(&session("b").at(1)).entry, Entry::Claimed);
+    }
+
+    /// Whatever its name, whoever reports it and whether the branch requires it.
+    #[test]
+    fn all_that_is_red_is_one_claim_of_one_session() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        fake.red(2, "x::bin one");
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("failure"));
+        fake.fail(BESIDE + 1, 1, &[("Look for weaknesses", false, "")]);
+        fake.state(|state| {
+            state.checks = checks(2, 100, &["deploy"]);
+            // The first issue can't be filed, and the claim keeps the others away.
+            state.issue_errors = 1;
+        });
+        let first = fake.enter(&a.at(0));
+        assert_eq!(first.entry, Entry::Mine);
+        assert!(first.problem.is_some());
+        assert_eq!((first.reds.len(), first.commit), (2, Some(commit(2))));
+        assert_eq!(fake.issues().len(), 0);
+        let of = |entered: &Entered| {
+            let claim = entered.claim.clone().expect("a claim");
+            let all = claim.incidents.into_iter();
+            all.flat_map(|one| one.workflows.into_keys())
+                .collect::<BTreeSet<_>>()
+        };
+        let second = fake.enter(&b.at(1));
+        assert_eq!(second.entry, Entry::Claimed);
+        let names = [NAMES[0], NAMES[1], CHECKS].map(str::to_owned);
+        assert_eq!(of(&second), BTreeSet::from(names));
+        // The next look files them, once each.
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Mine);
+        for (me, entry) in [(&a, Entry::Mine), (&b, Entry::Claimed)] {
+            assert_eq!(fake.enter(&me.at(3)).entry, entry);
+        }
+        let issues = fake.issues();
+        assert_eq!(issues.len(), 3);
+        for (title, own) in issues {
+            assert!(title.starts_with("Emergency main fix"), "{title}");
+            assert!(own.open && !own.body.contains("wait"), "{}", own.body);
+        }
+    }
+
+    #[test]
+    fn an_issue_says_whether_somebody_works_on_it() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        let body = || fake.issues()[0].1.body.clone();
+        assert!(!issue::is_given_up(&body()));
+        let own = Own {
+            token: &a.token,
+            now: 1,
+            waited: 0,
+        };
+        for _ in 0..2 {
+            block_on(give_up(&fake, own)).expect("given up");
+            assert!(issue::is_given_up(&body()));
+        }
+        let given_up = body();
+        assert_eq!(given_up.matches("has given it up").count(), 1);
+        assert_eq!(fake.enter(&b.at(2)).entry, Entry::Mine);
+        assert!(!issue::is_given_up(&body()));
+        assert!(body().starts_with(&given_up));
+        let again = body();
+        fake.enter(&b.at(3));
+        assert_eq!(body(), again);
+        assert_eq!(fake.issues().len(), 1);
+    }
+
+    /// An older larch refuses a record with more than ten workflows.
+    #[test]
+    fn a_failure_in_many_workflows_fits_into_a_record() {
+        let (fake, a) = (Fake::default(), session("a"));
+        for id in 1..=12 {
+            fake.run_at(id, 1, 1, "completed", Some("failure"));
+            fake.fail(id, 1, &[("tests", false, "x::bin one")]);
+            fake.state(|state| {
+                state.runs[0].run.workflow_name = format!("w{id}");
+            });
+        }
+        let entered = fake.enter(&a.at(0));
+        assert_eq!((entered.entry, entered.reds.len()), (Entry::Mine, 12));
+        let claim = fake.claim().expect("a record that can be read");
+        assert_eq!(claim.incidents[0].workflows.len(), 10);
     }
 
     #[test]
@@ -1267,89 +1422,6 @@ pub(in crate::red_main) mod enter_tests {
         assert!(fake.issues()[0].0.ends_with("x a"));
         fake.enter_with(&a.at(1), &mut reported);
         assert_eq!(fake.issues().len(), 5);
-    }
-
-    /// The scan stays red until somebody dismisses the alert, so each alert gets
-    /// one issue, whoever sees it, and nobody has to repair or to wait.
-    #[test]
-    fn a_new_alert_of_the_scan_gets_one_issue_and_claims_nothing() {
-        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
-        let scan = |id, conclusion, jobs: &[Job]| fake.scan(id, conclusion, jobs);
-        let titles = || -> Vec<_> { fake.issues().into_iter().map(|(title, _)| title).collect() };
-        fake.green(1);
-        // Neither a scan that broke nor alerts that couldn't be read name one.
-        scan(2, "failure", &[("Analyze (rust)", false, "x a")]);
-        fake.enter(&a.at(0));
-        scan(3, "failure", &[(SCAN_JOB, false, "")]);
-        fake.enter(&a.at(1));
-        assert_eq!(titles(), Vec::<String>::new());
-        scan(4, "failure", &[(SCAN_JOB, false, "485 486")]);
-        let mut reported = BTreeSet::new();
-        for now in [2, 3] {
-            let entered = fake.enter_with(&a.at(now), &mut reported);
-            assert_eq!((entered.entry, entered.problem), (Entry::Green, None));
-        }
-        let reads = fake.state(|state| state.log_reads);
-        fake.enter_with(&a.at(4), &mut reported);
-        assert_eq!(fake.state(|state| state.log_reads), reads, "read once");
-        fake.enter(&b.at(5));
-        assert_eq!(
-            titles(),
-            ["Code scanning on main: findings: new alert 485 (+1)"]
-        );
-        assert_eq!(fake.claim(), None);
-        assert_eq!(block_on(red_run(&fake, 0)), Ok(None), "no merge waits");
-        // Also once a person closed the issue, and the next scan names it again.
-        fake.state(|state| state.issues[0].1.open = false);
-        scan(5, "failure", &[(SCAN_JOB, false, "485 486 487")]);
-        fake.enter_with(&a.at(6), &mut reported);
-        assert_eq!(
-            titles()[1..],
-            ["Code scanning on main: findings: new alert 487"]
-        );
-        scan(6, "success", &[]);
-        fake.enter_with(&a.at(7), &mut reported);
-        assert_eq!(titles().len(), 2);
-        // A red main goes first, and its owner reports nothing beside it.
-        fake.red(7, "x::bin one");
-        scan(8, "failure", &[(SCAN_JOB, false, "488")]);
-        assert_eq!(fake.enter_with(&a.at(8), &mut reported).entry, Entry::Mine);
-        assert!(
-            titles()[2].starts_with("Emergency main fix"),
-            "{:?}",
-            titles()
-        );
-        assert_eq!(titles().len(), 3);
-    }
-
-    #[test]
-    fn every_numbered_alert_gets_into_an_issue_and_nothing_else_does() {
-        let error = |text: &str| format!("findings\trun\t2026-12-30T08:00:00.1Z ##[error]{text}\n");
-        let mut log = error("the open alerts could not be read");
-        log += "findings\trun\tmake: *** [Makefile:9: check] Error 1\n";
-        log += "findings\trun\tprintf '::error::new alert %s: %s'\n";
-        assert_eq!(alert_keys(&log).len(), 0, "{log}");
-        log += &error("new alert 485: https://x/485");
-        let keys: Vec<_> = alert_keys(&log).into_iter().map(|key| key.test).collect();
-        assert_eq!(keys, ["new alert 485"]);
-
-        // More than one issue names: the next scan reports the rest.
-        let (fake, a) = (Fake::default(), session("a"));
-        let numbers: Vec<_> = (100..151).map(|number: u32| number.to_string()).collect();
-        let all: &'static str = numbers.join(" ").leak();
-        fake.green(1);
-        let mut named = Vec::new();
-        for id in [2, 3, 4] {
-            fake.scan(id, "failure", &[(SCAN_JOB, false, all)]);
-            fake.enter(&a.at(i64::try_from(id).expect("a time")));
-            let issues = fake.issues().into_iter();
-            named.push(
-                issues
-                    .map(|(_, own)| issue::failures(&own.body).len())
-                    .collect::<Vec<_>>(),
-            );
-        }
-        assert_eq!(named, [vec![50], vec![50, 1], vec![50, 1]]);
     }
 
     #[test]

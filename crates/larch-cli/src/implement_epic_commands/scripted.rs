@@ -1,6 +1,7 @@
 //! Script-only steps: reformat (section 3, Reformat steps) and chore (section 3, Chore steps), and the
 //! private clones they and the landing's merge-in fallback use.
 
+use super::ledger::{is_cancelled, not_cancelled};
 use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
@@ -82,13 +83,15 @@ pub trait Workspace: Send + Sync {
         target_url: &'a str,
         target: &'a str,
     ) -> LocalFuture<'a, MergedTarget>;
-    /// Branch from `base`, run the formatters, commit the changes, and push.
+    /// Branch from `base`, run the formatters, commit the changes, and push, unless
+    /// `may_push` refuses.
     fn format_branch<'a>(
         &'a self,
         clone_url: &'a str,
         base: &'a str,
         branch: &'a str,
         commands: &'a [Command],
+        may_push: &'a (dyn Fn() -> Result<(), String> + Sync),
     ) -> LocalFuture<'a, Formatted>;
     /// Run the formatters on `merge_base` and compare the result with `head`'s
     /// tree.
@@ -566,6 +569,7 @@ impl Workspace for GitWorkspace {
         base: &'a str,
         branch: &'a str,
         commands: &'a [Command],
+        may_push: &'a (dyn Fn() -> Result<(), String> + Sync),
     ) -> LocalFuture<'a, Formatted> {
         Box::pin(async move {
             let clone = Clone::new(clone_url).await?;
@@ -579,6 +583,7 @@ impl Workspace for GitWorkspace {
                 return Ok(Formatted::default());
             }
             clone.commit("Run the formatters").await?;
+            may_push()?;
             clone.push(branch).await?;
             Ok(Formatted {
                 changed: true,
@@ -894,11 +899,14 @@ pub async fn reformat_make(
                 &settings.default_branch,
                 &branch,
                 &commands,
+                &|| not_cancelled(run),
             )
             .await
         {
             Ok(formatted) => formatted,
             Err(why) => {
+                // Nothing is wrong with the formatters then.
+                not_cancelled(run)?;
                 return Ok(vec![
                     Verdict::Full(format!("a command failed: {why}")).line(),
                 ]);
@@ -1302,6 +1310,7 @@ struct Plan {
 /// The actions of one chore run as they are carried out.
 struct ChoreRun<'a> {
     forge: &'a dyn RunForge,
+    run: &'a Run,
     step: &'a str,
     issue: &'a str,
 }
@@ -1357,7 +1366,12 @@ impl ChoreRun<'_> {
                 lines.push(format!("left {number} {line}"));
                 continue;
             }
-            match self.carry_out(number, action, plan).await {
+            // One that has begun is finished: the next session adopts it.
+            let done = match not_cancelled(self.run) {
+                Ok(()) => self.carry_out(number, action, plan).await,
+                Err(why) => Err(why),
+            };
+            match done {
                 Ok(()) => {
                     count += 1;
                     let word = if plan.effect { "adopted" } else { "done" };
@@ -1650,11 +1664,12 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
     }
     let chores = ChoreRun {
         forge,
+        run,
         step: name,
         issue: &issue,
     };
     let (mut lines, count, stopped) = chores.carry_out_all(&actions, &plans).await;
-    if stopped {
+    if stopped && !is_cancelled(run)? {
         let why = format!("chore stopped partway: {}", lines.join("; "));
         add_question(run, &[name.to_owned()], &why)?;
     }

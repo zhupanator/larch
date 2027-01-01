@@ -364,28 +364,17 @@ impl GixRepository {
         Ok(entries.files)
     }
 
-    /// Return what `path` is at a commit, `None` where nothing is.
+    /// Return the files of one commit, for many lookups: each other read opens the
+    /// repository anew.
     ///
     /// # Errors
     ///
-    /// Returns a typed hash, missing-object, or tree-read failure.
-    pub fn entry_kind_at_commit(
-        &self,
-        commit: &ObjectId,
-        path: &GitPath,
-    ) -> Result<Option<EntryKind>, RepositoryError> {
-        let entry = tree_entry(&self.local()?, commit, path)?;
-        Ok(entry.map(|(mode, _)| {
-            if mode.is_tree() {
-                EntryKind::Directory
-            } else if mode.is_link() {
-                EntryKind::Symlink
-            } else if mode.is_commit() {
-                EntryKind::Submodule
-            } else {
-                EntryKind::File
-            }
-        }))
+    /// Returns a typed open failure.
+    pub fn files_of(&self, commit: &ObjectId) -> Result<CommitFiles, RepositoryError> {
+        Ok(CommitFiles {
+            repository: self.local()?,
+            commit: commit.clone(),
+        })
     }
 
     /// Return the object ID of one regular-file or symlink tree entry at a commit.
@@ -1191,14 +1180,7 @@ impl RepositoryRead for GixRepository {
         commit: &ObjectId,
         path: &GitPath,
     ) -> Result<Option<Vec<u8>>, RepositoryError> {
-        let repository = self.local()?;
-        let Some((_, id)) = file_entry(&repository, commit, path)? else {
-            return Ok(None);
-        };
-        repository
-            .find_object(id)
-            .map(|object| Some(object.data.clone()))
-            .map_err(|_| error(RepositoryErrorKind::MissingObject))
+        self.files_of(commit)?.blob(path)
     }
 
     fn validate_ref_name(&self, name: &RefName, format: RefFormat) -> Result<(), RepositoryError> {
@@ -1213,6 +1195,49 @@ impl RepositoryRead for GixRepository {
         } else {
             Err(error(RepositoryErrorKind::InvalidRef))
         }
+    }
+}
+
+/// The files of one commit, by one open repository.
+pub struct CommitFiles {
+    repository: gix::Repository,
+    commit: ObjectId,
+}
+
+impl CommitFiles {
+    /// Return what `path` is, `None` where nothing is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, or tree-read failure.
+    pub fn kind(&self, path: &GitPath) -> Result<Option<EntryKind>, RepositoryError> {
+        let entry = tree_entry(&self.repository, &self.commit, path)?;
+        Ok(entry.map(|(mode, _)| {
+            if mode.is_tree() {
+                EntryKind::Directory
+            } else if mode.is_link() {
+                EntryKind::Symlink
+            } else if mode.is_commit() {
+                EntryKind::Submodule
+            } else {
+                EntryKind::File
+            }
+        }))
+    }
+
+    /// Return the bytes of the file or symlink `path`, `None` where nothing is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed hash, missing-object, object-type, or tree-read failure.
+    pub fn blob(&self, path: &GitPath) -> Result<Option<Vec<u8>>, RepositoryError> {
+        let Some((_, id)) = file_entry(&self.repository, &self.commit, path)? else {
+            return Ok(None);
+        };
+        self.repository
+            .find_object(id)
+            .map(|object| Some(object.data.clone()))
+            .map_err(|_| error(RepositoryErrorKind::MissingObject))
     }
 }
 

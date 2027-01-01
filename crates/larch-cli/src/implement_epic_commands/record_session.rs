@@ -567,7 +567,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         .map(|run| update_from(run, "anomalies.md"))
         .transpose()?
         .flatten();
-    let draining = run.as_ref().map_or_default(|run| run.read("draining"));
+    let draining = run.as_ref().map_or_default(|run| run.read(super::DRAINING));
     let others = run.as_ref().map_or_else(|| Ok(Vec::new()), other_runs)?;
     let transcript = find_transcript(run.as_ref(), key, epic, late.transcript.as_deref())?;
     let (files, mut gaps) = agent_files(&session_dir_of(&transcript));

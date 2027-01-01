@@ -501,7 +501,7 @@ fn derived(defect: &Defect<'_>, sources: &Sources<'_>) -> Result<Told, String> {
     let item = defect.item;
     let due = Due::of(item, sources)?.ok_or_else(|| format!("{} is no defect", item.id))?;
     let text = match &defect.choice.chosen {
-        Chosen::Infeasible { why } => why.clone(),
+        Chosen::Infeasible { why, .. } => why.clone(),
         _ => defect.choice.repair().unwrap_or_default().to_owned(),
     };
     Ok(Told {

@@ -14,7 +14,7 @@ mod red_main_tests {
         },
         red_main::enter::{Entered, Entry},
     };
-    use std::cell::RefCell;
+    use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt as _};
 
     /// What the forge says when it refuses a claim.
     const REASON: &str = "declined by a hook";
@@ -29,6 +29,9 @@ mod red_main_tests {
                 entry,
                 run: Some(7),
                 commit: None,
+                red_commits: Vec::new(),
+                reds: Vec::new(),
+                unread: None,
                 claim: None,
                 problem: Some(REASON.to_owned()),
             })
@@ -102,6 +105,39 @@ mod red_main_tests {
             world.run.write("protocol", "3\n").expect("protocol");
             world.run.save_table(&table).expect("table");
             let own = ["start a issue", "acted"];
+            let private = |name: &str| {
+                let kept = fs::metadata(world.run.dir.join(name)).expect("the file");
+                assert_eq!(kept.permissions().mode() & 0o777, 0o600, "{name}");
+            };
+            // What can't be read is said once for a project, and its rest counts. A
+            // start that was cut short had only the reason written.
+            world
+                .run
+                .write("red-main-unread", "X/One before\n")
+                .expect("a file");
+            for _ in 0..2 {
+                let enter = |_: &str| {
+                    Ok(Entered {
+                        entry: Entry::Green,
+                        run: Some(7),
+                        commit: None,
+                        red_commits: Vec::new(),
+                        reds: Vec::new(),
+                        unread: Some(REASON.to_owned()),
+                        claim: None,
+                        problem: None,
+                    })
+                };
+                let lines = Outcome::ok(own.map(str::to_owned).to_vec());
+                let next = before_steps(&world.run, lines, Ok(()), &enter).expect("lines");
+                assert_eq!(next.lines, own);
+            }
+            let told = world.run.read("anomalies.md");
+            assert_eq!(told.matches("nobody knows whether it is red").count(), 2);
+            assert!(!told.contains(REASON), "{told}");
+            private("red-main-unread");
+            let why = format!("X/One before\nx/two {REASON}\n");
+            assert_eq!(world.run.read("red-main-unread"), why);
             let lines = next(&world, &Err("it is\ndown".to_owned())).0;
             assert_eq!(lines[0], "red-main X/One unknown it is down");
             assert_eq!(lines.len(), 4);
@@ -112,6 +148,7 @@ mod red_main_tests {
             assert!(!told.contains(REASON), "{told}");
             let why = format!("X/One {REASON}\nx/two {REASON}\n");
             assert_eq!(world.run.read("red-main-refused"), why);
+            private("red-main-refused");
             assert_eq!(told.matches("no session can claim its repair").count(), 2);
             assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
 
@@ -129,5 +166,24 @@ mod red_main_tests {
         let world = world(ForgeKind::GitHub);
         world.run.write("red-main-left", "x/one\n").expect("left");
         assert_eq!(next(&world, &Ok(Entry::Mine)).1, ["x/two"]);
+    }
+
+    /// What one session gave up, the loop's next ones leave alone.
+    #[test]
+    fn what_was_given_up_stays_so_in_the_later_sessions_of_the_loop() {
+        let root = tempfile::tempdir().expect("a loop");
+        let of_loop = || {
+            let world = world(ForgeKind::GitHub);
+            let own = format!("loop\t{}\n", root.path().display());
+            world.run.write("run.tsv", &own).expect("run.tsv");
+            world
+        };
+        let first = of_loop();
+        first.run.write("red-main-left", "x/one\n").expect("left");
+        assert_eq!(next(&first, &Ok(Entry::Mine)).1, ["x/two"]);
+        let later = of_loop();
+        assert_eq!(next(&later, &Ok(Entry::Mine)).1, ["x/two"]);
+        later.run.write("red-main-left", "x/two\n").expect("left");
+        assert_eq!(next(&later, &Ok(Entry::Mine)).1, [""; 0]);
     }
 }

@@ -242,10 +242,12 @@ mod accounts_tests {
             let launches: Vec<ExecutionKey> = rows.iter().filter_map(of).collect();
             let named: Vec<String> = launches.iter().map(ToString::to_string).collect();
             each_once("charged", &named);
-            // An attempt has one launch, and the attempts of a duty follow each other.
+            // An attempt has one launch, and the attempts of a duty follow each other, in
+            // each review of the epic anew.
             let mut duties: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for key in &launches {
-                let duty = format!("{:?} {}", key.unit, key.of);
+                let review = key.run.rsplit_once(".r").map_or("1", |(_, it)| it);
+                let duty = format!("{:?} {} {review}", key.unit, key.of);
                 duties.entry(duty).or_default().push(key.attempt);
             }
             for (duty, mut attempts) in duties {

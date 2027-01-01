@@ -910,19 +910,37 @@ pub struct Carried {
     pub demands: Option<Vec<Demand>>,
 }
 
+/// The words of a pull request or a commit, as somebody names them.
+static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    let request = "(?:pull request|merge request|PR|MR)";
+    let words = "(?:description|title|body)";
+    let pattern = format!(
+        r"(?i)\b{request}(?:\s+\S*\d+)?(?:['’]s)?\s+{words}\b|\b{words}\s+(?:of|in)\s+(?:\w+\s+)?{request}\b|\bcommit(?:['’]s)?\s+messages?\b|\bmessages?\s+of\s+(?:\w+\s+){{0,2}}commits?\b"
+    );
+    Regex::new(&pattern).expect("a pattern")
+});
+
 impl Carried {
-    /// Whether it speaks of what a pull request or a commit says of itself. Only the
-    /// words of an earlier review tell that, and never those of a pull request.
+    /// Whether it asks about what a pull request or a commit says of itself. Only the
+    /// failure tells that, as the earlier review put it: not the evidence, nor what the
+    /// author says of a repair.
     #[must_use]
     pub fn is_about_words(&self) -> bool {
-        let facts = self.what.facts().join("\n").to_lowercase();
-        let words: BTreeSet<&str> = facts.split(|it: char| !it.is_alphanumeric()).collect();
-        let any = |all: &[&str]| all.iter().any(|it| words.contains(it));
-        let is_request = ["pull request", "merge request"]
-            .iter()
-            .any(|it| facts.contains(it));
-        facts.contains("commit message")
-            || ((is_request || any(&["pr", "mr"])) && any(&["description", "title"]))
+        let asks = match &self.what {
+            Handed::Named(name) => name.clone(),
+            Handed::Repair(repair) => repair.due.failure.clone(),
+            Handed::Disagreement(one) => one.about.join("\n"),
+            Handed::Open(open) => {
+                let failure = open.why.split("\nRequired:").next().unwrap_or_default();
+                let kinds = ["code", "test", "contract", "run"];
+                let is_evidence =
+                    |line: &&str| line.split(' ').next().is_some_and(|it| kinds.contains(&it));
+                let lines: Vec<&str> = failure.lines().filter(|it| !is_evidence(it)).collect();
+                lines.join("\n")
+            }
+            Handed::Gap(_) => String::new(),
+        };
+        OWN_WORDS.is_match(&asks)
     }
 }
 

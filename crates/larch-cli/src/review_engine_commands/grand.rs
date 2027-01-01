@@ -1001,15 +1001,23 @@ pub fn material(
 /// What each landed PR says of itself. A snapshot of an older build has only the
 /// descriptions of its own cycle's.
 fn told(snapshot: &Snapshot, described: &BTreeMap<String, String>) -> Files {
+    let told_of = |pr: &String| snapshot.told.iter().find(|it| it.pr == *pr);
     let mut all = BTreeMap::new();
     for one in &snapshot.gathered.changes {
-        all.insert(&one.pr, (one.description.as_str(), ""));
+        let none = if one.description.is_empty() {
+            ""
+        } else {
+            "\n\n# Its commits are in no record: an older larch froze no messages\n"
+        };
+        all.insert(&one.pr, (one.description.as_str(), none));
     }
     for one in &snapshot.told {
         all.insert(&one.pr, (&one.description, &one.messages));
     }
     for (pr, text) in described {
-        all.entry(pr).or_default().0 = text;
+        // It has the messages too, where the snapshot hasn't.
+        let messages = told_of(pr).map_or("", |it| it.messages.as_str());
+        all.insert(pr, (text, messages));
     }
     let all = all.into_iter();
     all.map(|(pr, (text, messages))| (description_file(pr), format!("{text}{messages}")))

@@ -777,9 +777,15 @@ mod review_engine_discovering_tests {
     /// nothing of an unchecked repair (I-Gate-1).
     #[test]
     fn a_prs_own_words_show_nothing_of_its_code() {
-        for (fact, is_seen) in [
-            ("the description of the pull request names no order", true),
-            ("the repair of the lost order was not checked", false),
+        let none = "code none: nowhere\ntest none: nowhere\n";
+        for (fact, more, is_seen) in [
+            (
+                "the description of the pull request names no order",
+                "",
+                true,
+            ),
+            ("the repair of the lost order was not checked", "", false),
+            ("the repair of the lost order was not checked", none, false),
         ] {
             let item = Obligation::Carried(ItemId::new("s1.q3").expect("id"));
             let mut panel = Panel::new(
@@ -800,8 +806,8 @@ mod review_engine_discovering_tests {
                 let assigned = file(stage, "assigned.md");
                 let own = assigned.lines().find(|it| it.contains("The item `"));
                 if let Some((number, _)) = own.and_then(|it| it.split_once(": ")) {
-                    let more = format!("{number}: holds\ncontract {pr}:1: it says so\nread: ");
-                    said.answer = said.answer.replace("read: ", &more);
+                    let own = format!("{number}: holds\ncontract {pr}:1: it says so\n{more}read: ");
+                    said.answer = said.answer.replace("read: ", &own);
                 }
                 said
             };

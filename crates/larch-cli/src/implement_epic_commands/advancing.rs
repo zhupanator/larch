@@ -4,6 +4,7 @@
 use super::{
     AdvanceArgs, CiWaitArgs, Outcome, ReviewFirstArgs, RoundPostArgs, Run, StepOnlyArgs,
     TransferArgs, Verb, all_file_names,
+    attempts::own_job,
     binding::with_forge,
     bindings, file_names,
     landing::{CiResult, CiStop, ci_wait_at},
@@ -35,15 +36,17 @@ use larch_core::implement_epic::{
         ADVANCE_FILE, Advance, End, Ending, Filed, Phase as Part, Standing, TRANSFER_FILE,
         Transfer, handback, standing,
     },
-    brief::{NextPhase, Phase, Role, owner_brief_number},
+    brief::{NEXT_PHASE, NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
     forge::ChangeState,
     handback::{
         Verdict,
         recording::{RecordLine, digest, last_record},
+        remainder::LEFT_TSV,
         short,
     },
+    note_entries::words_of,
     protocol, read_optional,
     requests::{Cause, Due},
     rounds::round_of_any,
@@ -80,7 +83,6 @@ pub(super) const SLOW_FILE: &str = "advance-slow.md";
 /// When `watch` last told of an operation, in the run's directory: apart from
 /// the late owners' `last-wake`, so that neither notice puts off the other.
 const LAST_IDLE: &str = "last-idle";
-const NEXT_PHASE: &str = "next-phase";
 
 /// The record `name` of the step, `None` without one. An empty one is damaged.
 fn kept<T>(
@@ -316,7 +318,7 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
         .filter(|(_, standing)| **standing == Standing::Unrecorded)
         .map(|(step, _)| format!("advanced {step}: run `record --step {step}`"))
         .collect();
-    let ends = run.exists("draining") || run.exists("tripped");
+    let ends = run.drains() || run.exists("tripped");
     let waiting = run.waiting()?;
     let held = scheduler::held(&table, &waiting);
     let wake = i64::try_from(wake).unwrap_or(600);
@@ -428,10 +430,13 @@ pub fn transfer(args: &TransferArgs) -> Verb {
             "a review of step {step} ran already: go on with it"
         ));
     }
-    let (jobs, unread) = live_jobs(dir);
+    let (mut jobs, unread) = live_jobs(dir);
     if let Some(why) = unread {
         return Err(format!("the step's jobs can't be read: {why}"));
     }
+    // The owner may run this in a job of its own (#10646).
+    let own = own_job(dir);
+    jobs.retain(|job| *job != own);
     if !jobs.is_empty() {
         return Err(format!("end these jobs first: {}", jobs.join(", ")));
     }
@@ -473,7 +478,7 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         (&name, step, &owner),
         prs,
         args.add.clone(),
-        &row.note,
+        &note_words(dir, &table, row)?,
         &text,
     )?;
     if !protocol::replaces_by_context(run.protocol()?) {
@@ -637,7 +642,13 @@ fn go_on(
         Halt::Ends(ending) => ending,
     };
     let rounds = round_files::review_rounds(context)?.len();
-    let mut text = handback(&operation.kept.transfer, &ending, rounds)?;
+    let transfer = &operation.kept.transfer;
+    let rest = if protocol::keeps_owner(run.protocol()?) {
+        super::one_owner::rest(dir)?
+    } else {
+        Some(transfer.left())
+    };
+    let mut text = handback(transfer, &ending, rounds, rest.as_deref())?;
     if protocol::names_requests(run.protocol()?) {
         text = short::of(&format!("{step}:{}", operation.kept.id), &text)?;
     }
@@ -702,7 +713,7 @@ const HANDBACK_CHANGED: &str = "its handback.md changed after its record";
 
 /// Why the step may start nothing now.
 fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
-    if run.exists("draining") {
+    if run.drains() {
         return Ok(Some(DRAINS.to_owned()));
     }
     if run.exists("tripped") {
@@ -783,6 +794,16 @@ enum Halt {
     Ends(Ending),
 }
 
+/// How the reason begins where words of the step's note changed.
+const NOTE_CHANGED: &str = "the step's note changed since the owner's push";
+
+/// What others than larch wrote in the note of `row` of `table`, whose directory is
+/// `dir`.
+pub(super) fn note_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
+    let left = read_optional_file(&dir.join(LEFT_TSV))?;
+    Ok(words_of(table, row, &left))
+}
+
 /// An owner that starts at the first review, told why.
 fn again(why: &str) -> Ending {
     Ending::More(format!("first review: {}", one_line(why)))
@@ -832,14 +853,15 @@ impl Operation<'_> {
         }))
     }
 
-    /// The ending when the step's note, which the session puts a new rule in,
-    /// is no longer what it was at the push: what that asks for is an owner's
-    /// to judge.
+    /// The ending when the words of the step's note, which the session puts a new
+    /// rule in, are no longer what they were at the push: what that asks for is an
+    /// owner's to judge. Larch's own records there are nobody's to answer.
     fn ruled(&self) -> Result<Option<Ending>, String> {
         let made = &self.kept.transfer;
         let table = self.run.table()?;
-        let same = made.has_note(&named_step(&table, &made.step)?.note);
-        Ok((!same).then(|| again("the step's note changed since the owner's push")))
+        let now = note_words(self.dir, &table, named_step(&table, &made.step)?)?;
+        let told = |what| again(&format!("{NOTE_CHANGED}: {what}"));
+        Ok(made.changed(&now).map(told))
     }
 
     /// What stops the operation after a wait, before anything is written.

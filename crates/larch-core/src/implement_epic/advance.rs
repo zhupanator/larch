@@ -7,7 +7,11 @@
 //! operation, an [`Advance`], and ends in an ordinary hand-back. Neither record
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
-use super::{handback::recording::digest, remainder_record, timeline::is_full_sha};
+use super::{
+    handback::remainder::{LEFT, NOTHING},
+    note_entries::changed,
+    timeline::is_full_sha,
+};
 use serde::{Deserialize, Serialize};
 
 /// The owner's record of a completed push, in the step's directory.
@@ -45,8 +49,9 @@ pub struct Transfer {
     pub targets: Vec<String>,
     /// The reviewers a rule of the run adds.
     pub add: Vec<String>,
-    /// The digest of the step's note in the state table, which carries the
-    /// operator's rules of the step, as it was at the push.
+    /// The [`words`](super::note_entries::words) of the step's note in the state
+    /// table, which carries the operator's rules of the step, as they were at the
+    /// push.
     pub note: String,
     /// The evidence, as [`evidence`] checked it.
     pub evidence: String,
@@ -57,7 +62,7 @@ pub struct Transfer {
 
 impl Transfer {
     /// A transfer of `prs`, each a reference, a head and a target branch, made
-    /// while the step's note was `note`.
+    /// while the words of the step's note were `note`.
     ///
     /// # Errors
     /// Names what of it is missing or out of form.
@@ -78,7 +83,7 @@ impl Transfer {
             heads: Vec::new(),
             targets: Vec::new(),
             add,
-            note: digest(note.as_bytes()),
+            note: note.to_owned(),
             evidence: text.to_owned(),
             merged: Vec::new(),
         };
@@ -134,21 +139,19 @@ impl Transfer {
             .map(|(pr, (head, target))| (pr, head, target))
     }
 
-    /// Whether the step's note is still `note`, as at the push. What the review
-    /// left on the PR since is no rule, whatever the note names of it.
+    /// What is new and what is gone in the words of the step's note, `now`, since
+    /// the push. `None` while they are the same.
     #[must_use]
-    pub fn has_note(&self, note: &str) -> bool {
-        let is = |note: &str| self.note == digest(note.as_bytes());
-        let own = remainder_record::without(note);
-        is(note) || is(&own) || own.is_empty() && is("-")
+    pub fn changed(&self, now: &str) -> Option<String> {
+        changed(&self.note, now)
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
-    /// an agreement, which a `more` hand-back can't carry.
+    /// an agreement under protocol 2, whose `more` can't carry one.
     #[must_use]
     pub fn left(&self) -> String {
         let left = evidence(&self.evidence).ok().and_then(|mut had| had.pop());
-        left.map_or_else(|| "none".to_owned(), |text| super::table::one_line(&text))
+        left.map_or_else(|| NOTHING.to_owned(), |text| super::table::one_line(&text))
     }
 }
 
@@ -324,11 +327,17 @@ pub enum Ending {
 }
 
 /// The hand-back of `ending`, in the fixed grammar, for the step of
-/// `transfer`, of which `rounds` review rounds ran.
+/// `transfer`, of which `rounds` review rounds ran. An agreement leaves `rest`
+/// of the issue undone.
 ///
 /// # Errors
 /// A text that the grammar refuses.
-pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<String, String> {
+pub fn handback(
+    transfer: &Transfer,
+    ending: &Ending,
+    rounds: usize,
+    rest: Option<&str>,
+) -> Result<String, String> {
     let given = |key: &str, other: &str| {
         let prefix = format!("handback {key}: ");
         let lines = if let Ending::Agreed(lines) = ending {
@@ -342,9 +351,19 @@ pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<S
     let none = || "none".to_owned();
     let dash = || "-".to_owned();
     let (verdict, next, escalate, left) = match ending {
-        Ending::Agreed(_) => ("agreed", dash(), none(), transfer.left()),
-        Ending::More(next) => ("more", super::table::one_line(next), none(), none()),
-        Ending::Escalate(what) => ("escalate", dash(), super::table::one_line(what), none()),
+        Ending::Agreed(_) => ("agreed", dash(), none(), rest.unwrap_or(NOTHING).to_owned()),
+        Ending::More(next) => (
+            "more",
+            super::table::one_line(next),
+            none(),
+            NOTHING.to_owned(),
+        ),
+        Ending::Escalate(what) => (
+            "escalate",
+            dash(),
+            super::table::one_line(what),
+            NOTHING.to_owned(),
+        ),
     };
     let heads: Vec<&str> = (transfer.prs.iter().zip(&transfer.heads))
         .map(|(pr, head)| {
@@ -377,7 +396,7 @@ pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<S
         ("escalate", escalate),
         ("found", none()),
         ("next", next),
-        ("left", left),
+        (LEFT, left),
     ];
     let text = rows
         .map(|(key, value)| format!("{key}: {value}\n"))
@@ -439,11 +458,30 @@ mod tests {
         landed.merged.clone_from(&landed.prs);
         assert!(landed.is_of("s1", "s1 own", &made.prs, &["-".to_owned()]));
         assert_eq!((landed.open().count(), made.open().count()), (0, 1));
-        assert!(made.has_note("a rule"));
-        assert!(!made.has_note("a rule; another"));
-        let left = format!("review left review-remainder-1.md:{}", "1a".repeat(32));
-        assert!(made.has_note(&format!("a rule; {left}")));
-        assert!(!made.has_note(&format!("another; {left}")));
+    }
+
+    #[test]
+    fn a_changed_note_names_what_is_new_and_what_is_gone() {
+        let made = transfer("a");
+        assert_eq!(made.changed("a rule"), None);
+        for (now, told) in [
+            ("a rule ; another", "new: another"),
+            ("first; a rule", "new: first"),
+            ("", "gone: a rule"),
+            ("its rule", "new: its rule ; gone: a rule"),
+        ] {
+            assert_eq!(made.changed(now).as_deref(), Some(told));
+        }
+        let more = Transfer {
+            note: "a; b; c; d".to_owned(),
+            ..made
+        };
+        assert_eq!(more.changed("a ; b ; c ; d"), None);
+        assert_eq!(
+            more.changed("a; c; b; d").as_deref(),
+            Some("new: c ; b ; gone: b ; c")
+        );
+        assert_eq!(more.changed("a; b; b; c; d").as_deref(), Some("new: b"));
     }
 
     #[test]
@@ -493,21 +531,27 @@ mod tests {
             "other: 0",
         ]
         .map(|line| format!("handback {line}"));
-        let text = handback(&made, &Ending::Agreed(clean.to_vec()), 1).expect("agreed");
+        let text = handback(
+            &made,
+            &Ending::Agreed(clean.to_vec()),
+            1,
+            Some(&made.left()),
+        )
+        .expect("agreed");
         let read = parse_owner_v2(&text, "s1").expect("read");
         assert_eq!(read.owner.blocking, Some(0));
-        assert_eq!(read.left.as_deref(), Some("the docs, of part 2"));
+        assert_eq!(read.left.rest(), Some("the docs, of part 2"));
         for next in [
             "round 2 fix",
             "round 1 triage",
             "first review: a head\nmoved",
         ] {
-            let text = handback(&made, &Ending::More(next.to_owned()), 0).expect(next);
+            let text = handback(&made, &Ending::More(next.to_owned()), 0, None).expect(next);
             assert!(parse_owner_v2(&text, "s1").expect(next).next.is_some());
         }
         let infra = Ending::Escalate("infra https://ci/1".to_owned());
-        assert!(handback(&made, &infra, 0).is_ok());
+        assert!(handback(&made, &infra, 0, None).is_ok());
         let odd = Ending::Escalate("disputed x".to_owned());
-        assert!(handback(&made, &odd, 0).is_err());
+        assert!(handback(&made, &odd, 0, None).is_err());
     }
 }

@@ -195,6 +195,11 @@ pub mod publishing_tests {
                 for pr in &prs[1..] {
                     post(&world, pr, "findings-1-codex.md").expect_err("not its first PR");
                 }
+                // Nor once the operator has cancelled.
+                world.run.write("cancelled", "\n").expect("the mark");
+                let why = post(&world, &prs[0], "findings-1-codex.md").expect_err("cancelled");
+                assert_eq!(why, "the operator cancelled the invocation");
+                fs::remove_file(world.run.dir.join("cancelled")).expect("the mark");
                 assert_eq!(comments(&world), 0);
                 post(&world, &prs[0], "findings-1-codex.md").expect("its first PR");
                 assert_eq!(comments(&world), 1);

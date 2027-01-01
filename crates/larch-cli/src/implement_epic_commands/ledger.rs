@@ -68,6 +68,11 @@ pub const APPROVALS_LEFT: &str = "approvals-left";
 /// [`MOVED`] (#10130).
 pub const STOPPED: &str = "stopped";
 const CANCELLED: &str = "cancelled";
+/// The run's record of the operator's cancellation (#10628), which the ledger loses
+/// sight of once the next session is in it.
+const CANCELLED_RUN: &str = "cancelled";
+/// Why a cancelled session's work stops.
+pub(super) const CANCELLATION: &str = "the operator cancelled the invocation";
 const MOVED: &str = "moved";
 
 fn read(dir: &Path, name: &str) -> String {
@@ -597,6 +602,7 @@ pub struct SessionStart<'a> {
     pub epic: &'a str,
     pub key: &'a str,
     pub new_loop: bool,
+    pub started_by: StartedBy,
     /// The epic's protocol, which pins a new loop.
     pub protocol: u8,
     pub scratch: &'a Path,
@@ -617,6 +623,32 @@ pub struct SessionStart<'a> {
     pub stopped: &'a dyn Fn() -> bool,
     /// `--limit <n>`: a new limited run starts at this session (#9161).
     pub limit: Option<usize>,
+}
+
+/// The loop's file with the id of the last session that a person started or
+/// resumed it with.
+const BY_PERSON: &str = "by-person";
+
+/// Who starts a session of a loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartedBy {
+    /// A person, who starts or resumes the loop with it.
+    Person,
+    /// The loop itself, after its last session.
+    Loop,
+}
+
+/// The session of [`BY_PERSON`], or none when the loop in `dir` has no such file.
+///
+/// # Errors
+/// A file that is there and can't be read.
+pub fn started_by_person(dir: &Path) -> Result<Option<String>, String> {
+    let path = dir.join(BY_PERSON);
+    match fs::read_to_string(&path) {
+        Ok(id) => Ok(Some(id.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 /// The session's number, id and loop id, issued under the write lock.
@@ -706,6 +738,44 @@ fn write_brief(
     write_atomic(path, &filled)
 }
 
+/// Write the ledger `rows` with the new session `id`.
+///
+/// Who comes back wants the repairs that were given up tried again. So they go
+/// before the session is there, and a ledger that can't be written brings them
+/// back.
+fn publish(dir: &Path, rows: &[LedgerRow], by: StartedBy, id: &str) -> Result<(), String> {
+    let ledger = || write_atomic(&dir.join(LEDGER), &render_ledger(rows));
+    if by == StartedBy::Loop {
+        return ledger();
+    }
+    write_atomic(&dir.join(BY_PERSON), id)?;
+    let left = dir.join(super::red_main::LEFT);
+    let aside = left.with_extension("before");
+    let moved = match fs::rename(&left, &aside) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("{}: {error}", left.display())),
+    };
+    ledger().map_err(|why| match fs::rename(&aside, &left) {
+        Err(error) if moved => format!("{why}; {}: {error}", left.display()),
+        _ => why,
+    })
+}
+
+/// Remove what only the start of the session that the ledger now has needed.
+fn clear(dir: &Path) {
+    // Left behind, it is of a session the ledger has, so it says nothing.
+    let _ = remove_file(&dir.join(BEFORE));
+    // The session is issued and its file holds these. Left behind, they are
+    // only given again.
+    let _ = remove_file(&dir.join("answers.md"));
+    // The session is issued: the last end's questions are its to settle now.
+    // A file that can't be removed is no reason to refuse an issued session.
+    let _ = remove_asked(dir);
+    // The last end's stop is over; its session's verdict stays in the ledger.
+    let _ = remove_file(&dir.join(STOPPED));
+}
+
 /// Start the next protocol-2 session in `start.dir`: issue it, bind it,
 /// record it, and print its lines. Everything that can be refused is read
 /// before the first write; a start that fails or is stopped after that
@@ -793,21 +863,12 @@ pub fn start_session(
             verdict: "-".to_owned(),
             why: "-".to_owned(),
         });
-        write_atomic(&dir.join(LEDGER), &render_ledger(&rows))
+        publish(dir, &rows, start.started_by, &issued.id)
     })();
     if let Err(why) = recorded {
         return Err(unstart(start, &answers, &issued, &brief_path, why));
     }
-    // Left behind, it is of a session the ledger has, so it says nothing.
-    let _ = remove_file(&dir.join(BEFORE));
-    // The session is issued and its file holds these. Left behind, they are
-    // only given again.
-    let _ = remove_file(&dir.join("answers.md"));
-    // The session is issued: the last end's questions are its to settle now.
-    // A file that can't be removed is no reason to refuse an issued session.
-    let _ = remove_asked(dir);
-    // The last end's stop is over; its session's verdict stays in the ledger.
-    let _ = remove_file(&dir.join(STOPPED));
+    clear(dir);
     let mut lines = vec![
         format!("protocol\t{}", start.protocol),
         format!("loop\t{}", dir.display()),
@@ -1335,6 +1396,38 @@ fn read_handback(
     Ok(handback)
 }
 
+/// A session whose end nothing shows (#10624).
+pub struct OpenEnd {
+    /// Its id.
+    id: String,
+    /// What is open.
+    pub why: String,
+}
+
+/// Why a `loop-end` comes too early for the last session of the loop in
+/// `dir`, if it does: the session has no end and no valid hand-back, and its
+/// agent may still work.
+///
+/// # Errors
+/// A ledger that can't be read.
+pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
+    let rows = ledger(dir)?;
+    let Some(last) = rows.last().filter(|last| last.verdict == "-") else {
+        return Ok(None);
+    };
+    let n = last.session;
+    let epic = read(dir, "epic").trim().to_owned();
+    let limited = !matches!(loop_limit(dir, &epic, &rows), Ok(None));
+    if read_handback(dir, &epic, n, &last.id, limited).is_ok() {
+        return Ok(None);
+    }
+    let why = super::addressing::may_work(n, &last.id, &epic);
+    Ok(why.map(|why| OpenEnd {
+        id: last.id.clone(),
+        why: format!("session {n} has not handed back, and {}", one_line(&why)),
+    }))
+}
+
 /// Keep the question rows of the session's `run` for the operator's answers
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
@@ -1641,8 +1734,9 @@ pub fn conclude(
     pace: &Pace,
     root: Option<&str>,
     cancel: bool,
+    told: Option<&OpenEnd>,
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
-    conclude_as(dir, epic_now, pace, root, cancel, None)
+    conclude_as(dir, epic_now, pace, root, (cancel, told), None)
 }
 
 /// What `loop-relocate` gives the end of a session: the proved move, and how
@@ -1662,7 +1756,17 @@ pub(super) fn conclude_moved(
     keep: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(), String> {
     let unread = |_: &str| Err(Unread::Moved(Box::new(now.clone())));
-    conclude_as(dir, &unread, pace, None, false, Some((now, keep))).map(|_| ())
+    conclude_as(dir, &unread, pace, None, (false, None), Some((now, keep))).map(|_| ())
+}
+
+/// What the why of a session says after it when `--ended` gave its end (#10624). It is
+/// fixed: words of the records could be taken for the session's own.
+const TOLD: &str = "; ended by --ended";
+
+/// `why`, with [`TOLD`] when the end was `told`, or was by the `earlier` why.
+fn told_why(why: &str, earlier: &str, told: bool) -> String {
+    let told = told || earlier.ends_with(TOLD);
+    format!("{}{}", one_line(why), if told { TOLD } else { "" })
 }
 
 /// The lines, verdict, why and continuation of the end that a move gives a
@@ -1680,14 +1784,94 @@ fn moved_end(
     (lines, BROKEN.to_owned(), why, handback.continuation)
 }
 
-/// The lines of an end that the operator cancelled, whose own were `lines`: a
-/// `valid` hand-back's last one names its continuation, else `resume` does.
-fn cancelled_lines(mut lines: Vec<String>, valid: bool, resume: String) -> Vec<String> {
+/// Wind the cancelled session down, and give the lines of its end, whose own were
+/// `lines`, with what still works: a `valid` hand-back's last one names its
+/// continuation, else `resume` does.
+///
+/// # Errors
+/// As [`wind_down`].
+fn cancelled_lines(
+    mut lines: Vec<String>,
+    valid: bool,
+    resume: String,
+    (dir, epic, rows): (&Path, &str, &[LedgerRow]),
+) -> Result<Vec<String>, String> {
     let resume = lines.pop().filter(|_| valid).unwrap_or(resume);
-    vec![
-        "stop\tcancelled\tthe operator cancelled the invocation".to_owned(),
-        resume,
-    ]
+    let mut cancelled = vec![format!("stop\tcancelled\t{CANCELLATION}")];
+    cancelled.extend(wind_down(dir, epic, rows)?);
+    cancelled.push(resume);
+    Ok(cancelled)
+}
+
+/// Have the runs of the cancelled loop's last session, and of each before it that broke
+/// off and isn't settled, begin nothing more and merge nothing that is not sent yet
+/// (#10628): what is under way ends at its next safe point. A `still` line for each
+/// agent and job of them that may work until then.
+///
+/// # Errors
+/// Names a run that can't be read or marked.
+fn wind_down(dir: &Path, epic: &str, rows: &[LedgerRow]) -> Result<Vec<String>, String> {
+    let mut newest = None;
+    let mut sessions = Vec::new();
+    for row in super::recovering::unsettled(dir, rows)? {
+        let runs = session_runs(dir, epic, row.session, &row.id)?;
+        for run in &runs {
+            let run = Run { dir: run.clone() };
+            run.write(CANCELLED_RUN, "\n")?;
+            run.drain("\n")?;
+        }
+        newest = runs.last().cloned().or(newest);
+        sessions.push((row, runs.is_empty()));
+    }
+    let mut still = Vec::new();
+    for (row, has_no_run) in sessions {
+        let working = match &newest {
+            Some(newest) if !has_no_run => {
+                let run = Run {
+                    dir: newest.clone(),
+                };
+                super::recovering::at_work(&run, dir, row)
+            }
+            _ => {
+                let may_work = super::addressing::may_work(row.session, &row.id, epic);
+                let named = may_work.map(|why| format!("`session {}`: {why}", row.session));
+                Ok(named.into_iter().collect())
+            }
+        };
+        // The cancellation holds, whatever can be told of what works.
+        still.extend(working.unwrap_or_else(|why| {
+            vec![format!(
+                "what of session {} works can't be told: {why}",
+                row.session
+            )]
+        }));
+    }
+    Ok(still
+        .iter()
+        .map(|what| format!("still\t{}", one_line(what)))
+        .collect())
+}
+
+/// Whether the operator cancelled the session of `run`.
+///
+/// # Errors
+/// Names the record when it can't be told whether it is there.
+pub(super) fn is_cancelled(run: &Run) -> Result<bool, String> {
+    let file = run.path(CANCELLED_RUN);
+    file.try_exists()
+        .map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// Refuse the next piece of work of a job of `run` once the operator has cancelled its
+/// session.
+///
+/// # Errors
+/// That refusal, and as [`is_cancelled`].
+pub(super) fn not_cancelled(run: &Run) -> Result<(), String> {
+    if is_cancelled(run)? {
+        return Err(CANCELLATION.to_owned());
+    }
+    Ok(())
 }
 
 /// [`conclude`], or with `relocated` [`conclude_moved`].
@@ -1696,7 +1880,7 @@ fn conclude_as(
     epic_now: EpicNow<'_>,
     pace: &Pace,
     root: Option<&str>,
-    cancel: bool,
+    (cancel, told): (bool, Option<&OpenEnd>),
     relocated: Option<Relocated<'_>>,
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
     let epic = read(dir, "epic").trim().to_owned();
@@ -1739,7 +1923,7 @@ fn conclude_as(
                 .then(|| left().map(|left| left.line(&now.reference(), "")))
                 .transpose()?;
             keep()?;
-            let why = one_line(&why);
+            let why = told_why(&why, &rows[at].why, told.is_some_and(|open| open.id == id));
             let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
         }
@@ -1768,7 +1952,7 @@ fn conclude_as(
         && (goes_on(&lines) || verdict == BROKEN)
     {
         stop = Some(CANCELLED);
-        lines = cancelled_lines(lines, verdict != BROKEN, resume);
+        lines = cancelled_lines(lines, verdict != BROKEN, resume, (dir, &epic, &rows))?;
     }
     let ended = Ended {
         dir,
@@ -1825,7 +2009,8 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
     };
     super::granting::end_at_loop_end(&grants, done)?;
     done.clone_into(&mut last.verdict);
-    "the epic is closed, and the session broke off".clone_into(&mut last.why);
+    let why = "the epic is closed, and the session broke off";
+    last.why = told_why(why, &last.why, false);
     remove_file(&dir.join(TRIPWIRE))?;
     remove_file(&dir.join(STOPPED))?;
     remove_asked(dir)?;

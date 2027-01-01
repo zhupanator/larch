@@ -22,6 +22,7 @@ use crate::{
         cleaning::clones_dir,
         clone::Git,
         evidence_gate::{demands_at, put_on_record},
+        ledger::not_cancelled,
         named_step,
         outage::Waiting,
         review_cli::{
@@ -497,6 +498,7 @@ impl<'a> Round<'a> {
             let mut left = POSTS;
             loop {
                 left -= 1;
+                not_cancelled(self.run)?;
                 match keeper.post_all(forge, pr, &self.dir).await {
                     Err(_) if left > 0 => pace.sleep(POST_SECONDS).await,
                     ended => {
@@ -684,7 +686,7 @@ impl<'a> Round<'a> {
         mut lines: Vec<String>,
     ) -> Result<(Outcome, bool), String> {
         let round = u32::from(self.place.round);
-        let newest = newest_job(&self.dir, round)?;
+        let (newest, next) = newest_job(&self.dir, round)?;
         if args.spent.is_empty()
             && let Some(number) = newest
             && let Some(told) = tell(&self.dir, &format!("first-{round}-{number}"))?
@@ -695,7 +697,7 @@ impl<'a> Round<'a> {
             lines.push("again: run the same review-first once what the lines above say is put right: it calls only who still owes an answer".to_owned());
             return Ok((Outcome::with_code(lines, told.code), false));
         }
-        let job = format!("first-{round}-{}", newest.map_or(1, |number| number + 1));
+        let job = format!("first-{round}-{next}");
         let run = self.run.dir.display().to_string();
         let words = [
             &format!("{root}/scripts/larch.sh"),
@@ -756,7 +758,9 @@ impl<'a> Round<'a> {
             let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
             stoppable(|stop| {
                 let with = (&limits, &given);
-                let launching = Launching::new((self.run, self.step), &clone, with, stop);
+                let cancelled = || not_cancelled(self.run).err();
+                let mut launching = Launching::new((self.run, self.step), &clone, with, stop);
+                launching.over = Some(&cancelled);
                 self.go(
                     &inputs,
                     &Hands {

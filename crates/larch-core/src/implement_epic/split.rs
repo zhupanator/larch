@@ -363,10 +363,13 @@ pub fn bare_title(title: &str) -> &str {
         .unwrap_or(title)
 }
 
+/// How the note's mark of a split begins.
+pub(super) const MARK: &str = "split: part 1 of the split posted on ";
+
 /// The note's mark of a split posted on `issue`.
 #[must_use]
 pub fn note_mark(issue: &str) -> String {
-    format!("split: part 1 of the split posted on {issue}")
+    format!("{MARK}{issue}")
 }
 
 /// The step's note after the split.
@@ -395,7 +398,7 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
 #[must_use]
 pub fn is_entry(part: &str) -> bool {
     let posted = part
-        .strip_prefix("split: part 1 of the split posted on ")
+        .strip_prefix(MARK)
         .is_some_and(super::table::is_issue_ref);
     let names = part.strip_prefix("left: ").unwrap_or(part);
     posted
@@ -408,7 +411,7 @@ pub fn is_entry(part: &str) -> bool {
 /// follows `split: part 1 of the split posted on `.
 #[must_use]
 pub fn noted_parts(note: &str) -> Option<Vec<String>> {
-    let (_, after) = note.split_once("split: part 1 of the split posted on ")?;
+    let (_, after) = note.split_once(MARK)?;
     let (_, list) = after.split_once("; parts ")?;
     let list = list.split(';').next().unwrap_or("").trim();
     Some(

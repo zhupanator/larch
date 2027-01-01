@@ -2005,6 +2005,9 @@ pub struct LoopStartArgs {
     /// The checks of the loop's runs are urgent, from here on (#10413).
     #[arg(long)]
     asap: bool,
+    /// A person starts or resumes the loop with this session (#10622).
+    #[arg(long)]
+    by_person: bool,
     /// The lifecycle context of the skill that invoked this one: under
     /// `/run-and-debug` the session reports larch's bugs as it works (#9915).
     #[arg(long)]
@@ -2036,6 +2039,10 @@ pub struct LoopEndArgs {
     /// as `cancelled` (protocol 2).
     #[arg(long)]
     cancel: bool,
+    /// The host, or the operator, has said that the session's agent ended or
+    /// never started, whatever the host's records show (#10624).
+    #[arg(long)]
+    ended: bool,
 }
 
 #[derive(Args)]
@@ -2161,6 +2168,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
     }
     // Some verbs refuse with a result of their own.
     let refused = result.as_ref().map_or(true, |outcome| outcome.code == 1);
+    let said = result.is_err();
     let result = result.map_err(|why| call_forms::hide_values(&why));
     let code = emit(result.map(|mut outcome| {
         if refused {
@@ -2171,7 +2179,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
         outcome
     }));
     let beside = if refused {
-        call_forms::beside()
+        call_forms::beside(said)
     } else {
         Vec::new()
     };
@@ -2188,6 +2196,15 @@ fn refused_terminal<T>(result: &Result<T, String>) -> Option<String> {
     result.is_err().then(|| failed.line())
 }
 
+/// The line that tells a refusal. It alone says `refused`: an error that names
+/// its verb begins `<verb>: `.
+fn refusal(error: &str) -> String {
+    format!(
+        "refused {}",
+        handles::shown(&error.replace(['\r', '\n'], " "))
+    )
+}
+
 /// Print a verb's lines on stdout and exit with its code, or print
 /// `refused <why>` on stderr and exit 1.
 pub fn emit(result: Verb) -> ExitCode {
@@ -2200,17 +2217,55 @@ pub fn emit(result: Verb) -> ExitCode {
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!(
-                "refused {}",
-                handles::shown(&error.replace(['\r', '\n'], " "))
-            );
+            eprintln!("{}", refusal(&error));
             ExitCode::from(1)
         }
     }
 }
 
+/// Refuse a verb of a cancelled session's agent (#10628), by its handle or `--run`. What
+/// ends its work goes on: a job, which stops by itself where it may, and the verbs that
+/// stop jobs, clean, count costs or set the limit.
+fn refuse_cancelled(command: &ImplementEpicCommand) -> Result<(), String> {
+    use ImplementEpicCommand as C;
+    if matches!(
+        command,
+        C::Land(_)
+            | C::Advance(AdvanceArgs { drop: None, .. })
+            | C::ReviewFirst(ReviewFirstArgs { in_job: true, .. })
+            | C::Chore(_)
+            | C::ReformatDo(_)
+            | C::ReformatCheck(_)
+            | C::EpicSnapshot(_)
+            | C::GrandReview(_)
+            | C::GrandCheck(_)
+            | C::GrandResolve(_)
+            | C::PostMerge(PostMergeArgs { reported: None, .. })
+            | C::CheckWorker(_)
+            | C::StopJobs(_)
+            | C::Clean(_)
+            | C::Price(_)
+            | C::RecordSession(_)
+            | C::Tripwire(_)
+    ) {
+        return Ok(());
+    }
+    let Some(Ok(run)) = named_run(command).map(Run::open) else {
+        return Ok(());
+    };
+    if !ledger::is_cancelled(&run)? {
+        return Ok(());
+    }
+    Err(format!(
+        "session {} has ended, since {}: end your turn, and start, send, push and write nothing more",
+        run.session().0,
+        ledger::CANCELLATION
+    ))
+}
+
 fn dispatch(command: ImplementEpicCommand) -> Verb {
     refuse_protocol(&command)?;
+    refuse_cancelled(&command)?;
     if let Some(root) = installation::admit_verb(&command)? {
         return Err(installation::hand_over(&root));
     }
@@ -2586,6 +2641,10 @@ pub struct Run {
     pub dir: PathBuf,
 }
 
+/// The run's record that its session winds down: the first drain's time and context,
+/// where one began it.
+const DRAINING: &str = "draining";
+
 impl Run {
     /// Open an existing run directory.
     ///
@@ -2637,6 +2696,20 @@ impl Run {
 
     pub fn exists(&self, name: &str) -> bool {
         self.path(name).exists()
+    }
+
+    /// Whether the session winds down: it begins nothing more.
+    #[must_use]
+    pub fn drains(&self) -> bool {
+        self.exists(DRAINING)
+    }
+
+    /// Have the session wind down, by the first `record` of it, which stays.
+    ///
+    /// # Errors
+    /// Fails on a file error other than the record existing.
+    fn drain(&self, record: &str) -> Result<(), String> {
+        watching::keep_first(&self.path(DRAINING), record)
     }
 
     /// The epic reference.

@@ -287,6 +287,42 @@ mod one_owner_tests {
         }
     }
 
+    /// #10625: an owner that left something of the issue ends the step only when they say
+    /// that it is done too.
+    #[test]
+    fn a_rest_that_stands_is_not_done_already() {
+        for kind in KINDS {
+            let host = begun(kind, "wakes");
+            let says = |verdict: &str, next: &str, left: &str| {
+                host.hand_back("a", verdict, next, None);
+                let file = host.step_dir("a").join("handback.md");
+                let text = fs::read_to_string(&file).expect("hand-back");
+                let text = text.replace("end: handback", &format!("{left}end: handback"));
+                fs::write(&file, text).expect("hand-back");
+                host.after_given("a", &file);
+                host.agent("id-a", "a own", Says::Ended);
+                verb(&["record", "--run", &host.dir(), "--step", "a"])
+            };
+            says("more", "round 1 triage", "left: the docs\n").expect("more");
+            assert_eq!(host.next(), "wake a.2");
+            host.started("a.2", "id-a", "a own");
+            // To raise something takes nothing back.
+            let raised = "escalate: question which one\n";
+            let why = says("escalate", "-", &format!("{raised}left: the docs\n"));
+            let why = why.expect_err("no field of it");
+            assert!(
+                why.contains("leaves it out, and what was left still stands"),
+                "{why}"
+            );
+            let why = says("already-done", "-", "").expect_err("it stands");
+            assert!(
+                why.contains("still stands: the docs: give `left: none`"),
+                "{why}"
+            );
+            says("already-done", "-", "left: none\n").expect("done");
+        }
+    }
+
     /// Acceptance 4: an owner that waits in its turn, lost by two refused
     /// hand-backs, gets no request of a successor, which starts after its end.
     #[test]
@@ -338,6 +374,45 @@ mod one_owner_tests {
         // It is recorded, and its owner should have ended by now.
         assert_eq!(lines[0], "action stop a.1");
         assert!(host.step_dir("a").join("recorded.tsv").exists());
+    }
+
+    /// #10640: a call that fails shows nothing, and one that stops before the account
+    /// is there has what was shown on record already.
+    #[test]
+    fn what_a_call_that_stops_leaves_of_the_note() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        let dir = host.step_dir("a");
+        let known = |host: &Host| {
+            let text =
+                fs::read_to_string(host.step_dir("a").join("note-known.json")).expect("the record");
+            let read: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            ["known", "shown"].map(|key| read[key].as_str().expect("words").to_owned())
+        };
+        told(&host);
+        host.row("a", |row| row.note = "a new rule".to_owned());
+        let in_the_way = dir.join("rest.md");
+        fs::create_dir(&in_the_way).expect("directory");
+        turn(&host, None).expect_err("no request");
+        assert_eq!(known(&host), ["", ""]);
+        fs::remove_dir(&in_the_way).expect("gone");
+        assert!(has(&told(&host), "step-note changed: new: a new rule"));
+        assert_eq!(known(&host), ["", "a new rule"]);
+
+        host.hand_back("a", "more", "round 1 triage", None);
+        let account = dir.join("account.md");
+        let mine = host.run.dir.join("mine.md");
+        fs::rename(&account, &mine).expect("moved");
+        fs::create_dir(&account).expect("directory");
+        turn(&host, Some(mine)).expect_err("no account");
+        assert_eq!(known(&host), ["a new rule"; 2]);
+
+        // An owner that wrote its account itself and stopped before its call.
+        let host = begun(ForgeKind::GitHub, "wakes");
+        host.row("a", |row| row.note = "a new rule".to_owned());
+        told(&host);
+        host.hand_back("a", "more", "round 1 triage", None);
+        host.record("a");
+        assert_eq!(known(&host), ["a new rule"; 2]);
     }
 
     /// A long check waits for its turn on the machine, so it goes on when the

@@ -14,6 +14,7 @@ use crate::implement_epic_commands::{
     cleaning::clones_of,
     evidence_gate::{conflicts, failures, keep_conflict},
     landing::{CiResult, CiStop, ci_waited},
+    ledger::is_cancelled,
     named_step, one_owner, read_optional_file,
     recovering::loop_of,
     red_round::{self, Red},
@@ -177,8 +178,16 @@ impl Operation<'_> {
                 }
             }
             loop {
+                let news = heard.take();
+                // A cancelled session posts nothing of it: the next one asks CI again.
+                if !news.is_empty()
+                    && is_cancelled(self.run)?
+                    && let Some(halt) = self.stopped()?
+                {
+                    return Ok(halt);
+                }
                 // What CI shows comes first, so that the review asks for it too.
-                for one in heard.take() {
+                for one in news {
                     known.agreed = false;
                     if let Some(halt) = blocking(|| self.heard(one, &mut known))? {
                         return Ok(halt);
@@ -471,7 +480,8 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     if merged.len() == all.len() {
         return Ok(());
     }
-    let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &row.note, text)?;
+    let words = one_owner::shown_words(dir, &table, row)?;
+    let mut made = Transfer::new((&name, step, &owner), all, Vec::new(), &words, text)?;
     made.merged = merged;
     keep_transfer(dir, &made)
 }

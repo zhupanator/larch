@@ -123,7 +123,7 @@ Two generic reviewers read each change: `child-generic`, on Codex, and `child-pr
 One command, `review-first`, drives the whole review and asks the owner only for its positions and its repairs ([the rest of a child's review](implement-epic.md#the-rest-of-a-childs-review)):
 
 1. **The search** starts with the push and runs beside CI ([searches](implement-epic.md#the-searches)).
-2. **The judge** decides each new claim before anyone discusses it. It keeps a claim, sends an older defect to be filed, discards it, or names the claim that it duplicates. To call one false it needs evidence that the command can look up ([judge](implement-epic.md#the-judge-of-new-claims)).
+2. **The judge** decides each new claim before anyone discusses it. It keeps a claim, sends an older defect to be filed, discards it, or names the claim that it duplicates. A true claim that the change breaks an entry of the repository's architecture files is always kept ([Broken architecture rules](implement-epic.md#broken-architecture-rules)). To call one false it needs evidence that the command can look up ([judge](implement-epic.md#the-judge-of-new-claims)).
 3. **The discussion.** The owner and the independent reviewer each take a position on every kept claim before they see the other's, and discuss once what stays disputed. Nobody votes. Evidence decides, and a disagreement that stays is settled by rule and goes on record ([discussion](implement-epic.md#the-discussion-of-a-reviews-claims)).
 4. **The repairs** go into one push, together with those of a red CI. The independent reviewer checks each against its agreed condition, in the conversation that it searched in ([check](implement-epic.md#repairs-and-their-check)).
 5. **The end.** Two rounds are the rule, and a third exists only after a serious repair in the second ([rounds](implement-epic.md#rounds-and-what-they-leave)). Repairs that nobody checked any more are named on the PR. With its last answer, or once the review has ended, the same reviewer confirms the owner's list of the checks that the repository demands, and then the [landing gate](implement-epic.md#the-landing-gate) decides.
@@ -136,7 +136,7 @@ Once all children have landed, six reviewers search the epic as a whole: `epic-g
 - **Who settles.** A judge sorts the claims, as for a child. Then the driver, `epic-generic` and `epic-peer` take positions, and choose the repairs too.
 - **What follows.** Each repair is a [new child of the epic](implement-epic.md#the-repair-children-of-a-final-review), and the merged result is checked. The program counts what was found and decides whether [another round or cycle](implement-epic.md#another-round-another-cycle-or-enough) follows, up to three of each. For what is still serious then, there is [the resolution](implement-epic.md#the-resolution).
 
-The briefs are in `skills/shared/review/`: `generic.md` and `focus.md` for the search, `sort.md` and `sort-same.md` for the judge, `discuss.md` and `choose.md` for the positions, `check.md` for the repairs, and `confirm.md` for the demanded checks.
+The briefs are in `skills/shared/review/`: `generic.md` and `focus.md` for the search, `sort.md` and `sort-same.md` for the judge, with `sort-rules.md` where the repository has architecture files, `discuss.md` and `choose.md` for the positions, `check.md` for the repairs, and `confirm.md` for the demanded checks.
 
 ### The panel of protocol 2
 

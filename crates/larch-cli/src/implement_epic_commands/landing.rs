@@ -45,6 +45,7 @@ use larch_core::implement_epic::{
     },
     last_line,
     lift::{self, left, lift_settings},
+    note_entries::OWNER_ASKED,
     ops::{Effect, Op, apply, write_heads},
     owed_check, protocol,
     requests::{Cause, Due},
@@ -999,10 +1000,14 @@ fn unmoved(now: &Step, row: &Step) -> bool {
         && (now.state == row.state && now.mr == row.mr && now.head == row.head)
 }
 
-/// Why the landing of the step read as `row` may not go on, by the table as
-/// it is now: the step changed, or a step it waits for is no
-/// longer free.
+/// Why the landing of the step read as `row` may not go on: the operator cancelled
+/// its session (#10628), or by the table as it is now the step changed, or a step it
+/// waits for is no longer free.
 fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
+    if super::ledger::is_cancelled(run)? {
+        let why = super::ledger::CANCELLATION.to_owned();
+        return Ok(Some(Landing::Blocked(why)));
+    }
     let table = run.table()?;
     let same = |now: &&Step| unmoved(now, row);
     let why = table.get(&row.name).filter(same).map_or_else(
@@ -1280,9 +1285,6 @@ impl Lander<'_> {
     async fn still(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Option<Next>, String> {
         let mut waited = false;
         let change = loop {
-            if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
-                return Ok(Some(Next::Done(Some(Landing::Blocked(why)))));
-            }
             match self.ci_stands(attempt).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -2083,9 +2085,6 @@ impl Lander<'_> {
         let stands: Result<bool, String> = async {
             let project = project_of(pr).unwrap_or_default();
             let read = |error: Failure| error.to_string();
-            if forge.red_main(project).await.map_err(read)?.is_some() {
-                return Ok(false);
-            }
             let repo = forge.settings(project).await.map_err(read)?;
             let absence =
                 absence.filter(|evidence| evidence.is_of(head, target.unwrap_or_default()));
@@ -2124,10 +2123,6 @@ impl Lander<'_> {
         attempt: &mut Attempt,
         authorization: &Authorization,
     ) -> Result<Next, String> {
-        // Before the lift, which holds no setting open for a red main.
-        if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
-            return Ok(Next::Done(Some(Landing::Blocked(why))));
-        }
         let (merge, more) = match self.lift_merge(attempt).await? {
             Ok(merge) => merge,
             Err(end) => return Ok(Next::Done(Some(end))),
@@ -3106,7 +3101,7 @@ pub(super) fn unchanged_since_asked(why: &str) -> String {
 }
 
 fn asked_note(digest: &str) -> String {
-    format!("owner asked: CI {digest}")
+    format!("{OWNER_ASKED}{digest}")
 }
 
 /// A lift that bypassed the review rules says so in the step's note (#9199),

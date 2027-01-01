@@ -27,6 +27,7 @@ use crate::{
     review_engine::{
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
+        localizing::{MARK, as_name},
         record::Record,
         subject::{
             Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
@@ -46,11 +47,10 @@ use std::{
 
 /// The folder name of the frozen tree of `branch` of `project`.
 ///
-/// A slash becomes `~`, which neither a project nor a branch can hold, so no
-/// two trees share a name.
+/// It is made by [`as_name`], so no two trees share a name.
 #[must_use]
 pub fn tree_name(project: &str, branch: &str) -> String {
-    format!("{project}@{branch}").replace('/', "~")
+    as_name(&format!("{project}@{branch}"))
 }
 
 /// A path in a frozen tree: `<tree>/<path>`, as it lies beneath the folder of
@@ -164,6 +164,12 @@ pub struct Source {
 }
 
 impl Source {
+    /// The name of the file with its text.
+    #[must_use]
+    pub fn file(&self) -> String {
+        format!("{}.md", file_name(&self.reference))
+    }
+
     #[must_use]
     pub fn new(role: Role, reference: &str, url: &str, title: &str, body: String) -> Self {
         Self {
@@ -587,15 +593,18 @@ pub struct Change {
     pub within: Option<String>,
     /// Of the PR's title and description.
     pub text: Digest,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub said: Vec<Said>,
     /// Empty for one that is unknown or within another.
     pub paths: Vec<Touched>,
 }
 
-/// A reference as the name of a file.
+/// A reference as the name of a file: `acme~app+12`. A project's name can't go on
+/// with the [`MARK`], so a text with the file's name is seen to name the project.
 #[must_use]
 pub fn file_name(reference: &str) -> String {
-    reference.replace('/', "~").replace(['#', '!', '&'], "-")
+    as_name(reference).replace(['#', '!', '&'], &MARK.to_string())
 }
 
 impl Change {
@@ -649,6 +658,7 @@ impl Change {
             standing: landed.standing(&landing.pr).to_string(),
             within: landing.within.clone(),
             text: Digest::of(text),
+            description: text.to_owned(),
             said: said(&landing.pr, text),
             paths: touched(&tree, files)?,
             tree,
@@ -1198,8 +1208,10 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
             // An interface's name is its own.
             let is_interface = all.contains_key("producers");
             let as_read = |key: &str| {
-                matches!(key, "title" | "body" | "url" | "why" | "text" | "branch")
-                    || matches!(key, "requirement" | "reason" | "none")
+                matches!(
+                    key,
+                    "title" | "body" | "url" | "why" | "text" | "branch" | "description"
+                ) || matches!(key, "requirement" | "reason" | "none")
                     || is_interface && key == "name"
             };
             let all = all.iter_mut().filter(|(key, _)| !as_read(key));

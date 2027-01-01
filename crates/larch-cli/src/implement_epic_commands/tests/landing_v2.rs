@@ -245,6 +245,7 @@ mod landing_v2_tests {
             _: &'a str,
             _: &'a str,
             _: &'a [Command],
+            _: &'a (dyn Fn() -> Result<(), String> + Sync),
         ) -> LocalFuture<'a, crate::implement_epic_commands::scripted::Formatted> {
             Box::pin(std::future::ready(Err("unused".to_owned())))
         }
@@ -1330,50 +1331,6 @@ mod landing_v2_tests {
             let waits = landing.log().matches(" wait: ").count();
             assert_eq!(waits, 1, "{}", landing.log());
         }
-    }
-
-    #[test]
-    fn a_red_main_holds_the_merge_until_it_is_green_or_the_time_is_over() {
-        for (looks, want, seconds) in [(3, "merged s1", 180), (99, "blocked main is red ", 600)] {
-            let landing = piped(ForgeKind::GitHub);
-            let red = vec![8; looks].into();
-            let project = landing.project.clone();
-            landing.world.forge.state().red_main.insert(project, red);
-            let start = landing.world.pace.now();
-            let lines = landing.land();
-            assert!(last(&lines).starts_with(want), "{lines:?}");
-            assert_eq!(merges(&landing).len(), usize::from(looks == 3));
-            let waited = landing.world.pace.now() - start;
-            assert!((seconds..seconds + 60).contains(&waited), "{waited}");
-        }
-    }
-
-    #[test]
-    fn a_main_that_turns_red_in_the_wait_for_a_merge_status_holds_the_merge() {
-        let landing = piped(ForgeKind::GitHub);
-        let forge = &landing.world.forge;
-        let (next, project) = (forge.clone(), landing.project.clone());
-        let pr = landing.pr("7");
-        // The last read before the merge finds no status, and main is red then.
-        let turn = Box::new(move || {
-            let mut state = next.state();
-            state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Pending;
-            state.red_main.insert(project, vec![8; 99].into());
-            drop(state);
-            let forge = next.clone();
-            let clean = move || {
-                let mut state = forge.state();
-                state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Clean;
-            };
-            at_call(&next, "read_change", 0, Box::new(clean));
-        });
-        at_call(forge, "read_change", 4, turn);
-        let lines = landing.land();
-        assert!(
-            last(&lines).starts_with("blocked main is red "),
-            "{lines:?}"
-        );
-        assert_eq!(merges(&landing).len(), 0);
     }
 
     #[test]

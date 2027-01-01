@@ -69,7 +69,7 @@ fn run_name(run: &Run) -> String {
 
 /// The background job this process is the command of, when the job is the
 /// step's own; `-` for none.
-fn own_job(step_dir: &Path) -> String {
+pub(super) fn own_job(step_dir: &Path) -> String {
     let job = bindings::env(ENV_JOB).map(PathBuf::from);
     job.filter(|job| {
         let dir = job.parent().and_then(|dir| fs::canonicalize(dir).ok());

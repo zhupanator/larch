@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod told_tests {
     use super::super::*;
+    use crate::implement_epic::epic_snapshot::{Role, Source};
     use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
@@ -108,14 +109,14 @@ mod told_tests {
                         proof: "cut it at every byte".to_owned(),
                         contract: None,
                     })),
-                    choice: Some(Choice {
+                    choice: Some(Box::new(Choice {
                         candidates: vec![Candidate {
                             repair: "keep the tail".to_owned(),
                             supported_by: vec![party("driver"), party("epic-peer")],
                             adequate_to: Vec::new(),
                         }],
                         chosen: Chosen::Supported { candidate: 0 },
-                    }),
+                    })),
                 },
                 evidence: vec![evidence(projects[0])],
                 unfiltered: false,
@@ -218,7 +219,7 @@ mod told_tests {
             } = &mut self.settlement.items[item].outcome
             {
                 *severity = grade;
-                *own = Some(choice);
+                *own = Some(Box::new(choice));
             }
         }
     }
@@ -343,6 +344,14 @@ mod told_tests {
         let good = local(&item, APP, "it is lost");
         assert!(round.words(&good).is_ok());
         let web = local(&item, WEB, "it is lost");
+        let source = |it| Source::new(Role::Child, it, "", "", String::new()).file();
+        // #10638: the files of another project that a reviewer reads tell its name too.
+        let web_text = format!("epic/sources/{}", source("acme/app-web#12"));
+        let web_patch = web_text
+            .replace("sources", "changes")
+            .replace(".md", ".patch");
+        let own_text = format!("epic/sources/{} asks for it", source("acme/app-web#12"));
+        assert!(round.words(&web.replace("it is lost", &own_text)).is_ok());
         for (bad, why) in [
             (
                 good.replace("it is lost", "Acme/App-Web waits"),
@@ -354,6 +363,14 @@ mod told_tests {
             ),
             (
                 web.replace("it is lost", "acme/app is late"),
+                "another project",
+            ),
+            (
+                good.replace("it is lost", &format!("{web_text} asks for it")),
+                "another project",
+            ),
+            (
+                good.replace("it is lost", &format!("{web_patch} loses it")),
                 "another project",
             ),
             (
@@ -471,14 +488,20 @@ mod told_tests {
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Written { repair: word },
+                    chosen: Chosen::Written {
+                        repair: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Infeasible { why: word },
+                    chosen: Chosen::Infeasible {
+                        why: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
@@ -800,9 +823,11 @@ mod told_tests {
         };
         let by_driver = Chosen::ByDriver { candidate: 0 };
         let written = Chosen::Written {
+            breaks: Vec::new(),
             repair: "way d".to_owned(),
         };
         let open = Chosen::Infeasible {
+            breaks: Vec::new(),
             why: "the format is fixed".to_owned(),
         };
         for (item, candidates, chosen) in [

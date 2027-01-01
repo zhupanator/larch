@@ -487,11 +487,11 @@ pub(super) fn finish_ask(run: &Run, lock: &StateLock, row: &WaitingRow) -> Resul
 /// The run's table, once every step `holds` names is in it.
 ///
 /// # Errors
-/// `waiting-add refused: no step <step>` for the first that is not.
+/// `waiting-add: no step <step>` for the first that is not.
 pub(super) fn held_table(run: &Run, holds: &[String]) -> Result<StateTable, String> {
     let table = run.table()?;
     if let Some(step) = holds.iter().find(|step| table.get(step).is_none()) {
-        return Err(format!("waiting-add refused: no step {step}"));
+        return Err(format!("waiting-add: no step {step}"));
     }
     Ok(table)
 }

@@ -1382,6 +1382,7 @@ mod tests {
             "sort.md",
             "sort-same.md",
             "sort-join.md",
+            "sort-rules.md",
             "sort-existing.md",
             "search.md",
             "focus.md",

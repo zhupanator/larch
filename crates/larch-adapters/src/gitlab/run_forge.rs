@@ -65,7 +65,6 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
-    red_main::{claim::ClaimStore, enter::red_run},
     redact_issue_text_outbound,
 };
 use serde_json::Value;
@@ -97,8 +96,6 @@ pub struct GitLabRunForge<'a> {
     lift_watch: Option<LiftWatch>,
     /// Compares two heads on complete trees.
     trees: TreeJudge,
-    /// Where the claims on a red default branch are.
-    claims: Option<ClaimStore>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -814,6 +811,15 @@ enum HeadRead {
     Known(GitLabProjectPath, Box<GitLabPipeline>),
 }
 
+/// What a read of jobs does when it can't read the log of one that failed.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Traces {
+    /// It fails, but for a log that GitLab refuses to this account.
+    Needed,
+    /// The job counts without its log.
+    IfReadable,
+}
+
 impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn new(
@@ -829,7 +835,6 @@ impl<'a> GitLabRunForge<'a> {
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
             trees: no_judge,
-            claims: None,
             lift_watch: None,
         }
     }
@@ -846,14 +851,6 @@ impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn with_trees(mut self, trees: TreeJudge) -> Self {
         self.trees = trees;
-        self
-    }
-
-    /// The same forge, whose merges wait while a claim of `claims` shows that
-    /// somebody repairs the default branch.
-    #[must_use]
-    pub const fn with_claims(mut self, claims: ClaimStore) -> Self {
-        self.claims = Some(claims);
         self
     }
 
@@ -1216,12 +1213,12 @@ impl<'a> GitLabRunForge<'a> {
     ///
     /// # Errors
     /// A failed read of the jobs, a failed job's trace (one GitLab refuses
-    /// counts as none, and with `lenient` any), or the bridges.
+    /// counts as none, and with [`Traces::IfReadable`] any), or the bridges.
     pub async fn default_branch_checks(
         &self,
         project: &GitLabProjectPath,
         pipeline: u64,
-        lenient: bool,
+        traces: Traces,
     ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
         let origin = self.origin();
         let listed = self
@@ -1234,6 +1231,28 @@ impl<'a> GitLabRunForge<'a> {
             .map(|job| job_check(job, false, &origin, project.as_str()).label())
             .collect();
         let retries = listed_retries(labels.iter().map(String::as_str));
+        let mut checks = self.default_branch_jobs(project, pipeline, traces).await?;
+        let bridges = self
+            .client
+            .pipeline_bridges(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        checks.extend(
+            bridges
+                .iter()
+                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
+        );
+        Ok((checks, retries))
+    }
+
+    /// The jobs of [`Self::default_branch_checks`].
+    async fn default_branch_jobs(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+        traces: Traces,
+    ) -> Result<Vec<Check>, Failure> {
+        let origin = self.origin();
         let jobs = self
             .client
             .pipeline_jobs(project, pipeline, false, self.cancellation)
@@ -1249,7 +1268,7 @@ impl<'a> GitLabRunForge<'a> {
                     .await
                 {
                     Ok(trace) => Some(trace),
-                    Err(error) if lenient || trace_refused(&error) => None,
+                    Err(error) if traces == Traces::IfReadable || trace_refused(&error) => None,
                     Err(error) => return Err(failure(&error)),
                 };
                 check.infra = default_job_infra(job, trace.as_deref());
@@ -1261,17 +1280,7 @@ impl<'a> GitLabRunForge<'a> {
             }
             checks.push(check);
         }
-        let bridges = self
-            .client
-            .pipeline_bridges(project, pipeline, self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?;
-        checks.extend(
-            bridges
-                .iter()
-                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
-        );
-        Ok((checks, retries))
+        Ok(checks)
     }
 
     /// A pipeline's jobs as checks, failures infrastructure-classified; and
@@ -2912,8 +2921,13 @@ impl GitLabRunForge<'_> {
         branch: &str,
         pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), pipeline, false, false)
-            .await
+        self.default_run(
+            (project_path, commit, branch),
+            pipeline,
+            Traces::Needed,
+            false,
+        )
+        .await
     }
 
     async fn red_default_ci(
@@ -2922,15 +2936,20 @@ impl GitLabRunForge<'_> {
         commit: &str,
         branch: &str,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), None, true, false)
-            .await
+        self.default_run(
+            (project_path, commit, branch),
+            None,
+            Traces::IfReadable,
+            false,
+        )
+        .await
     }
 
     async fn default_run(
         &self,
         (project_path, commit, branch): (&str, &str, &str),
         pipeline: Option<&str>,
-        lenient: bool,
+        traces: Traces,
         scheduled_last: bool,
     ) -> Result<Option<DefaultCi>, Failure> {
         let project = project(project_path)?;
@@ -2954,7 +2973,7 @@ impl GitLabRunForge<'_> {
             return Ok(None);
         };
         let (checks, retries) = self
-            .default_branch_checks(&project, pipeline.id, lenient)
+            .default_branch_checks(&project, pipeline.id, traces)
             .await?;
         Ok(Some(DefaultCi {
             pipeline: pipeline.id.to_string(),
@@ -3231,16 +3250,6 @@ impl GitLabRunForge<'_> {
         _since: i64,
     ) -> impl Future<Output = Result<bool, Failure>> {
         std::future::ready(Ok(true))
-    }
-
-    /// What can't be read holds nothing: no merge waits for the claim's store.
-    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
-        let Some(claims) = self.claims else {
-            return Ok(None);
-        };
-        let repair = red_main::GitLabRepair::new(self, project, claims);
-        let red = red_run(&repair, jiff::Timestamp::now().as_second()).await;
-        Ok(red.unwrap_or_default())
     }
 
     async fn update_branch(

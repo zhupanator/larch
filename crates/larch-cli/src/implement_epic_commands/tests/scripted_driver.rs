@@ -17,15 +17,17 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
+        recovering::recovering_tests::{Says, agent},
     };
     use crate::implement_epic_commands::{
-        COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
+        COUNTED_FILE, ImplementEpicCommand, LoopEndArgs, Run, WaitingAddArgs,
         binding::Pace,
         bindings::set_test_var,
         debugging::debugged,
         dispatch,
         granting::{end_all_from, give, give_from},
-        looping::{record_answer, record_answer_from},
+        ledger::end_closed,
+        looping::{end, record_answer, record_answer_from},
         origins::{read_inbox, record_report, record_word},
         refused_terminal,
         steps::{settle_two, waiting_add},
@@ -1000,6 +1002,83 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         lines(dispatch(line.verb))
     }
 
+    /// #10624: a driver that took the launch of the session's agent for its
+    /// end runs `loop-end` while the agent works. Nothing ends, however often
+    /// it asks and whatever else the records leave open, and the session's own
+    /// hand-back counts afterwards. An agent that ended without one, by the
+    /// host's records or by `--ended`, breaks the session as before.
+    #[test]
+    fn a_session_whose_agent_works_has_no_end() {
+        let step = driver_text();
+        for rule in [
+            "A call that returns at once, saying that the agent was started, is no end",
+            "- `working <why>`: the agent still works, or larch can't tell, and nothing ended.",
+            "The session agent's own is its end (Step 3), whatever it carries.",
+            // #10628
+            "Where it is `session <n>`, send that agent `inbox` by its id",
+        ] {
+            assert!(step.contains(rule), "{rule}");
+        }
+        for (n, kind) in KINDS.into_iter().enumerate() {
+            let looped = Loop::new(kind);
+            let pid = std::process::id().to_string();
+            set_test_var("LARCH_IMPLEMENT_EPIC_LOOP_PID", &pid);
+            let run = session(&looped, 1, &looped.start());
+            let end = |ended| {
+                lines(end(&LoopEndArgs {
+                    dir: looped.dir(),
+                    cancel: false,
+                    ended,
+                }))
+            };
+            let ledger = || fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            let before = ledger();
+            // The conversation that asks now is not the one that started the
+            // session, and its own `session 1` has ended.
+            let other = looped
+                .world
+                .claude_session("0f0e0d0c-0b0a-4909-8807-060504030201");
+            let other = session_dir_of(&other).join("subagents/agent-z");
+            let meta = r#"{"description":"session 1","finished":true}"#;
+            fs::write(other.with_extension("meta.json"), meta).expect("meta");
+            fs::write(other.with_extension("jsonl"), "").expect("transcript");
+            for (says, shown) in [
+                (None, "no such agent"),
+                (Some(Says::Working), "its agent a has not ended"),
+                (Some(Says::Quiet), "unchanged for 900 s"),
+            ] {
+                if let Some(says) = says {
+                    agent(&looped, "a", "session 1", None, says);
+                }
+                let printed = end(false);
+                assert_eq!(printed.len(), 1, "{printed:?}");
+                assert!(printed[0].starts_with("working\t"), "{printed:?}");
+                assert!(printed[0].contains(shown), "{printed:?}");
+            }
+            assert_eq!(ledger(), before);
+            hand_back(&looped, 1, &run, "next");
+            assert!(end(false)[0].starts_with("start\t"));
+
+            looped.start();
+            agent(&looped, "b", "session 2", None, Says::Working);
+            assert!(end(false)[0].starts_with("working\t"));
+            let told = n == 1;
+            if !told {
+                agent(&looped, "b", "session 2", None, Says::Ended);
+            }
+            // An end asked for again, and one of a closed epic, keep the word.
+            for ended in [told, false] {
+                let printed = end(ended);
+                assert!(printed[0].starts_with("start\tbroken\t"), "{printed:?}");
+                let said = ledger().contains("; ended by --ended");
+                assert_eq!(said, told, "{}", ledger());
+            }
+            end_closed(&looped.dir(), &Pace::fake(0)).expect("the closed epic's end");
+            let said = ledger().contains("the session broke off; ended by --ended");
+            assert_eq!(said, told, "{}", ledger());
+        }
+    }
+
     /// The operator pastes a rule, and the driver gives it without the
     /// markers (#10027): the session reads it with them.
     #[test]
@@ -1519,7 +1598,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "by an agent of its own, while the session works",
             "act on those you have not handled",
             "Read no log for either",
-            "`loop-end` still waits for the session agent's hand-back",
+            "`loop-end` still waits for the session agent's end",
         ] {
             assert!(rule.contains(part), "{part}");
         }

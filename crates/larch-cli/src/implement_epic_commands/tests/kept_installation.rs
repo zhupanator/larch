@@ -12,7 +12,7 @@ mod kept_installation_tests {
         bindings::{set_test_env, set_test_var},
         dispatch,
         installation::{Side, moved_names, note_moved, set_test_executable, set_test_released},
-        ledger::{ledger, v2_loop_dir},
+        ledger::{StartedBy, ledger, v2_loop_dir},
         locks::release_loop,
         looping::{LoopPlace, Stops, epic_locks, start_loop},
         migrating,
@@ -134,6 +134,7 @@ mod kept_installation_tests {
                     workdir: scratch,
                     limit,
                     asap: self.asap.get(),
+                    started_by: StartedBy::Loop,
                     debugged: false,
                 },
                 given,
@@ -363,6 +364,7 @@ mod kept_installation_tests {
                 ImplementEpicCommand::LoopEnd(LoopEndArgs {
                     dir: kept.dir(),
                     cancel: false,
+                    ended: false,
                 })
             };
             assert_eq!(
@@ -458,6 +460,7 @@ mod kept_installation_tests {
                 let end = ImplementEpicCommand::LoopEnd(LoopEndArgs {
                     dir: kept.dir(),
                     cancel: false,
+                    ended: false,
                 });
                 let why = dispatch(end).expect_err("no pin");
                 assert!(why.contains("only `loop-start` can establish"), "{why}");

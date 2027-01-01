@@ -9,7 +9,7 @@
 use super::{
     claims::{BEHIND, Claim},
     conversation::Launch,
-    discussion::{Joint, Kept, Table, candidates},
+    discussion::{Joint, Kept, Table, candidates, led_by, part_of},
     material::{AFRESH, Read, session},
     position::{
         Adequate, Answer, Condition, EXCHANGES, Position, Positions, Refutation, Required, Same,
@@ -17,7 +17,7 @@ use super::{
     },
     posted::public,
     repairs::piece,
-    settled::{Candidate, Choices, Chose, Chosen, Settled},
+    settled::{Broken, Candidate, Choices, Chose, Chosen, Settled},
     subject::{ClaimId, ClaimRef, Digest, Evidence, ItemId, Party, Severity},
 };
 use crate::{
@@ -64,7 +64,25 @@ impl Request {
     fn binding(&self) -> &str {
         self.text.lines().next().unwrap_or_default()
     }
+
+    /// The claim that the label of a [`SAME_AS`] line names, by its own id or by
+    /// that of the item it leads: `B026` or `C1-R1-B026`. None for an item of
+    /// another round than those asked about, and for any other label.
+    fn same_as(&self, label: &str) -> Option<ClaimId> {
+        let name = label.strip_prefix(SAME_AS)?;
+        ClaimId::new(name).ok().or_else(|| {
+            let (round, claim) = led_by(name)?;
+            let here = |it: &ItemId| {
+                led_by(part_of(it).unwrap_or(it.as_str())).is_some_and(|(own, _)| own == round)
+            };
+            self.items.iter().any(here).then_some(claim)
+        })
+    }
 }
+
+/// Begins the label of an answer on what may be one defect with an item. The
+/// name of the claim or item follows.
+pub(super) const SAME_AS: &str = "same as ";
 
 /// The request's file beside a reviewer's brief.
 pub const REQUEST: &str = "request.md";
@@ -300,12 +318,24 @@ impl Table<'_> {
             };
             let verdict = heading.split_once(". ").map_or("", |(_, it)| it.trim());
             let written = verdict == "written";
-            for (label, _) in fields
-                .0
-                .iter()
-                .filter(|(label, _)| !written || label != "repair")
-            {
+            let infeasible = verdict.strip_prefix("infeasible:");
+            let takes = |label: &str| match label {
+                "repair" => written,
+                "breaks" => written || infeasible.is_some(),
+                _ => false,
+            };
+            for (label, _) in fields.0.iter().filter(|(label, _)| !takes(label)) {
                 faults.push(format!("{id} takes no `{label}:` line as it stands"));
+            }
+            let mut breaks = Vec::new();
+            for line in fields.all("breaks") {
+                match Broken::parse(line) {
+                    Some(one) => breaks.push(one),
+                    None => faults.push(format!(
+                        "{id}: {} is no `<number> <architecture file>:<line>: <why>`",
+                        quoted(line)
+                    )),
+                }
             }
             let chosen = if written {
                 let repair = fields.needed("repair", id.as_str(), &mut faults);
@@ -315,10 +345,11 @@ impl Table<'_> {
                         quoted(&repair)
                     ));
                 }
-                Some(Chosen::Written { repair })
-            } else if let Some(why) = verdict.strip_prefix("infeasible:") {
+                Some(Chosen::Written { repair, breaks })
+            } else if let Some(why) = infeasible {
                 Some(Chosen::Infeasible {
                     why: why.trim().to_owned(),
+                    breaks,
                 })
             } else {
                 number(verdict).map(|candidate| Chosen::ByDriver { candidate })
@@ -369,7 +400,7 @@ impl Table<'_> {
         }
         for one in &position.same {
             let answer = if one.one_defect { "yes" } else { "no" };
-            let _ = writeln!(text, "same as {}: {answer}", one.claim.claim);
+            let _ = writeln!(text, "{SAME_AS}{}: {answer}", one.claim.claim);
         }
         Ok(cited(&text))
     }
@@ -482,7 +513,7 @@ impl Table<'_> {
             read
         };
         let refutations = fields.refutations(&what, faults);
-        let same = self.same(&what, fields, faults);
+        let same = self.same(request, &what, fields, faults);
         let repairs = self.repairs(request, &item, fields, faults);
         let known = fields.one("known", &what, faults).and_then(|id| {
             let read = ItemId::new(&id).ok();
@@ -602,19 +633,25 @@ impl Table<'_> {
         })
     }
 
-    /// The answers on the claims beside the item.
-    fn same(&self, what: &str, fields: &Fields, faults: &mut Vec<String>) -> Vec<Same> {
+    /// The answers on what may be one defect with the item.
+    fn same(
+        &self,
+        request: &Request,
+        what: &str,
+        fields: &Fields,
+        faults: &mut Vec<String>,
+    ) -> Vec<Same> {
         let mut same = Vec::new();
         for (label, answer) in &fields.0 {
-            let Some(id) = label.strip_prefix("same as ") else {
+            let Some(id) = request.same_as(label) else {
                 continue;
             };
-            match (ClaimId::new(id), answer.trim()) {
-                (Ok(id), "yes" | "no") => same.push(Same {
+            match answer.trim() {
+                "yes" | "no" => same.push(Same {
                     claim: self.named(&id),
                     one_defect: answer.trim() == "yes",
                 }),
-                _ => faults.push(format!("{what}: `same as {id}` is neither yes nor no")),
+                _ => faults.push(format!("{what}: `{SAME_AS}{id}` is neither yes nor no")),
             }
         }
         same
@@ -725,6 +762,8 @@ impl Table<'_> {
     ) -> Result<Positions, Fault> {
         let items = self.read(request, answer)?;
         let positions = self.record((by, stands_for), request.exchange, items);
+        // A list of names alone. What else is refused can hold the answer's text.
+        self.admit_same(&positions.items).map_err(Fault::whole)?;
         self.admit(&positions).map_err(Fault::new)?;
         public(&positions)
     }
@@ -760,7 +799,7 @@ pub(super) fn sections<'a>(
     answer: &'a str,
 ) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
     let known = |label: &str| {
-        LABELS.contains(&label) || REPAIRS.contains(&label) || label.starts_with("same as B")
+        LABELS.contains(&label) || REPAIRS.contains(&label) || request.same_as(label).is_some()
     };
     labelled(request, answer, &known)
 }
@@ -926,13 +965,16 @@ fn claims(text: &mut String, item: &Kept<'_>) {
         proposals(text, &format!("Claim {}", claim.id), claim);
     }
     for other in &item.kin {
-        let _ = writeln!(text, "It may be the same defect as {other}.\n");
+        let _ = writeln!(
+            text,
+            "It may be the same defect as {other}. That is a hint, and needs no answer.\n"
+        );
     }
     for group in &item.beside {
         let head = &group[0].id;
         let _ = writeln!(
             text,
-            "Claim {head} goes to an issue of its own, unless it is this very defect. Answer that with `same as {head}: yes` or `no`, and judge nothing else about it.\n"
+            "Claim {head} goes to an issue of its own, unless it is this very defect. That needs an answer: say `{SAME_AS}{head}: yes` or `no`, and judge nothing else about it.\n"
         );
         for claim in group {
             let _ = writeln!(text, "Claim {}, {}:\n", claim.id, one_line(&claim.at));
@@ -1002,7 +1044,7 @@ pub(super) const LABELS: [&str; 16] = [
 ];
 
 /// The labels that an answer has only in the review of an epic.
-const REPAIRS: [&str; 4] = ["repair", "adequate", "known", "title"];
+const REPAIRS: [&str; 5] = ["repair", "adequate", "known", "title", "breaks"];
 
 impl Fields {
     /// Take one line, unless it neither has a label nor goes on with a text.
@@ -1128,8 +1170,8 @@ impl Fields {
                 "condition" => repair,
                 "repair" | "adequate" => repair && chooses,
                 "known" => chooses,
-                // Of a finding's words for one project alone.
-                "title" => false,
+                // Of a finding's words for one project, and of the driver's choice.
+                "title" | "breaks" => false,
                 "against" | "answers" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,

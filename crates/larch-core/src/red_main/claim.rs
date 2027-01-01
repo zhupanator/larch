@@ -4,7 +4,7 @@
 //! compare-and-swap, so of two sessions one wins and the other reads again.
 //! This module decides what the next record is; it reads and writes nothing.
 
-use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, WORKFLOWS, shown};
+use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, shown};
 use crate::implement_epic::forge;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -19,7 +19,10 @@ const RECORD_VERSION: u32 = 1;
 /// With [`MAX_FAILURE_KEYS`] this bounds the record.
 const MAX_INCIDENTS: usize = 20;
 const MAX_MERGES: usize = 20;
+/// An older larch reads no record with more of them, or with a longer name.
 const MAX_WORKFLOWS: usize = 10;
+/// In bytes.
+pub const MAX_WORKFLOW_NAME: usize = 100;
 /// Those that await an update of their issue; the rest wait in `incidents`.
 const MAX_ENDED: usize = 2 * MAX_INCIDENTS;
 
@@ -264,8 +267,11 @@ impl Incident {
     }
 
     fn see(&mut self, seen: Seen, workflow: &str) {
-        let newest = self.workflows.entry(workflow.to_owned()).or_insert(seen);
-        *newest = seen.max(*newest);
+        // The others prove the repair without one that has no place.
+        if self.workflows.contains_key(workflow) || self.workflows.len() < MAX_WORKFLOWS {
+            let newest = self.workflows.entry(workflow.to_owned()).or_insert(seen);
+            *newest = seen.max(*newest);
+        }
         self.seen = self.seen.max(seen);
         self.began = self.began.min(seen.run);
     }
@@ -295,19 +301,25 @@ impl Incident {
 
     /// Whether each workflow that was red has a green run with all `commits`.
     fn is_proven(&self, proofs: &BTreeMap<String, Proof>, commits: &[String]) -> bool {
-        self.workflows.keys().all(|name| {
-            let has_all = |proof: &Proof| commits.iter().all(|one| proof.contained.contains(one));
-            proofs.get(name).is_some_and(has_all)
-        })
+        // A very old record names none.
+        !self.workflows.is_empty()
+            && self.workflows.keys().all(|name| {
+                let has_all = |proof: &Proof| {
+                    !proof.lost.contains(&self.id)
+                        && commits.iter().all(|one| proof.contained.contains(one))
+                };
+                proofs.get(name).is_some_and(has_all)
+            })
     }
 
     /// Whether the only failed run succeeded when it was run again.
     fn is_retried(&self, proofs: &BTreeMap<String, Proof>) -> bool {
-        self.workflows.keys().all(|name| {
-            proofs.get(name).is_some_and(|proof| {
-                proof.retried && self.began == proof.seen.run && self.seen.run == proof.seen.run
+        !self.workflows.is_empty()
+            && self.workflows.keys().all(|name| {
+                proofs.get(name).is_some_and(|proof| {
+                    proof.retried && self.began == proof.seen.run && self.seen.run == proof.seen.run
+                })
             })
-        })
     }
 
     fn is_sound(&self) -> bool {
@@ -326,7 +338,10 @@ impl Incident {
             && self.merge_commits.len() <= MAX_MERGES
             && self.failures.len() <= MAX_FAILURE_KEYS
             && self.workflows.len() <= MAX_WORKFLOWS
-            && self.workflows.keys().all(|name| name.len() <= 100)
+            && self
+                .workflows
+                .keys()
+                .all(|name| name.len() <= MAX_WORKFLOW_NAME)
     }
 }
 
@@ -367,11 +382,6 @@ impl Claim {
             .filter(Self::is_sound)?;
         let ended = claim.ended.iter_mut().map(|one| &mut one.incident);
         for incident in claim.incidents.iter_mut().chain(ended) {
-            // An older larch read this workflow alone.
-            if incident.workflows.is_empty() {
-                let only = WORKFLOWS[0].name.to_owned();
-                incident.workflows.insert(only, incident.seen);
-            }
             for failure in &mut incident.failures {
                 failure.shown_job = shown(&failure.shown_job);
                 failure.shown_test = shown(&failure.shown_test);
@@ -421,12 +431,13 @@ impl Claim {
         serde_json::to_string(self)
     }
 
-    /// Take out the failures of a workflow that has no run any more, because
-    /// nothing can prove their repair.
+    /// Take out the failures of a workflow that has no run any more, or of a check
+    /// that is gone, because nothing can prove their repair.
     fn end_lost(&mut self, proofs: &BTreeMap<String, Proof>) -> Vec<Incident> {
         let is_lost = |one: &mut Incident| {
             let mut names = one.workflows.keys();
-            names.any(|name| !proofs.contains_key(name))
+            let is_lost = |proof: &Proof| proof.lost.contains(&one.id);
+            one.workflows.is_empty() || names.any(|name| proofs.get(name).is_none_or(is_lost))
         };
         self.incidents.extract_if(.., is_lost).collect()
     }
@@ -614,6 +625,8 @@ pub struct Proof {
     pub retried: bool,
     /// Those of [`Claim::merge_commits`] that the run contains.
     pub contained: BTreeSet<String>,
+    /// The ids of the incidents that it can't prove, nor any later one.
+    pub lost: BTreeSet<String>,
 }
 
 /// What main's newest runs with a result say.
@@ -853,6 +866,7 @@ mod tests {
             let proofs = proofs.filter_map(|(name, run)| {
                 let (run, has_fix) = run?;
                 let proof = Proof {
+                    lost: BTreeSet::new(),
                     seen: Seen { run, attempt: 1 },
                     retried: false,
                     contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
@@ -896,6 +910,7 @@ mod tests {
         };
         for has_fix in [false, true] {
             let proof = Proof {
+                lost: BTreeSet::new(),
                 seen: Seen { run: 8, attempt: 1 },
                 retried: false,
                 contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
@@ -911,14 +926,25 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_an_older_larch_names_the_one_workflow_it_read() {
+    fn a_record_that_names_no_workflow_is_read_and_proven_by_none() {
         let claim = claimed();
         let text = claim.render().expect("JSON");
         let named = serde_json::to_string(&claim.incidents[0].workflows).expect("JSON");
         let old = text.replace(&format!(",\"workflows\":{named}"), "");
         assert_ne!(old, text);
         let read = Claim::parse(&old).expect("read");
-        assert_eq!(read.incidents[0].workflows, claim.incidents[0].workflows);
+        assert_eq!(read.incidents[0].workflows, BTreeMap::new());
+        let proof = Proof {
+            lost: BTreeSet::new(),
+            seen: Seen { run: 9, attempt: 1 },
+            retried: true,
+            contained: BTreeSet::new(),
+        };
+        let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
+        let green = |now| super::decide(&read, super::Reading::Green(&proofs), &me(B, now));
+        assert_eq!(green(1).resolved, []);
+        let late = green(100_000);
+        assert_eq!((late.unproven.len(), late.resolved.len()), (1, 0));
     }
 
     /// What the runs of `CI` alone say.
@@ -944,6 +970,7 @@ mod tests {
             Reading::Green { seen, retried } => {
                 let contained = contained.iter().map(ToString::to_string).collect();
                 let proof = Proof {
+                    lost: BTreeSet::new(),
                     seen,
                     retried,
                     contained,

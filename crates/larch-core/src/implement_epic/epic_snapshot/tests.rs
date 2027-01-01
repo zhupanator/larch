@@ -86,6 +86,33 @@ mod epic_snapshot_tests {
         )
     }
 
+    /// #10638: Claude Code refuses to read a path with a digit after a `~`.
+    #[test]
+    fn a_reviewer_can_read_every_tree_source_and_patch_by_its_name() {
+        let of_trees = |project| ["main", "release/3.x", "3.x"].map(|it| tree_name(project, it));
+        let file = |it: &str| source(Role::Child, it, "").file();
+        let patch = |it: &str| change(&landing(it, "s1", 1), "a/app#2", "", &[]).patch();
+        let kinds: [Vec<String>; 4] = [
+            ["acme/3d", "acme/_3d", "3m/7/9lives", "3m/79lives"]
+                .into_iter()
+                .flat_map(of_trees)
+                .collect(),
+            // Of GitHub, then of GitLab with an epic of a group.
+            vec![file("acme/3d#1"), file("acme/3d#12"), file("acme/3d-1#2")],
+            vec![file("3m/7/9lives#1"), file("3m/7&1"), file("3m&71")],
+            vec![patch("acme/3d#1"), patch("3m/7/9lives!1"), patch("3m/7!91")],
+        ];
+        for names in kinds {
+            for name in &names {
+                let refused = |part: &str| part.starts_with(|c: char| c.is_ascii_digit());
+                assert!(!name.split('~').skip(1).any(refused), "{name}");
+                assert!(!name.contains('/'), "{name}");
+            }
+            let different: BTreeSet<&String> = names.iter().collect();
+            assert_eq!(different.len(), names.len(), "{names:?}");
+        }
+    }
+
     /// Three children in two projects.
     fn gathered() -> Gathered {
         let mut second = landing("a/app#12", "s2", 5);
@@ -333,6 +360,8 @@ After the list.
         let body = "## Acceptance\n\n1. As a/app#9 says.\n".to_owned();
         old.gathered.sources[1] = Source::new(Role::Child, "a/app#2", "", "Title", body);
         old.criteria = criteria(&old.gathered.sources);
+        let told = "As a/app#9 says.";
+        told.clone_into(&mut old.gathered.changes[0].description);
         let moves = [("a/app", "b/mid"), ("b/mid", "b/new")];
         let moves = moves.map(|(from, to)| (from.to_owned(), to.to_owned()));
         let now = renamed(&old, &moves).expect("a snapshot");
@@ -341,6 +370,7 @@ After the list.
         assert_eq!(now.revisions[0].tree(), "b~new@main");
         assert_eq!(now.revisions[1], old.revisions[1]);
         assert_eq!(now.gathered.changes[0].pr, "b/new#11");
+        assert_eq!(now.gathered.changes[0].description, told);
         let first = now.paths().into_keys().next().cloned();
         assert_eq!(first, Some(path("a~lib@main/lib.go")));
         let bodies = |it: &Snapshot| -> Vec<String> {

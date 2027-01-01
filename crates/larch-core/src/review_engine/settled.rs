@@ -6,6 +6,7 @@
 use super::{
     position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
+    searching::{ARCHITECTURE, is_architecture},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
         filled,
@@ -40,6 +41,16 @@ pub struct Choices {
     pub items: Vec<Chose>,
 }
 
+impl Choices {
+    /// The architecture entries that the lead rules a repair out by.
+    pub fn broken(&self) -> impl Iterator<Item = &Broken> {
+        self.items.iter().flat_map(|it| match &it.chosen {
+            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => breaks.as_slice(),
+            Chosen::Supported { .. } | Chosen::ByDriver { .. } => &[],
+        })
+    }
+}
+
 /// The lead's choice for one item.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -72,8 +83,8 @@ impl Record for Choices {
                     Err(format!("{what}: nobody chooses a repair that two support"))
                 }
                 Chosen::ByDriver { .. } => Ok(()),
-                Chosen::Written { repair } => filled(&what, "repair", repair),
-                Chosen::Infeasible { why } => filled(&what, "reason", why),
+                Chosen::Written { repair, .. } => filled(&what, "repair", repair),
+                Chosen::Infeasible { why, .. } => filled(&what, "reason", why),
             }
         })
     }
@@ -110,7 +121,7 @@ pub enum Settled {
         condition: Wording,
         /// The repair chosen, where negotiators choose one (contract 18). None
         /// in a child's review, whose owner chooses.
-        choice: Option<Choice>,
+        choice: Option<Box<Choice>>,
     },
     /// The evidence refutes it.
     Refuted,
@@ -150,10 +161,29 @@ pub enum Chosen {
     Supported { candidate: usize },
     /// None had two supporters: the driver chose among the adequate ones.
     ByDriver { candidate: usize },
-    /// None was adequate: the driver wrote this one.
-    Written { repair: String },
-    /// None was adequate, and none is possible: the defect stays open.
-    Infeasible { why: String },
+    /// None was adequate: the driver wrote this one. `breaks` rules out each candidate
+    /// that somebody calls adequate all the same.
+    Written {
+        repair: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        breaks: Vec<Broken>,
+    },
+    /// None was adequate, as above, and none is possible: the defect stays open.
+    Infeasible {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        breaks: Vec<Broken>,
+    },
+}
+
+/// The architecture entry that a candidate breaks, by its file and line.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Broken {
+    pub candidate: usize,
+    pub file: String,
+    pub line: usize,
+    pub why: String,
 }
 
 impl Choice {
@@ -174,8 +204,15 @@ impl Choice {
         match chosen {
             Chosen::Supported { candidate } => wanted == Some(*candidate),
             Chosen::ByDriver { candidate } => wanted.is_none() && *candidate < candidates.len(),
-            // Each candidate is one that somebody calls adequate.
-            Chosen::Written { .. } | Chosen::Infeasible { .. } => candidates.is_empty(),
+            // Each candidate is one that somebody calls adequate, so each needs what
+            // rules it out.
+            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => {
+                wanted.is_none()
+                    && breaks.len() == candidates.len()
+                    && (0..)
+                        .zip(breaks)
+                        .all(|(at, it)| it.candidate == at && it.is_whole())
+            }
         }
     }
 
@@ -186,7 +223,7 @@ impl Choice {
             Chosen::Supported { candidate } | Chosen::ByDriver { candidate } => {
                 self.candidates.get(*candidate).map(|it| it.repair.as_str())
             }
-            Chosen::Written { repair } => Some(repair),
+            Chosen::Written { repair, .. } => Some(repair),
             Chosen::Infeasible { .. } => None,
         }
     }
@@ -212,8 +249,8 @@ impl Choice {
             all.iter().flat_map(|it| &it.supported_by),
         )?;
         match &self.chosen {
-            Chosen::Written { repair } => filled(what, "driver's repair", repair)?,
-            Chosen::Infeasible { why } => filled(what, "reason without a repair", why)?,
+            Chosen::Written { repair, .. } => filled(what, "driver's repair", repair)?,
+            Chosen::Infeasible { why, .. } => filled(what, "reason without a repair", why)?,
             Chosen::Supported { .. } | Chosen::ByDriver { .. } => {}
         }
         if Self::leaves(all, &self.chosen) {
@@ -221,6 +258,31 @@ impl Choice {
         } else {
             Err(format!("{what}: its repair wasn't chosen as it says"))
         }
+    }
+}
+
+impl Broken {
+    /// Read `<number> <file>:<line>: <why>`, where the number is from 1.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (number, entry) = text.split_once(' ')?;
+        // A directory's name can have a colon.
+        let ends = ARCHITECTURE.iter().filter_map(|name| {
+            let at = entry.find(&format!("{name}:"))?;
+            Some(at + name.len())
+        });
+        let (file, rest) = entry.split_at(ends.min()?);
+        let (line, why) = rest.strip_prefix(':')?.split_once(':')?;
+        let one = Self {
+            candidate: number.parse::<usize>().ok()?.checked_sub(1)?,
+            file: file.trim().to_owned(),
+            line: line.trim().parse().ok()?,
+            why: why.trim().to_owned(),
+        };
+        one.is_whole().then_some(one)
+    }
+
+    fn is_whole(&self) -> bool {
+        is_architecture(&self.file) && self.line > 0 && !self.why.trim().is_empty()
     }
 }
 
@@ -249,7 +311,8 @@ pub struct Stand {
     pub against: Vec<Answer>,
     /// What changed its mind.
     pub changed: Option<Evidence>,
-    /// Whether it takes each claim beside the item for the same defect.
+    /// Whether it takes each claim beside the item for the same defect, and what
+    /// it says so of other items.
     pub same: Vec<Same>,
 }
 

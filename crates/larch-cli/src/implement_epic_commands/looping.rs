@@ -5,7 +5,7 @@
 
 use super::binding::{Pace, epic_host, is_gitlab};
 use super::installation::{self, Admitted};
-use super::ledger::{self, Located, SessionStart};
+use super::ledger::{self, Located, OpenEnd, SessionStart, StartedBy};
 use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, older_locks,
     release_loop, take_loop,
@@ -122,6 +122,11 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             workdir: &workdir,
             limit: args.limit.as_deref(),
             asap: args.asap,
+            started_by: if args.by_person {
+                StartedBy::Person
+            } else {
+                StartedBy::Loop
+            },
             debugged: super::debugging::from_debugger(args.parent_context.as_deref())?,
         },
         args.continuation.as_deref(),
@@ -224,6 +229,8 @@ pub struct LoopPlace<'a> {
     pub limit: Option<&'a str>,
     /// `--asap`, which a refusal's command must keep (#10413).
     pub asap: bool,
+    /// Who starts this session (#10622).
+    pub started_by: StartedBy,
     /// `/run-and-debug` runs the epic (#9915).
     pub debugged: bool,
 }
@@ -551,6 +558,11 @@ fn start_two(
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
+                started_by: if two.new_loop {
+                    StartedBy::Person
+                } else {
+                    site.started_by
+                },
                 protocol: two.protocol,
                 scratch: site.scratch,
                 body: two.body,
@@ -743,8 +755,21 @@ fn conclude_trial(dir: &Path, epic_now: ledger::EpicNow<'_>) -> Result<Vec<Strin
 }
 
 pub fn end(args: &LoopEndArgs) -> Verb {
+    // Before anything is written, so that asking too early costs nothing.
+    let open = if args.cancel {
+        None
+    } else {
+        ledger::still_working(&args.dir)?
+    };
+    if let (Some(open), false) = (&open, args.ended) {
+        return Ok(Outcome::ok(vec![format!(
+            "working\t{}: nothing ended",
+            open.why
+        )]));
+    }
     let lookup = |name: &str| super::bindings::env(name);
-    end_printed(&args.dir, &lookup, &Pace::real(), args.cancel).map(Outcome::ok)
+    let (dir, pace) = (&args.dir, Pace::real());
+    end_printed(dir, &lookup, &pace, args.cancel, open.as_ref()).map(Outcome::ok)
 }
 
 /// What `loop-end` prints: the lines of [`end_loop_as`], those of the clones
@@ -758,8 +783,9 @@ pub fn end_printed(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     cancel: bool,
+    told: Option<&OpenEnd>,
 ) -> Result<Vec<String>, String> {
-    let (mut lines, left, terminal) = end_loop_as(dir, lookup, pace, cancel)?;
+    let (mut lines, left, terminal) = end_loop_as(dir, lookup, pace, cancel, told)?;
     lines.extend(left);
     lines.extend(terminal.map(Terminal::line));
     Ok(lines)
@@ -772,7 +798,7 @@ pub fn end_loop(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
-    end_loop_as(dir, lookup, pace, false).map(|(lines, ..)| lines)
+    end_loop_as(dir, lookup, pace, false, None).map(|(lines, ..)| lines)
 }
 
 /// The lines of a `loop-end`, those of the clones its cleaning left, and how
@@ -782,7 +808,8 @@ type Ended = (Vec<String>, Vec<String>, Option<Terminal>);
 /// `loop-end` (section 7, The loop driver). Every end but `start` lets go
 /// of the loop's lock when it holds this loop's process, and names how the
 /// invocation ended (#9795). The second lines are of the clones the end's
-/// cleaning left. `cancel` is the operator's cancellation.
+/// cleaning left. `cancel` is the operator's cancellation, `told` what
+/// `--ended` outweighed.
 ///
 /// # Errors
 /// Refuses a loop that is not protocol 2's, and fails on a file error, or when
@@ -792,6 +819,7 @@ fn end_loop_as(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     cancel: bool,
+    told: Option<&OpenEnd>,
 ) -> Result<Ended, String> {
     check_loop_pin(dir)?;
     let epic = read(dir, "epic").trim().to_owned();
@@ -800,7 +828,7 @@ fn end_loop_as(
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let (lines, terminal) = if dir.join(ledger::LEDGER).exists() {
         let root = lookup("CLAUDE_PLUGIN_ROOT");
-        ledger::conclude(dir, &ledger::read_epic, pace, root.as_deref(), cancel)?
+        ledger::conclude(dir, &ledger::read_epic, pace, root.as_deref(), cancel, told)?
     } else {
         let lines = conclude_trial(dir, &ledger::read_epic)?;
         let terminal = Terminal::of(&lines, lines[0].starts_with("ask"));

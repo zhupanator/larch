@@ -66,15 +66,23 @@ pub(super) fn red_project(request: &Request) -> String {
     evidence.map_or_else(String::new, |project| project.to_ascii_lowercase())
 }
 
-/// The steps of `table` whose project's default branch an agent of this session
-/// was given to repair. The session command tells of requests that can't be
-/// read, and starts nothing meanwhile.
+/// The projects whose default branch was red at the first look of a run that a
+/// person started, in small letters and one a line, until each is repaired.
+pub(super) const RED_AT_START: &str = "red-main-at-start";
+
+/// The steps of `table` whose project was red at the start of the run and is
+/// repaired by an agent of this session. The session command tells of requests
+/// that can't be read, and starts nothing meanwhile.
 pub(super) fn repaired(run: &Run, table: &StateTable) -> Vec<String> {
     let requests = requests_of(&red_dir(run)).unwrap_or_default();
     let open = requests
         .iter()
         .filter(|request| request.is_open() && request.given.is_some());
-    let projects: Vec<String> = open.map(red_project).collect();
+    let first = run.read(RED_AT_START);
+    let projects = open.map(red_project);
+    let projects: Vec<String> = projects
+        .filter(|project| first.lines().any(|own| own == project))
+        .collect();
     let steps = table.steps.iter().filter(|step| of_any(step, &projects));
     steps.map(|step| step.name.clone()).collect()
 }

@@ -7,7 +7,8 @@
 //! replaced by the session cannot lose it.
 
 use super::super::{
-    lift::NOTE_SEPARATOR,
+    is_token,
+    lift::{NOTE_BOUNDARY, NOTE_SEPARATOR},
     split::noted_parts,
     table::{StateTable, Step, StepKind, StepState},
 };
@@ -16,6 +17,43 @@ use std::fmt::Write as _;
 
 /// A step's record of who holds the rest of its issue: `<text>\t<steps>`.
 pub const LEFT_TSV: &str = "left.tsv";
+
+/// How the note's entry of a `left` begins.
+pub(in super::super) const ENTRY: &str = "left: ";
+
+/// What the owner of a step under protocol 3 named last as its `left`.
+///
+/// It becomes that of the agreement which larch writes. The account never says it. It
+/// holds [`NOTHING`] once taken back, so that no older copy comes in its place.
+pub const REST: &str = "rest.md";
+
+/// How a hand-back says that nothing is left.
+pub const NOTHING: &str = "none";
+/// The hand-back's field for it.
+pub const LEFT: &str = "left";
+
+/// What a hand-back says of the rest of the step's issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Left {
+    /// Nothing: a short hand-back left the field out, and what an earlier one said
+    /// stands.
+    Unsaid,
+    /// That the pull requests do the whole issue.
+    Nothing,
+    /// This text, of what they don't do.
+    Rest(String),
+}
+
+impl Left {
+    /// What is left, if it names something.
+    #[must_use]
+    pub fn rest(&self) -> Option<&str> {
+        match self {
+            Self::Rest(text) => Some(text),
+            Self::Unsaid | Self::Nothing => None,
+        }
+    }
+}
 
 /// Who holds the rest of a step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -118,10 +156,14 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
-/// The note's entry of a hand-back's `text`, up to its steps. A `|`, which no
-/// note may hold, is written as `/`.
+/// `text` as a step's note may hold it: a `|`, which none may, is written as `/`.
+fn in_note(text: &str) -> String {
+    flat(text).replace('|', "/")
+}
+
+/// The note's entry of a hand-back's `text`, up to its steps.
 fn entry_start(text: &str) -> String {
-    format!("left: {}, in step ", flat(text).replace('|', "/"))
+    format!("{ENTRY}{}, in step ", in_note(text))
 }
 
 /// The note up to its first entry [`noted`] wrote: one of a text that `tsv`,
@@ -139,7 +181,7 @@ fn before_left<'a>(note: &'a str, tsv: &str) -> &'a str {
             if note.starts_with(&entry) {
                 Some(0)
             } else {
-                note.find(&format!("; {entry}"))
+                note.find(&format!("{NOTE_BOUNDARY}{entry}"))
             }
         })
         .min();
@@ -216,13 +258,13 @@ pub fn holders(table: &StateTable, name: &str, text: &str, tsv: &str) -> Result<
 
 /// The line for the session: `remainder linked <steps>`, or
 /// `remainder add <new step> <issue> <step> the rest of <issue> after step
-/// <step>: <text>`.
+/// <step>: <text>`, the text as the state's notes hold it.
 fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
     match holders {
         Holders::Linked(steps) => format!("remainder linked {}", steps.join(",")),
         Holders::Add(new) => format!(
             "remainder add {new} {issue} {name} the rest of {issue} after step {name}: {}",
-            flat(text)
+            in_note(text)
         ),
     }
 }
@@ -239,6 +281,32 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
     } else {
         Some(format!("{note}{NOTE_SEPARATOR}{entry}"))
     }
+}
+
+/// `note` without each entry that [`noted`] wrote, by the texts that `tsv`, the
+/// step's `left.tsv`, keeps: a text may have a `; ` of its own.
+#[must_use]
+pub fn without(note: &str, tsv: &str) -> String {
+    let mut rest = note.to_owned();
+    for (text, _) in tsv.lines().filter_map(|line| line.rsplit_once('\t')) {
+        let entry = entry_start(text);
+        let mut from = 0;
+        while let Some(found) = rest[from..].find(&entry) {
+            let at = from + found;
+            let steps = at + entry.len();
+            let end = rest[steps..]
+                .find(NOTE_BOUNDARY)
+                .map_or(rest.len(), |after| steps + after);
+            let begins = at == 0 || rest[..at].ends_with(NOTE_BOUNDARY);
+            if begins && rest[steps..end].trim().split(',').all(is_token) {
+                rest.replace_range(at..end, "");
+                from = at;
+            } else {
+                from = steps;
+            }
+        }
+    }
+    rest
 }
 
 /// Link `name`'s `left` to the steps that hold the rest, or name the step

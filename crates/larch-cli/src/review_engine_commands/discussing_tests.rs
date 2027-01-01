@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod review_engine_discussing_tests {
     use super::super::{
-        discussing::{Held, Negotiated, Negotiator, Step},
+        discussing::{EVIDENCE, Held, Negotiated, Negotiator, Step, keep_evidence},
         driving::{Brought, Out},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
@@ -1044,6 +1044,59 @@ mod review_engine_discussing_tests {
         grand.open().keep_choices(&chosen).expect("restored");
         assert_eq!(grand.open().next(), Ok(Step::Settled(settled)));
     }
+    /// Behavior 6 and 7 of #10626: the driver has the architecture files and the PRs' own
+    /// words beside its request, and rules a repair out only by an entry that is there.
+    #[test]
+    fn the_driver_rules_a_repair_out_by_an_entry_that_is_there() {
+        let grand = Grand::new(&["acme~widgets@main"]);
+        for exchange in [1, 2] {
+            grand.exchange(exchange, ["a", "b", "c"]);
+        }
+        let Ok(Step::Choose(file)) = grand.open().next() else {
+            panic!("a choice is asked for");
+        };
+        let request = fs::read_to_string(&file).expect("request");
+        let by = |entry: &str| {
+            let line = |number| format!("breaks: {number} {entry}: it loses one\n");
+            let lines = [1, 2, 3].map(line).concat();
+            let own = format!("## C1-R1-B001. infeasible: no way\n{lines}");
+            grand.open().lead_chooses(&answer(&request, &own))
+        };
+        let entry = "acme~widgets@main/ARCHITECTURAL_INVARIANTS.md:3";
+        assert!(by(entry).is_err(), "there are no architecture files");
+        let texts = [
+            (
+                "rules/acme~widgets@main/ARCHITECTURAL_INVARIANTS.md",
+                "# I\n\n### I-1\n",
+            ),
+            ("epic/changes/a.md", "# A PR\n"),
+            ("epic/changes.md", "the index"),
+        ];
+        let texts = texts.map(|(name, text)| (name.to_owned(), text.to_owned()));
+        keep_evidence(&grand.dir, &texts).expect("kept");
+        let beside_of = |name: &str| file.with_file_name(EVIDENCE).join(name);
+        let beside = |name: &str| fs::read_to_string(beside_of(name));
+        assert_eq!(beside(&texts[0].0).ok().as_ref(), Some(&texts[0].1));
+        assert_eq!(beside(&texts[1].0).ok().as_ref(), Some(&texts[1].1));
+        assert!(beside(&texts[2].0).is_err());
+        for other in [
+            "ARCHITECTURAL_INVARIANTS.md:3",
+            "acme~widgets@main/ARCHITECTURAL_GUIDELINES.md:3",
+            "x/../acme~widgets@main/ARCHITECTURAL_INVARIANTS.md:3",
+            "acme~widgets@main/ARCHITECTURAL_INVARIANTS.md:2",
+            "acme~widgets@main/ARCHITECTURAL_INVARIANTS.md:4",
+        ] {
+            let why = by(other).expect_err(other);
+            assert!(why.contains("is no entry of an architecture file"), "{why}");
+        }
+        by(entry).expect("ruled out");
+        assert!(matches!(grand.open().next(), Ok(Step::Settled(_))));
+        // What is on record counts only while the entry is there.
+        fs::write(beside_of(&texts[0].0), "# I\n").expect("cut");
+        let why = grand.open().next().expect_err("no such line");
+        assert!(why.contains("is no entry of an architecture file"), "{why}");
+    }
+
     /// Acceptance 6 of #9565 on this side: a settled round has its findings on
     /// disk, and the driver words them where the epic landed in two projects.
     #[test]

@@ -165,10 +165,12 @@ fn about(asked: &str) -> String {
     words.chars().take(ABOUT).collect()
 }
 
-/// The entry for the run's decision `choice` on what was `asked`, the one after `had`:
-/// its number keeps one that says the same apart. `of` is [`of_question`], or empty.
-/// `None` when `had` has it, since a call that was cut off is made again: a question is
-/// decided once, and what was open of a step not twice in a row in the same words.
+/// The entry for the run's decision `choice` on what was `asked`.
+///
+/// It is the one after `had`: its number keeps one that says the same apart. `of` is
+/// [`of_question`], or empty. `None` when `had` has it, since a call that was cut off is
+/// made again: a question is decided once, and what was open of a step not twice in a row
+/// in the same words.
 #[must_use]
 pub fn entry<'a>(
     had: impl Iterator<Item = &'a str>,

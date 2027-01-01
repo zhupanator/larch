@@ -584,6 +584,9 @@ mod tests {
         all.pop();
         let (runs_now, _) = ask!(answers("disabled_manually"), |own| own.runs());
         assert_eq!(found(runs_now.expect("runs")), all);
+        // An unknown state doesn't say so (#10690).
+        let (runs_now, _) = ask!(answers("odd"), |own| own.runs());
+        assert!(runs_now.expect_err("odd").detail.contains("unknown state"));
         // Two of one name are told apart by their files.
         let answers = vec![
             repo(),
@@ -717,7 +720,7 @@ mod tests {
     }
 
     fn commit(statuses: &[Value], suites: &[Value]) -> Value {
-        json!({"status": {"contexts": statuses},
+        json!({"parents": {"nodes": []}, "status": {"contexts": statuses},
             "checkSuites": {"totalCount": suites.len(), "nodes": suites}})
     }
 
@@ -839,7 +842,6 @@ mod tests {
     /// whole, is unread and never green.
     #[tokio::test]
     async fn checks_that_github_shows_no_list_of_are_unread() {
-        const REPOSITORY: &str = "/data/repository";
         const HISTORY: &str = "/data/repository/defaultBranchRef/target/history";
         let good = json!("SUCCESS");
         let own = || {
@@ -878,6 +880,20 @@ mod tests {
                 ],
                 false,
             ),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/parents", "nodes")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    branch_without("/data/repository/object", "entries"),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
             (vec![branch_without(HISTORY, "nodes")], false),
             (
                 vec![
@@ -899,11 +915,19 @@ mod tests {
             let unread = checked.expect("an answer").unread;
             assert_eq!(unread.is_none(), is_whole, "{unread:?}: {log:#?}");
         }
-        // Without the list of workflow files nobody knows what there is to wait for.
-        let answers = vec![branch_without(REPOSITORY, "object"), read_suites(&[read()])];
+        // A failure that is known stays one without the list of workflow files.
+        let failed = commit(&[status("deploy", "FAILURE")], &[]);
+        let (method, path, code, answer) = branch(&[], &[failed]);
+        let answers = vec![(
+            method,
+            path,
+            code,
+            without(answer, "/data/repository", "object"),
+        )];
         let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
-        let state = checked.expect("an answer").state;
-        assert_eq!(state, BranchState::Open(Vec::new()));
+        let checked = checked.expect("an answer");
+        assert_eq!(failed_of(&checked.state), Some(vec!["deploy"]));
+        assert!(checked.unread.expect("unread").contains("workflow files"));
     }
 
     /// An older failure that a commit in between ended is no failure, and only

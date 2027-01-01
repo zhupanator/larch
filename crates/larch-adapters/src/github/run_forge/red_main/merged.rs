@@ -140,7 +140,11 @@ fn commit(row: &Value) -> Commit {
     let count = row
         .pointer("/checkSuites/totalCount")
         .and_then(Value::as_u64);
+    // The first commit of all has none. Without the list nobody knows whether it is.
+    let parents = rows(row, "/parents/nodes")
+        .filter(|all| all.iter().all(|parent| !text(parent, "oid").is_empty()));
     let unread = match (statuses, suites, count) {
+        _ if parents.is_none() => Some("shows no readable parents"),
         (Some(_), Some(suites), Some(count)) => (count > suites.len() as u64)
             .then_some("has more check suites than GitHub lists at once"),
         _ => Some("shows no readable checks"),
@@ -306,6 +310,10 @@ impl GitHubRepair<'_> {
         let why = |commit: &Commit| Some((commit.id.clone(), commit.unread?));
         if let Some((id, why)) = branch.commits.iter().find_map(why) {
             branch.unread = Some(format!("{id} {why}, so not all were read"));
+        }
+        if branch.files.is_none() {
+            let why = "the answer shows no list of the workflow files";
+            branch.unread.get_or_insert_with(|| why.to_owned());
         }
         branch
     }
@@ -498,7 +506,16 @@ impl GitHubRepair<'_> {
         };
         let own = route(&repository, &format!("actions/workflows/{id}"));
         match self.forge.get(&own).await {
-            Ok(answer) => Ok(text(&answer, "state") == "active"),
+            Ok(answer) => match text(&answer, "state").as_str() {
+                "active" => Ok(true),
+                "deleted" | "disabled_fork" | "disabled_inactivity" | "disabled_manually" => {
+                    Ok(false)
+                }
+                state => {
+                    let why = format!("the workflow {id} is in the unknown state {state:?}");
+                    Err(failure(FailureKind::Other, why))
+                }
+            },
             Err(error) if error.kind == FailureKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
@@ -530,7 +547,7 @@ impl GitHubRepair<'_> {
                 .judged(&branch.commits, |_, _| true, &mut suites, &mut unread)
                 .await?;
         }
-        if branch.files.is_none() {
+        if branch.commits.is_empty() && branch.unread.is_some() {
             // Nothing was read.
             state = BranchState::Open(Vec::new());
         }

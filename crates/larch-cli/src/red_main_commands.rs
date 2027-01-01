@@ -31,7 +31,7 @@ use larch_core::{
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
         enter::{Entered, Entry, RepairForge, enter, is_green},
-        land::LandForge,
+        land::{LandForge, Own, replace_agent},
     },
     validate_process_identity,
 };
@@ -70,6 +70,9 @@ pub struct EnterArguments {
     /// The repository as owner/name; the one of this directory by default.
     #[arg(long)]
     repo: Option<String>,
+    /// The agent that repairs, by the name that `/implement-epic` gave it.
+    #[arg(long)]
+    repair: Option<String>,
     /// The skill that asks.
     #[arg(long, value_enum)]
     skill: SkillArgument,
@@ -106,12 +109,32 @@ pub fn run(command: &RedMainCommand) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The answer to an agent whose repair larch has given to another one; `None` for any
+/// other caller.
+fn replaced(command: &RedMainCommand) -> Result<Option<&'static str>, String> {
+    let (repo, repair, answer) = match command {
+        RedMainCommand::Enter(own) => (&own.repo, &own.repair, "RED_MAIN=claimed\n"),
+        RedMainCommand::Review(own) => (&own.repo, &own.repair, "RED_MAIN_REVIEW=not-mine\n"),
+        RedMainCommand::Land(own) => (&own.repo, &own.repair, "RED_MAIN_LAND=not-mine\n"),
+        RedMainCommand::GiveUp(own) => (&own.repo, &own.repair, "RED_MAIN_CLAIM=not-mine\n"),
+    };
+    let Some(repair) = repair else {
+        return Ok(None);
+    };
+    let (sessions, token) = Sessions::open(&Place::of(repo.as_deref())?)?;
+    Ok(sessions.is_replaced(&token, repair)?.then_some(answer))
+}
+
 /// What the command prints.
 pub fn told(command: &RedMainCommand) -> String {
+    let replaced = replaced(command);
+    if let Ok(Some(answer)) = replaced {
+        return answer.to_owned();
+    }
     let (key, answer) = match command {
         RedMainCommand::Enter(arguments) => {
             let again = || enter_command(arguments);
-            let entered = wait(again, arguments.wait_seconds, thread::sleep);
+            let entered = replaced.and_then(|_| wait(again, arguments.wait_seconds, thread::sleep));
             ("RED_MAIN", entered.map(|own| answer(&own)))
         }
         RedMainCommand::Review(arguments) => {
@@ -160,6 +183,30 @@ fn wait(
 pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
     let place = Place::for_epic(project, is_gitlab)?;
     enter_at(&place, SkillArgument::ImplementEpic, true)
+}
+
+/// Take the repair of `project` from its agent `repair`, which fell silent: no command
+/// of it is answered as the owner's any more. Whether that is done; else a merge that it
+/// asked for is waited for.
+///
+/// # Errors
+/// Why nothing is known, or the session's file can't be written.
+pub fn replace_agent_for_epic(
+    project: &str,
+    is_gitlab: bool,
+    repair: &str,
+) -> Result<bool, String> {
+    let place = Place::for_epic(project, is_gitlab)?;
+    let (sessions, token) = Sessions::open(&place)?;
+    sessions.replace(&token, repair)?;
+    let own = Own {
+        token: &token,
+        now: jiff::Timestamp::now().as_second(),
+        waited: 0,
+    };
+    place.ask(own.now, async |forge| {
+        replace_agent(forge, forge, own).await
+    })
 }
 
 /// Whether the emergency issue `number` of `project` is open.
@@ -488,6 +535,32 @@ impl Sessions {
     fn keep_reported(&self, reported: &BTreeSet<Seen>) -> Result<(), String> {
         let text = serde_json::to_string(reported).map_err(|error| error.to_string())?;
         self.write(REPORTED_FILE, &text)
+    }
+
+    /// The file of the agents of the session with `token` whose repair another one has.
+    fn replaced_file(&self, token: &str) -> PathBuf {
+        self.directory.join(format!("{token}.d")).join("replaced")
+    }
+
+    fn is_replaced(&self, token: &str, repair: &str) -> Result<bool, String> {
+        let path = self.replaced_file(token);
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(text.lines().any(|own| own == repair)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("who repairs can't be read: {error}")),
+        }
+    }
+
+    fn replace(&self, token: &str, repair: &str) -> Result<(), String> {
+        if self.is_replaced(token, repair)? {
+            return Ok(());
+        }
+        let path = self.replaced_file(token);
+        let directory = self.directory.join(format!("{token}.d"));
+        make_private(&directory)?;
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        private_atomic_write(&path, &format!("{text}{repair}\n"), &directory)
+            .map_err(|error| error.to_string())
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {

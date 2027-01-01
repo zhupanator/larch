@@ -549,6 +549,16 @@ impl Claim {
         self.lead = self.incidents.first().map(|one| one.id.clone());
     }
 
+    /// Have the repair made anew, in a branch of its own. What was made for it before
+    /// is no longer of it.
+    pub(super) fn start_over(&mut self) {
+        self.repair = Repair::Working;
+        self.renew_branch();
+        for incident in &mut self.incidents {
+            incident.in_repair = false;
+        }
+    }
+
     fn give_to(&mut self, me: &Me<'_>) {
         self.renew_branch();
         self.owner = Some(me.owner());

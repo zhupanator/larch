@@ -554,6 +554,7 @@ Under protocol 3 the operator is asked at a wall alone (#10679): what no agent o
 | A PR merged with commits that nobody read, or at another head than the agreed one | The step ends with that in its note. The epic's final review reads it, and until then it counts as open |
 | Nobody can tell whether a job of a broken session still runs | A person is asked: silence says nothing of a job |
 | An agent of a broken session, or one past its time, whose end nobody can tell | After an hour of silence it counts as ended. Its jobs are stopped, and then its clones are moved to `clones-left` and can't push any more, its late results are refused, and its successor makes a clone of its own |
+| The agent of this session that repairs a red default branch, silent for an hour | It counts as ended. The claim and the emergency issue stay, and a new agent makes the repair in a clone and a branch of its own. `red-main` answers the first one `claimed` or `not-mine`, and never merges its change. A merge that GitHub or GitLab already queued is waited for first |
 | A person closed the issue of an unfinished step | The step is given up while the issue is closed. Nobody opens it again |
 | An issue that can't be adopted | It stays a step, and the hand-back says so |
 | Anything else: a skill's stop, a chore that was refused or stopped partway, a PR that its author closed, an unclear record, an owner's question | `judge question:<q>`, or the owner's result: the session decides with `settle-alone`, or gives the step up |
@@ -3795,7 +3796,8 @@ Each scenario runs from the first child to the closed epic on both fake forges:
 | `a_red_branch_is_repaired_first_…`, in `tests/red_epic.rs` | the default branch of a repository without any of larch's names is red at the start, read by the real `red-main enter`: one claim, one issue and one agent, and the project's step waits. The call of `session` is the one of the installed brief |
 | `a_branch_that_turns_red_holds_nothing_…`, in `tests/red_epic.rs` | the first merge turns the default branch red: the next step starts, is reviewed and lands before the repair ends |
 | `a_repair_outlives_its_session_…`, in `tests/red_epic.rs` | the session breaks off while its repair is under way: the next one waits for that agent and starts no second |
-| `a_repair_that_may_have_ended_is_asked_about`, in `tests/red_epic.rs` | the same, but the agent fell silent: no other repair starts, and the session ends for the operator |
+| `a_repair_that_may_have_ended_is_waited_for`, in `tests/red_epic.rs` | the same, but the agent fell silent: no other repair starts before its hour is over, and nobody is asked |
+| `a_silent_repair_is_made_anew_…`, in `tests/red_epic.rs` | the repair's agent of this session falls silent: after an hour a second one repairs the branch, the first one's commands are refused, and the epic closes |
 | `a_red_branch_is_repaired_beside_the_last_review_…`, in `tests/red_epic.rs` | all steps are finished and the epic's review is due when a new session first sees that the branch is red: it repairs the branch, waits for the agent and closes the epic |
 | `a_session_ends_after_the_repair_of_an_earlier_one`, in `tests/red_epic.rs` | that session breaks off as well, and the branch is green and the epic's review done while its repair's agent still works: the next session waits for that agent alone |
 | `the_next_run_ends_a_repair_whose_session_is_gone`, in `tests/red_epic.rs` | a run ended after its repair was merged: the first call of the next one closes the issue and the claim |

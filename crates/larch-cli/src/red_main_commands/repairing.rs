@@ -31,7 +31,10 @@ const REVIEW_FILE: &str = "review.json";
 pub struct ReviewArguments {
     /// The repository as owner/name; the one of this directory by default.
     #[arg(long)]
-    repo: Option<String>,
+    pub(super) repo: Option<String>,
+    /// The agent that repairs, by the name that `/implement-epic` gave it.
+    #[arg(long)]
+    pub(super) repair: Option<String>,
     /// The number of the repair's pull request.
     #[arg(long)]
     change: u64,
@@ -50,7 +53,10 @@ enum Tool {
 pub struct LandArguments {
     /// The repository as owner/name; the one of this directory by default.
     #[arg(long)]
-    repo: Option<String>,
+    pub(super) repo: Option<String>,
+    /// The agent that repairs, by the name that `/implement-epic` gave it.
+    #[arg(long)]
+    pub(super) repair: Option<String>,
     /// The number of the repair's pull request.
     #[arg(long)]
     change: u64,
@@ -66,7 +72,10 @@ pub struct LandArguments {
 pub struct GiveUpArguments {
     /// The repository as owner/name; the one of this directory by default.
     #[arg(long)]
-    repo: Option<String>,
+    pub(super) repo: Option<String>,
+    /// The agent that repairs, by the name that `/implement-epic` gave it.
+    #[arg(long)]
+    pub(super) repair: Option<String>,
 }
 
 /// The last review of this session's repair. Only this machine has it, so what
@@ -220,6 +229,11 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
         rounds,
         agreed,
     };
+    if let Some(repair) = &arguments.repair
+        && sessions.is_replaced(&token, repair)?
+    {
+        return Ok("RED_MAIN_REVIEW=not-mine\n".to_owned());
+    }
     sessions.keep_reviewed(&token, &reviewed)?;
     Ok(format!(
         "RED_MAIN_REVIEW={}\nRED_MAIN_ROUND={rounds}\nRED_MAIN_OUTPUT={}\n",

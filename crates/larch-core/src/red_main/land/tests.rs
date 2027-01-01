@@ -2,11 +2,12 @@
 mod land_tests {
     use super::super::{
         Agreed, Checks, LandForge, Landing, Look, Merge, Own, change_own, give_up, land,
+        replace_agent, set,
     };
     use crate::{
         implement_epic::forge::RunFuture,
         red_main::{
-            claim::{Change, Me, Repair},
+            claim::{Change, Claim, Me, Repair},
             enter::{
                 ChangeNow, Entry,
                 tests::enter_tests::{Fake, Session, block_on, commit, done, session},
@@ -185,6 +186,75 @@ mod land_tests {
             panic!("{:?}", claim.repair);
         };
         assert_eq!((change.number, change.head, taken), (7, commit(71), true));
+    }
+
+    /// Another agent of the session makes the repair anew. What the first one still brings
+    /// is not merged, also when it was about to ask for the merge (#10695).
+    #[test]
+    fn a_repair_taken_from_its_agent_needs_another_change() {
+        let a = session("a");
+        let own = |now| Own {
+            token: a.at(now).token,
+            now,
+            waited: 0,
+        };
+        let change = Change {
+            number: 7,
+            head: commit(70),
+        };
+        let states = [
+            Repair::Working,
+            Repair::Waiting {
+                change: change.clone(),
+                taken: true,
+            },
+            Repair::Submitted {
+                change: change.clone(),
+            },
+        ];
+        for state in states {
+            let (fake, pull) = repair(&a, Merge::Asked);
+            let change_to = |claim: &mut Claim| claim.repair = state.clone();
+            block_on(change_own(&fake, own(1), &change_to)).expect("a record");
+            let before = fake.claim().expect("a claim");
+            if matches!(state, Repair::Submitted { .. }) {
+                // The queue decides first.
+                pull.change(|look| look.is_queued = true);
+                assert_eq!(block_on(replace_agent(&fake, &pull, own(2))), Ok(false));
+                assert_eq!(fake.claim().map(|now| now.repair), Some(state.clone()));
+                pull.change(|look| look.is_queued = false);
+            }
+            assert_eq!(block_on(replace_agent(&fake, &pull, own(3))), Ok(true));
+            let after = fake.claim().expect("a claim");
+            assert_eq!(after.repair, Repair::Working);
+            assert_ne!(after.branch(), before.branch());
+            assert!(after.is_owned_by(a.at(3).token));
+            assert_eq!(after.incidents[0].issue, before.incidents[0].issue);
+            // The first one's review and change are of the repair before.
+            let agreed = Agreed {
+                number: 7,
+                head: &commit(70),
+                generation: before.generation,
+            };
+            let landing = block_on(land(&fake, &pull, own(4), agreed, true, false));
+            assert!(matches!(landing, Ok(Landing::Unfit(_))), "{landing:?}");
+            let asks = Repair::Submitted {
+                change: change.clone(),
+            };
+            let late = set(&fake, own(5), &change, asks, Some(before.generation));
+            assert_eq!(block_on(late), Ok(None));
+            assert_eq!(fake.claim().map(|now| now.repair), Some(Repair::Working));
+            assert_eq!(pull.merges(), 0);
+        }
+        // What is merged stands.
+        let (fake, pull) = repair(&a, Merge::Asked);
+        let merged = Repair::Verifying {
+            merge_commit: commit(71),
+        };
+        let change_to = |claim: &mut Claim| claim.repair = merged.clone();
+        block_on(change_own(&fake, own(1), &change_to)).expect("a record");
+        assert_eq!(block_on(replace_agent(&fake, &pull, own(2))), Ok(true));
+        assert_eq!(fake.claim().map(|now| now.repair), Some(merged));
     }
 
     #[test]

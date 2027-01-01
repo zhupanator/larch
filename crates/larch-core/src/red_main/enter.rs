@@ -989,11 +989,7 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
         }
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {
-            claim.repair = Repair::Working;
-            claim.renew_branch();
-            for incident in &mut claim.incidents {
-                incident.in_repair = false;
-            }
+            claim.start_over();
         }
     }
     Ok(claim)

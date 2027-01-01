@@ -37,6 +37,7 @@ use super::{
     steps,
     watching::{self, AgentEnd, mtime, price_now},
 };
+use crate::red_main_commands::replace_agent_for_epic;
 use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
@@ -862,7 +863,8 @@ impl Driver<'_> {
             }
             self.acknowledge(&dir, &mut request, evidence)?;
             let name = format!("red-main:{}", red_project(&request));
-            match request.stands(&evidence.seen(&request), Back::Read) {
+            let seen = evidence.seen(&request);
+            match request.stands(&seen, Back::Read) {
                 Stands::Done => {
                     request.end(self.pace.now(), How::Result, "-");
                     save(&dir, &request)?;
@@ -871,7 +873,14 @@ impl Driver<'_> {
                     view.stop(&name, "its repair may have started");
                     view.acts.push(self.confirm_act(&request));
                 }
-                _ => view.hold(&name, "its repair is at work"),
+                _ => match self.replaces(&dir, &mut request, &seen) {
+                    Ok(true) => {}
+                    Ok(false) => view.hold(&name, "its repair is at work"),
+                    Err(why) => {
+                        let why = format!("its agent fell silent, and keeps the repair yet: {why}");
+                        view.hold(&name, &why);
+                    }
+                },
             }
         }
         // `start-run` may have made another run of this session since.
@@ -889,6 +898,38 @@ impl Driver<'_> {
             view.red.push(project.clone());
         }
         Ok(())
+    }
+
+    /// Whether the agent of the repair `request` has been silent for so long that it
+    /// counts as ended. Another one then makes the repair anew, in a clone and a branch of
+    /// its own, and no command of the first is answered as the owner's any more.
+    fn replaces(&self, dir: &Path, request: &mut Request, seen: &Seen) -> Result<bool, String> {
+        let (Seen::Unread(_), Some(agent)) = (seen, request.agent_id()) else {
+            if request.asked.take().is_some() {
+                save(dir, request)?;
+            }
+            return Ok(false);
+        };
+        let who = format!("agent-{agent}");
+        let now = self.pace.now();
+        let Some(since) = request.asked else {
+            request.asked = Some(now);
+            save(dir, request)?;
+            return Ok(false);
+        };
+        if now - since < recovering::SILENT_SECONDS {
+            return Ok(false);
+        }
+        let is_gitlab = super::binding::is_gitlab(&self.run.epic());
+        let project = red_project(request);
+        if !replace_agent_for_epic(&project, is_gitlab, &repair_id(request))? {
+            return Err("the merge that it asked for hasn't ended".to_owned());
+        }
+        recovering::count_ended(self.run, &who)?;
+        let why = "it was silent for an hour, so it counts as ended";
+        request.end(now, How::NoResult, why);
+        save(dir, request)?;
+        Ok(true)
     }
 
     fn request(
@@ -1834,7 +1875,8 @@ impl Driver<'_> {
             let earlier = earlier
                 .filter(|of| of.eq_ignore_ascii_case(project))
                 .count();
-            request.launch = Some(red_launch(self.ports.root, project, earlier));
+            let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
+            request.launch = Some(launch);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_act(&request));
@@ -2639,9 +2681,15 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// The call that repairs the red default branch of `project` after `made`
+/// What tells the agent of the repair `request` from every other one of its session, also
+/// of another run.
+fn repair_id(request: &Request) -> String {
+    format!("{}-{}", request.number, request.made)
+}
+
+/// The call that repairs the red default branch of `project` as `id`, after `made`
 /// others, whose descriptions are never its own.
-fn red_launch(root: &str, project: &str, made: usize) -> Launch {
+fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
     let again = if made == 0 {
         String::new()
     } else {
@@ -2651,7 +2699,7 @@ fn red_launch(root: &str, project: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
         ),
         ..Launch::default()
     }

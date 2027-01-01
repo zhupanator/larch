@@ -584,6 +584,89 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
+    /// The repair's agent of this session falls silent. After an hour a second one makes
+    /// the repair anew, and whatever the first one still does changes nothing (#10695).
+    fn a_silent_repair_is_made_anew(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Quiet);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let dir = whole.host.run.dir.join("red-main");
+        let agent = |at: usize| {
+            let request = requests_of(&dir).expect("the repairs").remove(at);
+            let prompt = request.launch.expect("its call").prompt;
+            let (_, id) = prompt.split_once("--repair ").expect("its name");
+            id.split(' ').next().expect("a word").to_owned()
+        };
+        let first = agent(0);
+        let asked = |words: &[&str], repair: &str| {
+            let line = [&["red-main"], words, &["--repo", app, "--repair", repair]].concat();
+            let text = told(&Line::try_parse_from(line).expect("a command").command);
+            text.lines().next().expect("a line").to_owned()
+        };
+        let claim = || {
+            let text = branch.state(|own| own.claim.as_ref().expect("a claim").text.clone());
+            Claim::parse(&text).expect("a record")
+        };
+        let before = claim();
+        assert_eq!(asked(&ENTER, &first), "RED_MAIN=mine");
+        let at = |minutes: i64| {
+            let pace = Pace::fake(Host::now() + minutes * 60);
+            whole.host.call_at(&pace, &[]).expect("session").lines
+        };
+        assert_eq!(at(50)[0], "action wait -");
+        let lines = at(61);
+        assert_eq!(lines[0], "action start @red-main.2", "{lines:?}");
+        let again = format!("{described} 2");
+        assert!(lines.contains(&format!("description {again}")));
+
+        // The claim and its issue stay, and the branch is another.
+        let after = claim();
+        assert_eq!(
+            after.owner.map(|own| own.token),
+            before.owner.as_ref().map(|own| own.token.clone())
+        );
+        assert_ne!(after.generation, before.generation);
+        assert_eq!((branch.owners(), branch.open()), (1, vec![true]));
+        let text = || branch.state(|own| own.claim.as_ref().map(|own| own.text.clone()));
+        let stored = text();
+        let land = ["land", "--change", "5", "--may-merge"];
+        for (words, answer) in [
+            (&ENTER[..], "RED_MAIN=claimed"),
+            (&["review", "--change", "5"], "RED_MAIN_REVIEW=not-mine"),
+            (&land, "RED_MAIN_LAND=not-mine"),
+            (&["give-up"], "RED_MAIN_CLAIM=not-mine"),
+        ] {
+            assert_eq!(asked(words, &first), answer);
+        }
+        assert_eq!(text(), stored);
+        assert_eq!(asked(&ENTER, &agent(1)), "RED_MAIN=mine");
+
+        // The first one wakes up, and holds nothing.
+        whole.host.agent("id-red", &described, Says::Working);
+        whole.host.agent("id-2", &again, Says::Working);
+        let words = ["--started", "@red-main.2", "--agent", "id-2"];
+        assert_eq!(whole.host.after(&words), "wait -");
+        whole.waits.set(whole.waits.get() + 3);
+        branch.repaired();
+        whole.host.agent("id-2", &again, Says::Ended);
+        *whole.halts.borrow_mut() = Box::new(|_| false);
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        whole.finishes();
+        assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    #[test]
+    fn a_silent_repair_is_made_anew_on_github() {
+        a_silent_repair_is_made_anew(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_silent_repair_is_made_anew_on_gitlab() {
+        a_silent_repair_is_made_anew(ForgeKind::GitLab);
+    }
+
     /// A session whose repair works on `id-red` in the state of the issue (#10666): all
     /// steps are finished and the epic's review is due when it first sees the red branch.
     fn repairing_last(kind: ForgeKind) -> (Whole, DefaultBranch, String) {

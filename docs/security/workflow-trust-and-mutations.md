@@ -1170,6 +1170,9 @@ land their steps, so they may merge a repair too.
   and no unfinished one that the branch may require. GitHub then merges that head
   or nothing. It asks for no merge while a review is owed or GitHub calls the pull
   request blocked, because an administrator's login would bypass the rule.
+  An agent of `/implement-epic` names itself with `--repair`. Once it was silent for
+  an hour and another one has the repair, each of its commands is refused, and what
+  was reviewed for the branch before doesn't count any more.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever

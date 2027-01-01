@@ -32,7 +32,8 @@ fn numbered(entry: &Value, field: &'static str) -> Result<(), &'static str> {
 }
 
 /// The entry as what GitHub says of it comes to ([`settled_status`]).
-fn settled(entry: &Value) -> Value {
+#[must_use]
+pub fn settled(entry: &Value) -> Value {
     let [end, created, started] = ["completed_at", "created_at", "started_at"]
         .map(|key| parse_utc(entry.get(key)?.as_str()?));
     let (given, conclusion) = (text(entry, "status"), text(entry, "conclusion"));
@@ -45,17 +46,17 @@ fn settled(entry: &Value) -> Value {
     entry
 }
 
-/// A run's or job's state: a status GitHub gives, and once completed a
-/// conclusion that can be judged, one of a check or in `more`.
+/// A run's or job's state: a status GitHub gives, and a conclusion that can be judged, one of
+/// a check or in `more`, once completed or where there is one.
 fn stated(entry: &Value, more: &[&str]) -> Result<(), &'static str> {
-    match text(entry, "status").as_str() {
-        "queued" | "pending" | "requested" | "waiting" | "in_progress" => Ok(()),
-        COMPLETED => {
-            let conclusion = text(entry, "conclusion");
-            let known =
-                Conclusion::parse(&conclusion).is_some() || more.contains(&conclusion.as_str());
-            known.then_some(()).ok_or("conclusion")
-        }
+    let conclusion = text(entry, "conclusion");
+    let is_known = Conclusion::parse(&conclusion).is_some() || more.contains(&conclusion.as_str());
+    match text(&settled(entry), "status").as_str() {
+        "queued" | "pending" | "requested" | "waiting" | "in_progress" => (is_known
+            || conclusion.is_empty())
+        .then_some(())
+        .ok_or("conclusion"),
+        COMPLETED => is_known.then_some(()).ok_or("conclusion"),
         _ => Err("status"),
     }
 }

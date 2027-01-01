@@ -64,7 +64,7 @@ mod absence;
 mod ci_pages;
 use ci_pages::{
     CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
-    job_entry, later_run_entry, run_entry, status_entry,
+    job_entry, later_run_entry, run_entry, settled, status_entry,
 };
 mod producers;
 use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
@@ -2150,6 +2150,10 @@ impl<'a> GitHubRunForge<'a> {
             )
             .await?;
         others.extend(statuses.iter().map(status_check));
+        let is_red = groups.iter().any(RunChecks::is_red) || others.iter().any(Check::failed);
+        if !is_red && let Some(why) = groups.iter().find_map(|it| it.contradicted.as_ref()) {
+            return Err(failure(FailureKind::Contradicted, why.as_str()));
+        }
         // A failure of the code's own decides without the newer push.
         let decided =
             groups.iter().any(RunChecks::failed_itself) || others.iter().any(Check::failed);
@@ -2182,10 +2186,18 @@ impl<'a> GitHubRunForge<'a> {
         default_branch: bool,
     ) -> Result<RunChecks, Failure> {
         let workflow = text(&run, "name");
-        let jobs = self.run_jobs(repository, &run).await?;
+        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
+        let (jobs, contradicted) = self.run_jobs(&jobs, &run).await?;
+        let unknown = jobs.iter().filter(|job| contradiction(&run, job).is_some());
+        let unknown: BTreeSet<String> = unknown.filter_map(run_id).collect();
         let (mut checks, mut cancelled) = self
             .job_checks(repository, &workflow, jobs, default_branch)
             .await?;
+        // Neither green nor waited for, and no failure waits for it.
+        for check in checks.iter_mut().filter(|it| unknown.contains(&it.job)) {
+            check.state = CheckState::Missing;
+        }
         // GitHub can give a job no page of its own.
         for check in checks.iter_mut().filter(|check| check.url.is_empty()) {
             check.url = text(&run, "html_url");
@@ -2220,6 +2232,7 @@ impl<'a> GitHubRunForge<'a> {
             checks,
             cancelled,
             own,
+            contradicted,
         })
     }
 
@@ -2269,24 +2282,21 @@ impl<'a> GitHubRunForge<'a> {
         Ok((checks, cancelled))
     }
 
-    /// The jobs of the latest attempt of a workflow `run`. A run that has ended has no job
-    /// that goes on in the same attempt: one that GitHub shows so is read again a few times,
-    /// and then the jobs can't be read (#10716).
+    /// The jobs that `jobs` lists of a workflow `run`. A run that has ended has no job that
+    /// goes on in the same attempt: one that GitHub shows so is read again a few times, and
+    /// what contradicts what then comes beside the jobs (#10716).
     async fn run_jobs(
         &self,
-        repository: &GitHubRepositoryRef,
+        jobs: &str,
         run: &Value,
-    ) -> Result<Vec<Value>, Failure> {
-        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
-        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
+    ) -> Result<(Vec<Value>, Option<String>), Failure> {
         let mut pauses = JOB_PAUSES.iter();
         loop {
-            let rows = self.ci_rows(&jobs, "jobs", job_entry).await?;
-            let Some(why) = rows.iter().find_map(|job| contradiction(run, job)) else {
-                return Ok(rows);
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(failure(FailureKind::Contradicted, why));
+            let rows = self.ci_rows(jobs, "jobs", job_entry).await?;
+            let why = rows.iter().find_map(|job| contradiction(run, job));
+            let pause = why.as_ref().and_then(|_| pauses.next());
+            let Some(pause) = pause else {
+                return Ok((rows, why));
             };
             tokio::time::sleep(*pause).await;
         }
@@ -2407,7 +2417,7 @@ impl<'a> GitHubRunForge<'a> {
                 )
                 .await?
                 .iter()
-                .map(|job| job_check(&workflow, job, &[]))
+                .map(|job| job_check(&workflow, &settled(job), &[]))
                 .collect();
             durations.extend(measured(&checks));
         }

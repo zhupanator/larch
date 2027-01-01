@@ -85,7 +85,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`continuation`**: run its `command`. Act on each `entry` by its state: `owed` do it, `done` don't, `begun` and `unsure` look on the forge and in the records first. What can't be undone gets `continuation-mark --handle <handle> --entry <n> --begun` before and `--done <how>` after it. A line of the state wins over an entry. `absent`, `conflict`, `missing`, `invalid`, `rebuilt` and a `stale session` line are anomalies.
 
-**`<q>`, `words-lost …`**: nobody here can read this question's words, so nobody can answer it. Find out from the state, the issues and the PRs whether what it was about still holds. Where it doesn't: `waiting-settle --handle <handle> --reference <q> --withdrawn <why>`. Only where nobody but the operator can help, ask in words of your own, in a new question row that holds the same steps, and then take this one back.
+**`<q>`, `words-lost …`**: nobody here can read this question. Find out from the state, the issues and the PRs whether its cause still holds. Only where nobody but the operator can help, ask anew in your own words, for the same steps. Then `waiting-settle --handle <handle> --reference <q> --withdrawn <why>`.
 
 **`inbox`** and **`unmatched`**:
 

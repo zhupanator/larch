@@ -949,12 +949,12 @@ roots = [
   "skills/implement-epic/references/v3/session.md",
 ]
 conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
-root-max-lines = 202
-root-max-tokens = 5013
-root-max-content-tokens = 4998
-closure-max-lines = 202
-closure-max-tokens = 5013
-closure-max-content-tokens = 4998
+root-max-lines = 203
+root-max-tokens = 5072
+root-max-content-tokens = 5056
+closure-max-lines = 203
+closure-max-tokens = 5072
+closure-max-content-tokens = 5056
 conditional-max-lines = 16
 conditional-max-tokens = 500
 conditional-max-content-tokens = 498

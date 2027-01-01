@@ -245,6 +245,7 @@ mod going_on_tests {
                 repair: Repair::Agreed {
                     text: "read on".to_owned(),
                 },
+                fell_short: Vec::new(),
             })),
             defect,
         }

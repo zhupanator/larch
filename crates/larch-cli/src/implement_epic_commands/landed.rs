@@ -524,7 +524,7 @@ async fn work(
     Ok(work)
 }
 
-fn commit_of(change: &ChangeRequest) -> Option<&String> {
+pub(super) fn commit_of(change: &ChangeRequest) -> Option<&String> {
     change
         .merge_commit
         .as_ref()

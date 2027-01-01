@@ -13,6 +13,7 @@ use larch_core::{
     implement_epic::{
         epic_check::{Confirmed, confirmed},
         epic_snapshot::renamed,
+        fell_short,
         going_on::Verified,
         grand_review::{
             Finding, Findings, FindingsId, back, earlier, findings, keep_open, named, projects,
@@ -252,6 +253,9 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
                 one.go_on_as(&was);
             }
         }
+        let checks = all.iter().filter_map(|it| it.verified.as_ref());
+        let checks: Vec<&Verified> = checks.chain(&verified).collect();
+        fell_short::tell(&mut own, (&settlement, &claims), &known, &checks);
         all.push(Past {
             settlement,
             claims,

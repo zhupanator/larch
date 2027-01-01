@@ -1596,7 +1596,21 @@ pub mod whole_epic_tests {
             remedies: vec![("the library", remedies[0]), ("both sides", remedies[1])],
             ..Plot::default()
         };
-        let calls = closed(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
+        let steps = [("s1", n.app, ""), ("s2", n.lib, "s1")];
+        let (whole, calls) = at_its_end(kind, &steps, plot);
+        // The next child is told why the last repair wasn't enough (#10649), and so is
+        // that of a repair which the resolution chose.
+        let state = whole.host.looped.world.forge.state();
+        for cycle in [2, 3] {
+            let by = format!("by the check of the repairs of cycle {cycle}");
+            let mut all = state
+                .issues
+                .values()
+                .filter_map(|it| it.body.split_once(&by));
+            let is_told = all.any(|(_, why)| why.contains("line 1 of repair-"));
+            assert!(is_told, "{cycle}: {:#?}", state.issues);
+        }
+        drop(state);
         // The second round searches while the defect of the first is repaired.
         let at = |what: &str| calls.iter().position(|it| it.starts_with(what));
         let order = [
@@ -1649,6 +1663,8 @@ pub mod whole_epic_tests {
                     ..found("1-1", SECRET, "lib/auth.ex:2")
                 },
             ],
+            // Nobody reads on a forge why the repair of that one wasn't enough (#10649).
+            fails: vec!["@repairs-1"],
             away: vec!["codex"],
             lost: vec!["auth"],
             successors: 1,
@@ -1659,7 +1675,7 @@ pub mod whole_epic_tests {
         // Two generic reviewers search the child, and one of them checks its repair.
         assert_eq!(did(&calls, "search auth "), 2, "{calls:?}");
         assert_eq!(did(&calls, "check auth "), 1);
-        assert_eq!(did(&calls, "land "), 2);
+        assert_eq!(did(&calls, "land "), 3);
         let state = whole.host.looped.world.forge.state();
         let mut public: Vec<String> = Vec::new();
         for issue in state.issues.values() {
@@ -1671,8 +1687,16 @@ pub mod whole_epic_tests {
             public.extend(change.comments.iter().map(|it| it.body.clone()));
         }
         drop(state);
-        let told = public.iter().find(|it| it.contains(SECRET));
+        let why = "line 1 of repair-1";
+        let told = (public.iter()).find(|it| it.contains(SECRET) || it.contains(why));
         assert_eq!(told, None);
+        let private = fs::read_dir(whole.host.run.dir.join("steps")).expect("steps");
+        let private = private.map(|it| it.expect("a step").path().join("private-C1-V-F1.md"));
+        let private: Vec<String> = private
+            .filter_map(|it| fs::read_to_string(it).ok())
+            .collect();
+        assert_eq!(private.len(), 1);
+        assert!(private[0].contains(SECRET) && private[0].contains(why));
     }
 
     #[test]

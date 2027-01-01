@@ -1052,6 +1052,15 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) {
     }
 }
 
+/// Whether `item`, which a cycle after `cycle` was handed, is the harm `defect` that the
+/// check of the repairs of `cycle` left: by the harm's own name, as [`found_wrong`]
+/// gives it, or by that of [`carried_from`].
+#[must_use]
+pub fn is_harm(item: &ItemId, defect: &ItemId, cycle: u8) -> bool {
+    let handed = item_id(&[&format!("cycle-{cycle}"), "open", defect.as_str()]);
+    item == defect || handed.is_ok_and(|it| it == *item)
+}
+
 /// A direct child of the epic, or a step without an issue.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

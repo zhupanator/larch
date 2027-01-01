@@ -12,10 +12,10 @@ pub mod child_panel_tests {
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_processes, set_test_var},
-        programs::set_test_programs,
+        programs::{handed_on, set_test_programs},
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
-            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB},
+            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB, starting},
             review_first_at,
         },
     };
@@ -34,9 +34,11 @@ pub mod child_panel_tests {
         path::{Path, PathBuf},
         rc::Rc,
         sync::{
-            Arc,
+            Arc, Barrier, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
+        thread,
+        time::Duration,
     };
 
     pub const TEXT: &str = "Keep the login\n\nIt was lost.\n";
@@ -626,7 +628,7 @@ pub mod child_panel_tests {
     }
 
     /// An owner may run the command as a background job of its own, which is then one of
-    /// the step's live jobs (#10646). Another such job is still waited for.
+    /// the step's live jobs (#10646). A job of the review is still waited for.
     #[test]
     fn a_call_in_a_job_waits_for_another_and_never_for_itself() {
         let child = Child::new();
@@ -634,8 +636,9 @@ pub mod child_panel_tests {
         fs::create_dir_all(&registry).expect("registry");
         let root = registry.display().to_string();
         set_test_var(larch_core::ENV_BGJOB_REGISTRY_ROOT, &root);
-        let leave = |job: &str| leave_verb(&dir, &registry, job, "review-first");
-        let (other, _own) = (leave("review-first-1"), leave("review-first-2"));
+        let leave = |job: &str, verb: &str| leave_verb(&dir, &registry, job, verb);
+        let other = leave("review-first-1", "review-first --in-job");
+        let _own = leave("review-first-2", "review-first");
         let own = fs::canonicalize(&dir).expect("dir").join("review-first-2");
         set_test_var(ENV_JOB, &own.display().to_string());
 
@@ -657,6 +660,95 @@ pub mod child_panel_tests {
         let starts = first();
         assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
         assert!(!starts.lines.iter().any(itself), "{:?}", starts.lines);
+    }
+
+    /// Of two calls that start at the same moment, each in a job of its own, one starts
+    /// the review and the other waits for it (#10654).
+    #[test]
+    fn of_two_calls_at_once_one_starts_the_review() {
+        let child = Child::new();
+        let (dir, registry) = (child.step_dir(), child.looped.world.scratch().join("jobs"));
+        let root = registry.display().to_string();
+        set_test_var(larch_core::ENV_BGJOB_REGISTRY_ROOT, &root);
+        let names = ["first-1-7", "mine"];
+        let _calls = names.map(|name| leave_verb(&dir, &registry, name, "review-first"));
+        let jobs = processes();
+        set_test_processes(None);
+        let real = fs::canonicalize(&dir).expect("dir");
+        for _ in 0..5 {
+            let _ = fs::remove_dir_all(dir.join("review-1"));
+            let _ = fs::remove_dir_all(dir.join("clones"));
+            let started = Mutex::new(Vec::new());
+            let both = Barrier::new(names.len());
+            let call = |name: &str, args: ReviewFirstArgs| {
+                set_test_var(ENV_JOB, &real.join(name).display().to_string());
+                let effects = Effects {
+                    start: &|_, job, _, _| {
+                        set_test_processes(Some(jobs.clone()));
+                        let left = leave_verb(&dir, &registry, job, "review-first --in-job");
+                        set_test_processes(None);
+                        started.lock().expect("started").push(left);
+                        Ok(format!("STARTED {job}"))
+                    },
+                    live: &|dir| {
+                        // The jobs run in the fake processes alone, and the locks don't.
+                        set_test_processes(Some(jobs.clone()));
+                        let live = (EFFECTS.live)(dir);
+                        set_test_processes(None);
+                        live
+                    },
+                    ..NO_JOB
+                };
+                both.wait();
+                review_first_at(&args, Some("/larch"), &effects)
+            };
+            let call = &call;
+            let said = thread::scope(|scope| {
+                let calls = names.map(|name| {
+                    let args = child.args();
+                    scope.spawn(handed_on(move || call(name, args)))
+                });
+                calls.map(|it| it.join().expect("a call").expect("review-first"))
+            });
+            assert_eq!(started.lock().expect("started").len(), 1, "{said:?}");
+            for one in &said {
+                assert!(has(one, "wait first-1-1\t"), "{:?}", one.lines);
+            }
+        }
+    }
+
+    /// A call waits for a stuck one no longer than it may, and for a dead one not at all
+    /// (#10654).
+    #[test]
+    fn a_call_waits_for_a_stuck_one_only_so_long() {
+        let child = Child::new();
+        let dir = child.step_dir();
+        let held = starting(&dir, Duration::ZERO).expect("free");
+        let why = starting(&dir, Duration::from_millis(1)).expect_err("held");
+        assert!(why.contains("nothing was started here"), "{why}");
+        drop(held);
+        starting(&dir, Duration::ZERO).expect("free again");
+    }
+
+    /// A call that waits before any inputs are fixed gives a line that goes on as it
+    /// stands (#10654).
+    #[test]
+    fn the_line_of_a_wait_goes_on_before_any_inputs_are_fixed() {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(flatten)]
+            args: ReviewFirstArgs,
+        }
+        let child = Child::new();
+        let other = LiveJob {
+            name: "codex-1".to_owned(),
+            verb: Some("review-cli".to_owned()),
+        };
+        let waits = child.first_by(&child.args(), &[other]).expect("waits");
+        let (_, line) = waits.lines[0].split_once("PPID\" ").expect("a command");
+        let line = <Line as clap::Parser>::try_parse_from(line.split(' ')).expect("parses");
+        let starts = child.first_by(&line.args, &[]).expect("the same review");
+        assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
     }
 
     /// The owner's job may have a name like the ones that the command gives (#10646): it

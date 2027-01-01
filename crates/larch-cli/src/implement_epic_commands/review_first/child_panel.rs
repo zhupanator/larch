@@ -11,7 +11,9 @@ use super::{
     child_older::{filed, unfiled},
     child_requests::Request,
     child_review::{Books, Hands, Stand, Stood, repairs_before},
-    dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
+    dispatch::{
+        Effects, IN_JOB, LOCK, START_WAIT, newest_job, starting, tell, under_way, wait_line,
+    },
 };
 use crate::{
     implement_epic_commands::{
@@ -59,10 +61,11 @@ use larch_core::{
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
+    shell_quote,
 };
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, absolute},
     sync::{Mutex, PoisonError},
 };
 
@@ -160,6 +163,27 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
     Ok(inputs.is_some_and(|it| it.is_whole()))
 }
 
+/// The words of `args` that fix the inputs, for a later call from any folder.
+fn given(args: &ReviewFirstArgs) -> Result<String, String> {
+    let mut words = String::new();
+    let mut add = |name: &str, value: &str| {
+        words.extend([" ", name, " ", &shell_quote(value)]);
+    };
+    for (name, paths) in [("--clone", &args.clone), ("--pr-text", &args.pr_text)] {
+        for path in paths {
+            let whole = absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            add(name, &whole.display().to_string());
+        }
+    }
+    args.target
+        .iter()
+        .for_each(|target| add("--target", target));
+    if !args.prs.is_empty() {
+        add("--prs", &args.prs.join(","));
+    }
+    Ok(words)
+}
+
 fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
     if !args.add.is_empty() || args.context_file.is_some() {
         return Err(
@@ -184,10 +208,11 @@ pub fn look(
 ) -> Result<Looked, String> {
     refuse_added(args)?;
     let round = Round::of(run, &args.step)?;
+    let _starting = starting(&round.dir, START_WAIT)?;
     let (known, mut lines) = round.taken(args, effects)?;
-    let waits = under_way(run, &args.step, &round.dir, effects)?;
+    let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
-        lines.extend(round.held_up(waits)?);
+        lines.extend(waits);
         let mut request = None;
         if let Some(inputs) = &known {
             request = round.asks_meanwhile()?;
@@ -511,9 +536,24 @@ impl<'a> Round<'a> {
         })
     }
 
-    /// `waits`, and the calls that keep a place of this run though nobody knows
-    /// whether they run: those may be what the job waits for.
-    fn held_up(&self, mut waits: Vec<String>) -> Result<Vec<String>, String> {
+    /// A line for each job to wait for, then the calls that keep a place of this run
+    /// though nobody knows whether they run: those may be what the job waits for.
+    fn waits(
+        &self,
+        args: &ReviewFirstArgs,
+        known: Option<&Inputs>,
+        effects: &Effects<'_>,
+    ) -> Result<Vec<String>, String> {
+        let mut waits = under_way(self.run, self.step, &self.dir, effects)?;
+        if waits.is_empty() {
+            return Ok(waits);
+        }
+        if known.is_none_or(|it| !it.is_whole()) {
+            let given = given(args)?;
+            for line in &mut waits {
+                line.push_str(&given);
+            }
+        }
         for cli in [VendorProgram::Codex, VendorProgram::Claude] {
             let Some(places) = Places::of(&self.place.subject, cli)? else {
                 continue;
@@ -528,7 +568,7 @@ impl<'a> Round<'a> {
     /// One command at a time fixes the inputs or runs the panel.
     fn held(&self) -> Result<HeldFile, String> {
         let failed = |error| format!("{}: {error}", self.dir.join(LOCK).display());
-        HeldFile::lock(lock_file(&self.dir)?).map_err(failed)
+        HeldFile::lock(lock_file(&self.dir, LOCK)?).map_err(failed)
     }
 
     /// Have the answers of `finder` read again from its replies as answers about
@@ -707,7 +747,7 @@ impl<'a> Round<'a> {
             &run,
             "--step",
             self.step,
-            "--in-job",
+            IN_JOB,
         ];
         let words = words.map(str::to_owned);
         let started = (effects.start)(&self.dir, &job, &words, BUDGET_SECONDS)?;

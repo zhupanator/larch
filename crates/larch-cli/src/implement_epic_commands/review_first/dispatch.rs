@@ -9,7 +9,10 @@
 //! it as a failed attempt; one whose answer was saved is made whole instead.
 //! With a call whose charge can't be recorded, nobody is called.
 
-use super::{OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, no_panel, not_lacking};
+use super::{
+    OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, child_inputs::lock_file, no_panel,
+    not_lacking,
+};
 use crate::{
     bgjob_commands::{entries_left_under, start_output},
     implement_epic_commands::{
@@ -32,7 +35,7 @@ use crate::{
     },
 };
 use larch_core::{
-    HeldFile, entry_epic_verb,
+    HeldFile, RegistryEntry, entry_epic_verb,
     implement_epic::{
         calls::Calls,
         checks::Files,
@@ -49,8 +52,10 @@ use larch_core::{
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
+    fs::{self, TryLockError},
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Exit status of a refusal no call was spent on, a clone's among them.
@@ -64,9 +69,16 @@ const BUDGET_SECONDS: u32 = 7500;
 
 /// The dispatcher's lock in the step's directory: one job of it at a time.
 pub(super) const LOCK: &str = ".review-first.lock";
+/// The lock of the one call that looks whether to start the review's job.
+pub(super) const START_LOCK: &str = ".review-first-start.lock";
+/// How long a call waits for it: the holder may clone a project and ask its forge.
+pub(super) const START_WAIT: Duration = Duration::from_secs(600);
+const START_POLL: Duration = Duration::from_millis(50);
 
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
+/// The word that tells a `review-first` that it is in the review's job.
+pub(super) const IN_JOB: &str = "--in-job";
 
 /// Starts a job of the step's directory by its name, its command's words and its
 /// longest time in seconds.
@@ -76,7 +88,9 @@ type Start<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, Strin
 pub struct Effects<'a> {
     /// Start the job `name` with the command's words: its `STARTED` line.
     pub start: Start<'a>,
-    /// The step's jobs that may still run, without the one that the call is in.
+    /// The step's jobs that may still run, without the one that the call is in and
+    /// without a `review-first` that only starts the review's job: [`START_LOCK`]
+    /// orders those.
     pub live: &'a dyn Fn(&Path) -> Result<Vec<LiveJob>, String>,
     pub clone: &'a dyn Fn(&CloneArgs) -> Verb,
     /// Run the panel, calling none of the reviewers named.
@@ -158,7 +172,8 @@ fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
     // A call that waited for the job it runs in would wait for itself (#10646).
     let own = own_job(dir);
-    let others = jobs.into_iter().filter(|entry| entry.step != own);
+    // Two calls that waited for each other would both start nothing (#10654).
+    let others = (jobs.into_iter()).filter(|entry| entry.step != own && !only_starts(entry));
     let live = others.map(|entry| LiveJob {
         verb: entry_epic_verb(&entry).map(str::to_owned),
         name: entry.step,
@@ -168,6 +183,45 @@ fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
         || Ok(live.collect()),
         |why| Err(format!("the step's jobs can't be read: {why}")),
     )
+}
+
+/// Whether the job of `entry` is a `review-first` outside of the review's job.
+fn only_starts(entry: &RegistryEntry) -> bool {
+    let mut words = entry.child.command_signature.split(' ');
+    entry_epic_verb(entry) == Some("review-first") && words.all(|word| word != IN_JOB)
+}
+
+/// Hold the step in `dir` from the look for a job at work to the start of one, so that
+/// of calls made together one starts the review and the others find its job. A holder
+/// that dies frees it.
+///
+/// # Errors
+/// Another call holds it for all of `wait`, or it can't be taken.
+pub(in crate::implement_epic_commands) fn starting(
+    dir: &Path,
+    wait: Duration,
+) -> Result<HeldFile, String> {
+    let since = Instant::now();
+    let mut file = lock_file(dir, START_LOCK)?;
+    loop {
+        let (again, error) = match HeldFile::try_lock(file) {
+            Ok(held) => return Ok(held),
+            Err(failed) => failed,
+        };
+        let path = dir.join(START_LOCK);
+        match error {
+            TryLockError::WouldBlock if since.elapsed() < wait => thread::sleep(START_POLL),
+            TryLockError::WouldBlock => {
+                return Err(format!(
+                    "another review-first of this step has held {} for {} s, and nothing was started here: run the same review-first again once that one has ended",
+                    path.display(),
+                    wait.as_secs()
+                ));
+            }
+            TryLockError::Error(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        file = again;
+    }
 }
 
 /// Round `round` of the step that `args` names, once it is prepared.
@@ -544,6 +598,13 @@ pub(super) fn launch(
 ) -> Verb {
     let (dir, round) = (prepared.dir, prepared.round);
     let step = &prepared.args.step;
+    let _starting = starting(dir, START_WAIT)?;
+    // Another call may have started the job while this one prepared the round.
+    let waits = under_way(prepared.run, step, dir, effects)?;
+    if !waits.is_empty() {
+        lines.extend(waits);
+        return Ok(Outcome::ok(lines));
+    }
     // A call another command has under way is the job's to wait for.
     if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
         lines.extend(why);
@@ -597,7 +658,7 @@ fn command(prepared: &Prepared<'_>) -> Vec<String> {
     if let Some(file) = &prepared.args.context_file {
         words.extend(["--context-file".to_owned(), file.display().to_string()]);
     }
-    words.push("--in-job".to_owned());
+    words.push(IN_JOB.to_owned());
     words
 }
 

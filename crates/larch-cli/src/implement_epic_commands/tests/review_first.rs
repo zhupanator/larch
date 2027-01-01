@@ -6,7 +6,10 @@ mod review_first_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         BriefArgs, Outcome, PanelArgs, ReviewFirstArgs, RoundFetchArgs, Verb,
-        review_first::{dispatch::NO_JOB, review_first_at},
+        review_first::{
+            dispatch::{Effects, LiveJob, NO_JOB},
+            review_first_at,
+        },
         round_files::{round_review, set_test_before_lock},
         steps::{brief_at, panel as panel_verb},
     };
@@ -19,7 +22,7 @@ mod review_first_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         fs,
         path::{Path, PathBuf},
         rc::Rc,
@@ -307,6 +310,28 @@ mod review_first_tests {
         let capped = first(&world, &prs(&world), &[]).expect("capped");
         stopped(&capped, 3, "capped 3: review rounds 1,2,3");
         assert_eq!(reservations(&world), 0);
+    }
+
+    /// #10654: a job that another call started while this one prepared the round is found.
+    fn a_job_started_meanwhile_is_waited_for(kind: ForgeKind) {
+        let world = world(kind);
+        let looks = Cell::new(0);
+        let effects = Effects {
+            live: &|_| {
+                let job = LiveJob {
+                    name: "first-1-1".to_owned(),
+                    verb: Some("review-first".to_owned()),
+                };
+                looks.set(looks.get() + 1);
+                Ok((looks.get() > 1).then_some(job).into_iter().collect())
+            },
+            start: &|_, job, _, _| panic!("{job} starts beside a live one"),
+            ..NO_JOB
+        };
+        let args = arguments(&world.run.dir, &prs(&world));
+        let waits = review_first_at(&args, root().to_str(), &effects).expect("waits");
+        let last = waits.lines.last().expect("a line");
+        assert!(last.starts_with("wait first-1-1\t"), "{:?}", waits.lines);
     }
 
     /// Acceptance 4: neither entry reserves what the other has open.
@@ -806,6 +831,16 @@ mod review_first_tests {
     #[test]
     fn a_moved_change_and_a_capped_step_are_not_prepared_on_gitlab() {
         a_moved_change_and_a_capped_step_are_not_prepared(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_job_started_meanwhile_is_waited_for_on_github() {
+        a_job_started_meanwhile_is_waited_for(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_job_started_meanwhile_is_waited_for_on_gitlab() {
+        a_job_started_meanwhile_is_waited_for(ForgeKind::GitLab);
     }
 
     #[test]

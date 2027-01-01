@@ -1744,6 +1744,8 @@ struct Repairs {
     pending: PathBuf,
     /// The names of the findings, a line each.
     findings: String,
+    /// One of them is kept private, whether or not its text is on this machine.
+    private: bool,
     /// The private texts that the new step's directory has before the step can
     /// start, by file name.
     kept: Vec<(String, String)>,

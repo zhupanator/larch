@@ -17,7 +17,7 @@ use super::{
     },
     posted::public,
     repairs::piece,
-    settled::{Candidate, Choices, Chose, Chosen, Settled},
+    settled::{Broken, Candidate, Choices, Chose, Chosen, Settled},
     subject::{ClaimId, ClaimRef, Digest, Evidence, ItemId, Party, Severity},
 };
 use crate::{
@@ -318,12 +318,24 @@ impl Table<'_> {
             };
             let verdict = heading.split_once(". ").map_or("", |(_, it)| it.trim());
             let written = verdict == "written";
-            for (label, _) in fields
-                .0
-                .iter()
-                .filter(|(label, _)| !written || label != "repair")
-            {
+            let infeasible = verdict.strip_prefix("infeasible:");
+            let takes = |label: &str| match label {
+                "repair" => written,
+                "breaks" => written || infeasible.is_some(),
+                _ => false,
+            };
+            for (label, _) in fields.0.iter().filter(|(label, _)| !takes(label)) {
                 faults.push(format!("{id} takes no `{label}:` line as it stands"));
+            }
+            let mut breaks = Vec::new();
+            for line in fields.all("breaks") {
+                match Broken::parse(line) {
+                    Some(one) => breaks.push(one),
+                    None => faults.push(format!(
+                        "{id}: {} is no `<number> <architecture file>:<line>: <why>`",
+                        quoted(line)
+                    )),
+                }
             }
             let chosen = if written {
                 let repair = fields.needed("repair", id.as_str(), &mut faults);
@@ -333,10 +345,11 @@ impl Table<'_> {
                         quoted(&repair)
                     ));
                 }
-                Some(Chosen::Written { repair })
-            } else if let Some(why) = verdict.strip_prefix("infeasible:") {
+                Some(Chosen::Written { repair, breaks })
+            } else if let Some(why) = infeasible {
                 Some(Chosen::Infeasible {
                     why: why.trim().to_owned(),
+                    breaks,
                 })
             } else {
                 number(verdict).map(|candidate| Chosen::ByDriver { candidate })
@@ -1031,7 +1044,7 @@ pub(super) const LABELS: [&str; 16] = [
 ];
 
 /// The labels that an answer has only in the review of an epic.
-const REPAIRS: [&str; 4] = ["repair", "adequate", "known", "title"];
+const REPAIRS: [&str; 5] = ["repair", "adequate", "known", "title", "breaks"];
 
 impl Fields {
     /// Take one line, unless it neither has a label nor goes on with a text.
@@ -1157,8 +1170,8 @@ impl Fields {
                 "condition" => repair,
                 "repair" | "adequate" => repair && chooses,
                 "known" => chooses,
-                // Of a finding's words for one project alone.
-                "title" => false,
+                // Of a finding's words for one project, and of the driver's choice.
+                "title" | "breaks" => false,
                 "against" | "answers" | "changed by" => exchange == 2,
                 "split" | "claims" => split,
                 "joined" => joined,

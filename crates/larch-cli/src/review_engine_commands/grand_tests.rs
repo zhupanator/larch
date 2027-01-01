@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub mod review_engine_grand_tests {
     use super::super::{
+        discussing::EVIDENCE,
         driving::{Brought, Ledger, Out, written},
         grand::{
             Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
@@ -363,6 +364,7 @@ pub mod review_engine_grand_tests {
                 standing: "stands".to_owned(),
                 within: None,
                 text: Digest::of("the PR"),
+                description: String::new(),
                 said: Vec::new(),
                 paths: vec![Touched {
                     path: TreePath::new(&format!("{TREE}/src/a.rs")).expect("path"),
@@ -805,6 +807,67 @@ pub mod review_engine_grand_tests {
         let why = epic.goes((&[], ledger()), &held, &nobody);
         let why = why.expect_err("no copy");
         assert!(why.contains("map-read.json is gone"), "{why}");
+    }
+
+    /// Acceptance 5 of #10626: everybody in the review of an epic has the architecture
+    /// files as the epic found them, though it took the entry out, and the descriptions
+    /// of its PRs. What the judge keeps for a rule goes to the discussion.
+    #[test]
+    fn a_broken_invariant_of_an_epic_is_kept() {
+        let mut epic = Epic::new();
+        let tree = epic.folder.path().join("cycle-1/trees").join(TREE);
+        // An ordinary rule file imports it, and the epic took that out too. Another one
+        // that is no text is in nobody's way.
+        let name = "policy/ARCHITECTURAL_INVARIANTS.md";
+        fs::create_dir_all(tree.join("policy")).expect("a directory");
+        fs::write(tree.join("CONTRIBUTING.md"), [0xff]).expect("no text");
+        let commit = |text: &str| {
+            let import = if text.contains("I-1") { "@" } else { "no " };
+            fs::write(tree.join("AGENTS.md"), format!("{import}{name}\n")).expect("a rule");
+            fs::write(tree.join(name), text).expect("a rule");
+            git(&tree, &["add", "-A"]);
+            git(&tree, &["commit", "-q", "-m", "x"]);
+            Commit::new(&git(&tree, &["rev-parse", "HEAD"])).expect("commit")
+        };
+        epic.snapshot.revisions[0].start = commit("### I-1: Lose nothing\n");
+        epic.snapshot.revisions[0].head = commit("Nothing is a rule.\n");
+        epic.snapshot.gathered.changes[0].description = "Keep it\n\nAs asked.".to_owned();
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        epic.answer("map", &epic.judged(Status::Satisfied))
+            .expect("the map");
+        let beside = format!("rules/{TREE}/{name}");
+        let has_them = |stage: &Path| {
+            let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
+            assert_eq!(rules, "### I-1: Lose nothing\n");
+            let told = fs::read_to_string(stage.join("epic/changes/a~app+11.md"));
+            assert_eq!(told.expect("the PR"), "Keep it\n\nAs asked.");
+        };
+        let negotiators = Mutex::new(0);
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Search => finds(stage, true),
+            Duty::Sort => {
+                has_them(stage);
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+                assert!(brief.contains(&format!("\n- `{beside}`\n")), "{brief}");
+                sorted("B001 | KEEP | requirement | ARCHITECTURAL_INVARIANTS.md:1 is broken")
+            }
+            _ => {
+                has_them(&stage.join("review"));
+                *negotiators.lock().expect("a count") += 1;
+                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
+                let own = positions(&request, &wants(call.reviewer.as_str()));
+                brought(Ran::Answered, own)
+            }
+        };
+        let stand = (epic.goes((&[], ledger()), &alone, &says)).expect("a stand");
+        let (name, file) = asked(&stand);
+        assert_eq!(name, "positions-1");
+        // So has the driver.
+        has_them(&file.with_file_name(EVIDENCE));
+        assert_eq!(*negotiators.lock().expect("a count"), 2);
     }
 
     /// The judge reads the facts of what was handed on, and no earlier judgment.

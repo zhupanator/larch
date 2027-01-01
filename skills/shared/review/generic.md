@@ -55,7 +55,9 @@ You answer for all of the repository's rules. Go through the rule files one rule
 
 ## The rules
 
-The repository's rule files are beside this brief, whole, as they stand before the change. They bind the change. Read every line. A finding that rests on a rule names it. That a rule is broken doesn't show by itself that the finding matters: say what goes wrong because of it.
+The repository's rule files are beside this brief, whole, as they stand before the change. They bind the change. Read every line. A finding that rests on a rule names it, with its file and line.
+
+A change that breaks an entry of an `ARCHITECTURAL_INVARIANTS.md` is a finding by that alone. So is one that departs from an entry of an `ARCHITECTURAL_GUIDELINES.md`, unless the entry's own exception, such as "Deviate when", holds and the pull request names it. Report each, also where you see no other harm: the place that breaks the entry, what the entry demands, and what the change does instead. That another rule is broken, of style or wording, doesn't show by itself that the finding matters: say what goes wrong because of it.
 
 ## Your answer
 

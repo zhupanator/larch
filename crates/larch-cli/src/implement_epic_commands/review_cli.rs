@@ -29,6 +29,7 @@ use super::{
     bindings,
     clone::{Git, failed, git_ref},
     file_names,
+    ledger::not_cancelled,
     lift_carry::merged_tree,
     locks, looping, named_step,
     outstanding::Started,
@@ -139,6 +140,7 @@ enum Unconfirmed {
 
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
+    not_cancelled(&run)?;
     with_setup(&run, args, |setup| {
         with_forge(&run.epic(), async |forge, _| {
             review_cli(forge, &run, args, setup, stop_signal()).await
@@ -210,8 +212,9 @@ fn bound_account(
 /// its account and login are asked again.
 ///
 /// # Errors
-/// As [`signed_in`].
+/// As [`not_cancelled`] and [`signed_in`].
 pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
+    not_cancelled(run)?;
     let accounts = call_environment().accounts;
     let account = bound_account(run, cli, &accounts)?;
     // The question runs in a runtime of its own, which can't start in another.

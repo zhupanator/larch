@@ -351,7 +351,7 @@ impl Driver<'_> {
 
     /// Whether nothing new may begin: the tripwire, or a session winding down.
     fn stopping(&self) -> bool {
-        halted(self.run) || self.run.exists("draining")
+        halted(self.run) || self.run.drains()
     }
 
     /// Take the host's answer to the last action.
@@ -557,7 +557,13 @@ impl Driver<'_> {
             if view.taken {
                 continue;
             }
-            if let Some(act) = self.choose(&mut view, &verdict.held)? {
+            let chosen = self.choose(&mut view, &verdict.held)?;
+            // The operator can have cancelled since the look. A request that is on
+            // record as given goes out.
+            if !chosen.as_ref().is_some_and(|act| act.kind.begins()) {
+                self.is_the_newest()?;
+            }
+            if let Some(act) = chosen {
                 return self.give(&act, &notes);
             }
             let under_way = view.moving || verdict.waits;
@@ -1913,7 +1919,7 @@ impl Driver<'_> {
         // `advance` itself waits for its owner's end: only its own job counts.
         let held = view.holds.get(step);
         let held = held.is_some_and(|why| line != "advance" || why.starts_with("advance"));
-        if held || halted(self.run) {
+        if held || halted(self.run) || super::ledger::is_cancelled(self.run)? {
             return Ok(false);
         }
         let left = if line == "advance" {
@@ -2130,6 +2136,7 @@ impl Driver<'_> {
             if act.kind.begins()
                 && let Err(why) = self.given(&act.name)
             {
+                self.is_the_newest()?;
                 // The others get their turn.
                 let (step, _) = Request::named(&act.name).unwrap_or((&act.name, 0));
                 self.unprepared(step, &why, view);
@@ -2210,6 +2217,8 @@ impl Driver<'_> {
         if request.step != RED && cycle_of(&request.step).is_none() {
             self.of_step("deadline", &request.step, &["--ci"])?;
         }
+        // What is on record as given goes out, so it isn't for a cancelled session.
+        self.is_the_newest()?;
         request.given = Some(self.pace.now().max(last));
         save(&dir, &request)?;
         count(

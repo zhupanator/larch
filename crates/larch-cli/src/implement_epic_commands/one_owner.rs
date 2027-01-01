@@ -644,7 +644,7 @@ pub(super) fn session_over(run: &Run, requests: &[Request]) -> Result<Option<Str
     if let Owner::Lost(why) = owner(requests) {
         return Ok(Some(format!("another agent took over: {why}")));
     }
-    if run.exists("tripped") || run.exists("draining") {
+    if run.exists("tripped") || run.drains() {
         return Ok(Some("the session ends".to_owned()));
     }
     let key = run.session().1;

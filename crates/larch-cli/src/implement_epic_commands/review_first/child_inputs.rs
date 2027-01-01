@@ -35,6 +35,7 @@ use larch_core::{
     },
     review_engine::{
         fixed::{Fixed, FixedChange, FixedText, Opened},
+        material::{Origin, PrChange},
         rounds::ROUNDS,
         subject::{Commit, Digest, Place, Revision},
     },
@@ -534,29 +535,22 @@ pub async fn fix(
     let revisions = known.map_or(Ok(here), |known| as_reviewed(&all, known, &commits))?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);
-    let (mut changes, mut rules, mut accepted) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let (mut changes, mut touched) = (Vec::new(), Vec::new());
     for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
         let (base, head) = (revision.base.as_str(), revision.head.as_str());
         let diff = copy.diff(base, head, &[], false).await?;
         let diff = String::from_utf8_lossy(&diff).into_owned();
         texts.push((format!("diff-{number}.patch"), diff));
-        let text = format!("# {}\n\n{}\n", own.title.trim(), own.description.trim());
+        let text = description(&own.title, &own.description);
         texts.push((format!("pr-{number}.md"), text));
         let listed = copy.diff(base, head, &[], true).await?;
         let paths = listed_paths(&listed)?;
-        let touched = (paths.iter())
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect();
-        // A change on another one goes where that one goes, by the rules there.
-        let below = accepted.get(&(own.project.as_str(), own.target.as_str()));
-        let stood = Revision {
-            base: below.unwrap_or(&revision.base).clone(),
-            ..revision.clone()
-        };
-        let own_rules = rule_files(&copy, &stood, &touched)?;
-        let its = (own.source.as_str(), own.branch.as_str());
-        accepted.insert(its, stood.base);
-        rules.push(own_rules);
+        let paths = paths.iter();
+        touched.push(
+            paths
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect(),
+        );
         changes.push(FixedChange {
             project: own.project.clone(),
             source: own.source.clone(),
@@ -567,6 +561,9 @@ pub async fn fix(
             description: FixedChange::described(&own.title, &own.description),
         });
     }
+    let rules = (accepted(&changes).iter().zip(&touched))
+        .map(|(stood, touched)| rule_files(&copy, stood, touched))
+        .collect::<Result<Vec<_>, String>>()?;
     let texts_dir = dir.join(TEXTS);
     let fixed = Fixed {
         place: place.clone(),
@@ -581,6 +578,61 @@ pub async fn fix(
         commits,
         fixed,
     })
+}
+
+/// A PR's title and description as its reviewers read them.
+pub fn description(title: &str, description: &str) -> String {
+    format!("# {}\n\n{}\n", title.trim(), description.trim())
+}
+
+/// Each of `changes` from the accepted commit that it goes on: one on another change
+/// goes where that one goes, by the rules there.
+fn accepted(changes: &[FixedChange]) -> Vec<Revision> {
+    let mut known = BTreeMap::new();
+    let mut all = Vec::new();
+    for change in changes {
+        let below = known.get(&(change.project.as_str(), change.target.as_str()));
+        let base: &Commit = below.copied().unwrap_or(&change.revision.base);
+        known.insert((change.source.as_str(), change.branch.as_str()), base);
+        all.push(Revision {
+            base: base.clone(),
+            ..change.revision.clone()
+        });
+    }
+    all
+}
+
+/// The rule files above what the repairs in `since` touched that the round of
+/// `inputs` doesn't have, from the same commits as those it has.
+///
+/// # Errors
+/// As [`rule_files`].
+pub fn rules_since(inputs: &Inputs, since: &[PrChange]) -> Result<Vec<(String, String)>, String> {
+    let runner = super::super::programs::programs();
+    let copy = ReviewClone::new(&inputs.commits, &runner);
+    let has = |path: &str, text: &str| {
+        let mut known = inputs.fixed.rules.iter();
+        known.any(|it| it.name == path && it.digest == Digest::of(text))
+    };
+    let mut all = Vec::new();
+    for (number, stood) in (1..).zip(accepted(&inputs.fixed.changes)) {
+        let own = since.iter().filter(|it| it.now.of == stood.of);
+        let files = own.flat_map(|it| &it.files);
+        let touched: BTreeSet<String> = files
+            .filter(|(origin, _)| *origin != Origin::Target)
+            .map(|(_, path)| path.clone())
+            .collect();
+        for (path, text) in rule_files(&copy, &stood, &touched)? {
+            let own = format!("change-{number}/{path}");
+            // Alone it has no `change-1/`, and a directory can have that name.
+            let is_alone = inputs.fixed.changes.len() == 1;
+            if has(&path, &text) || !is_alone && has(&own, &text) {
+                continue;
+            }
+            all.push((if is_alone { path } else { own }, text));
+        }
+    }
+    Ok(all)
 }
 
 /// The rules of each change under names of their own: by their paths, or, where

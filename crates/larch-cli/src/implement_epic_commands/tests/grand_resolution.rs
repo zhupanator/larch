@@ -408,6 +408,11 @@ mod grand_resolution_tests {
             let landed: Vec<&str> = (after("# The PRs that landed\n").lines())
                 .filter_map(|it| it.strip_prefix("- ")?.split(' ').next())
                 .collect();
+            // The driver alone is told where the evidence is.
+            let dir = after("and the PRs' descriptions are in `");
+            if let Some(dir) = dir.split('`').next().filter(|it| !it.is_empty()) {
+                assert!(Path::new(dir).join("epic/changes").is_dir(), "{dir}");
+            }
             let choice = (self.script.wants)(harm, &options);
             let mut text = String::new();
             for option in options.iter().filter(|it| *it != "document") {
@@ -530,6 +535,14 @@ mod grand_resolution_tests {
             step.mr = prs.to_vec();
             step.head = prs.iter().map(|_| "5ea1ed0".to_owned()).collect();
             run.save_table(&table).expect("table");
+            let forge = &self.epic.world.forge;
+            for pr in prs.iter().filter(|_| state == StepState::Done) {
+                if !forge.state().changes.contains_key(pr) {
+                    forge.add_change(pr, "fix", "5ea1ed0");
+                    let mut state = forge.state();
+                    state.changes.get_mut(pr).expect("a PR").state = ChangeState::Merged;
+                }
+            }
         }
 
         /// The PR of `step`, which makes operation `number`.
@@ -690,6 +703,7 @@ mod grand_resolution_tests {
         let its = other.join("cycle-1/trees/a~app@main");
         fs::rename(its, trees.join(lib.tree())).expect("the other tree");
         snapshot.revisions.push(lib);
+        "One".clone_into(&mut snapshot.gathered.changes[0].description);
         let text = write(&snapshot).expect("text");
         let id = Digest::of(&text);
         fs::write(cycle.join("snapshot.json"), text).expect("snapshot");

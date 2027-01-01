@@ -114,6 +114,11 @@ pub mod child_panel_tests {
         }
 
         pub fn on(kind: ForgeKind) -> Self {
+            Self::under(kind, &[])
+        }
+
+        /// One whose repository also has the files `rules`, by their names.
+        pub fn under(kind: ForgeKind, rules: &[(&str, &str)]) -> Self {
             let n = names(kind);
             let looped = Loop::new(kind);
             let run = session(&looped, 1);
@@ -128,11 +133,15 @@ pub mod child_panel_tests {
             step.state = StepState::Doing;
             let table = StateTable::new(vec![step]);
             run.save_table(&table).expect("table");
-            Self::changed(kind, Rc::new(looped), run)
+            Self::changed(kind, (Rc::new(looped), run), rules)
         }
 
         /// The change of a run's one step, in its owner's clone.
-        pub fn changed(kind: ForgeKind, looped: Rc<Loop>, run: Run) -> Self {
+        pub fn changed(
+            kind: ForgeKind,
+            (looped, run): (Rc<Loop>, Run),
+            rules: &[(&str, &str)],
+        ) -> Self {
             let n = names(kind);
             let world = &looped.world;
             let at = world.scratch().join("git");
@@ -141,6 +150,9 @@ pub mod child_panel_tests {
             git(&at, &["init", "-q", "-b", "main", "source"]);
             write(&source, "AGENTS.md", "Lose nothing.\n");
             write(&source, "src/auth.rs", "fn login() {}\n");
+            for (name, text) in rules {
+                write(&source, name, text);
+            }
             commit(&source, "The start");
             let served = at.join("served.git").display().to_string();
             git(
@@ -302,7 +314,7 @@ pub mod child_panel_tests {
         }
 
         /// The PR's title and description are `text` now.
-        fn reword(&self, pr: &str, text: &str) {
+        pub fn reword(&self, pr: &str, text: &str) {
             let (title, description) = text.split_once("\n\n").expect("a text");
             let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(pr).expect("pr");

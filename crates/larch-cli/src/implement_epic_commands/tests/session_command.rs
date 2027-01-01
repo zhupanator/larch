@@ -40,7 +40,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -107,6 +107,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
+        /// The operator cancels right after the next move of a step.
+        cancels: Cell<bool>,
         /// What each next checkpoint fails with, if it does.
         no_checkpoints: RefCell<Vec<Option<&'static str>>>,
     }
@@ -202,6 +204,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
+                cancels: Cell::default(),
                 no_checkpoints: RefCell::default(),
             }
         }
@@ -290,6 +293,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 ImplementEpicCommand::Checkpoint(_) => {
                     let next = self.no_checkpoints.borrow_mut().pop().flatten();
                     next.map_or_else(|| acted(&self.root, verb), |why| Err(why.to_owned()))
+                }
+                ImplementEpicCommand::Step(_) if self.cancels.take() => {
+                    let done = acted(&self.root, verb);
+                    self.looped.end_as(true).expect("loop-end");
+                    done
                 }
                 verb => acted(&self.root, verb),
             };
@@ -1343,6 +1351,25 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.how("b"), [Some(How::Withdrawn)]);
         host.run.save_waiting(&[]).expect("settled");
         assert_eq!(host.started("c.1", "id-c", "c own"), "start b.2");
+    }
+
+    /// The operator cancels while a start is prepared: it is not given, and begins
+    /// nothing.
+    #[test]
+    fn a_start_prepared_before_a_cancellation_is_not_given() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.cancels.set(true);
+            let refused = host.call_at(&Pace::fake(Host::now()), &[]);
+            let refused = refused
+                .map(|it| (kind, it.lines))
+                .expect_err("a start is given");
+            assert_eq!(refused, "session 1 has ended: nothing was started");
+            assert!(!host.cancels.get(), "no step was started");
+            let made = requests_of(&host.step_dir("a")).expect("requests");
+            assert!(made.len() == 1 && made[0].given.is_none(), "{made:?}");
+            assert_eq!(host.jobs(), Vec::<String>::new());
+        }
     }
 
     /// The host's records name the agent, though not whether it has ended.

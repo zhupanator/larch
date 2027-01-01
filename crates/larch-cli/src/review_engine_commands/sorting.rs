@@ -162,6 +162,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     let ground = Ground {
         lines: asked.lines,
         spec: asked.material.spec_texts(),
+        architecture: asked.material.architecture(),
     };
     let numbered = || (1..).zip(&plan.parts);
     let calls: Vec<CallId> = numbered()

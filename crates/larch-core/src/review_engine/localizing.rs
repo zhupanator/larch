@@ -352,7 +352,7 @@ pub fn request(
         for one in &item.evidence {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
-        if let Chosen::Infeasible { why } = &defect.choice.chosen {
+        if let Chosen::Infeasible { why, .. } = &defect.choice.chosen {
             let _ = writeln!(text, "no repair is possible: {why}");
         } else {
             let repair = defect.choice.repair().unwrap_or_default();

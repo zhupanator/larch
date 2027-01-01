@@ -60,6 +60,7 @@ mod merge_in_tests {
             _: &'a str,
             _: &'a str,
             _: &'a [Command],
+            _: &'a (dyn Fn() -> Result<(), String> + Sync),
         ) -> LocalFuture<'a, super::super::Formatted> {
             Box::pin(std::future::ready(Err("unused".to_owned())))
         }

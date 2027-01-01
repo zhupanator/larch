@@ -22,6 +22,7 @@ use crate::{
         cleaning::clones_dir,
         clone::Git,
         evidence_gate::{demands_at, put_on_record},
+        ledger::not_cancelled,
         named_step,
         outage::Waiting,
         review_cli::{
@@ -497,6 +498,7 @@ impl<'a> Round<'a> {
             let mut left = POSTS;
             loop {
                 left -= 1;
+                not_cancelled(self.run)?;
                 match keeper.post_all(forge, pr, &self.dir).await {
                     Err(_) if left > 0 => pace.sleep(POST_SECONDS).await,
                     ended => {
@@ -756,7 +758,9 @@ impl<'a> Round<'a> {
             let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
             stoppable(|stop| {
                 let with = (&limits, &given);
-                let launching = Launching::new((self.run, self.step), &clone, with, stop);
+                let cancelled = || not_cancelled(self.run).err();
+                let mut launching = Launching::new((self.run, self.step), &clone, with, stop);
+                launching.over = Some(&cancelled);
                 self.go(
                     &inputs,
                     &Hands {

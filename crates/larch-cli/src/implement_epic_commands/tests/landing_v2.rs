@@ -245,6 +245,7 @@ mod landing_v2_tests {
             _: &'a str,
             _: &'a str,
             _: &'a [Command],
+            _: &'a (dyn Fn() -> Result<(), String> + Sync),
         ) -> LocalFuture<'a, crate::implement_epic_commands::scripted::Formatted> {
             Box::pin(std::future::ready(Err("unused".to_owned())))
         }

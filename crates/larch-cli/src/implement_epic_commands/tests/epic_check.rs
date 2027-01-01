@@ -948,23 +948,6 @@ pub(super) mod epic_check_tests {
         refused(&inner, "a/app#20 had landed before that check");
         refused("nothing to change", "no PR is named");
         refused("check wrong", "has no evidence");
-        // One that was about a text on the forge is over with it (#10685).
-        let texts = folder(&run).with_file_name("own-texts.json");
-        for (state, is_over) in [
-            (r#""shown""#, false),
-            (r#"{"left":"foreign"}"#, true),
-            (r#"{"replaced":{"title":"a","description":"c"}}"#, true),
-        ] {
-            let one = format!(
-                r#"{{"entries":[{{"step":"{}","pr":"a/app#11","before":{{"title":"a","description":"b"}},"state":{state}}}]}}"#,
-                again.name
-            );
-            fs::write(&texts, one).expect("the record");
-            let forge = epic.epic.looped.world.forge.as_ref();
-            let why = block_on(refusal(forge, &run, &again, By::Words("it is over")));
-            assert_eq!(why.expect("read").is_none(), is_over, "{state}");
-        }
-        fs::remove_file(&texts).expect("removed");
         for op in [Op::AlreadyDone(old), Op::Done("nothing".to_owned())] {
             let forge = &epic.epic.looped.world.forge;
             let done = block_on(step_op(forge.as_ref(), &run, &again.name, &op));

@@ -3,14 +3,18 @@
 #[cfg(test)]
 mod own_text_tests {
     use super::super::{
-        epic_check::epic_check_tests::repaired_again, loop_ledger::loop_ledger_tests::Loop, names,
-        phases::phases_tests,
+        block_on, epic_check::epic_check_tests::repaired_again,
+        loop_ledger::loop_ledger_tests::Loop, names, phases::phases_tests,
     };
-    use crate::implement_epic_commands::{ImplementEpicCommand, Run, dispatch, epic_snapshot};
+    use crate::implement_epic_commands::{
+        ImplementEpicCommand, Run, dispatch, epic_snapshot,
+        fell_short::{By, refusal},
+    };
     use clap::Parser as _;
     use larch_core::{
         implement_epic::{
             epic_snapshot::file_name,
+            fell_short::FellShort,
             forge::{Account, ChangeText, FailureKind, ForgeKind},
             grand_review::{Repair, Told},
             landed::{How, Landed, Landing, Paths, Sure, digest},
@@ -84,16 +88,22 @@ mod own_text_tests {
                     required: "it says less".to_owned(),
                     cases: Vec::new(),
                     proof: "read it".to_owned(),
-                    evidence: vec![Evidence {
-                        kind: EvidenceKind::Contract,
-                        reference: format!("review/epic/changes/{}.md:3", file_name(&pr)),
-                        shows: "the word".to_owned(),
-                    }],
+                    evidence: [("changes", &pr), ("sources", &run.epic())]
+                        .map(|(folder, of)| Evidence {
+                            kind: EvidenceKind::Contract,
+                            reference: format!("review/epic/{folder}/{}.md:3", file_name(of)),
+                            shows: "the word".to_owned(),
+                        })
+                        .to_vec(),
                 },
                 repair: Repair::Agreed {
                     text: "say less".to_owned(),
                 },
-                fell_short: Vec::new(),
+                // A check found it still open after the last repair.
+                fell_short: vec![FellShort {
+                    cycle: 1,
+                    why: "it is there".to_owned(),
+                }],
             };
             repaired_again(&run, n.app, Some(Box::new(told)));
             let mut table = run.table().expect("table");
@@ -151,6 +161,15 @@ mod own_text_tests {
             dispatch(line.verb).map(|done| done.lines)
         }
 
+        /// Whether words alone may end the step, which a check found insufficient before.
+        fn may_end(&self) -> bool {
+            let table = self.run.table().expect("table");
+            let step = table.get("x9").expect("the step");
+            let forge = self.looped.world.forge.as_ref();
+            let why = refusal(forge, &self.run, step, By::Words("it is over"));
+            block_on(why).expect("read").is_none()
+        }
+
         fn replaces(&self, pr: &str, text: &str) -> Result<Vec<String>, String> {
             let file = self.run.dir.join("new.md");
             fs::write(&file, text).expect("the text");
@@ -191,12 +210,13 @@ mod own_text_tests {
             let lines = epic.verb(&[]).expect("the texts");
             let file = lines[0].strip_prefix(&format!("text {} ", epic.pr));
             let file = file.unwrap_or_else(|| panic!("{lines:?}"));
-            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[1].starts_with("how: "), "{lines:?}");
             assert_eq!(
                 fs::read_to_string(file).expect("file"),
                 format!("One\n\n{OLD}")
             );
             assert_eq!(epic.writes(), 0);
+            assert!(!epic.may_end());
             let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4).split_at(36).0);
             let new = format!("Two\n\n{NEW}\n{secret}\n");
             let lines = epic.replaces(&epic.pr, &new).expect("replaced");
@@ -207,6 +227,7 @@ mod own_text_tests {
             assert!(said.starts_with("Two\n\nIt keeps the word."), "{said}");
             assert!(!said.contains(&secret), "{said}");
             assert_eq!(epic.said(&epic.other), format!("One\n\n{OLD}"));
+            assert!(epic.may_end());
             // Again it does nothing more.
             assert_eq!(epic.replaces(&epic.pr, &new), Ok(lines));
             assert_eq!(epic.writes(), 1);
@@ -269,24 +290,40 @@ mod own_text_tests {
         }
     }
 
-    /// An issue's text and its comments stay, and the hand-back names the issue.
+    /// What the owner names as left stays. An issue that the finding is about ends it, a PR
+    /// that the owner keeps doesn't alone, and no other place can be named.
     #[test]
-    fn an_issue_is_left_by_name() {
+    fn a_place_is_left_by_name() {
         for kind in KINDS {
             let epic = Epic::new(kind);
-            let said = epic.verb(&["--left", "x/y#1"]).expect_err("refused");
-            assert!(said.contains("neither the epic nor"), "{said}");
             let issue = epic.run.epic();
-            let new = format!("One\n\n{NEW}");
+            let over = |lines: &[String]| {
+                let done = lines.iter().find(|it| it.starts_with("done_by: "));
+                done.cloned()
+            };
+            for one in ["x/y#1", &epic.other] {
+                let said = epic.verb(&["--left", one]).expect_err("refused");
+                assert!(said.contains("no settled finding of x9"), "{said}");
+            }
+            let kept = epic.verb(&["--left", &epic.pr]).expect("kept");
+            assert!(kept[0].contains("nothing in it has to change"), "{kept:?}");
+            assert_eq!(over(&kept), None, "{kept:?}");
+            assert!(!epic.may_end(), "its owner's word disarms no check");
+            // Reading again doesn't forget it.
+            assert_eq!(epic.verb(&[]).expect("read")[0], kept[0]);
             let lines = epic.verb(&["--left", &issue]).expect("left");
-            // The step has a PR's text to repair too.
-            assert!(!lines.iter().any(|it| it.starts_with("done_by: ")));
-            let lines = epic.replaces(&epic.pr, &new).expect("replaced");
             let left = format!("left {issue}: larch replaces no text of an issue");
             assert!(lines.iter().any(|it| it.starts_with(&left)), "{lines:?}");
-            let done = lines.iter().find(|it| it.starts_with("done_by: "));
-            let done = done.expect("over");
-            assert!(done.contains(&format!("{issue}, since larch")), "{done}");
+            let done = over(&lines).expect("over");
+            assert!(epic.may_end());
+            assert!(
+                done.contains(", since larch replaces no text of an issue"),
+                "{done}"
+            );
+            assert_eq!(epic.writes(), 0);
+            // The owner may think better of it.
+            let new = format!("One\n\n{NEW}");
+            epic.replaces(&epic.pr, &new).expect("replaced");
             assert_eq!(epic.writes(), 1);
         }
     }

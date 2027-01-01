@@ -12,7 +12,6 @@ use super::{
     forge::{ChangeText, ForgeKind},
     landed::digest,
     relocation::rename_project,
-    table::project_of,
 };
 use crate::{private_key_line, review_engine::examined::DESCRIPTIONS};
 use serde::{Deserialize, Serialize};
@@ -29,6 +28,8 @@ pub enum Why {
     Changed,
     /// An issue's text or a comment on it, which larch never replaces.
     Issue,
+    /// A PR that the step's owner found nothing to replace in. That alone repairs nothing.
+    Kept,
 }
 
 impl Why {
@@ -39,6 +40,7 @@ impl Why {
             Self::Foreign => "the forge names another writer, or doesn't name each",
             Self::Changed => "it was changed since larch wrote it",
             Self::Issue => "larch replaces no text of an issue and no comment",
+            Self::Kept => "nothing in it has to change",
         }
     }
 }
@@ -63,6 +65,14 @@ pub struct Entry {
     pub pr: String,
     pub before: ChangeText,
     pub state: State,
+}
+
+/// What one finding names: the epic's PRs by the files of their words, and the issues and
+/// PRs of which it can be about a text that larch never replaces.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Named {
+    pub prs: Vec<String>,
+    pub others: Vec<String>,
 }
 
 /// The repairs of an epic, in their order.
@@ -106,16 +116,42 @@ pub fn same(one: &ChangeText, other: &ChangeText) -> bool {
     plain(one) == plain(other)
 }
 
-/// Whether `finding`, all that its condition says, names the file with the words of
-/// `pr`, by any name that its project had before the `moves`.
+/// The folder in which the review reads the epic's issues.
+const SOURCES: &str = "epic/sources/";
+
+/// Each name that the PR or the issue `one` had before the `moves` of projects, and today's.
+fn names_of(one: &str, moves: &[(String, String)]) -> Vec<String> {
+    let mut all = vec![one.to_owned()];
+    for (from, to) in moves.iter().rev() {
+        for at in 0..all.len() {
+            let older = rename_project(&all[at], to, from);
+            if !all.contains(&older) {
+                all.push(older);
+            }
+        }
+    }
+    all
+}
+
+/// Whether `finding`, all that its condition says, names the file with the words of `pr`.
 #[must_use]
 pub fn names(finding: &str, pr: &str, moves: &[(String, String)]) -> bool {
-    let mut all = vec![pr.to_owned()];
-    for (from, to) in moves.iter().rev() {
-        let older: Vec<String> = all.iter().map(|it| rename_project(it, to, from)).collect();
-        all.extend(older);
-    }
-    (all.iter()).any(|it| finding.contains(&format!("{DESCRIPTIONS}{}.md", file_name(it))))
+    let mut all = names_of(pr, moves).into_iter();
+    all.any(|it| finding.contains(&format!("{DESCRIPTIONS}{}.md", file_name(&it))))
+}
+
+/// Whether `finding` names the PR or the issue `one`, by its file or its reference, so that
+/// it can be about the text of the issue or a comment.
+#[must_use]
+pub fn mentions(finding: &str, one: &str, moves: &[(String, String)]) -> bool {
+    let whole = |it: &str| {
+        let mut rest = finding
+            .match_indices(it)
+            .map(|(at, _)| &finding[at + it.len()..]);
+        rest.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
+    };
+    let mut all = names_of(one, moves).into_iter();
+    all.any(|it| whole(&it) || finding.contains(&format!("{SOURCES}{}.md", file_name(&it))))
 }
 
 /// What of `text` is larch's own record: each of its comments, and all between one that
@@ -206,12 +242,19 @@ impl Texts {
         all
     }
 
-    /// Whether `step` is over with its texts: it had one, and each is replaced or left.
+    /// Whether `step` is over with its texts, where `named` has what each finding that it
+    /// repairs names. Each PR is replaced or left, and no finding rests on what the owner
+    /// kept alone: that would end it by its owner's word.
     #[must_use]
-    pub fn is_over(&self, step: &str) -> bool {
-        let all = self.of(step);
-        let over = |it: &&Entry| matches!(it.state, State::Replaced(_) | State::Left(_));
-        !all.is_empty() && all.iter().all(over)
+    pub fn is_over(&self, step: &str, named: &[Named]) -> bool {
+        let of = |it: &String| self.last(step, it).map(|it| &it.state);
+        let over = |it: &String| matches!(of(it), Some(State::Replaced(_) | State::Left(_)));
+        let kept = |it: &String| matches!(of(it), Some(State::Left(Why::Kept)));
+        let covered = |it: &Named| {
+            let mut all = it.prs.iter().chain(&it.others);
+            it.prs.iter().all(over) && all.any(|it| over(it) && !kept(it))
+        };
+        !named.is_empty() && named.iter().all(covered)
     }
 
     /// Whether the last that `step` did with `pr` is over.
@@ -268,8 +311,8 @@ impl Texts {
     /// What the hand-back of `step` gives as `done_by`, once it [is over](Self::is_over).
     /// No word of a text, and where the finding is private nothing that tells of it.
     #[must_use]
-    pub fn done(&self, step: &str, is_private: bool) -> Option<String> {
-        if !self.is_over(step) {
+    pub fn done(&self, step: &str, named: &[Named], is_private: bool) -> Option<String> {
+        if !self.is_over(step, named) {
             return None;
         }
         let all = self.of(step);
@@ -279,11 +322,8 @@ impl Texts {
         });
         // Not by its reference, which would name the PR that did the step's work.
         let left = left.map(|(pr, why)| {
-            if why == Why::Issue {
-                return format!("{pr}, since {}", why.as_str());
-            }
-            let number = pr.rsplit(['#', '!']).next().unwrap_or_default();
-            let project = project_of(pr).unwrap_or_default();
+            let number = pr.rsplit(['#', '!', '&']).next().unwrap_or_default();
+            let project = pr[..pr.len() - number.len()].trim_end_matches(['#', '!', '&']);
             format!("number {number} of {project}, since {}", why.as_str())
         });
         let left: Vec<String> = left.collect();
@@ -409,28 +449,64 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_mentions_a_place_by_its_reference_or_file() {
+        let moves = [("old/app".to_owned(), "acme/app".to_owned())];
+        for (finding, is_named) in [
+            ("epic/sources/acme~app+12.md:3", true),
+            ("a comment on acme/app#12, the second", true),
+            ("old/app#12", true),
+            ("acme/app#123", false),
+            ("epic/changes/acme~app+12.md", false),
+        ] {
+            assert_eq!(
+                mentions(finding, "acme/app#12", &moves),
+                is_named,
+                "{finding}"
+            );
+        }
+    }
+
+    #[test]
     fn a_step_is_over_once_each_text_is_replaced_or_left() {
+        let named = |prs: &[&str], others: &[&str]| Named {
+            prs: prs.iter().map(|&it| it.to_owned()).collect(),
+            others: others.iter().map(|&it| it.to_owned()).collect(),
+        };
+        let both = [named(&["a/b#1", "a/b!2"], &[])];
+        let issue = [named(&[], &["a/b#3"])];
         let after = State::Replaced(text("One", "new"));
         let mut all = Texts::default();
-        assert!(!all.is_over("s"));
+        assert!(!all.is_over("s", &both) && !all.is_over("s", &[]));
         all.put(entry("s", "a/b#1", after));
+        // One that was never read, or not settled, is missed.
+        assert!(!all.is_over("s", &both));
         all.put(entry("s", "a/b!2", State::Shown));
         all.put(entry("t", "a/b#3", State::Shown));
-        assert_eq!(all.done("s", false), None);
+        assert_eq!(all.done("s", &both, false), None);
+        // What the owner keeps stands beside a repair, and ends no finding alone.
+        all.put(entry("s", "a/b!2", State::Left(Why::Kept)));
+        assert!(all.is_over("s", &both));
+        let kept = named(&["a/b!2"], &[]);
+        assert!(!all.is_over("s", &[both[0].clone(), kept]));
+        // A finding about something else is no text's.
+        assert!(!all.is_over("s", &[both[0].clone(), Named::default()]));
         all.put(entry("s", "a/b!2", State::Left(Why::Foreign)));
-        let done = all.done("s", false).expect("over");
+        let done = all.done("s", &both, false).expect("over");
         assert!(done.contains("1 merged"), "{done}");
         assert!(done.contains("number 2 of a/b, since the forge"), "{done}");
         assert!(!done.contains("a/b!2"), "{done}");
         all.put(entry("t", "a/b#3", State::Left(Why::Issue)));
-        let left = all.done("t", false).expect("over");
-        assert!(left.contains("a/b#3, since larch replaces no"), "{left}");
-        let done = all.done("s", true).expect("over");
+        let left = all.done("t", &issue, false).expect("over");
+        assert!(
+            left.contains("number 3 of a/b, since larch replaces no"),
+            "{left}"
+        );
+        let done = all.done("s", &both, true).expect("over");
         assert!(!done.contains("a/b") && !done.contains("text"), "{done}");
         // What was replaced is kept when its step reads the text again.
         all.put(entry("s", "a/b#1", State::Shown));
         assert_eq!(all.entries.len(), 4);
-        assert!(!all.is_over("s"));
+        assert!(!all.is_over("s", &both));
         let moved = all.renamed(&[("a/b".to_owned(), "a/c".to_owned())]);
         assert!(moved.last("s", "a/c#1").is_some());
     }

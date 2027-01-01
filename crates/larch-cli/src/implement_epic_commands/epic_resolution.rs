@@ -18,7 +18,7 @@ use super::{
     epic_snapshot, fell_short,
     finding::marked_issue,
     landed::{self, in_git},
-    lifting, one_owner, progress, relocating,
+    lifting, one_owner, own_text, progress, relocating,
     repair_children::{Reviewed, file_groups, still_late},
     steps::{settle_two, step_op},
     write_atomic,
@@ -1275,7 +1275,7 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The PRs that `steps` landed.
+    /// The PRs that `steps` landed, and those of which they replaced the words.
     fn prs_of(&self, steps: &[Step]) -> Result<Vec<String>, String> {
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let mut all = Vec::new();
@@ -1287,6 +1287,8 @@ impl Job<'_> {
                 own.extend(already_done::of(&step.note).map(str::to_owned));
             }
             all.extend(own);
+            // What a landed one says was repaired there, with no PR (#10685).
+            all.extend(own_text::replaced(self.run, &step.name)?);
         }
         Ok(all)
     }

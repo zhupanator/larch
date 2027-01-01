@@ -823,8 +823,8 @@ pub struct OwnTextArgs {
     /// The file with the new text: the title, a blank line, the description.
     #[arg(long, requires = "pr")]
     text: Option<PathBuf>,
-    /// An issue of the epic that a finding is about, for its own text or a comment on it.
-    /// larch replaces neither.
+    /// A PR or an issue that a finding names and that stays as it is: larch replaces no
+    /// text of an issue and no comment, and a PR's words may be right.
     #[arg(long)]
     left: Option<String>,
 }

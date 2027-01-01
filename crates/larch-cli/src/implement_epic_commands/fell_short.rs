@@ -106,7 +106,7 @@ pub(super) async fn refusal(
             format!("{CHECK_WRONG}: {} has no evidence", file.display())
         }
         // It was about a text on the forge, which the next check reads there (#10685).
-        By::Words(_) if own_text::is_over(run, &step.name)? => return Ok(None),
+        By::Words(_) if own_text::is_over(run, step)? => return Ok(None),
         By::Words(_) => "no PR is named".to_owned(),
         By::Change(change) => {
             let place = check_place(&run.epic(), cycle);

@@ -16,12 +16,13 @@ use larch_core::{
         epic_snapshot::file_name,
         forge::{Account, ChangeText, RunForge},
         grand_review::Finding,
-        own_text::{Entry, State, Texts, Why, check, names, parse, same, whole},
+        own_text::{Entry, Named, State, Texts, Why, check, mentions, names, parse, same, whole},
         protocol,
         resolution::Operation,
         table::Step,
     },
     read_optional_text,
+    review_engine::subject::EvidenceKind,
 };
 use std::{
     fs,
@@ -31,8 +32,8 @@ use std::{
 /// The epic's record of the texts.
 const RECORD: &str = "own-texts.json";
 /// What the owner does with a text that it was given, and with one that larch replaces not.
-const TEXTS: &str = "how: write each new text to a file in the form of the one given, with larch's own comments unchanged, and run this again with `--pr <PR> --text <file>`. What is `left` stays";
-const ISSUES: &str = "issues: larch replaces no text of an issue and no comment. For a finding about one run this again with `--left <issue>`";
+const TEXTS: &str = "how: write each new text to a file in the form of the one given, with larch's own comments unchanged, and run this again with `--pr <PR> --text <file>`. For one in which nothing has to change run it with `--left <PR>`. What is `left` stays";
+const ISSUES: &str = "issues: larch replaces no text of an issue and no comment. For a finding about one run this again with `--left <PR or issue>`";
 /// The folder in a step's directory with each text that it may replace.
 const SHOWN: &str = "own-text";
 
@@ -55,24 +56,67 @@ fn texts(run: &Run) -> Result<Texts, String> {
     Ok(texts.renamed(&relocating::moves(run)?))
 }
 
-/// Whether `step` had texts to repair here, and is over with each of them.
+/// Whether `step` had texts to repair here, and is over with them and so with each
+/// finding that it repairs.
+///
+/// # Errors
+/// A record can't be read.
+pub(super) fn is_over(run: &Run, step: &Step) -> Result<bool, String> {
+    let texts = texts(run)?;
+    Ok(!texts.of(&step.name).is_empty() && texts.is_over(&step.name, &named(run, step)?))
+}
+
+/// The PRs of which `step` replaced what they say.
 ///
 /// # Errors
 /// The record can't be read.
-pub(super) fn is_over(run: &Run, step: &str) -> Result<bool, String> {
-    Ok(texts(run)?.is_over(step))
+pub(super) fn replaced(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let texts = texts(run)?;
+    let all = texts.entries.iter();
+    let own = all.filter(|it| it.step == step && matches!(it.state, State::Replaced(_)));
+    Ok(own.map(|it| it.pr.clone()).collect())
 }
 
-/// The conditions of the settled findings that `step` repairs, whole.
-fn conditions(run: &Run, step: &Step) -> Result<Vec<String>, String> {
-    let text = |it: &Finding| it.told.as_ref().map(|it| serde_json::to_string(&it.due));
+/// What each settled finding that `step` repairs names. An issue, or a comment, counts only
+/// where no code or test is in the finding's evidence: else it is the contract, and the
+/// code is wrong.
+fn named(run: &Run, step: &Step) -> Result<Vec<Named>, String> {
+    let of = |it: &Finding| {
+        // Nobody knows what one without its words is about.
+        let Some(due) = it.told.as_ref().map(|it| &it.due) else {
+            return Ok((String::new(), true));
+        };
+        let mut evidence = due.evidence.iter();
+        let of_code = evidence.any(|it| it.kind != EvidenceKind::Contract);
+        serde_json::to_string(due).map(|text| (text, of_code))
+    };
     let of_operation = |it: &Operation, project: &str| {
         let own = it.targets.iter().filter(|it| it.project == project);
-        own.filter_map(|it| text(&it.finding)).collect()
+        own.map(|it| of(&it.finding)).collect()
     };
-    let all = of_repaired(run, step, |it| text(it).into_iter().collect(), of_operation)?;
-    let all: Result<Vec<String>, _> = all.into_iter().collect();
-    all.map_err(|error| error.to_string())
+    let all = of_repaired(run, step, |it| vec![of(it)], of_operation)?;
+    let moves = relocating::moves(run)?;
+    let landed = landed::of_run(run)?.unwrap_or_default();
+    let table = run.table()?;
+    let mut places: Vec<String> = table
+        .steps
+        .iter()
+        .filter_map(|it| it.issue.clone())
+        .collect();
+    places.push(run.epic());
+    places.extend(landed.landings.iter().map(|it| it.pr.clone()));
+    let found = all.into_iter().map(|one| {
+        let (text, of_code) = one.map_err(|error| error.to_string())?;
+        let prs = landed.landings.iter().map(|it| &it.pr);
+        let prs: Vec<String> = prs.filter(|it| names(&text, it, &moves)).cloned().collect();
+        let others = places.iter().filter(|it| !of_code && !prs.contains(it));
+        let others = others.filter(|it| mentions(&text, it, &moves)).cloned();
+        Ok(Named {
+            others: others.collect(),
+            prs,
+        })
+    });
+    found.collect()
 }
 
 /// One call of the verb for its step.
@@ -114,6 +158,12 @@ impl Repair<'_> {
         last.is_some_and(|it| matches!(it.state, State::Replaced(_)))
     }
 
+    /// Whether the owner keeps what `pr` says, which is `now`.
+    fn is_kept(&self, pr: &str, now: &ChangeText) -> bool {
+        let last = self.texts.last(self.step, pr);
+        last.is_some_and(|it| it.state == State::Left(Why::Kept) && same(&it.before, now))
+    }
+
     /// What `pr` says now, once it is known what came of a write that was cut off. None
     /// where it has to stay, which is kept.
     async fn now(
@@ -148,7 +198,7 @@ impl Repair<'_> {
         check(now, &after, self.forge.kind())?;
         let last = self.texts.last(self.step, pr);
         let shown = last.and_then(|it| match &it.state {
-            State::Shown => Some(&it.before),
+            State::Shown | State::Left(Why::Kept) => Some(&it.before),
             State::Replaced(after) => Some(after),
             _ => None,
         });
@@ -208,22 +258,23 @@ impl Repair<'_> {
     }
 }
 
-/// Refuse an `issue` that is neither the `epic` nor one of its `steps`.
-fn known_issue(epic: &str, steps: &[Step], issue: &str) -> Result<(), String> {
-    let mut issues = steps.iter().filter_map(|it| it.issue.as_deref());
-    if issue == epic || issues.any(|it| it == issue) {
+/// Refuse to name `one` as left where none of `named` is about a text of it.
+fn may_be_left(step: &Step, named: &[Named], one: &str) -> Result<(), String> {
+    let mut others = named.iter().flat_map(|it| &it.others);
+    if others.any(|it| it == one) {
         return Ok(());
     }
     Err(format!(
-        "{issue} is neither the epic nor an issue of its steps"
+        "no settled finding of {} is about what {one} says",
+        step.name
     ))
 }
 
 /// `own-text`.
 ///
 /// # Errors
-/// Refuses a step that is over, a PR that none of its findings names, an issue that isn't
-/// the epic's, and a new text that larch wouldn't post. Names what can't be read or written.
+/// Refuses a step that is over, a PR or an issue that none of its findings names, and a
+/// new text that larch wouldn't post. Names what can't be read or written.
 pub fn own_text(args: &OwnTextArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !protocol::keeps_landings(run.protocol()?) {
@@ -234,19 +285,18 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
     if step.state.is_finished() {
         return Err(format!("step {} is over", step.name));
     }
-    let moves = relocating::moves(&run)?;
-    let conditions = conditions(&run, step)?;
+    let named = named(&run, step)?;
     let landed = landed::of_run(&run)?.unwrap_or_default();
-    let named = landed.landings.iter().filter(|landing| {
-        let mut all = conditions.iter();
-        all.any(|it| names(it, &landing.pr, &moves))
+    let prs = landed.landings.iter().filter(|landing| {
+        let mut all = named.iter().flat_map(|it| &it.prs);
+        all.any(|it| *it == landing.pr)
     });
-    let named: Vec<(&str, Option<&str>)> = named
-        .map(|it| (it.pr.as_str(), it.text.as_deref()))
-        .collect();
+    let prs: Vec<(&str, Option<&str>)> =
+        prs.map(|it| (it.pr.as_str(), it.text.as_deref())).collect();
+    let is_pr = |one: &str| prs.iter().any(|it| it.0 == one);
     let wanted = match (&args.pr, &args.text) {
         (Some(pr), Some(file)) => {
-            if !named.iter().any(|it| it.0 == pr) {
+            if !is_pr(pr) {
                 return Err(format!(
                     "no settled finding of {} is about what {pr} says",
                     step.name
@@ -260,16 +310,13 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
         }
         _ => None,
     };
-    if let Some(issue) = &args.left {
-        if conditions.is_empty() {
-            return Err(format!("{} repairs no settled finding", step.name));
-        }
-        known_issue(&run.epic(), &table.steps, issue)?;
+    if let Some(one) = args.left.as_deref().filter(|it| !is_pr(it)) {
+        may_be_left(step, &named, one)?;
     }
     let (place, dir) = (place(&run)?, run.step_dir(&step.name)?);
     let _lock = RecordLock::take(place.join("own-texts.lock"), "own-text", &step.name)?;
     let texts = texts(&run)?;
-    if named.is_empty() && args.left.is_none() && texts.of(&step.name).is_empty() {
+    if prs.is_empty() && args.left.is_none() && texts.of(&step.name).is_empty() {
         return Ok(Outcome::ok(vec![
             "none: no settled finding of this step is about what a landed pull request says"
                 .to_owned(),
@@ -285,7 +332,7 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
             place: &place,
             texts: texts.clone(),
         };
-        if let Some(issue) = &args.left {
+        if let Some(issue) = args.left.as_ref().filter(|it| !is_pr(it)) {
             // Its text isn't read: nothing would be done with it.
             let untold = ChangeText {
                 title: String::new(),
@@ -293,13 +340,16 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
             };
             repair.put(issue, &untold, State::Left(Why::Issue))?;
         }
-        for (pr, recorded) in &named {
+        for (pr, recorded) in &prs {
             let now = repair.now(pr, *recorded).await?;
             match (&wanted, now) {
                 (Some((one, after)), Some(now)) if one == pr => {
                     repair.replace(pr, &now, after).await?;
                 }
-                (None, Some(now)) if !repair.is_replaced(pr) => {
+                (None, Some(now)) if args.left.as_deref() == Some(*pr) => {
+                    repair.put(pr, &now, State::Left(Why::Kept))?;
+                }
+                (None, Some(now)) if !repair.is_replaced(pr) && !repair.is_kept(pr, &now) => {
                     repair.put(pr, &now, State::Shown)?;
                 }
                 _ => {}
@@ -308,7 +358,7 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
         let mut lines = repair.lines(&dir, wanted.is_none())?;
         if let Some(done) = repair
             .texts
-            .done(&step.name, has_private(&run, &step.name)?)
+            .done(&step.name, &named, has_private(&run, &step.name)?)
         {
             lines.push(format!("done_by: {done}"));
         } else {

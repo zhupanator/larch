@@ -13,7 +13,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Owner],
-        "own-text --run <run> --step <step> [--pr <PR> --text <file>] [--left <issue>]",
+        "own-text --run <run> --step <step> [--pr <PR> --text <file>] [--left <place>]",
     ),
     (&[Skill], "owner-turn --run <run> --step <step>"),
     (

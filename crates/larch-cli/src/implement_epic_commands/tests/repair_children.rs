@@ -1060,8 +1060,9 @@ mod repair_children_tests {
             let run = &rounds.epic.world.run;
             if is_issue {
                 let issue = rounds.step(1, 1).issue.expect("issue");
-                let gone = rounds.epic.world.forge.state().issues.remove(&issue);
-                gone.expect("issue");
+                let forge = &rounds.epic.world.forge;
+                let had = forge.state().issues.remove(&issue).is_some();
+                assert!(had, "{issue}");
             } else {
                 let other = run.dir.join("steps/other");
                 fs::create_dir_all(&other).expect("step");

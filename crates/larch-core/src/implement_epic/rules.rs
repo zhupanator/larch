@@ -386,7 +386,7 @@ pub fn insert_entry(body: &str, entry: &[String]) -> Result<String, String> {
         layout.splice(at, &format!("{HEADING}\n\n{INTRO}\n\n{text}"))
     };
     check_shared_description_write(body, &updated, DescriptionWriter::ImplementEpic)
-        .map_err(|reason| format!("the body write is refused: {reason}"))?;
+        .map_err(super::blocks::unwritten)?;
     Ok(updated)
 }
 

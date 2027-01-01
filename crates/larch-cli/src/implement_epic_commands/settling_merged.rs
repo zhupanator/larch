@@ -44,7 +44,7 @@ pub fn settle_merged(args: &StepOnlyArgs) -> Verb {
 /// all its PRs merged, one somebody may still work on, one whose review covers
 /// what merged, a failed read, and an answer in other words.
 pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
-    let refused = |why: String| format!("settle-merged refused: {why}");
+    let refused = |why: String| format!("settle-merged: {why}");
     run.protocol()?;
     let step = named_step(&run.table()?, name)?.clone();
     let settled_by = unreviewed::of(&step)
@@ -285,19 +285,19 @@ fn answered(
             };
             if !says_accept_unread(answer) {
                 return Err(format!(
-                    "settle-merged refused: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
+                    "settle-merged: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
                 ));
             }
             if let Some(dir) = &dir
                 && withdrawn(dir, row)?
             {
                 return Err(format!(
-                    "settle-merged refused: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
+                    "settle-merged: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
                 ));
             }
         }
         let lock = StateLock::take(run, name)?;
-        let changed = || format!("settle-merged refused: {name} or {reference} changed meanwhile");
+        let changed = || format!("settle-merged: {name} or {reference} changed meanwhile");
         settle_reads(run)?;
         let mut rows = run.waiting()?;
         let mut table = run.table()?;
@@ -346,7 +346,7 @@ fn same_issue(step: &Step) -> Result<(), String> {
     let other = |entry: &unreviewed::Accepted| step.issue.as_ref() != Some(&entry.issue);
     unreviewed::of(step).find(other).map_or(Ok(()), |entry| {
         Err(format!(
-            "settle-merged refused: the operator's word was about {}, and `{}` has another issue now",
+            "settle-merged: the operator's word was about {}, and `{}` has another issue now",
             entry.issue, step.name
         ))
     })

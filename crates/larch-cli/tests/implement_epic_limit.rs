@@ -95,7 +95,7 @@ fn start_run_refuses_a_limit_under_protocol_one_once() {
         stderr.starts_with(
             "refused the run asked for is of protocol 1, and this larch, "
         ) && stderr.contains("larch 61.4.0 is the last that does: ")
-            && stderr.contains("\nrefused start-run: missing: --protocol\nform: ")
+            && stderr.contains("\nstart-run: missing: --protocol\nform: ")
             && stderr.lines().count() == 3,
         "{stderr}"
     );

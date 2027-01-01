@@ -831,7 +831,7 @@ impl Driver<'_> {
                 }
             }
             Err(why) => {
-                view.cut.insert(QUESTION.trim_end_matches(':').to_owned());
+                view.cut.insert(QUESTION.to_owned());
                 view.acts.push(Act::judge("questions", &why));
             }
         }
@@ -2672,6 +2672,13 @@ fn notice_of(name: &str) -> Option<&str> {
 /// The step or cycle that the action with the key `key` is about.
 fn subject(key: &str) -> &str {
     let name = key.split(' ').nth(1).unwrap_or_default();
+    // A step can be called `question` too, and its jobs are no questions.
+    let asked = name
+        .strip_prefix(QUESTION)
+        .and_then(|it| it.strip_prefix('q'));
+    if asked.is_some_and(|number| number.parse::<u32>().is_ok()) {
+        return QUESTION;
+    }
     let of_job = name.split_once(':').map(|(step, _)| step);
     of_job
         .or_else(|| Request::named(name).map(|(step, _)| step))

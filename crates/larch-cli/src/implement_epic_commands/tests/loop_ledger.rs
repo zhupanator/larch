@@ -1213,17 +1213,24 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         // `d` cost nothing that larch knows of: it counts in neither.
         assert_eq!(spend(&all, 4), "spend\t9.00\t2.10\t2.10");
         assert_eq!(spend(&all, 0), "spend\t9.00\t-\t2.10");
-        let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "missing - lost\n");
+        let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "\nmissing - lost");
         let short = [first.clone(), short];
         // The lost row may be of a step that no other names.
         assert_eq!(spend(&short, 2), "spend\t9.00\t-\t-");
         // What a step's own row lacks, or the loop's driver, hides no other step.
         let mut least = charged_comment(2, "2.0000", &[("c", "≥ 0.3000")], "");
         let table = "\ntable session";
-        let gaps = "\nmissing c a transcript\nmissing loop its transcript\n";
+        let gaps = "\nmissing c a transcript\nmissing loop its transcript";
         least.body = least.body.replace(table, &format!("{gaps}{table}"));
         let least = [first.clone(), least];
         assert_eq!(spend(&least, 2), "spend\t9.00\t2.50\t≥ 1.77");
+        // A whole row can be lost: `c`'s other one, or all that `d` cost.
+        for (lost, all) in [("c", "≥ 1.77"), ("d", "≥ 1.33")] {
+            let gap = format!("\nmissing {lost} an agent");
+            let gone = charged_comment(2, "2.0000", &[("c", "0.3000")], &gap);
+            let line = format!("spend\t9.00\t2.50\t{all}");
+            assert_eq!(spend(&[first.clone(), gone], 2), line);
+        }
         let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");
         unread.body = unread.body.replace("table agents", "table other");
         assert_eq!(spend(&[first, unread], 2), "spend\t≥ 7.00\t-\t-");

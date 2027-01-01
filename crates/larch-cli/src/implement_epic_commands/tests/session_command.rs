@@ -1378,6 +1378,28 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.next(), "wait -");
     }
 
+    /// What can't be read of the run's questions keeps nothing of a step that is
+    /// called `question` (#10688).
+    #[test]
+    fn a_step_called_question_is_no_question() {
+        let host = Host::new(ForgeKind::GitHub, &[("question", "")]).begun();
+        assert_eq!(host.next(), "start question.1");
+        let older = host.step_dir("question").join("older.md");
+        let waits = "look 1 B001: not filed yet\n";
+        fs::write(&older, waits).expect("older");
+        host.agent("id-a", "question own", Says::Working);
+        let told = host.started("question.1", "id-a", "question own");
+        assert_eq!(told, "judge question:older");
+        fs::write(&older, "").expect("filed");
+        let unsettled = host.run.dir.join("unsettled");
+        fs::write(&unsettled, [0xff]).expect("damaged");
+        assert_eq!(host.next(), "judge questions");
+        fs::remove_file(&unsettled).expect("read again");
+        assert_eq!(host.next(), "wait -");
+        fs::write(&older, waits).expect("older");
+        assert_eq!(host.next(), "judge question:older");
+    }
+
     /// What the operator wrote comes before any start, and a ledger that can't
     /// be read is no empty one.
     #[test]

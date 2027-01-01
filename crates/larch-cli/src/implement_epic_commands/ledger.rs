@@ -51,7 +51,7 @@ use larch_core::implement_epic::{
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -355,6 +355,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
     }
     let mut is_any = false;
     let mut sessions = Vec::new();
+    let mut short = BTreeSet::new();
     for (key, named) in &gathered.sessions {
         let costs = named
             .get("costs")
@@ -368,6 +369,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
         if let Some((costs, bad)) = costs {
             let gap = |(_, what): &(String, String)| what.clone();
             let missing = costs.missing.iter().filter(|(item, _)| item == "-");
+            short.extend(costs.missing.iter().map(|(item, _)| item.clone()));
             sessions.push(Charged {
                 key: key.clone(),
                 missing: missing.map(gap).chain(bad).collect(),
@@ -386,6 +388,14 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
     let steps = table.filter(|_| is_whole).map_or_default(|table| {
         let names: Vec<&str> = table.steps.iter().map(|step| step.name.as_str()).collect();
         let charged = by_step(&sessions, &names);
+        // A whole row can be missing, so the rows that are there don't show it.
+        let charged = charged.into_iter().zip(&names).map(|(cost, name)| {
+            if short.contains(*name) {
+                Some(cost.unwrap_or(Amount::Unknown).lacking())
+            } else {
+                cost
+            }
+        });
         table.steps.iter().zip(charged).collect::<Vec<_>>()
     });
     let average = |counts: &dyn Fn(StepState) -> bool| {

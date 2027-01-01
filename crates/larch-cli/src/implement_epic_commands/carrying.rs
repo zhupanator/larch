@@ -85,7 +85,7 @@ fn in_never_carried_dir(rel: &str) -> bool {
 }
 
 fn refused(path: &Path, why: &str) -> String {
-    format!("continuation-read refused {}: {why}", path.display())
+    format!("continuation-read: {}: {why}", path.display())
 }
 
 fn modified(path: &Path) -> Result<SystemTime, String> {

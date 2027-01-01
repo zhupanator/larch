@@ -600,7 +600,7 @@ impl<'a> Waiter<'a> {
                 Ok(())
             }
             Ok(StartResult::Refused(message)) => Err(refused(format!(
-                "the forge refused to start CI on {pr}: {message}"
+                "the forge starts no CI on {pr}: {message}"
             ))),
             Ok(StartResult::Unsupported) => {
                 let kind = self.forge.kind().as_str();

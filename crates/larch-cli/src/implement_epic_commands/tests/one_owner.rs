@@ -287,6 +287,42 @@ mod one_owner_tests {
         }
     }
 
+    /// #10625: an owner that left something of the issue ends the step only when they say
+    /// that it is done too.
+    #[test]
+    fn a_rest_that_stands_is_not_done_already() {
+        for kind in KINDS {
+            let host = begun(kind, "wakes");
+            let says = |verdict: &str, next: &str, left: &str| {
+                host.hand_back("a", verdict, next, None);
+                let file = host.step_dir("a").join("handback.md");
+                let text = fs::read_to_string(&file).expect("hand-back");
+                let text = text.replace("end: handback", &format!("{left}end: handback"));
+                fs::write(&file, text).expect("hand-back");
+                host.after_given("a", &file);
+                host.agent("id-a", "a own", Says::Ended);
+                verb(&["record", "--run", &host.dir(), "--step", "a"])
+            };
+            says("more", "round 1 triage", "left: the docs\n").expect("more");
+            assert_eq!(host.next(), "wake a.2");
+            host.started("a.2", "id-a", "a own");
+            // To raise something takes nothing back.
+            let raised = "escalate: question which one\n";
+            let why = says("escalate", "-", &format!("{raised}left: the docs\n"));
+            let why = why.expect_err("no field of it");
+            assert!(
+                why.contains("leaves it out, and what was left still stands"),
+                "{why}"
+            );
+            let why = says("already-done", "-", "").expect_err("it stands");
+            assert!(
+                why.contains("still stands: the docs: give `left: none`"),
+                "{why}"
+            );
+            says("already-done", "-", "left: none\n").expect("done");
+        }
+    }
+
     /// Acceptance 4: an owner that waits in its turn, lost by two refused
     /// hand-backs, gets no request of a successor, which starts after its end.
     #[test]

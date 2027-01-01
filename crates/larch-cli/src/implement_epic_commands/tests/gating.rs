@@ -2,6 +2,7 @@
 //! started once, patient reads, and full SHAs.
 #[cfg(test)]
 mod gating_tests {
+    use super::super::refusals::refusals_tests::once;
     use super::super::{FakeWorkspace, World, block_on, check, names, rechecked};
     use crate::implement_epic_commands::{
         gating::{How, gated_wait, gated_wait_after},
@@ -282,6 +283,7 @@ mod gating_tests {
             error.ends_with("No stages / jobs for this pipeline."),
             "{error}"
         );
+        once(&error);
         assert_eq!(starts(&world), 1);
         assert_eq!(waited(&world), 120, "a refusal fails at once");
     }

@@ -224,5 +224,12 @@ mod remainder_tests {
             noted("-", "a | b", &list(&["s7"])),
             Some("left: a / b, in step s7".to_owned())
         );
+        // And in the note of the step that is to be added, a replay's too.
+        let mut table = StateTable::new(vec![step("s4", "o/r#4", StepState::Doing)]);
+        let (line, chosen) = link(&mut table, "s4", "a | b", "").expect("link");
+        assert!(line.ends_with(" after step s4: a / b"), "{line}");
+        let tsv = keep("", "a | b", &names(&chosen));
+        let again = replay(&table, "s4", "a | b", &tsv).expect("replay");
+        assert_eq!(again, Some((line, "s4-rest".to_owned())));
     }
 }

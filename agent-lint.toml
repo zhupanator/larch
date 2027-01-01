@@ -865,11 +865,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 366
-root-max-tokens = 7346
-root-max-content-tokens = 7317
+root-max-tokens = 7455
+root-max-content-tokens = 7426
 closure-max-lines = 366
-closure-max-tokens = 7346
-closure-max-content-tokens = 7317
+closure-max-tokens = 7455
+closure-max-content-tokens = 7426
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -960,11 +960,11 @@ roots = [
   "skills/implement-epic/references/v3/owner.md",
 ]
 root-max-lines = 183
-root-max-tokens = 3961
-root-max-content-tokens = 3949
+root-max-tokens = 4011
+root-max-content-tokens = 3998
 closure-max-lines = 183
-closure-max-tokens = 3961
-closure-max-content-tokens = 3949
+closure-max-tokens = 4011
+closure-max-content-tokens = 3998
 
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"

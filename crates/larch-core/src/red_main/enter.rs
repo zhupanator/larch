@@ -301,6 +301,24 @@ pub async fn enter(
     ))
 }
 
+/// Whether the default branch is green, without a claim or any other change.
+///
+/// # Errors
+/// When the forge can't be asked, or the runs kept changing.
+pub async fn is_green(forge: &dyn RepairForge) -> Result<bool, Failure> {
+    for _ in 0..TRIES {
+        let claim = parsed(forge.read_claim().await?.as_ref())?;
+        let runs = forge.runs().await?;
+        if let Some((read, _)) = read_main(forge, &runs, claim.as_ref()).await? {
+            return Ok(matches!(read, Read::Green(_)));
+        }
+    }
+    Err(Failure::new(
+        FailureKind::Conflict,
+        "the runs of the default branch kept changing",
+    ))
+}
+
 /// [`enter`] once, `None` when somebody else changed the record first.
 async fn enter_once(
     forge: &dyn RepairForge,

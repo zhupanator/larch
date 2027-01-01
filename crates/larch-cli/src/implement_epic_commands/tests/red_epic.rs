@@ -10,7 +10,7 @@ mod red_epic_tests {
     };
     use crate::{
         implement_epic_commands::{binding::Pace, bindings::set_test_var, ledger::LEDGER},
-        red_main_commands::{TEST_ENTER, TEST_OPEN},
+        red_main_commands::{TEST_ENTER, TEST_GREEN, TEST_OPEN},
     };
     use larch_core::{
         ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, WorkflowRun,
@@ -23,7 +23,7 @@ mod red_epic_tests {
             claim::{Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             enter::{
                 ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry,
-                enter,
+                enter, is_green,
             },
             land::{Own, give_up},
         },
@@ -284,6 +284,14 @@ mod red_epic_tests {
             let is_it = |own: &KnownIssue| own.number == number && own.open;
             shown.state(|own| own.issues.iter().any(is_it))
         })));
+        let shown = branch.clone();
+        TEST_GREEN.set(Some(Rc::new(move || {
+            let mut context = Context::from_waker(Waker::noop());
+            match pin!(is_green(&shown)).poll(&mut context) {
+                Poll::Ready(answer) => answer.expect("an answer"),
+                Poll::Pending => panic!("the branch waits"),
+            }
+        })));
         let branch = branch.clone();
         let look = move |_: &str, token: &str| {
             branch.state(|own| {
@@ -374,7 +382,7 @@ mod red_epic_tests {
     }
 
     /// One session repairs a failure after another, each proven green (#10634). One
-    /// whose repairs fail is given up, and the next, after its issue was closed, is
+    /// whose repairs fail is given up, and the next, after a green branch, is
     /// repaired again.
     fn every_failure_has_its_own_tries(kind: ForgeKind) {
         let app = names(kind).app;
@@ -425,17 +433,16 @@ mod red_epic_tests {
         assert!(given_up.poll(&mut context).is_ready());
         assert!(!whole.host.next().contains("red-main"));
         assert_eq!(branch.open(), [false, false, false, true]);
-        // A person repairs it and closes its issue.
-        branch.state(|own| own.issues[3].open = false);
+        // A person repairs it, and its issue stays open.
         branch.merges(false);
         whole.host.call(&[]);
         branch.merges(true);
         let agent = repair(6);
-        assert_eq!(branch.open(), [false, false, false, false, true]);
+        assert_eq!(branch.open(), [false, false, false, true, true]);
         branch.repaired();
         whole.host.call(&[]);
         ends(agent);
-        assert_eq!(branch.open(), [false; 5]);
+        assert_eq!(branch.open(), [false, false, false, true, false]);
     }
 
     #[test]

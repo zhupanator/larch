@@ -27,7 +27,7 @@ use larch_core::{
     private_atomic_write, read_live_process_identity,
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
-        enter::{Entered, Entry, RepairForge, enter},
+        enter::{Entered, Entry, RepairForge, enter, is_green},
         land::LandForge,
     },
     validate_process_identity,
@@ -181,6 +181,20 @@ pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<b
     Ok(issue.open)
 }
 
+/// Whether the default branch of `project` is green. Claims nothing.
+///
+/// # Errors
+/// Why that can't be read.
+pub fn is_green_for_epic(project: &str, is_gitlab: bool) -> Result<bool, String> {
+    #[cfg(test)]
+    if let Some(answers) = TEST_GREEN.with_borrow(Clone::clone) {
+        return Ok(answers());
+    }
+    let place = Place::for_epic(project, is_gitlab)?;
+    let now = jiff::Timestamp::now().as_second();
+    place.ask(now, async |repair| is_green(repair).await)
+}
+
 /// The emergency issues of the claim.
 pub fn issues(entered: &Entered) -> Vec<String> {
     let incidents = entered.claim.iter().flat_map(|claim| &claim.incidents);
@@ -200,12 +214,18 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
 #[cfg(test)]
 pub type TestEnter = std::rc::Rc<dyn Fn(&str, &str) -> Entered>;
 
+/// What a test has the forge answer whether the default branch is green.
+#[cfg(test)]
+pub type TestGreen = std::rc::Rc<dyn Fn() -> bool>;
+
 /// What a test has the forge answer whether an issue is open.
 #[cfg(test)]
 pub type TestOpen = std::rc::Rc<dyn Fn(u64) -> bool>;
 
 #[cfg(test)]
 thread_local! {
+    /// Whether a test's default branch is green.
+    pub static TEST_GREEN: std::cell::RefCell<Option<TestGreen>> = const { std::cell::RefCell::new(None) };
     /// Which emergency issues a test has open.
     pub static TEST_OPEN: std::cell::RefCell<Option<TestOpen>> = const { std::cell::RefCell::new(None) };
     pub static TEST_ENTER: std::cell::RefCell<Option<TestEnter>> = const { std::cell::RefCell::new(None) };

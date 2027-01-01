@@ -1155,7 +1155,8 @@ land their steps, so they may merge a repair too.
 - After it is given up, the claim is free. After two failed
   repairs, `/implement-epic` leaves the branch to the person until a person starts or
   resumes the loop. Under protocol 3 these are two in all sessions of the loop, and
-  closing their emergency issues has it repaired again too. Nothing waits for that.
+  closing their emergency issues, or once a green branch, has it repaired again too.
+  Nothing waits for that.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.

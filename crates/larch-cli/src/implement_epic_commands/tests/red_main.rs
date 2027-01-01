@@ -5,7 +5,7 @@ mod red_main_tests {
     use crate::implement_epic_commands::{
         Outcome,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
-        red_main::{before_steps, forget_try, note_try, tries_of},
+        red_main::{IsGreen, IsOpen, before_steps, forget_try, note_try, tries_of},
     };
     use larch_core::{
         implement_epic::{
@@ -14,7 +14,11 @@ mod red_main_tests {
         },
         red_main::enter::{Entered, Entry},
     };
-    use std::{cell::RefCell, fs, os::unix::fs::PermissionsExt as _};
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+        os::unix::fs::PermissionsExt as _,
+    };
 
     /// What the forge says when it refuses a claim.
     const REASON: &str = "declined by a hook";
@@ -37,9 +41,13 @@ mod red_main_tests {
             })
         };
         let lines = vec!["start a issue".to_owned(), "acted".to_owned()];
-        let next = before_steps(&world.run, Outcome::ok(lines), Ok(()), &enter, &|_, _| {
-            panic!("no issue")
-        })
+        let next = before_steps(
+            &world.run,
+            Outcome::ok(lines),
+            Ok(()),
+            &enter,
+            (&|_, _| panic!("no issue"), &|_| panic!("no look")),
+        )
         .expect("lines");
         (next.lines, asked.into_inner())
     }
@@ -132,9 +140,13 @@ mod red_main_tests {
                     })
                 };
                 let lines = Outcome::ok(own.map(str::to_owned).to_vec());
-                let next = before_steps(&world.run, lines, Ok(()), &enter, &|_, _| {
-                    panic!("no issue")
-                })
+                let next = before_steps(
+                    &world.run,
+                    lines,
+                    Ok(()),
+                    &enter,
+                    (&|_, _| panic!("no issue"), &|_| panic!("no look")),
+                )
                 .expect("lines");
                 assert_eq!(next.lines, own);
             }
@@ -161,9 +173,13 @@ mod red_main_tests {
             let enter = |_: &str| panic!("nobody may ask");
             let lines = Outcome::ok(own.map(str::to_owned).to_vec());
             let unknown = Err("no process".to_owned());
-            let next = before_steps(&world.run, lines, unknown, &enter, &|_, _| {
-                panic!("no issue")
-            })
+            let next = before_steps(
+                &world.run,
+                lines,
+                unknown,
+                &enter,
+                (&|_, _| panic!("no issue"), &|_| panic!("no look")),
+            )
             .expect("lines");
             assert_eq!(next.lines[0], "red-main unasked no process");
             assert_eq!(next.lines[1..], own);
@@ -219,8 +235,8 @@ mod red_main_tests {
                 let open = open.borrow().contains(&issue);
                 is_read.then_some(open).ok_or_else(|| "unread".to_owned())
             };
-            let none = Outcome::ok(Vec::new());
-            before_steps(run, none, Ok(()), &enter, &is_open).expect("lines");
+            let own = Outcome::ok(Vec::new());
+            before_steps(run, own, Ok(()), &enter, (&is_open, &|_| Ok(false))).expect("lines");
             asked.into_inner()
         };
         run.write("red-main-left", "x/one\n").expect("left");
@@ -254,23 +270,57 @@ mod red_main_tests {
         assert_eq!(tries_of(run, "x/one"), Ok(0));
     }
 
-    /// Repairs whose issue couldn't be filed end with a green branch.
+    /// At the limit a green branch ends all tries, once in a loop: a failure may come
+    /// and go. Given up, the branch is looked at without a claim.
     #[test]
-    fn a_green_branch_ends_the_tries_without_an_issue() {
-        let world = world(ForgeKind::GitHub);
-        for (number, issues) in [(1, "-"), (2, "90")] {
-            note_try(&world.run, ("x/one", issues), number).expect("a try");
+    fn a_green_branch_ends_the_tries_once() {
+        for (issues, is_left) in [("-", false), ("-", true), ("90", true)] {
+            let world = world(ForgeKind::GitHub);
+            let run = &world.run;
+            let note = |number| note_try(run, ("x/one", issues), number).expect("a try");
+            let green = Cell::new(false);
+            let look = || {
+                let asked = RefCell::new(Vec::new());
+                let enter = |project: &str| {
+                    asked.borrow_mut().push(project.to_owned());
+                    Err("no answer".to_owned())
+                };
+                let looks: (IsOpen<'_>, IsGreen<'_>) = (&|_, _| Ok(true), &|_| Ok(green.get()));
+                let own = Outcome::ok(Vec::new());
+                before_steps(run, own, Ok(()), &enter, looks).expect("lines");
+                asked.into_inner()
+            };
+            note(1);
+            next(&world, &Ok(Entry::Green));
+            assert_eq!(tries_of(run, "x/one"), Ok(1));
+            note(2);
+            if is_left {
+                run.write("red-main-left", "x/one\n").expect("left");
+                assert_eq!(look(), ["x/two"]);
+                green.set(true);
+                assert_eq!(look(), ["X/One", "x/two"]);
+            } else {
+                next(&world, &Ok(Entry::Green));
+            }
+            assert_eq!(tries_of(run, "x/one"), Ok(0));
+            note(3);
+            note(4);
+            run.write("red-main-left", "x/one\n").expect("left");
+            assert_eq!(look(), ["x/two"]);
+            assert_eq!(tries_of(run, "x/one"), Ok(2));
         }
-        next(&world, &Ok(Entry::Claimed));
-        assert_eq!(tries_of(&world.run, "x/one"), Ok(2));
-        next(&world, &Ok(Entry::Green));
-        assert_eq!(tries_of(&world.run, "x/one"), Ok(1));
+    }
+
+    /// Nothing is claimed by a count that nobody knows.
+    #[test]
+    fn a_damaged_list_of_the_tries_is_an_error() {
+        let world = world(ForgeKind::GitHub);
         for line in ["x/one 90", "x/one 90 a/1 fail", "x/one 90, a/1 failed"] {
             fs::write(world.run.dir.join("red-main-tries"), line).expect("tries");
-            // Nothing is claimed by a count that nobody knows.
-            let (enter, is_open) = (|_: &str| panic!("asked"), |_: &str, _| panic!("asked"));
-            let none = Outcome::ok(Vec::new());
-            let refused = before_steps(&world.run, none, Ok(()), &enter, &is_open);
+            let enter = |_: &str| panic!("asked");
+            let own = Outcome::ok(Vec::new());
+            let looks: (IsOpen<'_>, IsGreen<'_>) = (&|_, _| panic!("asked"), &|_| panic!("asked"));
+            let refused = before_steps(&world.run, own, Ok(()), &enter, looks);
             assert!(refused.is_err_and(|why| why.contains(line)), "{line}");
         }
     }

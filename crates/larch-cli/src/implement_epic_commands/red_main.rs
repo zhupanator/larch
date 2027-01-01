@@ -32,9 +32,14 @@ const REFUSED: &str = "red-main-refused";
 /// What of a project's default branch couldn't be read, one a line. Private too.
 const UNREAD: &str = "red-main-unread";
 
-/// Why nobody knows whether the issues of a project's repairs are closed, one a line.
+/// Why nobody knows whether a project at its limit is repaired, one a line.
 /// Private too.
 const ISSUES_UNREAD: &str = "red-main-issues-unread";
+
+/// Whether an emergency issue of a project is open.
+pub(super) type IsOpen<'a> = &'a dyn Fn(&str, u64) -> Result<bool, String>;
+/// Whether the default branch of a project is green, by a look that claims nothing.
+pub(super) type IsGreen<'a> = &'a dyn Fn(&str) -> Result<bool, String>;
 
 /// Put a `red-main <project> <answer> <issues>` line for each red default
 /// branch of the run's projects before the lines of `next`. Under the `session`
@@ -49,7 +54,7 @@ pub fn before_steps(
     mut next: Outcome,
     session: Result<(), String>,
     enter: &dyn Fn(&str) -> Result<Entered, String>,
-    is_open: &dyn Fn(&str, u64) -> Result<bool, String>,
+    (is_open, is_green): (IsOpen<'_>, IsGreen<'_>),
 ) -> Verb {
     // A run that winds down begins nothing.
     if run.drains() {
@@ -74,14 +79,14 @@ pub fn before_steps(
         .map(|project| (project.to_ascii_lowercase(), project))
         .collect();
     // What is at its limit may have been repaired since.
-    let end = |name: &str, project: &str| {
+    let end = |name: &str, project: &str, is_green: &dyn Fn() -> Result<bool, String>| {
         if tries_of(run, name)? < MOST_TRIES {
             return Ok(());
         }
-        match end_tries(run, name, &|issue| is_open(project, issue)) {
+        match end_tries(run, name, &|issue| is_open(project, issue), is_green) {
             Err(why) if is_driven => tell_issues_unread(run, project, &why),
             Err(why) => {
-                eprintln!("red-main {project}: the issues of its repairs are unread: {why}");
+                eprintln!("red-main {project}: the results of its repairs are unread: {why}");
                 Ok(())
             }
             Ok(()) => Ok::<_, String>(()),
@@ -92,7 +97,7 @@ pub fn before_steps(
     let given_up = left(run)?.to_ascii_lowercase();
     for (name, project) in &projects {
         if given_up.lines().any(|line| line.trim() == name) {
-            end(name, project)?;
+            end(name, project, &|| is_green(project))?;
         }
     }
     let given_up = left(run)?.to_ascii_lowercase();
@@ -126,9 +131,12 @@ pub fn before_steps(
             }
             Ok(own) => {
                 match own.entry {
-                    Entry::Green => end_others(run, &name)?,
+                    Entry::Green => {
+                        end_closed_before(run, &name)?;
+                        end(&name, project, &|| Ok(true))?;
+                    }
                     // This very look may have proved an earlier repair.
-                    Entry::Mine => end(&name, project)?,
+                    Entry::Mine => end(&name, project, &|| Ok(false))?,
                     _ => {}
                 }
                 lines.extend(line(project, &own));
@@ -183,6 +191,9 @@ enum TryState {
     /// Its issues were closed: by larch for a repair that a green run proved, or
     /// by a person.
     Over,
+    /// The branch was green at the limit, which a project gets once in a loop: the
+    /// failure may come and go.
+    Green,
 }
 
 impl Try {
@@ -204,6 +215,7 @@ impl Try {
             state: match state {
                 "failed" => TryState::Failed,
                 "over" => TryState::Over,
+                "green" => TryState::Green,
                 _ => return None,
             },
         })
@@ -213,6 +225,7 @@ impl Try {
         let state = match self.state {
             TryState::Failed => "failed",
             TryState::Over => "over",
+            TryState::Green => "green",
         };
         let issues: Vec<_> = self.issues.iter().map(u64::to_string).collect();
         let issues = if issues.is_empty() {
@@ -303,12 +316,14 @@ fn spent(all: &[Try], project: &str) -> Vec<u64> {
 /// End the tries of `project`, named in small letters, whose issues are all closed,
 /// and take the project up again when its limit isn't reached without them.
 ///
-/// Each issue ends tries once. So one that is closed while its failure goes on
-/// gives two more tries, not tries without end.
+/// Each issue ends tries once, and so does a green branch in a loop. So one that is
+/// closed while its failure goes on, or a failure that comes and goes, gives two more
+/// tries, not tries without end.
 fn end_tries(
     run: &Run,
     project: &str,
     is_open: &dyn Fn(u64) -> Result<bool, String>,
+    is_green: &dyn Fn() -> Result<bool, String>,
 ) -> Result<(), String> {
     let before = tries(run)?;
     let spent = spent(&before, project);
@@ -318,7 +333,7 @@ fn end_tries(
         .iter_mut()
         .filter(|it| it.is_of(project, TryState::Failed))
     {
-        // One without a new issue ends with a green branch.
+        // No issue can end it, or end it again.
         if it.issues.iter().all(|issue| spent.contains(issue)) {
             continue;
         }
@@ -333,23 +348,36 @@ fn end_tries(
             it.state = TryState::Over;
         }
     }
-    let failed = all.iter().filter(|it| it.is_of(project, TryState::Failed));
-    if failed.count() < MOST_TRIES {
+    let failed = |all: &[Try]| {
+        let failed = all.iter();
+        let failed = failed.filter(|it| it.is_of(project, TryState::Failed));
+        failed.count()
+    };
+    let had_green = all.iter().any(|it| it.is_of(project, TryState::Green));
+    if failed(&all) >= MOST_TRIES && !had_green && is_green()? {
+        for it in &mut all {
+            if it.is_of(project, TryState::Failed) {
+                it.state = TryState::Green;
+            }
+        }
+    }
+    if failed(&all) < MOST_TRIES {
         // First, for a stop in between only counts the tries again.
         take_up(run, project)?;
     }
     save_tries(run, &before, &all)
 }
 
-/// End the tries of `project`, named in small letters, that no closed issue can end:
-/// its branch is green. They had no issue, or only some that ended tries already.
-fn end_others(run: &Run, project: &str) -> Result<(), String> {
+/// End the tries of `project`, named in small letters, whose issues had all ended
+/// tries before: its branch is green, and larch can't close them again.
+fn end_closed_before(run: &Run, project: &str) -> Result<(), String> {
     let before = tries(run)?;
     let spent = spent(&before, project);
     let mut all = before.clone();
     for it in &mut all {
         let is_it = it.is_of(project, TryState::Failed);
-        if is_it && it.issues.iter().all(|issue| spent.contains(issue)) {
+        let known = it.issues.iter().all(|issue| spent.contains(issue));
+        if is_it && known && !it.issues.is_empty() {
             it.state = TryState::Over;
         }
     }
@@ -406,10 +434,10 @@ fn tell_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
     tell_once(run, (UNREAD, project, &why), &what, instead)
 }
 
-/// Say once in the run that the issues of the repairs of `project` are unread.
+/// Say once in the run that what ends the tries of `project` is unread.
 fn tell_issues_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
     let what = format!(
-        "nobody knows whether the emergency issues of the repairs in {project} are closed: `{ISSUES_UNREAD}` of the run says why"
+        "nobody knows whether {project} is repaired after the tries of this loop: `{ISSUES_UNREAD}` of the run says why"
     );
     let why = sanitize_diagnostic_line(why);
     let instead = "its repairs still count as failed";

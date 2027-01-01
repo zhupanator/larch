@@ -1598,7 +1598,7 @@ impl Driver<'_> {
         let (root, run) = (self.ports.root, self.run_dir());
         let lines = vec![
             format!(
-                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until its emergency issues are closed"
+                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until it is green or its emergency issues are closed"
             ),
             format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
             format!("write {project} on a line of its own at the end of {run}/red-main-left"),

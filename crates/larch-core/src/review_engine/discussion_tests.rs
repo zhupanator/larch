@@ -4,7 +4,7 @@ mod review_engine_discussion_tests {
         asking::LABELS,
         call::{CallId, Duty},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        discussion::{Discussion, Earlier, Given, Seat, Sources, Table},
+        discussion::{Discussion, Earlier, Given, Seat, Sources, Table, item_id, led_by},
         position::{Positions, Refutation, StandsFor, Wording},
         record::{RecordRef, write},
         repairs::Due,
@@ -16,6 +16,7 @@ mod review_engine_discussion_tests {
     };
     use crate::implement_epic::sorting::Decision;
     use Severity::{Blocking, Critical};
+    use std::fmt::Write as _;
 
     const ASTRA: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
@@ -245,6 +246,17 @@ mod review_engine_discussion_tests {
                 (table.take(request, (&role, None), &answer)).map_err(|it| it.to_string())?;
             self.add(positions);
             Ok(())
+        }
+
+        /// What the reviewer's retry is told of its first answer `items`.
+        fn correction(&self, items: &str) -> String {
+            let table = self.table();
+            let request = &table.requests(&party(ASTRA), 1).expect("asked")[0];
+            let binding = request.text.lines().next().expect("binding");
+            let answer =
+                format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>");
+            let refused = table.take(request, (&party(ASTRA), None), &answer);
+            refused.expect_err("refused").correction()
         }
 
         fn say(&mut self, role: &str, exchange: u8, items: &str) {
@@ -951,7 +963,7 @@ mod review_engine_discussion_tests {
                 "owner",
                 1,
                 &simple(ONE, "no defect"),
-                "R1-B001 needs, with yes or no: `same as B002`",
+                "Missing: R1-B001 B002. Too many, since the request names no such claim or item there: none",
             );
             for exchange in 1..=exchanges {
                 talk.say("owner", exchange, &same(answers[0]));
@@ -1007,7 +1019,7 @@ mod review_engine_discussion_tests {
                 if other == 21 {
                     text += "same as B021: no\n";
                 } else if let Some((before, says)) = hint {
-                    text += &format!("same as {before}B{other:03}: {says}\n");
+                    let _ = writeln!(text, "same as {before}B{other:03}: {says}");
                 }
             }
             text
@@ -1084,8 +1096,8 @@ mod review_engine_discussion_tests {
             );
         for role in ["owner", ASTRA] {
             for why in [
-                "R1-B005 takes no `same as B031`, `same as B099`: the request names no such claim or item there",
-                "; R1-B026 needs, with yes or no: `same as B021`",
+                "Missing: R1-B026 B021. Too many",
+                "there: R1-B005 B031, R1-B005 B099",
             ] {
                 talk.refused(role, 1, &wrong, why);
             }
@@ -1094,7 +1106,10 @@ mod review_engine_discussion_tests {
                     "same as R1-B026: perhaps",
                     "`same as B026` is neither yes nor no",
                 ),
-                ("same as R1-Bprivate: yes", "names no claim and no item"),
+                (
+                    "same as R1-Bprivate: yes",
+                    "begins with no label of the form",
+                ),
                 (
                     "same as C2-R1-B026: yes",
                     "begins with no label of the form",
@@ -1104,15 +1119,46 @@ mod review_engine_discussion_tests {
                 talk.refused(role, 1, &wrong, why);
             }
         }
-        let table = talk.table();
-        let request = &table.requests(&party(ASTRA), 1).expect("asked")[0];
-        let binding = request.text.lines().next().expect("binding");
         let private = good.replacen("same as R1-B026: no", "same as R1-Bprivate: yes", 1);
-        let answer =
-            format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{private}\nIMPLEMENT-EPIC-ANSWER>>>");
-        let refused = table.take(request, (&party(ASTRA), None), &answer);
-        let told = refused.expect_err("no claim").correction();
+        let told = talk.correction(&private);
         assert!(!told.contains("private"), "{told}");
+    }
+
+    #[test]
+    fn a_long_list_of_wrong_same_as_lines_reaches_the_retry_whole() {
+        let items = 1..=60;
+        let one = |it| simple(&format!("R1-B{it:03}"), "no defect") + "same as B099: yes\n";
+        let told = Talk::kept(60).correction(&items.clone().map(one).collect::<String>());
+        for it in items {
+            assert!(told.contains(&format!("R1-B{it:03} B099")), "{told}");
+        }
+        assert!(!told.contains('…'), "{told}");
+    }
+
+    /// The names that items get are those that a `same as` line is read by.
+    #[test]
+    fn an_item_is_known_by_the_claim_it_is_named_after() {
+        let units = [
+            place().unit,
+            Unit::Epic { cycle: 1 },
+            Unit::Repairs {
+                cycle: 2,
+                check: "late-1".to_owned(),
+            },
+            Unit::Resolution {
+                check: "late-3".to_owned(),
+            },
+            Unit::Closing {
+                check: "late-4".to_owned(),
+            },
+        ];
+        for unit in units {
+            let place = Place { unit, ..place() };
+            let name = item_id(&place, &id(26)).expect("a name");
+            let (before, claim) = led_by(name.as_str()).expect("a claim");
+            assert_eq!(claim, id(26));
+            assert_eq!(format!("{before}{claim}"), name.as_str());
+        }
     }
 
     #[test]

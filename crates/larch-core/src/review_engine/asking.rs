@@ -9,7 +9,7 @@
 use super::{
     claims::{BEHIND, Claim},
     conversation::Launch,
-    discussion::{Joint, Kept, Table, candidates},
+    discussion::{Joint, Kept, Table, candidates, led_by, part_of},
     material::{AFRESH, Read, session},
     position::{
         Adequate, Answer, Condition, EXCHANGES, Position, Positions, Refutation, Required, Same,
@@ -65,15 +65,24 @@ impl Request {
         self.text.lines().next().unwrap_or_default()
     }
 
-    /// The claim that `id` names, by its own id or by that of the item it leads:
-    /// `B026` for `C1-R1-B026`. All items of a request are of one round.
-    fn claim_id<'i>(&self, id: &'i str) -> &'i str {
-        let round = (self.items.first())
-            .and_then(|it| it.as_str().rsplit_once('B'))
-            .map_or("", |(round, _)| round);
-        id.strip_prefix(round).unwrap_or(id)
+    /// The claim that the label of a [`SAME_AS`] line names, by its own id or by
+    /// that of the item it leads: `B026` or `C1-R1-B026`. None for an item of
+    /// another round than those asked about, and for any other label.
+    fn same_as(&self, label: &str) -> Option<ClaimId> {
+        let name = label.strip_prefix(SAME_AS)?;
+        ClaimId::new(name).ok().or_else(|| {
+            let (round, claim) = led_by(name)?;
+            let here = |it: &ItemId| {
+                led_by(part_of(it).unwrap_or(it.as_str())).is_some_and(|(own, _)| own == round)
+            };
+            self.items.iter().any(here).then_some(claim)
+        })
     }
 }
+
+/// Begins the label of an answer on what may be one defect with an item. The
+/// name of the claim or item follows.
+pub(super) const SAME_AS: &str = "same as ";
 
 /// The request's file beside a reviewer's brief.
 pub const REQUEST: &str = "request.md";
@@ -378,7 +387,7 @@ impl Table<'_> {
         }
         for one in &position.same {
             let answer = if one.one_defect { "yes" } else { "no" };
-            let _ = writeln!(text, "same as {}: {answer}", one.claim.claim);
+            let _ = writeln!(text, "{SAME_AS}{}: {answer}", one.claim.claim);
         }
         Ok(cited(&text))
     }
@@ -621,21 +630,15 @@ impl Table<'_> {
     ) -> Vec<Same> {
         let mut same = Vec::new();
         for (label, answer) in &fields.0 {
-            let Some(id) = label.strip_prefix("same as ") else {
+            let Some(id) = request.same_as(label) else {
                 continue;
             };
-            match (ClaimId::new(request.claim_id(id)), answer.trim()) {
-                (Ok(id), "yes" | "no") => same.push(Same {
+            match answer.trim() {
+                "yes" | "no" => same.push(Same {
                     claim: self.named(&id),
                     one_defect: answer.trim() == "yes",
                 }),
-                (Ok(id), _) => {
-                    faults.push(format!("{what}: `same as {id}` is neither yes nor no"));
-                }
-                (Err(_), _) => faults.push(format!(
-                    "{what}: `same as {}` names no claim and no item",
-                    quoted(id)
-                )),
+                _ => faults.push(format!("{what}: `{SAME_AS}{id}` is neither yes nor no")),
             }
         }
         same
@@ -746,7 +749,7 @@ impl Table<'_> {
     ) -> Result<Positions, Fault> {
         let items = self.read(request, answer)?;
         let positions = self.record((by, stands_for), request.exchange, items);
-        self.admit(&positions).map_err(Fault::new)?;
+        self.admit(&positions).map_err(Fault::whole)?;
         public(&positions)
     }
 
@@ -781,10 +784,7 @@ pub(super) fn sections<'a>(
     answer: &'a str,
 ) -> Result<(Vec<Section<'a>>, Vec<String>), Fault> {
     let known = |label: &str| {
-        LABELS.contains(&label)
-            || REPAIRS.contains(&label)
-            || (label.strip_prefix("same as "))
-                .is_some_and(|id| request.claim_id(id).starts_with('B'))
+        LABELS.contains(&label) || REPAIRS.contains(&label) || request.same_as(label).is_some()
     };
     labelled(request, answer, &known)
 }
@@ -959,7 +959,7 @@ fn claims(text: &mut String, item: &Kept<'_>) {
         let head = &group[0].id;
         let _ = writeln!(
             text,
-            "Claim {head} goes to an issue of its own, unless it is this very defect. That needs an answer: say `same as {head}: yes` or `no`, and judge nothing else about it.\n"
+            "Claim {head} goes to an issue of its own, unless it is this very defect. That needs an answer: say `{SAME_AS}{head}: yes` or `no`, and judge nothing else about it.\n"
         );
         for claim in group {
             let _ = writeln!(text, "Claim {}, {}:\n", claim.id, one_line(&claim.at));

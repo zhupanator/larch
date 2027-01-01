@@ -10,6 +10,7 @@
 //! It alone may split or join items. Nobody votes, and nothing counts heads.
 
 use super::{
+    asking::SAME_AS,
     claims::{Claim, Group, Inventory, Outcome, Sorting},
     decision::Route,
     panel::{Level, ROLES, Right},
@@ -293,7 +294,7 @@ pub struct Table<'a> {
 
 /// The name of the item that `claim` leads, unique over the rounds, cycles and
 /// checks of a subject.
-fn item_id(place: &Place, claim: &ClaimId) -> Result<ItemId, String> {
+pub(super) fn item_id(place: &Place, claim: &ClaimId) -> Result<ItemId, String> {
     let before = match &place.unit {
         Unit::Child { .. } => String::new(),
         Unit::Epic { cycle } => format!("C{cycle}-"),
@@ -302,6 +303,13 @@ fn item_id(place: &Place, claim: &ClaimId) -> Result<ItemId, String> {
         Unit::Closing { check } => format!("closing-{check}-"),
     };
     ItemId::new(&format!("{before}R{}-{claim}", place.round))
+}
+
+/// The claim that the item `id` is named after, and what stands before it, as
+/// [`item_id`] puts them together: `C1-R1-` and `B026`.
+pub(super) fn led_by(id: &str) -> Option<(&str, ClaimId)> {
+    let (before, claim) = id.split_at(id.rfind('-')? + 1);
+    Some((before, ClaimId::new(claim).ok()?))
 }
 
 impl<'a> Table<'a> {
@@ -438,41 +446,32 @@ impl<'a> Table<'a> {
 
     /// Refuse `items` unless each says of every claim beside it whether it is one
     /// defect with it, and beyond that speaks only of items that may be the same.
-    /// All that is wrong is named at once: who is refused twice is replaced.
+    /// All such lines are named at once: who is refused twice is replaced.
     fn admit_same(&self, items: &[Position]) -> Result<(), String> {
-        let mut faults = Vec::new();
+        let (mut missing, mut unknown) = (Vec::new(), Vec::new());
         for one in items {
             let of = self.of(one)?;
             let said: BTreeSet<ClaimRef> = one.same.iter().map(|it| it.claim.clone()).collect();
             let beside: BTreeSet<ClaimRef> = self.beside(&of).into_iter().collect();
-            let named = |claims: &BTreeSet<ClaimRef>| {
-                let lines: Vec<_> = (claims.iter())
-                    .map(|it| format!("`same as {}`", it.claim))
-                    .collect();
-                lines.join(", ")
-            };
-            let missing = &beside - &said;
-            if !missing.is_empty() {
-                faults.push(format!(
-                    "{} needs, with yes or no: {}",
-                    one.item,
-                    named(&missing)
-                ));
-            }
-            let unknown = &(&said - &beside) - &self.hinted(&of);
-            if !unknown.is_empty() {
-                faults.push(format!(
-                    "{} takes no {}: the request names no such claim or item there",
-                    one.item,
-                    named(&unknown)
-                ));
-            }
+            let named = |it: &ClaimRef| format!("{} {}", one.item, it.claim);
+            missing.extend((&beside - &said).iter().map(named));
+            unknown.extend((&(&said - &beside) - &self.hinted(&of)).iter().map(named));
         }
-        if faults.is_empty() {
-            Ok(())
-        } else {
-            Err(faults.join("; "))
+        if missing.is_empty() && unknown.is_empty() {
+            return Ok(());
         }
+        let list = |names: Vec<String>| {
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        Err(format!(
+            "wrong `{SAME_AS}<claim>` lines, each given as item and claim. Missing: {}. Too many, since the request names no such claim or item there: {}",
+            list(missing),
+            list(unknown)
+        ))
     }
 
     fn admit_first(&self, role: &Party, positions: &Positions) -> Result<(), String> {
@@ -1448,7 +1447,7 @@ fn alike<T: PartialEq>(all: impl IntoIterator<Item = T>) -> bool {
 }
 
 /// The item that `id` is a part of: `R1-B001` for `R1-B001a`.
-fn part_of(id: &ItemId) -> Option<&str> {
+pub(super) fn part_of(id: &ItemId) -> Option<&str> {
     let id = id.as_str();
     let whole = id.strip_suffix(|last: char| last.is_ascii_lowercase())?;
     whole

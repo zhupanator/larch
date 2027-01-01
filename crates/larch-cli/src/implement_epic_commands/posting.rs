@@ -18,12 +18,14 @@ use larch_core::{
     hex_lower,
     implement_epic::{
         forge::{FailureKind, RunForge},
-        operator_answers::{POST_AGAIN, says_post_again},
+        operator_answers::{Occurrence, POST_AGAIN, says_post_again},
         panel_answer::key_mark,
         panel_sessions::{self, Writer},
+        protocol,
         publishing::Kind,
         read_optional,
         rounds::{self, IdComment},
+        table::WaitingRow,
     },
     private_key_line, redact_issue_text_outbound,
 };
@@ -690,13 +692,56 @@ pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
         .ok_or_else(|| format!("{file} was not posted: its name is no public round file's"))?;
     let run = Run::open(&args.run)?;
     let (waiting, asked, answer) = answered_question(&run, question)?;
+    let id = args.comment.as_deref();
     if args.again && !says_post_again(&answer) {
         return Err(format!(
             "{file} was not posted: the operator's answer to {question} is not `{POST_AGAIN}`"
         ));
     }
-    let ended = with_forge(&run.epic(), async |forge, _| {
-        let to = establish(forge, &run, &args.step, pr, kind.round()).await?;
+    let ended = post_again(&run, (&args.step, file, pr), kind, (question, &asked), id)?;
+    settled(&run, (pr, file), &waiting, ended)
+}
+
+/// Post the unknown post that `row` asks about once more without an answer (#10679), if
+/// two whole readings don't show it: a second comment harms nothing, and the next question
+/// is not settled like this.
+///
+/// # Errors
+/// As [`resolve`].
+pub(super) fn settle_alone(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let unread = || format!("{} names no post", row.reference);
+    let (pr, rest) = row
+        .why
+        .trim_start()
+        .strip_prefix("Whether ")
+        .and_then(|rest| rest.split_once(" holds step "))
+        .ok_or_else(unread)?;
+    let (step, rest) = rest.split_once("'s ").ok_or_else(unread)?;
+    let (file, _) = rest.split_once(" is unknown: ").ok_or_else(unread)?;
+    let kind = Kind::of(file).ok_or_else(unread)?;
+    let dir = super::lifting::loop_dir(run).ok_or("the run is no loop's")?;
+    let asked = super::issuing::occurrence(&dir, Some(&run.dir), row)?;
+    let ended = post_again(run, (step, file, pr), kind, (&row.reference, &asked), None)?;
+    settled(run, (pr, file), row, ended).map(drop)
+}
+
+/// The number of the sending that the question `why` is about.
+pub(super) fn sent(why: &str) -> Option<u32> {
+    let (_, rest) = why.split_once(", send ")?;
+    rest.split_once(',')?.0.parse().ok()
+}
+
+/// Settle the post of `file` that the `question` asks about by its comment `id`, by one
+/// that is there, or by one more sending: the next question where that is unknown again.
+fn post_again(
+    run: &Run,
+    (step, file, pr): (&str, &str, &str),
+    kind: Kind,
+    (question, asked): (&str, &Occurrence),
+    id: Option<&str>,
+) -> Result<Result<Confirmed, String>, String> {
+    with_forge(&run.epic(), async |forge, _| {
+        let to = establish(forge, run, step, pr, kind.round()).await?;
         let _lock = hold(&to.dir, file)?;
         let mut rows = read(&to.dir, file)?;
         let of_question =
@@ -714,13 +759,13 @@ pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
             return Err(format!("{file} was posted as {}", rows[at].account));
         }
         let mut comments = comments_of(forge, &[pr.to_owned()]).await?;
-        if let Some(id) = &args.comment {
+        if let Some(id) = id {
             let row = &mut rows[at];
-            let named = comments.iter().find(|comment| comment.id == *id);
+            let named = comments.iter().find(|comment| comment.id == id);
             if !named.is_some_and(|comment| row.is(comment)) {
                 return Err(format!("comment {id} of {pr} is not that post of {file}"));
             }
-            row.confirm(Some(id.clone()));
+            row.confirm(Some(id.to_owned()));
         } else if !find(forge, &mut rows[at], &mut comments).await? {
             // The answer allows the send after the one it was asked about,
             // which leaves the earlier ones unknown unless it lands.
@@ -733,18 +778,28 @@ pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
         }
         save(&to.dir, file, &rows)?;
         Ok(Ok(Confirmed::There))
-    })?;
+    })
+}
+
+/// Take the question `waiting` off the list, now that its post `ended`.
+fn settled(
+    run: &Run,
+    (pr, file): (&str, &str),
+    waiting: &WaitingRow,
+    ended: Result<Confirmed, String>,
+) -> Verb {
     // The next question is there before this one goes, so the step stays held.
     let outcome = match ended {
         Ok(Confirmed::Posted) => Outcome::ok(vec![format!("posted {pr} {file}")]),
         Ok(_) => Outcome::ok(vec![format!("there {pr} {file}")]),
         Err(next) => {
-            let next = ask_once(&run, &waiting.holds, &next)?;
+            let next = ask_once(run, &waiting.holds, &next)?;
             let line = format!("pending {pr} {file} asked {next}");
             Outcome::with_code(vec![line], UNCONFIRMED_EXIT)
         }
     };
-    settle_two(&run, question, None, None, &Pace::real())?;
+    let why = protocol::decides_alone(run.protocol()?).then_some("larch settled the post itself");
+    settle_two(run, &waiting.reference, None, why, &Pace::real())?;
     Ok(outcome)
 }
 

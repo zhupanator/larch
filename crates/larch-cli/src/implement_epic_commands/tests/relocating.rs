@@ -508,6 +508,7 @@ mod relocating_tests {
             let stopped = stopped_as(false);
             let file = stopped.run.join("continue.md").display().to_string();
             waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: stopped.run.clone(),
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),

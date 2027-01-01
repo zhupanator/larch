@@ -8245,6 +8245,7 @@ pub(super) mod review_cli_tests {
             "{why}"
         );
         assert!(why.contains("hand back `escalate: infra`"), "{why}");
+        assert!(crate::implement_epic_commands::deciding_alone::is_signed_out(why));
         assert_eq!(stopped.code, 1, "no attempt is spent");
         let rows = signed.setup.rows();
         assert_eq!(rows.len(), 1, "{rows:?}");

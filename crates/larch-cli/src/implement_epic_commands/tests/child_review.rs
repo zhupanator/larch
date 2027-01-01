@@ -8,7 +8,7 @@ pub mod child_review_tests {
         evidence_gate::evidence_gate_tests::lint_fails,
         names,
         session_command::session_command_tests::{KINDS, verb},
-        whole_run::panel::Call,
+        whole_run::panel::{Call, marked},
     };
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Verb,
@@ -174,7 +174,7 @@ pub mod child_review_tests {
             Self::begun_on(ForgeKind::GitHub)
         }
 
-        fn begun_on(kind: ForgeKind) -> (Self, String) {
+        pub fn begun_on(kind: ForgeKind) -> (Self, String) {
             let child = Self::on(kind);
             let pr = child.open(TEXT);
             child.served();
@@ -1186,6 +1186,35 @@ pub mod child_review_tests {
                 moves_away(&child);
                 assert_eq!(request(&child.first()).id, first.id);
             }
+        }
+    }
+
+    /// The operator cancels while the reviewers search: nobody else is called, and nothing
+    /// goes to the PR.
+    #[test]
+    fn a_cancelled_review_calls_and_posts_nothing_more() {
+        for kind in KINDS {
+            let (child, pr) = Child::begun_on(kind);
+            let head = child.head();
+            child.finds_nothing("sonnet", &head);
+            let mark = child.run.path("cancelled");
+            child.machine.panel.answer_by(move |_, stage| {
+                fs::write(&mark, "\n").expect("the mark");
+                let found = format!("heads: {head}\n{FINDING}");
+                Some(marked(&stage.display().to_string(), found))
+            });
+            let args = ReviewFirstArgs {
+                in_job: true,
+                ..child.args()
+            };
+            let job = child.first_by(&args, &[]);
+            let why = job.map(drop).expect_err("the job goes on");
+            assert_eq!(why, "the operator cancelled the invocation");
+            let reads = child.machine.panel.reads();
+            let judged = reads.iter().any(|read| read.starts_with("claude "));
+            assert!(!judged, "{reads:?}");
+            // What is reviewed went there before the calls.
+            assert_eq!(posted(&child, &pr), ["at:review-1/inputs.json"]);
         }
     }
 

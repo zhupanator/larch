@@ -195,7 +195,11 @@ impl Workspace for FakeWorkspace {
         _: &'a str,
         _: &'a str,
         _: &'a [Command],
+        may_push: &'a (dyn Fn() -> Result<(), String> + Sync),
     ) -> LocalFuture<'a, Formatted> {
+        if let Err(why) = may_push() {
+            return Box::pin(std::future::ready(Err(why)));
+        }
         self.pushed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Box::pin(std::future::ready(if self.loses_push {

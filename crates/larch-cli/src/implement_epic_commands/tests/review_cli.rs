@@ -23,7 +23,7 @@ pub(super) mod review_cli_tests {
             restricting,
             review_cli::{
                 CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
-                signed_in, test_waits,
+                signed_in, still_admitted, test_waits,
             },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
@@ -1604,6 +1604,24 @@ pub(super) mod review_cli_tests {
                     .iter()
                     .all(|request| !request.path.contains("/notes") || request.method != "POST")
             );
+        }
+    }
+
+    /// The operator cancels while a round is reviewed: no reviewer and no judge is called
+    /// any more, and no file of the round is posted.
+    #[test]
+    fn a_cancelled_sessions_round_calls_and_posts_nothing() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            set_test_programs(setup.programs.clone());
+            let clone = setup.clone();
+            setup.run.write("cancelled", "\n").expect("the mark");
+            let why = "the operator cancelled the invocation";
+            let called = review_cli_verb(&setup.args(&clone, "review", "1"));
+            assert_eq!(called.map(drop).expect_err("called"), why);
+            let judged = still_admitted(&setup.run, Cli::Opus);
+            assert_eq!(judged.expect_err("called"), why);
+            assert!(!setup.started());
         }
     }
 

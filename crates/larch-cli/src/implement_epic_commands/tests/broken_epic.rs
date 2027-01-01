@@ -486,6 +486,88 @@ mod broken_epic_tests {
         whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 7)]);
     }
 
+    /// The operator cancels while s1 lands and s2 goes on (#10628), when `sent` with the
+    /// merge under way and else before it. Nothing more starts, only a merge that was
+    /// sent is made, and the loop that is resumed waits for the old session's agent and
+    /// then lands what is left, each step once.
+    fn cancelled_at_a_landing(kind: ForgeKind, sent: bool) {
+        let app = names(kind).app;
+        let steps = [("s1", app, ""), ("s2", app, "")];
+        let mut whole = Whole::answered("broken_epic", kind, &steps, Plot::default());
+        whole.stops_at("s2:advance-1");
+        let job = |name: &str| {
+            let mut jobs = whole.host.live_jobs().into_iter();
+            let (_, words) = jobs.find(|(job, _)| job == name).expect("one");
+            let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
+            whole.does(name, &words)
+        };
+        if sent {
+            whole.cancels.set(true);
+            let done = job("s1:land-1");
+            assert!(
+                done.lines.contains(&"merged s1".to_owned()),
+                "{:?}",
+                done.lines
+            );
+        }
+        let ended = whole.host.looped.end_as(true).expect("loop-end");
+        assert!(ended[0].starts_with("stop\tcancelled\t"), "{ended:?}");
+        let still = |what: &str| {
+            ended
+                .iter()
+                .any(|it| it.starts_with("still\t") && it.contains(what))
+        };
+        assert!(still("`session 1` still at work"), "{ended:?}");
+        assert!(still("land-1: process "), "{ended:?}");
+        let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
+        let refused = refused
+            .map(drop)
+            .expect_err("the cancelled session goes on");
+        assert_eq!(refused, "session 1 has ended: nothing was started");
+        // A job that was started before begins nothing.
+        assert_eq!(job("s2:advance-1").lines, ["held s2: the run drains"]);
+        if !sent {
+            let done = job("s1:land-1");
+            let why = "blocked the operator cancelled the invocation";
+            assert!(done.lines.contains(&why.to_owned()), "{:?}", done.lines);
+        }
+        whole.did(&[("land ", usize::from(sent))]);
+        for (name, _) in whole.host.live_jobs() {
+            whole.host.lose_job(&name);
+        }
+        let n = whole.host.run.session().0;
+        whole.follows();
+        // The old session's agent has not ended: the new one starts nothing beside it.
+        whole.stops_at("action judge recovering");
+        let held = whole.by_the_text("recover --handle <handle>", &[]);
+        let works = |it: &String| it.contains("`session 1` still at work");
+        assert!(held.iter().any(works), "{held:?}");
+        assert_eq!(whole.host.live_jobs(), []);
+        whole.host.agent_of(n, &format!("s{n}"), Says::Ended);
+        whole.stops_at("after s2:land-*");
+        whole.did(&[("land s1", 1), ("land s2", 1)]);
+    }
+
+    #[test]
+    fn a_cancellation_lands_nothing_more_on_github() {
+        cancelled_at_a_landing(ForgeKind::GitHub, false);
+    }
+
+    #[test]
+    fn a_cancellation_lands_nothing_more_on_gitlab() {
+        cancelled_at_a_landing(ForgeKind::GitLab, false);
+    }
+
+    #[test]
+    fn a_merge_sent_before_a_cancellation_is_finished_on_github() {
+        cancelled_at_a_landing(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_merge_sent_before_a_cancellation_is_finished_on_gitlab() {
+        cancelled_at_a_landing(ForgeKind::GitLab, true);
+    }
+
     /// The first session is taken over while it reads the PR that its landing merged: it
     /// starts nothing more, and tells the epic nothing.
     #[test]

@@ -43,7 +43,7 @@ pub fn before_steps(
     enter: &dyn Fn(&str) -> Result<Entered, String>,
 ) -> Verb {
     // A run that winds down begins nothing.
-    if run.exists("draining") {
+    if run.drains() {
         return Ok(next);
     }
     let is_driven = protocol::drives_session(run.protocol()?);

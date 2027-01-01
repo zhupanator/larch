@@ -32,7 +32,10 @@ use super::{
     },
     write_atomic,
 };
-use crate::{bgjob_commands::jobs_left_under, issue_places::is_idle};
+use crate::{
+    bgjob_commands::jobs_left_under, issue_places::is_idle,
+    red_main_commands::replace_agent_for_epic,
+};
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
@@ -66,6 +69,9 @@ pub(super) const COSTS: &str = "costs";
 /// The loop's file of the agents whose end nobody can tell: `<session id>\t<agent>\t` and
 /// the second since which they are known to be silent.
 const SILENT: &str = "silent.tsv";
+
+/// How the line begins that says why a silent agent keeps its repair of a red default branch.
+pub(super) const KEPT_REPAIR: &str = "kept the repair of ";
 
 /// The step's folder of the clones of such agents.
 pub(super) const CLONES_LEFT: &str = "clones-left";
@@ -1533,6 +1539,18 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
         if !all_gone {
             let _ = writeln!(kept, "{key}{since}");
             continue;
+        }
+        // Its successor has a branch of its own, and it can't merge or give up any more.
+        if let Some(project) = hold.repairs.as_deref().filter(|own| *own != ANY_PROJECT) {
+            let replaced = replace_agent_for_epic(project, super::binding::is_gitlab(&run.epic()));
+            if replaced != Ok(true) {
+                let why = replaced.err();
+                let why = why.unwrap_or_else(|| "the merge it asked for hasn't ended".to_owned());
+                let why = one_line(&why);
+                lines.push(format!("{KEPT_REPAIR}{project} {}: {why}", hold.who));
+                let _ = writeln!(kept, "{key}{since}");
+                continue;
+            }
         }
         leave(run, &steps)?;
         let why = format!(

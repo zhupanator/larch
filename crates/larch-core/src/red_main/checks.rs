@@ -231,7 +231,7 @@ pub fn judge(commits: &[(String, Vec<Check>)]) -> BranchState {
 /// The log of the job behind `check`, by which its failed tests are named.
 ///
 /// # Errors
-/// None: a log too large, or one that can't be read now, is none.
+/// The log can't be read now.
 pub async fn log_of(
     forge: &dyn RunForge,
     project: &str,
@@ -242,8 +242,7 @@ pub async fn log_of(
     if check.job.parse::<u64>().is_err() {
         return Ok(None);
     }
-    let log = forge.job_log(project, &check.job).await;
-    Ok(log.unwrap_or_default())
+    forge.job_log(project, &check.job).await
 }
 
 /// The end of a GitLab pipeline as a check, which fails only for what no job

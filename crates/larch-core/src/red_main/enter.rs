@@ -312,7 +312,7 @@ struct Red {
     found: RedRun,
     /// `None` while GitHub's own failure is tried again.
     keys: Option<BTreeSet<FailureKey>>,
-    /// The log couldn't be read now, so `keys` name whole jobs.
+    /// A log couldn't be read now, so `keys` can name its job as a whole.
     is_unread: bool,
 }
 
@@ -965,10 +965,15 @@ fn green_checks(commits: Vec<String>, ended: u64) -> Green {
 
 /// The checks that `failed` at one commit.
 async fn red_checks(forge: &dyn RepairForge, failed: &[Failed]) -> Result<Red, Failure> {
-    let mut log = String::new();
+    let (mut log, mut is_unread) = (String::new(), false);
     for Failed { check, .. } in failed {
         if is_readable(&check.name) {
-            let text = forge.check_log(check).await?.unwrap_or_default();
+            // Its name says enough.
+            let text = forge.check_log(check).await.unwrap_or_else(|_| {
+                is_unread = true;
+                None
+            });
+            let text = text.unwrap_or_default();
             log.extend(
                 text.lines()
                     .map(|line| format!("{}\t-\t{line}\n", name_of(check))),
@@ -985,7 +990,7 @@ async fn red_checks(forge: &dyn RepairForge, failed: &[Failed]) -> Result<Red, F
             last_green: None,
         },
         keys: Some(failure_keys(&names, &log)),
-        is_unread: false,
+        is_unread,
     })
 }
 

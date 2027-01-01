@@ -205,6 +205,10 @@ pub(in crate::red_main) mod enter_tests {
         }
 
         fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
+            if let Some(why) = self.state(|state| state.log_error) {
+                let why = Failure::new(FailureKind::Other, why);
+                return Box::pin(std::future::ready(Err(why)));
+            }
             done((check.name == "job").then(|| "make: *** [unit] Error 2".to_owned()))
         }
 
@@ -959,12 +963,55 @@ pub(in crate::red_main) mod enter_tests {
         let before = fake.claim().expect("a claim").incidents;
         assert!(before[0].failures[0].display().contains("::"));
         fake.state(|state| state.log_error = Some("HTTP 503"));
+        // Nobody can tell now that the other job only repeats the first.
+        fake.fail(2, 1, &[("tests", false, "x::bin one"), ("gate", false, "")]);
         assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
         assert_eq!(fake.claim().expect("a claim").incidents, before);
         fake.state(|state| state.log_error = None);
         fake.green(3);
         let end = fake.enter(&a.at(120));
         assert_eq!((end.entry, end.claim), (Entry::Green, None));
+    }
+
+    /// Another workflow's job has no more than its name in common with a known one.
+    #[test]
+    fn an_unread_failure_of_another_workflow_is_new() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE, 2, 1, "completed", Some("failure"));
+        fake.fail(BESIDE, 1, &[("tests", false, "y::bin two")]);
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        fake.enter(&a.at(60));
+        let claim = fake.claim().expect("a claim");
+        assert_eq!(claim.incidents.len(), 1);
+        assert_eq!(claim.incidents[0].failures.len(), 2);
+        assert!(!claim.incidents[0].in_repair);
+    }
+
+    /// Where the checks of the commits decide, as on GitLab, it is the same.
+    #[test]
+    fn a_log_of_a_check_that_cannot_be_read_starts_no_repair_over() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.state(|state| state.checks = checks(3, 100, &["job"]));
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+        let before = fake.claim().expect("a claim").incidents;
+        assert!(before[0].failures[0].display().contains("unit"));
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        assert_eq!(fake.claim().expect("a claim").incidents, before);
     }
 
     #[test]

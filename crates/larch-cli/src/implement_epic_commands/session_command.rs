@@ -16,6 +16,7 @@ use super::{
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
     cleaning, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
+    named_step,
     one_owner::{self, OWNER},
     outcomes, progress,
     recording::{RecordLock, StateLock},
@@ -1863,6 +1864,10 @@ impl Driver<'_> {
         } else if cut {
             // The step may be under way since, which asks for a reason.
             more.extend(["--why", Cause::Other.as_str()]);
+        }
+        if role == Role::Owner {
+            let table = self.run.table()?;
+            one_owner::briefed(&dir, &table, named_step(&table, step)?)?;
         }
         let printed = self.of_step("brief", step, &more)?;
         if !review && row.state == StepState::Todo {

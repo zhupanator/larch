@@ -513,10 +513,10 @@ pub mod review_engine_verifying_tests {
         assert!(cycle.verified(&holds).conditions[0].done);
         let done = cycle.late_to_the_end(&|call, stage| {
             assert_eq!(call.duty, Duty::Check);
-            let note = fs::read_to_string(stage.join("note.md")).expect("note");
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             assert!(
-                note.contains("- it is lost, at a~app@main/src/a.rs:1"),
-                "{note}"
+                brief.contains("- it is lost, at a~app@main/src/a.rs:1"),
+                "{brief}"
             );
             checks(stage, |_| true, LOST)
         });

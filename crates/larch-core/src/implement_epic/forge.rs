@@ -1364,6 +1364,14 @@ pub trait RunForge: Send + Sync {
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
     /// The forge's own blocking links of the epic's open children.
     fn epic_links<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<super::blockers::Link>>;
+    /// The open items that the forge links as blocking `item`, which is `epic`
+    /// or a child of it, and that are no children of `epic` (#10673). A forge or a
+    /// plan without such links has none.
+    fn outside_blockers<'a>(
+        &'a self,
+        epic: &'a str,
+        item: &'a str,
+    ) -> RunFuture<'a, Vec<super::blockers::Blocker>>;
     /// Every child of `epic` by one listing: the issues, and on GitLab the epics
     /// in it.
     fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)>;
@@ -1780,6 +1788,9 @@ macro_rules! impl_run_forge {
 
             fn epic_links<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::blockers::Link>> {
                 Box::pin(self.epic_links(epic))
+            }
+            fn outside_blockers<'a>(&'a self, epic: &'a str, item: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::blockers::Blocker>> {
+                Box::pin(self.outside_blockers(epic, item))
             }
 
             fn every_child<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, (Vec<$crate::implement_epic::forge::Issue>, Vec<String>)> {

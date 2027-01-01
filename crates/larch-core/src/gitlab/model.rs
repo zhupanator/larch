@@ -818,6 +818,8 @@ pub struct GitLabLinkedWorkItem {
     pub link_type: GitLabIssueLinkType,
     /// `None` when GitLab hides the linked item from the caller.
     pub work_item: Option<GitLabWorkItemChild>,
+    /// Empty when GitLab gave none.
+    pub title: String,
 }
 
 /// What a group may hold, as GitLab reports the group's available features.

@@ -8,6 +8,7 @@
 //! CI is the head's newest pipeline (protocol 1) or the merge request's head
 //! pipeline, merged-results ones included (protocol 2's gating CI).
 
+use super::epic_forge::{child_reference, epic_reference};
 use super::{
     GitLabClient, GitLabEpicForge, GitLabIssueCreateRequest, GitLabIssueMutationOwner,
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
@@ -22,19 +23,19 @@ use larch_core::{
     gitlab::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
         GitLabDetailedMergeStatus, GitLabDiff, GitLabDownstreamPipeline, GitLabError,
-        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabJob,
-        GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabIssueLinkType,
+        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
         GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
         GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
-        GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
-        default_branch_candidates,
+        GitLabWorkItemChild, GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType,
+        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         approvals::{
             self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule,
             Protection, RuleKind, branch_matches,
         },
-        blockers::Link,
+        blockers::{Blocker, Link},
         blocks::parts::comment_number,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
@@ -141,6 +142,16 @@ fn issue_parts(reference: &str) -> Result<(GitLabProjectPath, u64), Failure> {
             "`{reference}` is no GitLab issue or merge request"
         ))),
     }
+}
+
+/// The reference of a listed work item, as larch writes it.
+fn item_reference(item: &GitLabWorkItemChild) -> Result<String, Failure> {
+    match item.work_item_type {
+        GitLabWorkItemType::Issue => child_reference(&item.reference).map(|own| own.to_string()),
+        GitLabWorkItemType::Epic => epic_reference(&item.reference).map(|own| own.to_string()),
+        _ => Ok(item.reference.clone()),
+    }
+    .map_err(other)
 }
 
 fn epic_parts(reference: &str) -> Result<(GitLabNamespacePath, u64), Failure> {
@@ -1078,6 +1089,58 @@ impl<'a> GitLabRunForge<'a> {
             .await
             .ok()
             .map(|found| found.path_with_namespace)
+    }
+
+    /// The children of `epic` without their links: its issues, each with its
+    /// reference, and the epics in it.
+    async fn members(
+        &self,
+        epic: &str,
+    ) -> Result<(Vec<(GitLabWorkItemChild, String)>, Vec<String>), Failure> {
+        let (mut issues, mut nested) = (Vec::new(), Vec::new());
+        let children = self
+            .client
+            .work_item_children(self.epic_id(epic).await?, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        for child in children {
+            let reference = item_reference(&child)?;
+            match child.work_item_type {
+                GitLabWorkItemType::Issue => issues.push((child, reference)),
+                GitLabWorkItemType::Epic => nested.push(reference),
+                kind => {
+                    return Err(other(format!(
+                        "{epic} has a child of unsupported type {}",
+                        kind.as_wire()
+                    )));
+                }
+            }
+        }
+        Ok((issues, nested))
+    }
+
+    /// What blocks the work item `id`, each with whether it is open. Without the
+    /// right tier it has no such links. GitLab names a hidden one without its state.
+    async fn blockers(&self, id: GitLabWorkItemId) -> Result<Vec<(Blocker, bool)>, Failure> {
+        let links = self
+            .client
+            .linked_items(id, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        links
+            .into_iter()
+            .filter(|link| link.link_type == GitLabIssueLinkType::IsBlockedBy)
+            .map(|link| {
+                let Some(item) = link.work_item else {
+                    return Ok((Blocker::hidden(), true));
+                };
+                let blocker = Blocker {
+                    reference: item_reference(&item)?,
+                    title: link.title,
+                };
+                Ok((blocker, item.state != GitLabWorkItemState::Closed))
+            })
+            .collect()
     }
 
     async fn epic_id(&self, epic: &str) -> Result<larch_core::gitlab::GitLabWorkItemId, Failure> {
@@ -2477,40 +2540,61 @@ impl GitLabRunForge<'_> {
     }
 
     async fn epic_links(&self, epic: &str) -> Result<Vec<Link>, Failure> {
-        use larch_core::epic_forge::ItemState::Open;
-        let (group, iid) = epic_parts(epic)?;
-        let children = GitLabEpicForge::new(self.client)
-            .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
-            .await
-            .map_err(other)?;
-        let open = children
-            .leaves
-            .into_iter()
-            .filter(|leaf| leaf.state == Open);
-        Ok(open
-            .flat_map(|leaf| {
-                let issue = leaf.reference.to_string();
-                leaf.blockers.into_iter().map(move |blocker| Link {
+        let mut links = Vec::new();
+        for (leaf, issue) in self.members(epic).await?.0 {
+            if leaf.state != GitLabWorkItemState::Open {
+                continue;
+            }
+            for (blocker, open) in self.blockers(leaf.id).await? {
+                links.push(Link {
                     issue: issue.clone(),
-                    blocker: blocker.reference.to_string(),
-                    open: blocker.state == Open,
-                })
+                    blocker: blocker.reference,
+                    open,
+                });
+            }
+        }
+        Ok(links)
+    }
+
+    async fn outside_blockers(&self, epic: &str, item: &str) -> Result<Vec<Blocker>, Failure> {
+        let id = if item.contains('&') {
+            self.epic_id(item).await?
+        } else {
+            let (project, iid) = issue_parts(item)?;
+            self.client
+                .issue_work_item_id(&project, iid, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?
+        };
+        let mut open = self.blockers(id).await?;
+        open.retain(|(_, open)| *open);
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (issues, nested) = self.members(epic).await?;
+        let children: Vec<String> = issues
+            .into_iter()
+            .map(|(_, reference)| reference)
+            .chain(nested)
+            .collect();
+        Ok(open
+            .into_iter()
+            .map(|(blocker, _)| blocker)
+            .filter(|blocker| {
+                !children
+                    .iter()
+                    .any(|child| child.eq_ignore_ascii_case(&blocker.reference))
             })
             .collect())
     }
 
     async fn every_child(&self, epic: &str) -> Result<(Vec<Issue>, Vec<String>), Failure> {
-        let (group, iid) = epic_parts(epic)?;
-        let children = GitLabEpicForge::new(self.client)
-            .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
-            .await
-            .map_err(other)?;
+        let (leaves, nested) = self.members(epic).await?;
         let mut issues = Vec::new();
-        for leaf in children.leaves {
-            issues.push(self.read_issue(&leaf.reference.to_string()).await?);
+        for (_, reference) in leaves {
+            issues.push(self.read_issue(&reference).await?);
         }
-        let nested = children.nested_epics.iter().map(ToString::to_string);
-        Ok((issues, nested.collect()))
+        Ok((issues, nested))
     }
 
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {

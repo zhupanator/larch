@@ -470,7 +470,7 @@ fn malformed_reference(reference: &str) -> EpicForgeError {
 }
 
 /// Parse a child issue's full reference, `group/sub/project#iid`.
-fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
+pub(super) fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
     match GitLabReference::parse(reference) {
         Ok(GitLabReference::Issue { project, iid }) => Ok(EpicChildRef::GitLab { project, iid }),
         _ => Err(malformed_reference(reference)),
@@ -479,7 +479,7 @@ fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
 
 /// Parse a child epic's full reference, `group/sub&iid` (or `group/sub#iid`,
 /// the form some GitLab versions give group work items).
-fn epic_reference(reference: &str) -> Result<EpicRef, EpicForgeError> {
+pub(super) fn epic_reference(reference: &str) -> Result<EpicRef, EpicForgeError> {
     reference
         .rsplit_once('&')
         .or_else(|| reference.rsplit_once('#'))

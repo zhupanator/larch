@@ -639,10 +639,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!(generation(), before);
         assert_eq!(since(), past);
         branch.state(|own| own.is_queued = false);
-        // A repair is known by the second in which it was made.
-        let later = Pace::fake(Host::now() + 1);
-        let lines = whole.host.call_at(&later, &[]).expect("session").lines;
-        whole.goes_on(lines);
+        whole.goes();
         assert_ne!(generation(), before);
         let give_up = ["give-up"];
         assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=not-mine");

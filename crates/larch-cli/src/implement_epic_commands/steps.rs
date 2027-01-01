@@ -2345,6 +2345,16 @@ fn skill_replay(run: &Run, step: &str, file: &Path, text: &str) -> Result<Option
     }
 }
 
+/// Whether `ledger` has the `row` of the hand-back of `digest`, whose text names its
+/// request. Its receipt is written after its row, and a recovery leaves it out when no
+/// checkpoint followed: then the last of more rows than `receipts` is its own.
+fn has_handback_row(receipts: &[RecordLine], digest: &str, ledger: &str, row: &[String]) -> bool {
+    let known: BTreeSet<&str> = receipts.iter().map(|line| &*line.digest).collect();
+    let rows = ledger.lines().skip(1);
+    known.contains(digest)
+        || rows.clone().count() > known.len() && rows.last() == Some(&*row.join("\t"))
+}
+
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
@@ -2387,11 +2397,10 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let ledger_path = dir.join(reports::HANDBACK_LEDGER);
     let ledger = read_optional_file(&ledger_path)?;
     let digest = digest(text.as_bytes());
-    // Its receipt is written after its row, and its text names its request.
+    let row = handback.row(&skill_agent(&dir, &args.step));
+    let receipts = recording::records(&read_optional_file(&dir.join(RECORDED))?);
     let has_row = protocol::names_requests(protocol)
-        && recording::records(&read_optional_file(&dir.join(RECORDED))?)
-            .iter()
-            .any(|line| line.digest == digest);
+        && has_handback_row(&receipts, &digest, &ledger, &row[1..]);
     let past = (taken.table.get(&args.step)).is_some_and(|step| is_past(step.state));
     if past {
         refuse_hiding(&run, &args.step, text.as_bytes())?;
@@ -2412,7 +2421,6 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
         )?);
     }
     if !has_row {
-        let row = handback.row(&skill_agent(&dir, &args.step));
         super::write_atomic(
             &ledger_path,
             &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),

@@ -16,6 +16,7 @@ mod bound_hand_backs_tests {
     use larch_core::implement_epic::{
         advance::HEADINGS,
         forge::ChangeState,
+        handback::recording::digest,
         requests::{Back, Cause, Request},
         skill_step::parse_for,
         table::{Step, StepKind, StepState, WaitingKind},
@@ -105,9 +106,20 @@ mod bound_hand_backs_tests {
             let lines = record(&host, "skill-record", "k").expect("another stop");
             assert!(lines.contains(&"question q2".to_owned()), "{lines:?}");
             assert_eq!(questions(&host), ["q2"]);
-            // One row for each of the two hand-backs, however often they were recorded.
-            let ledger = fs::read_to_string(host.step_dir("k").join("handbacks.tsv"));
-            assert_eq!(ledger.expect("ledger").lines().count(), 3);
+            // One row for each of the two hand-backs, however often they were recorded,
+            // and also where the receipt of the last was never written.
+            let step = host.step_dir("k");
+            let rows = || {
+                let ledger = fs::read_to_string(step.join("handbacks.tsv"));
+                ledger.expect("ledger").lines().count()
+            };
+            assert_eq!(rows(), 3);
+            let receipts = fs::read_to_string(step.join("recorded.tsv")).expect("receipts");
+            let last = digest(&fs::read(step.join("handback.md")).expect("hand-back"));
+            let cut = receipts.find(&last).expect("its receipt");
+            fs::write(step.join("recorded.tsv"), &receipts[..cut]).expect("cut off");
+            record(&host, "skill-record", "k").expect("recorded again");
+            assert_eq!(rows(), 3);
         }
     }
 

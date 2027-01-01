@@ -25,9 +25,11 @@ pub const BOOK: &str = "reports.md";
 pub const REPORT_LEDGER: &str = "reports.tsv";
 /// The rows of the skill step's recorded hand-backs (protocol 2).
 pub const HANDBACK_LEDGER: &str = "handbacks.tsv";
-/// Each `waiting` line a `reports --wait` ended with, and each `answered <target>`,
-/// one per line.
+/// A [`waiting_line`] for each `reports --wait` whose time passed, and an
+/// [`answered_line`] for each `--answered`.
 pub const WAITS_LOG: &str = "waits.log";
+const WAITED: &str = "waiting";
+const ANSWERED: &str = "answered";
 /// How long the waits for a target's report may come to, in seconds, before larch
 /// records that there is none.
 pub const NO_REPORT_AFTER_S: u64 = 7200;
@@ -208,14 +210,26 @@ impl Report {
     }
 }
 
+/// The line of `waits.log` for a wait whose time passed without a report of `targets`.
+#[must_use]
+pub fn waiting_line(targets: &[String]) -> String {
+    format!("{WAITED}\t{}", targets.join(" "))
+}
+
+/// The line of `waits.log` for a report of `target` that is answered.
+#[must_use]
+pub fn answered_line(target: &str) -> String {
+    format!("{ANSWERED}\t{target}")
+}
+
 /// How many waits in `log` ended without a report of `target` since it was answered last.
 #[must_use]
 pub fn waits_for(log: &str, target: &str) -> u64 {
     let mut waits = 0;
     for line in log.lines() {
         match line.split_once('\t') {
-            Some(("waiting", targets)) if targets.split(' ').any(|one| one == target) => waits += 1,
-            Some(("answered", one)) if one == target => waits = 0,
+            Some((WAITED, targets)) if targets.split(' ').any(|one| one == target) => waits += 1,
+            Some((ANSWERED, one)) if one == target => waits = 0,
             _ => {}
         }
     }

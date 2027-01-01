@@ -311,6 +311,47 @@ mod skill_reports_tests {
         assert_eq!(wait(dir, "z", &|_| {}), ["gathered\tz", "reported"]);
     }
 
+    /// A real report that is relayed by message takes the place of larch's record
+    /// too, before it is there and after.
+    #[test]
+    fn a_late_relayed_report_is_kept() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        let message = dir.join("message");
+        fs::write(&message, "Done.\n").expect("message");
+        let relay = |target: &str| {
+            let relayed = ReportsArgs {
+                relayed: Some(target.to_owned()),
+                file: Some(message.clone()),
+                ..args(dir)
+            };
+            run(&relayed, &|_| {}).expect("relayed")
+        };
+        for _ in 0..47 {
+            wait(dir, "z,y", &|_| {});
+        }
+        // `y` is relayed between the last look of the last wait and its end.
+        let settings = Settings::from_lookup(|_| None).expect("settings");
+        let clock = Cell::new(0_u64);
+        let now = || {
+            if clock.get() >= settings.await_seconds {
+                relay("y");
+            }
+            clock.get()
+        };
+        let last = ReportsArgs {
+            wait: Some("z,y".to_owned()),
+            ..args(dir)
+        };
+        let mut sleep = |seconds: u64| clock.set(clock.get() + seconds);
+        let lines = reports_with(&last, &settings, &now, &mut sleep).expect("last wait");
+        let ended = ["gathered\ty", "gathered\tz", "no-report\tz", "reported"];
+        assert_eq!(lines.lines, ended);
+        assert_eq!(relay("z"), ["recorded\tz"]);
+        assert_eq!(wait(dir, "z,y", &|_| {}), ["gathered\tz", "reported"]);
+        assert_eq!(relay("z"), ["kept\tz"]);
+    }
+
     #[test]
     fn a_target_that_never_reports_is_stopped_after_48_waits() {
         let temp = tempfile::tempdir().expect("tmp");

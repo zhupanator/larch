@@ -2562,6 +2562,9 @@ async fn reparent(
     ))
 }
 
+/// Take a step's issue out of the epic, with the link by which it blocks the epic
+/// (#10689): left there, it would refuse the epic's next start. Where the link stays,
+/// the move goes on, and the hand-back tells of it ([`super::outside::links_left`]).
 pub fn move_out(args: &MoveArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let epic = run.epic();
@@ -2598,10 +2601,16 @@ pub fn move_out(args: &MoveArgs) -> Verb {
     run.moved()?;
     with_forge(&epic, async |forge, _| {
         reparent(forge, &epic, &issue, args.to.as_deref()).await?;
+        let unblocked = forge.unblock_epic(&epic, &issue).await;
         let _lock = StateLock::take(&run, &args.step)?;
         let mut table = run.table()?;
         let mut moved = run.moved()?;
+        let mut lines = vec![format!(
+            "moved {issue} {}",
+            args.to.as_deref().unwrap_or("-")
+        )];
         // The step leaves last: until then the move can be made again.
+        lines.extend(super::outside::keep_link(&run, (&epic, &issue), unblocked)?);
         moved.retain(|row| row.issue != issue);
         moved.push(MovedRow {
             issue: issue.clone(),
@@ -2610,10 +2619,7 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         run.save_moved(&moved)?;
         table.steps.retain(|step| step.name != args.step);
         run.save_table(&table)?;
-        Ok(Outcome::ok(vec![format!(
-            "moved {issue} {}",
-            args.to.as_deref().unwrap_or("-")
-        )]))
+        Ok(Outcome::ok(lines))
     })
 }
 

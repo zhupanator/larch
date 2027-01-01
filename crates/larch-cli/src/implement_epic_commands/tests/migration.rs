@@ -143,6 +143,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                     branch: text(&change["branch"]),
                     base: text(&change["base"]),
                     base_commit: None,
+                    writers: vec![run_account()],
                     draft: change["draft"].as_bool().expect("draft"),
                     merge_commit: optional(&change["merge_commit"]),
                     squash_commit: None,

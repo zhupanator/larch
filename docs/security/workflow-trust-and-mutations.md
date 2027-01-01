@@ -1469,8 +1469,9 @@ names its `DependencyTargetCheck`:
   `/epic` and `/audit-epic`, a direct `/block-issue`, and the pieces of a split
   use it.
 - `OwnTarget` checks nothing. It is only for an issue the same operation just
-  created, the epic a leaf is attached to, the issue a `/design` run is
-  splitting, and the tracking issue on which an `/implement` run records the
+  created, the epic a leaf is attached to, the epic that `/implement-epic`'s
+  `move` takes an issue out of, the issue a `/design` run is splitting, and the
+  tracking issue on which an `/implement` run records the
   follow-up of its partial-scope disposition. That last caller,
   `implement scope-disposition record`, asks for it in process. Before it files
   the follow-up or comments, it refuses a repository, tracking issue, or run id
@@ -2004,6 +2005,20 @@ Under protocol 2, `/implement-epic` reads and prices only Claude Code transcript
 Under protocol 2, a checkpoint whose epic body would pass the forge's limit moves the state tables, and then the finished plan rows, into part comments on the epic (#9143). The body lists each part's comment id and the SHA-256 of its payload. Trust comes from that hash, not from the comment's author: the body is written under the shared description contract, so a reader accepts a listed comment only when its payload matches the listed hash, whoever wrote it. A listed comment that is missing, is no part of that name and number, or doesn't match fails every reader; it is never read as an empty table. A part is posted and read back before any body lists it, and a comment a confirmed body lists is never edited, and is deleted only after a body that no longer lists it is confirmed, so a failure at any point leaves the last checkpoint readable.
 
 Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. Write access is GitHub's permission answer for the author on the epic's repository, as for a scripted block, never the comment's `author_association` (#9819). When it can't be read, nothing is deleted. The per-session comments count by the same answer. A failed read never counts the comment, and it refuses the command that reads them, except in two cases: a checkpoint that is writing a session comment leaves that comment as it is, prints the refusal and goes on, and `start-run`'s carry prints it and marks the carried costs partial. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
+
+## Replacing what a landed pull request says
+
+Under protocol 3 the owner of a repair step may have larch replace the title and the description of a PR that the epic landed (#10685). That is the only text on a forge that an agent can have rewritten outside its own open PRs, and only `implement-epic own-text` does it. All of this has to hold, read anew in each call:
+
+- A settled finding that the step repairs names the PR by the file that the review read its words in. The step's note names the finding, and its condition comes from the review's own records on this machine, never from the issue.
+- The text is the one that larch last knew as the run's: its digest in the PR's landing record, or the text of an earlier replacement. It is also the one that this step was shown.
+- The forge names the run's account as the PR's author and as the only editor of its title and description. GitHub answers with the edits and the renames, GitLab with the system notes. An editor that the forge doesn't name, or more edits than one page shows, counts as somebody else.
+
+Otherwise nothing is written, and the command names the PR as left. An owner can name a place as left too. A PR that it keeps so ends no finding that a check found still open, and an issue or a comment counts only where the finding names the place and has no code, test or run as evidence. The command deletes nothing and touches no commit or branch. The new text has larch's own comments and blocks unchanged, and passes the redaction and the size limits of any text that larch posts. Right before the write the adapter reads the text again and refuses one that changed. Neither forge can make the write depend on the text, so an edit in the moment between is lost there; GitHub's edit history and GitLab's notes may still show it.
+
+The texts before and after are in `own-texts.json`, with mode `0600`, in the folder of the review's records. They can hold what a private finding is about. Neither the command's `done_by:` line nor the note on the child's issue has any of it. A replacement takes nothing back: both forges may show readers the earlier text, and the command tells the owner so.
+
+The rules are in `crates/larch-core/src/implement_epic/own_text.rs`, the command in `crates/larch-cli/src/implement_epic_commands/own_text.rs`.
 
 ## Implement-epic scripted blocks
 

@@ -892,8 +892,8 @@ mod tests {
     /// Its first wave, where each path has `lines` changed lines. The carried items go to
     /// the specialists in turn.
     fn given_out(map: &Map, lines: usize) -> Assignments {
-        let changed: Vec<&TreePath> = map.areas.iter().flat_map(|it| &it.paths).collect();
-        let lines = changed.into_iter().map(|it| (it, lines)).collect();
+        let changed = map.areas.iter().flat_map(|it| &it.paths);
+        let lines = changed.map(|it| (it, lines)).collect();
         let nearest = (map.carried.iter().cloned()).zip(Specialty::ALL.into_iter().cycle());
         let nearest = nearest.map(|(item, focus)| (item, specialist(focus).expect("one")));
         let panel = Panel::shipped().expect("panel");

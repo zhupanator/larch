@@ -55,7 +55,7 @@ use larch_core::{
         phases::{Phase, Position},
         records::parse_costs,
         requests::{Back, Channel, Due, Request},
-        settings::{Settings, cli_limits, probe_limits},
+        settings::{Settings, cli_limits, probe_limits, search_limits},
         timeline, utc_now,
     },
     read_optional_text,
@@ -1035,6 +1035,7 @@ pub(super) fn with_calls<T>(
     let probing = probe_limits(bindings::env)?;
     let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
     let (limits, given) = (cli_limits(bindings::env)?, call_environment());
+    let searches = search_limits(bindings::env)?;
     let turn = Mutex::new(());
     let clone = |call: &CallId| {
         let trees = trees(call)?;
@@ -1054,6 +1055,7 @@ pub(super) fn with_calls<T>(
         let over = || stops(run);
         let mut launching = Launching::new((run, &own), &clone, (&limits, &given), stop);
         launching.over = Some(&over);
+        launching.searches = Some(&searches);
         let calls = Calls {
             runs_on: &|one| called_as(one, &probes, &admission.signed_out),
             holds: &|id| account.holds(id),

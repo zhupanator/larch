@@ -1135,15 +1135,17 @@ land their steps, so they may merge a repair too.
 - On GitLab the pipelines count that a push to the default branch started, those of
   other providers, and up to 50 that these start, also in projects that the account
   may read. A failed job counts no more once the branch's CI configuration, as
-  GitLab reads it, has no such job.
+  GitLab reads it, has no such job. When that can't be read, the job counts on, and
+  the answer says so.
 - What can't be read is not taken for green: the answer names it in
   `RED_MAIN_UNREAD`, and the run goes on by what can be read.
 - A claim names each failed workflow, and the checks together. The log of a failed
   job is read for the names of tests; without one the name of the check is the
   failure. A repair is proven only by what failed: it needs a newer good result of
   the same workflow, or of the same check by its provider and its name, on a commit
-  with the repair. A workflow that isn't there any more ends that part once nobody
-  has the claim.
+  with the repair; each of these commits has to have it. A workflow, or a job on
+  GitLab, that isn't there any more proves nothing: what waits for it ends without a
+  proof once nobody has the claim.
 - An open alert of code scanning is repaired like any other failure. Its text is
   not public: the command doesn't read it, and the agent that repairs names at most
   its number in anything public. The agent never dismisses an alert and takes

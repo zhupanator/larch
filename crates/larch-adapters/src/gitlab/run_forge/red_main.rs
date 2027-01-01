@@ -370,6 +370,8 @@ mod tests {
         children: BTreeMap<u64, (&'static str, Value)>,
         /// What started the newest pipeline, if no push did.
         source: Option<&'static str>,
+        /// The branch's newest commit, if not that of the newest pipeline.
+        head: Option<usize>,
         /// The commit of a pipeline that has another one's.
         shas: BTreeMap<usize, usize>,
         /// The branch's configuration, and what was asked for.
@@ -386,6 +388,27 @@ mod tests {
     fn job(name: &str, status: &str, may_fail: bool) -> Value {
         json!({"id": 11, "name": name, "stage": "ci", "status": status, "allow_failure": may_fail,
             "failure_reason": "script_failure", "finished_at": "2026-01-02T00:00:00Z"})
+    }
+
+    /// What no pipeline or issue says.
+    fn fixed(project: &Project, parts: &[&str]) -> Option<Value> {
+        match *parts {
+            ["ci", "lint"] => project.lint.clone(),
+            ["issues"] => Some(json!(project.issues)),
+            ["repository", "branches", "main"] => {
+                let head = project.head.unwrap_or(project.commits.len());
+                Some(json!({"name": "main", "commit": {"id": sha(head)}}))
+            }
+            ["merge_requests", "5"] => Some(json!({"id": 1005, "iid": 5, "project_id": 42,
+                "title": "T", "state": "opened", "source_branch": "b", "target_branch": "main",
+                "sha": sha(9), "detailed_merge_status": "mergeable", "web_url": "u"})),
+            ["repository", "merge_base"] => Some(json!({"id": sha(1)})),
+            ["merge_requests", "5", "approvals"] => Some(json!({"approvals_left": 0})),
+            ["members", "all", "7"] => {
+                Some(json!({"id": 7, "access_level": 40, "state": "active"}))
+            }
+            _ => None,
+        }
     }
 
     fn answer(project: &mut Project, request: &StubRequest) -> HttpResponse {
@@ -470,7 +493,6 @@ mod tests {
                 let answer = HttpResponseBuilder::new(200).body(trace);
                 return answer.build().expect("a trace");
             }
-            ["ci", "lint"] => project.lint.clone(),
             ["issues"] if is_post => {
                 let mut issue: Value = serde_json::from_slice(&request.body).expect("an issue");
                 issue["iid"] = json!(project.issues.len() + 1);
@@ -482,22 +504,11 @@ mod tests {
                 project.issues.push(issue.clone());
                 return json_answer(201, &issue);
             }
-            ["issues"] => Some(json!(project.issues)),
             ["issues", iid] => {
                 let at = iid.parse::<usize>().ok();
                 at.and_then(|at| project.issues.get(at - 1)).cloned()
             }
-            ["merge_requests", "5"] => Some(json!({"id": 1005, "iid": 5, "project_id": 42,
-                "title": "T", "state": "opened", "source_branch": "b", "target_branch": "main",
-                "sha": sha(9), "detailed_merge_status": "mergeable", "web_url": "u"})),
-            ["repository", "merge_base"] => Some(json!({"id": sha(1)})),
-            ["repository", "branches", "main"] => Some(json!({"name": "main",
-                "commit": {"id": sha(1)}})),
-            ["merge_requests", "5", "approvals"] => Some(json!({"approvals_left": 0})),
-            ["members", "all", "7"] => {
-                Some(json!({"id": 7, "access_level": 40, "state": "active"}))
-            }
-            _ => None,
+            _ => fixed(project, &parts),
         };
         body.map_or_else(
             || json_answer(404, &json!({"message": format!("404 {rest}")})),
@@ -716,6 +727,7 @@ mod tests {
                 change(&|own| {
                     own.commits = vec![(new, one("test", new)), (old, one("test", old))];
                     own.shas.insert(2, 1);
+                    own.head = Some(1);
                 });
                 assert_eq!(seen(&repair).await, (failed, None), "{new} {old}");
             }
@@ -730,15 +742,24 @@ mod tests {
                 let deploy = json!([starts("deploy", (501, 42), "failed")]);
                 own.bridges.insert(1, deploy);
                 own.children.insert(501, ("failed", one("ship", "failed")));
+                own.lint = Some(json!({"valid": true, "jobs": [{"name": "deploy"}]}));
             });
             let red = vec!["deploy/ci/ship".to_owned()];
+            assert_eq!(seen(&repair).await, (Some(red.clone()), None));
+            // Another job of it still runs.
+            change(&|own| {
+                let jobs = json!([job("ship", "failed", false), job("slow", "running", false)]);
+                own.bridges
+                    .insert(1, json!([starts("deploy", (501, 42), "running")]));
+                own.children.insert(501, ("running", jobs));
+            });
             assert_eq!(seen(&repair).await, (Some(red), None));
             // A newer one that did it again and passed.
             change(&|own| {
                 let deploy = json!([starts("deploy", (502, 42), "success")]);
                 own.bridges.insert(4, deploy);
-                own.children
-                    .insert(502, ("success", one("ship", "success")));
+                let jobs = json!([job("ship", "success", false), job("slow", "success", false)]);
+                own.children.insert(502, ("success", jobs));
             });
             assert_eq!(seen(&repair).await, (Some(vec![]), None));
         });
@@ -784,22 +805,42 @@ mod tests {
             });
             let red = Some(vec!["ci/old:_[a,_b]".to_owned()]);
             // Its configuration can't be read, or has the job still.
-            assert_eq!(seen(&repair).await, (red.clone(), None));
+            let (failed, unread) = seen(&repair).await;
+            assert_eq!(failed, red);
+            assert!(unread.expect("unread").contains("CI configuration"));
             let jobs = |names: &[&str], valid: bool| {
                 let jobs = names
                     .iter()
                     .map(|name| json!({"name": name, "stage": "ci"}));
                 Some(json!({"valid": valid, "jobs": jobs.collect::<Vec<_>>()}))
             };
-            for (lint, failed) in [
-                (jobs(&["test", "old"], true), red.clone()),
-                (jobs(&["test"], false), red.clone()),
-                (jobs(&[], true), red.clone()),
-                (jobs(&["test"], true), Some(vec![])),
+            for (lint, failed, is_told) in [
+                (jobs(&["test", "old"], true), red.clone(), false),
+                (jobs(&["test"], false), red.clone(), true),
+                (jobs(&[], true), red.clone(), true),
+                (jobs(&["test"], true), Some(vec![]), false),
             ] {
                 change(&|own| own.lint.clone_from(&lint));
-                assert_eq!(seen(&repair).await, (failed, None), "{lint:?}");
+                let (own, unread) = seen(&repair).await;
+                assert_eq!((own, unread.is_some()), (failed, is_told), "{lint:?}");
             }
+            // What removed it started no pipeline.
+            change(&|own| {
+                own.commits.remove(0);
+                own.head = Some(2);
+            });
+            assert_eq!(seen(&repair).await, (Some(vec![]), None));
+            // That of the head shows what the branch has, whatever the lint says.
+            change(&|own| own.head = None);
+            assert_eq!(seen(&repair).await, (red, None));
+            // A stage may be called like what another provider reports.
+            change(&|own| {
+                let mut old = job("old", "failed", false);
+                old["stage"] = json!("status");
+                own.commits = vec![("failed", json!([old]))];
+                own.head = Some(2);
+            });
+            assert_eq!(seen(&repair).await, (Some(vec![]), None));
         });
     }
 

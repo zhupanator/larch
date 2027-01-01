@@ -231,6 +231,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
                 workdir: &scratch,
                 limit: None,
                 asap: false,
+                by_person: false,
                 debugged: false,
             },
             None,

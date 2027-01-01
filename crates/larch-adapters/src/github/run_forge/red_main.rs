@@ -900,6 +900,7 @@ mod tests {
     #[tokio::test]
     async fn a_following_workflow_that_the_newest_runs_leave_out_is_asked_for() {
         let ship = (".github/workflows/ship.yml", "Ship it");
+        let other = (".github/workflows/other.yml", "Other");
         let after = (".github/workflows/after.yml", "After");
         let followed = |at: &str| {
             with(
@@ -907,21 +908,44 @@ mod tests {
                 &[("created_at", at)],
             )
         };
-        for (at, count, found_now, is_unread) in [
-            ("2026-12-01T10:10:04Z", 500, vec![3, 9], false),
+        // How many runs of pushes there are, and when the newest of them began.
+        let (few, many) = ((2, "2026-12-01T10:10:00Z"), (500, "2026-12-01T10:10:00Z"));
+        let later = (2, "2026-12-01T13:00:00Z");
+        for (at, count, (pushed, newest), found_now, is_unread) in [
+            ("2026-12-01T10:10:04Z", 500, few, vec![3, 10, 9], false),
             // Of a pull request, and newer or older than the merge.
-            ("2026-12-01T12:00:00Z", 500, vec![9], true),
-            ("2026-12-01T12:00:00Z", 1, vec![9], false),
-            ("2026-12-01T09:00:00Z", 500, vec![9], false),
+            ("2026-12-01T12:00:00Z", 500, few, vec![10, 9], true),
+            ("2026-12-01T12:00:00Z", 1, few, vec![10, 9], false),
+            ("2026-12-01T09:00:00Z", 500, few, vec![10, 9], false),
+            // A later merge says nothing of the time before it.
+            ("2026-12-01T12:00:00Z", 500, later, vec![10, 9], true),
+            // It may follow a merge whose runs are not listed.
+            ("2026-12-01T09:00:00Z", 1, many, vec![10, 9], true),
         ] {
             let answers = vec![
                 repo(),
-                branch(&[("ship.yml", ON_PUSH), ("after.yml", AFTER)], &[]),
+                branch(
+                    &[
+                        ("ship.yml", ON_PUSH),
+                        ("other.yml", ON_PUSH),
+                        ("after.yml", AFTER),
+                    ],
+                    &[],
+                ),
                 (
                     "GET",
                     RUNS,
                     200,
-                    runs(&[run(9, ship, "push", "success")], 1),
+                    runs(
+                        &[
+                            with(
+                                run(10, other, "push", "success"),
+                                &[("created_at", newest), ("updated_at", newest)],
+                            ),
+                            run(9, ship, "push", "success"),
+                        ],
+                        pushed,
+                    ),
                 ),
                 ("GET", RUNS, 200, runs(&[], 0)),
                 ("GET", RUNS, 200, runs(&[], 500)),

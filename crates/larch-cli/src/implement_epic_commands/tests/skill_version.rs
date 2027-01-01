@@ -284,6 +284,7 @@ mod skill_version_tests {
                 workdir,
                 limit: None,
                 asap: false,
+                by_person: false,
                 debugged: false,
             },
             None,

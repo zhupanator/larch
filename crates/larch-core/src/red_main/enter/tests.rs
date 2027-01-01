@@ -54,6 +54,7 @@ pub(in crate::red_main) mod enter_tests {
         is_reader: bool,
         pub(in crate::red_main) checks: BranchState,
         unread: Option<String>,
+        gone: BTreeSet<String>,
         /// Whether the checks can't be read.
         no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
@@ -186,6 +187,7 @@ pub(in crate::red_main) mod enter_tests {
                     Ok(Checked {
                         state: own.checks.clone(),
                         unread: own.unread.clone(),
+                        gone: own.gone.clone(),
                     })
                 }
             });
@@ -737,6 +739,51 @@ pub(in crate::red_main) mod enter_tests {
         }
         let issues = fake.issues();
         assert!(issues.len() == 1 && !issues[0].1.open, "{issues:?}");
+    }
+
+    /// The claim of session `a` on the red checks `docs` and `build`, whose repair
+    /// is the commit 5.
+    fn repaired(fake: &Fake) {
+        fake.state(|state| state.checks = checks(3, 100, &["docs", "build"]));
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+    }
+
+    /// Checks may have been run in another order than that of the commits.
+    #[test]
+    fn a_repair_is_proven_only_by_checks_that_all_have_it() {
+        let (fake, a) = (Fake::default(), session("a"));
+        repaired(&fake);
+        for (docs, entry) in [(4, Entry::Verifying), (6, Entry::Green)] {
+            let good = vec![passed("docs", docs, 300), passed("build", 5, 200)];
+            fake.state(|state| state.checks = BranchState::Open(good));
+            assert_eq!(fake.enter(&a.at(60)).entry, entry, "{docs}");
+        }
+    }
+
+    /// Nothing proves the repair of a check that the branch has no more, so its
+    /// claim ends without a proof once nobody holds it.
+    #[test]
+    fn the_claim_on_a_check_that_is_gone_ends_when_it_is_free() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        repaired(&fake);
+        fake.state(|state| {
+            state.checks = BranchState::Open(vec![passed("lint", 6, 300)]);
+            state.gone = BTreeSet::from(["check required/docs".to_owned()]);
+        });
+        // The other one has no result yet.
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Unknown);
+        fake.state(|state| state.checks = BranchState::Open(vec![passed("build", 6, 300)]));
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        let free = fake.enter(&b.at(3700));
+        assert_eq!((free.entry, free.claim), (Entry::Green, None));
     }
 
     #[test]

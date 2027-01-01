@@ -590,6 +590,7 @@ mod epic_locks_tests {
                     workdir: &scratch,
                     limit: None,
                     asap: false,
+                    by_person: false,
                     debugged: false,
                 },
                 None,

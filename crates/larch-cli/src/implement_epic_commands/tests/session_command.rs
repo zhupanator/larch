@@ -1581,6 +1581,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert_eq!(host.next(), "start @red-main.1");
             assert_eq!(host.started("@red-main.1", "id-r", &repair), then);
         }
+        // Which of the two can't be told.
+        let (host, _) = red();
+        fs::create_dir(host.looped.dir().join("by-person")).expect("no file");
+        assert!(host.call_at(&Pace::fake(Host::now()), &[]).is_err());
     }
 
     /// Another run of the same session finds the repair that is at work.

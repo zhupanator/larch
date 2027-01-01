@@ -766,17 +766,6 @@ fn take_held(locks: &EpicLocks, start: &LoopStart, write: &str) -> Result<TakenL
 }
 
 impl TakenLoop {
-    /// Whether the process that took the loop had it already, as when its next
-    /// session starts by itself.
-    #[must_use]
-    pub fn is_of_same_process(&self) -> bool {
-        let earlier = self.earlier.as_deref().and_then(parse_loop_line);
-        let own = parse_loop_line(&self.line);
-        earlier
-            .zip(own)
-            .is_some_and(|(one, two)| (one.pid, one.birth) == (two.pid, two.birth))
-    }
-
     /// Put the loop lock back as this start found it, under the write lock,
     /// only while it still holds this start's line.
     ///

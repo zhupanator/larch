@@ -38,7 +38,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     };
     use sha2::{Digest, Sha256};
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -69,6 +69,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
         /// `--parent-context` of each `loop-start` (#9915).
         parent: RefCell<Option<PathBuf>>,
+        /// Whether a person starts or resumes the loop with the next `loop-start`.
+        by_person: Cell<bool>,
     }
 
     impl Loop {
@@ -102,6 +104,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript,
                 epic,
                 parent: RefCell::new(None),
+                by_person: Cell::new(false),
             }
         }
 
@@ -190,6 +193,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     workdir: scratch,
                     limit,
                     asap: false,
+                    by_person: self.by_person.get(),
                     debugged: from_debugger(self.parent.borrow().as_deref())?,
                 },
                 given,
@@ -1172,7 +1176,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// What a session gave up stays so until a person comes back to the loop
-    /// (#10622): with a command of its own, or from another process.
+    /// (#10622), which its command says: neither its process nor its lock does.
     #[test]
     fn a_red_branch_given_up_is_tried_again_only_when_a_person_comes_back() {
         let looped = Loop::new(ForgeKind::GitHub);
@@ -1183,15 +1187,25 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let read = |file: &Path| fs::read_to_string(file).unwrap_or_default();
         session_with(&looped, 1, "next", &[]);
         let first = read(&mark);
-        assert!(!first.is_empty());
+        assert_ne!(first, "");
         fs::write(&left, "o/r\n").expect("left");
         assert_eq!(looped.end()[0].split('\t').next(), Some("start"));
         session_with(&looped, 2, "next", &[]);
         assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
         looped.end();
-        // Its process is gone, and the lock with it.
+        // The pass after an answer finds no lock.
         let locks = epic_locks(looped.epic, &|_| None).expect("the epic's locks");
         fs::remove_file(&locks.looping).expect("the lock");
+        session_with(&looped, 3, "next", &[]);
+        assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
+        looped.end();
+        looped.by_person.set(true);
+        // A start that fails keeps what it found.
+        fs::remove_file(&mark).expect("the mark");
+        fs::create_dir(&mark).expect("no file");
+        assert!(looped.start_in_scratch().is_err());
+        assert_eq!(read(&left), "o/r\n");
+        fs::remove_dir(&mark).expect("removed");
         let id = value(&looped.start(), "id").to_owned();
         assert_ne!(id, first);
         assert_eq!((read(&mark), read(&left)), (id, String::new()));

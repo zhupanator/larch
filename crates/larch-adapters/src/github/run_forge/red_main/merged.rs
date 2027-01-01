@@ -68,6 +68,7 @@ struct Suites {
 }
 
 /// Runs that were asked for, and whether there are more.
+#[derive(Clone)]
 struct Listed {
     rows: Vec<Value>,
     is_cut: bool,
@@ -333,6 +334,22 @@ impl GitHubRepair<'_> {
         Ok(runs)
     }
 
+    /// Whether `listed`, the runs of a workflow that follows others, may miss one
+    /// that follows a merge. `first` is when the oldest known merge had its runs,
+    /// and `is_cut` whether older ones were left out.
+    fn misses(&self, listed: &Listed, first: Option<i64>, is_cut: bool) -> bool {
+        let times = listed.rows.iter().filter_map(|row| time(row, "created_at"));
+        let has_failed = |row: &&Value| {
+            let run = self.push_run(row, "");
+            run.is_some_and(|own| result(&own.run) == Some(false))
+        };
+        let bad = listed.rows.iter().filter(has_failed);
+        let mut bad = bad.filter_map(|row| time(row, "created_at"));
+        // A run that isn't listed may follow one of the merges, and one that failed
+        // may follow a merge that isn't.
+        (listed.is_cut && times.min() > first) || (is_cut && bad.any(|at| Some(at) < first))
+    }
+
     /// The rows of [`Self::merged_runs`]. What was left out goes to the
     /// `unread` of `read`.
     async fn found_runs(
@@ -410,23 +427,27 @@ impl GitHubRepair<'_> {
                 }
             }
         }
-        // When the newest merge whose runs ended had its runs.
-        let last = found.iter().filter_map(|row| time(row, "updated_at")).max();
+        let mut followers = Vec::new();
         let mut cut = Vec::new();
         for (path, list) in missing {
             let own = self.listed(repository, &list).await?;
-            // Among those that follow another run, one from before that says that
-            // no newer one follows a merge.
-            let oldest = own.rows.iter().filter_map(|row| time(row, "created_at"));
-            if own.is_cut && (!list.ends_with("=workflow_run") || oldest.min() > last) {
+            if list.ends_with("=workflow_run") {
+                followers.push((path, own.clone()));
+            } else if own.is_cut {
                 cut.push(path);
             }
             listed.extend(own.rows);
         }
         found = of_merges(listed, name);
+        // When the oldest known merge had its runs.
+        let first = found.iter().filter_map(|row| time(row, "created_at")).min();
+        let missed = followers.into_iter();
+        let missed = missed.filter(|(_, own)| self.misses(own, first, of_push.is_cut));
+        cut.extend(missed.map(|(path, _)| path));
         left_out = left_out.or_else(|| cut.into_iter().find(|path| !has_result(&found, path)));
         found.retain(|row| is_there(&run_file(row)));
         if let Some(path) = left_out {
+            let path = shown(&path);
             let why = format!("the runs of {path} are more than GitHub lists at once");
             read.unread
                 .get_or_insert_with(|| format!("{why}, so not all were read"));
@@ -479,7 +500,11 @@ impl GitHubRepair<'_> {
             // Nothing was read.
             state = BranchState::Open(Vec::new());
         }
-        Ok(Checked { state, unread })
+        Ok(Checked {
+            state,
+            unread,
+            ..Checked::default()
+        })
     }
 
     /// The branch by its statuses and by the suites that `takes` picks. Those

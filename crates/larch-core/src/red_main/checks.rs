@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// All checks together, as a claim names them beside the workflows.
 pub const CHECKS: &str = "the checks of the default branch";
+/// Good checks, when one that a claim names is gone. No claim names these, so
+/// they prove nothing about it.
+pub(super) const OTHER_CHECKS: &str = "the other checks of the default branch";
 /// The most of the newest commits that are looked at. A filter by path can keep
 /// a check from the newest ones.
 pub const MOST_COMMITS: usize = 10;
@@ -219,11 +222,14 @@ pub async fn log_of(
 /// The end of a GitLab pipeline as a check, which fails only for what no job
 /// shows, such as its configuration.
 fn pipeline_of(read: &DefaultCi) -> Option<Check> {
-    let is_shown = || read.checks.iter().any(|own| own.failed() && own.required);
+    let is_shown =
+        |bad: &dyn Fn(&Check) -> bool| read.checks.iter().any(|own| own.required && bad(own));
     let conclusion = match read.status.as_str() {
         "success" => Conclusion::Success,
-        // With a job that failed, the pipeline itself came about.
-        "failed" if is_shown() => Conclusion::Success,
+        // With a job that failed, the pipeline itself came about. One that the forge
+        // failed shows nothing.
+        "failed" if is_shown(&|own| passed(own) == Some(false)) => Conclusion::Success,
+        "failed" if is_shown(&Check::failed) => return None,
         "failed" => Conclusion::Failure,
         _ => return None,
     };
@@ -386,7 +392,11 @@ mod tests {
             required: true,
             ..done("build", BAD, 3)
         };
-        for unclear in [of("running", &[]), of("", &[])] {
+        let by_forge = Check {
+            infra: Some("no-runner".to_owned()),
+            ..bad.clone()
+        };
+        for unclear in [of("running", &[]), of("", &[]), of("failed", &[by_forge])] {
             assert_eq!(pipeline_of(&unclear), None);
         }
         // A job that failed says so itself, and that the pipeline came about.

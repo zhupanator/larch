@@ -122,6 +122,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             workdir: &workdir,
             limit: args.limit.as_deref(),
             asap: args.asap,
+            by_person: args.by_person,
             debugged: super::debugging::from_debugger(args.parent_context.as_deref())?,
         },
         args.continuation.as_deref(),
@@ -224,6 +225,9 @@ pub struct LoopPlace<'a> {
     pub limit: Option<&'a str>,
     /// `--asap`, which a refusal's command must keep (#10413).
     pub asap: bool,
+    /// A person starts or resumes the loop with this session, which doesn't start
+    /// by itself after another one (#10622).
+    pub by_person: bool,
     /// `/run-and-debug` runs the epic (#9915).
     pub debugged: bool,
 }
@@ -544,14 +548,13 @@ fn start_two(
         super::moving::keep_up(site.epic, two.dir, pace, &locks)?;
         installation::keep(two.dir, site.epic, two.pin)?;
         let comments = comments(site.epic)?;
-        let by_person =
-            two.new_loop || given.is_some() || two.limit.is_some() || !taken.is_of_same_process();
         ledger::start_session(
             &SessionStart {
                 dir: two.dir,
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
+                by_person: two.new_loop || site.by_person,
                 protocol: two.protocol,
                 scratch: site.scratch,
                 body: two.body,
@@ -566,9 +569,6 @@ fn start_two(
                     // The id of a start that fails after this is no session's.
                     if site.debugged {
                         super::debugging::note_session(two.dir, id)?;
-                    }
-                    if by_person {
-                        ledger::keep_person(two.dir, id)?;
                     }
                     // After every refusal of the start.
                     panel.bind(&locks.looping)

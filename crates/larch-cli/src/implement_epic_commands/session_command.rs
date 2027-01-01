@@ -1552,7 +1552,7 @@ impl Driver<'_> {
         if self.run.exists(RED_AT_START) {
             let first = self.run.read(RED_AT_START);
             red.retain(|project| first.lines().any(|own| own == project));
-        } else if !self.is_first() {
+        } else if !self.is_first()? {
             red.clear();
         }
         self.run.write(RED_AT_START, &red.join("\n"))?;
@@ -1560,9 +1560,11 @@ impl Driver<'_> {
     }
 
     /// Whether a person started or resumed the loop with this session.
-    fn is_first(&self) -> bool {
-        let started = loop_of(self.run).map(|dir| super::ledger::started_by_person(&dir));
-        started.is_none_or(|id| id.is_empty() || id == self.run.session().1)
+    fn is_first(&self) -> Result<bool, String> {
+        let dir = loop_of(self.run);
+        let started = dir.map(|dir| super::ledger::started_by_person(&dir));
+        let started = started.transpose()?.flatten();
+        Ok(started.is_none_or(|id| id == self.run.session().1))
     }
 
     /// What the session does when `line` says that its own process isn't known.

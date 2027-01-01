@@ -597,6 +597,8 @@ pub struct SessionStart<'a> {
     pub epic: &'a str,
     pub key: &'a str,
     pub new_loop: bool,
+    /// A person starts or resumes the loop with this session.
+    pub by_person: bool,
     /// The epic's protocol, which pins a new loop.
     pub protocol: u8,
     pub scratch: &'a Path,
@@ -623,19 +625,17 @@ pub struct SessionStart<'a> {
 /// resumed it with.
 const BY_PERSON: &str = "by-person";
 
-/// Note that a person started or resumed the loop with the session `id`. Who comes
-/// back wants the repairs that were given up tried again.
+/// The session of [`BY_PERSON`], or none when the loop in `dir` has no such file.
 ///
 /// # Errors
-/// A file error.
-pub fn keep_person(dir: &Path, id: &str) -> Result<(), String> {
-    larch_adapters::remove_file_if_present(&dir.join(super::red_main::LEFT))?;
-    write_atomic(&dir.join(BY_PERSON), id)
-}
-
-/// The session of [`BY_PERSON`], empty when the loop in `dir` has none.
-pub fn started_by_person(dir: &Path) -> String {
-    read(dir, BY_PERSON).trim().to_owned()
+/// A file that is there and can't be read.
+pub fn started_by_person(dir: &Path) -> Result<Option<String>, String> {
+    let path = dir.join(BY_PERSON);
+    match fs::read_to_string(&path) {
+        Ok(id) => Ok(Some(id.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 /// The session's number, id and loop id, issued under the write lock.
@@ -725,6 +725,25 @@ fn write_brief(
     write_atomic(path, &filled)
 }
 
+/// Remove what only the start of the session that the ledger now has needed.
+fn clear(dir: &Path, by_person: bool) {
+    if by_person {
+        // Who comes back wants the repairs that were given up tried again. A start
+        // that failed has kept them.
+        let _ = remove_file(&dir.join(super::red_main::LEFT));
+    }
+    // Left behind, it is of a session the ledger has, so it says nothing.
+    let _ = remove_file(&dir.join(BEFORE));
+    // The session is issued and its file holds these. Left behind, they are
+    // only given again.
+    let _ = remove_file(&dir.join("answers.md"));
+    // The session is issued: the last end's questions are its to settle now.
+    // A file that can't be removed is no reason to refuse an issued session.
+    let _ = remove_asked(dir);
+    // The last end's stop is over; its session's verdict stays in the ledger.
+    let _ = remove_file(&dir.join(STOPPED));
+}
+
 /// Start the next protocol-2 session in `start.dir`: issue it, bind it,
 /// record it, and print its lines. Everything that can be refused is read
 /// before the first write; a start that fails or is stopped after that
@@ -803,6 +822,9 @@ pub fn start_session(
         }
         keep_limit(dir, start, &issued)?;
         (start.keep)(&issued.loop_id, &issued.id)?;
+        if start.by_person {
+            write_atomic(&dir.join(BY_PERSON), &issued.id)?;
+        }
         rows.push(LedgerRow {
             session,
             id: issued.id.clone(),
@@ -817,16 +839,7 @@ pub fn start_session(
     if let Err(why) = recorded {
         return Err(unstart(start, &answers, &issued, &brief_path, why));
     }
-    // Left behind, it is of a session the ledger has, so it says nothing.
-    let _ = remove_file(&dir.join(BEFORE));
-    // The session is issued and its file holds these. Left behind, they are
-    // only given again.
-    let _ = remove_file(&dir.join("answers.md"));
-    // The session is issued: the last end's questions are its to settle now.
-    // A file that can't be removed is no reason to refuse an issued session.
-    let _ = remove_asked(dir);
-    // The last end's stop is over; its session's verdict stays in the ledger.
-    let _ = remove_file(&dir.join(STOPPED));
+    clear(dir, start.by_person);
     let mut lines = vec![
         format!("protocol\t{}", start.protocol),
         format!("loop\t{}", dir.display()),

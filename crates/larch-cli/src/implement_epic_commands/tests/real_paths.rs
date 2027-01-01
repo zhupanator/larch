@@ -109,6 +109,7 @@ mod real_paths_tests {
                     workdir: &scratch,
                     limit: None,
                     asap: false,
+                    by_person: false,
                     debugged: false,
                 },
                 None,

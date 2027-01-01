@@ -2,7 +2,10 @@
 //! the pipelines of its pushes, of the pipelines that those start, and what
 //! other providers report for them.
 
-use super::{super::ci_state, GitLabRepair, failure, project};
+use super::{
+    super::{Traces, ci_state},
+    GitLabRepair, failure, project,
+};
 use larch_core::{
     gitlab::{GitLabCiStatus, GitLabPipeline, GitLabProjectPath},
     implement_epic::{
@@ -52,7 +55,7 @@ impl Status {
         let time = |text| time(text).map(jiff::Timestamp::as_second);
         Check {
             job: format!("status-{}", self.name),
-            workflow: STATUS.to_owned(),
+            workflow: "status".to_owned(),
             state: ci_state(&self.state, self.allow_failure),
             required: !self.allow_failure,
             started: time(self.started_at).or_else(|| time(self.created_at)),
@@ -83,6 +86,10 @@ struct ConfiguredJob {
 }
 
 impl Configured {
+    const fn is_known(&self) -> bool {
+        self.valid && !self.jobs.is_empty()
+    }
+
     /// Whether it has no `job`, also not as one of several like it, which GitLab
     /// calls `test 1/3` or `test: [a, b]`.
     fn lacks(&self, (stage, name): &Job) -> bool {
@@ -97,7 +104,7 @@ impl Configured {
         let is_it = |own: &ConfiguredJob| {
             plain(&own.name) == plain(name) && own.stage.as_ref().is_none_or(|own| own == stage)
         };
-        self.valid && !self.jobs.is_empty() && !self.jobs.iter().any(is_it)
+        !self.jobs.iter().any(is_it)
     }
 }
 
@@ -111,7 +118,8 @@ struct Pipe {
     from: Option<Job>,
     /// Its bridges, which are jobs of it.
     bridges: Vec<Check>,
-    failed: bool,
+    /// Whether a job of it may have failed, also while others run.
+    may_be_red: bool,
 }
 
 /// What one look at the branch has read.
@@ -157,7 +165,7 @@ impl GitLabRepair<'_> {
         pipeline: &GitLabPipeline,
         found: &mut Found,
     ) -> Result<Vec<Pipe>, Failure> {
-        let is_failed = |status: &GitLabCiStatus| status.as_wire() == "failed";
+        let may_be_red = |status: &GitLabCiStatus| status.as_wire() != "success";
         let mut all = Vec::new();
         let mut seen = BTreeSet::from([pipeline.id]);
         let mut next = vec![Pipe {
@@ -166,7 +174,7 @@ impl GitLabRepair<'_> {
             name: String::new(),
             from: None,
             bridges: Vec::new(),
-            failed: is_failed(&pipeline.status),
+            may_be_red: may_be_red(&pipeline.status),
         }];
         while let Some(mut pipe) = next.pop() {
             let own = project(&pipe.home)?;
@@ -202,7 +210,7 @@ impl GitLabRepair<'_> {
                         name,
                         from: pipe.from.clone().or(Some(job)),
                         bridges: Vec::new(),
-                        failed: child.status.as_ref().is_none_or(is_failed),
+                        may_be_red: child.status.as_ref().is_none_or(may_be_red),
                     }),
                     Err(error) if is_hidden(&error) => found.hidden(&name),
                     Err(error) => return Err(error),
@@ -240,7 +248,8 @@ impl GitLabRepair<'_> {
             };
             for mut check in checks::of_pipeline(read) {
                 let job = (check.workflow.clone(), check.name.clone());
-                let is_job = check.producer != Producer::Run && check.workflow != STATUS;
+                // A status and a pipeline have another kind of id.
+                let is_job = check.job.parse::<u64>().is_ok();
                 let own = |text: &str| self.shown(&pipe.home, text);
                 check.workflow = format!("{}{}", pipe.name, own(&check.workflow));
                 check.name = own(&check.name);
@@ -263,7 +272,10 @@ impl GitLabRepair<'_> {
         let (client, stop) = (self.forge.client, self.forge.cancellation);
         let read = client.pipeline(&own, pipe.id, stop).await;
         let read = read.map_err(|error| failure(&error))?;
-        let mut checks = self.forge.default_branch_jobs(&own, pipe.id, true).await?;
+        let mut checks = self
+            .forge
+            .default_branch_jobs(&own, pipe.id, Traces::IfReadable)
+            .await?;
         checks.extend(pipe.bridges.iter().cloned());
         if pipe.from.is_none() {
             let others = self.statuses(&own, first, &checks).await?;
@@ -362,18 +374,19 @@ impl GitLabRepair<'_> {
         for (at, (pipeline, started)) in all.iter().enumerate() {
             let is_open = matches!(state, BranchState::Open(_) | BranchState::Nothing);
             let mut left = all[at..].iter().flat_map(|own| &own.1);
-            let has_failed = left.any(|pipe| pipe.failed);
-            if at >= PIPELINES && !is_open && !has_failed && reach == Reach::Newest {
+            let may_be_red = left.any(|pipe| pipe.may_be_red);
+            if at >= PIPELINES && !is_open && !may_be_red && reach == Reach::Newest {
                 break;
             }
             let checks = self.whole(pipeline, started, &mut found).await?;
             commits.push((pipeline.sha.clone(), checks));
             state = checks::judge(&commits);
         }
+        let mut gone = BTreeSet::new();
         if let BranchState::Known(verdict) = &state {
             let failed = verdict.failed.iter().map(|own| name_of(&own.check));
-            let gone = self.gone(failed.collect(), &all, &commits, &found);
-            let gone = gone.await;
+            let failed = failed.collect();
+            gone = (self.gone(&branch, failed, &all, &commits, &mut found)).await?;
             if !gone.is_empty() {
                 for (_, checks) in &mut commits {
                     checks.retain(|check| !gone.contains(&name_of(check)));
@@ -384,50 +397,54 @@ impl GitLabRepair<'_> {
         Ok(Checked {
             state,
             unread: found.unread,
+            gone,
         })
     }
 
-    /// Those of the checks `failed` whose job the default branch has no more. None, when
-    /// its configuration can't be read.
+    /// Those of the checks `failed` whose job the default branch has no more.
+    /// None, when its configuration can't be read, which is told.
     async fn gone(
         &self,
+        branch: &str,
         mut failed: BTreeSet<String>,
         all: &[(GitLabPipeline, Vec<Pipe>)],
         commits: &[(String, Vec<Check>)],
-        found: &Found,
-    ) -> BTreeSet<String> {
-        let mut pushed = all.iter().zip(commits);
-        let newest = pushed.find(|((own, _), _)| own.source.as_deref() != Some(EXTERNAL));
-        if let Some((_, (_, checks))) = newest {
-            // The newest one has it still.
-            for check in checks {
-                failed.remove(&name_of(check));
+        found: &mut Found,
+    ) -> Result<BTreeSet<String>, Failure> {
+        failed.retain(|name| found.owners.contains_key(name));
+        if failed.is_empty() {
+            return Ok(failed);
+        }
+        let own = project(self.project)?;
+        let (client, stop) = (self.forge.client, self.forge.cancellation);
+        let head = client.branch(&own, branch, stop).await;
+        let head = head.map_err(|error| failure(&error))?.commit.id;
+        for ((pipeline, _), (sha, checks)) in all.iter().zip(commits) {
+            // The branch has it as it is now.
+            if *sha == head && pipeline.source.as_deref() != Some(EXTERNAL) {
+                for check in checks {
+                    failed.remove(&name_of(check));
+                }
             }
         }
-        failed.retain(|name| found.owners.contains_key(name));
-        let Ok(own) = project(self.project) else {
-            return BTreeSet::new();
-        };
         if failed.is_empty() {
-            return failed;
+            return Ok(failed);
         }
         let path = ["projects", own.as_str(), "ci", "lint"];
         let query = [("include_jobs", "true")];
-        let (client, stop) = (self.forge.client, self.forge.cancellation);
         let read = client.get_json::<Configured>(&path, &query, stop).await;
-        let Ok(configured) = read else {
-            return BTreeSet::new();
+        let Some(configured) = read.ok().filter(Configured::is_known) else {
+            let why = "the CI configuration of the default branch can't be read, so a job that failed may be gone";
+            found.unread.get_or_insert_with(|| why.to_owned());
+            return Ok(BTreeSet::new());
         };
         failed.retain(|name| {
             let job = found.owners.get(name);
             job.is_some_and(|job| configured.lacks(job))
         });
-        failed
+        Ok(failed)
     }
 }
-
-/// What [`Status::check`] calls the workflow of a check.
-const STATUS: &str = "status";
 
 /// Whether the forge says that this account may not see it.
 const fn is_hidden(error: &Failure) -> bool {

@@ -134,6 +134,7 @@ mod kept_installation_tests {
                     workdir: scratch,
                     limit,
                     asap: self.asap.get(),
+                    by_person: false,
                     debugged: false,
                 },
                 given,

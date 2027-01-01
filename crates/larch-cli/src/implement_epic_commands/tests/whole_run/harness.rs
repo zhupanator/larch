@@ -1077,6 +1077,7 @@ impl Harness {
                 workdir: &scratch,
                 limit,
                 asap: false,
+                by_person: false,
                 debugged: self.debugged.get(),
             },
             None,

@@ -31,7 +31,7 @@ pub const SETTINGS: [(&str, &str); 28] = [
     ("PROBE_SECONDS", "30"),
     ("CLI_SECONDS", "900"),
     ("CODEX_PLACES", "10"),
-    ("CLAUDE_PLACES", "10"),
+    ("CLAUDE_PLACES", "4"),
     ("GRACE_SECONDS", "2"),
     ("FIXER_CONTEXT", "150000"),
     ("HANDBACK_CONTEXT", "250000"),
@@ -453,8 +453,8 @@ pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Re
         })
 }
 
-/// How many calls of `cli` may run at once over the whole run: `CODEX_PLACES`
-/// `CLAUDE_PLACES`, unset or blank meaning 10. Another CLI has no such limit.
+/// How many calls of `cli` may run at once over the whole run: `CODEX_PLACES`, unset or
+/// blank meaning 10, or `CLAUDE_PLACES`, meaning 4. Another CLI has no such limit.
 ///
 /// Kept apart from [`Settings`] because only a call of protocol 3 reads it.
 ///
@@ -464,12 +464,12 @@ pub fn places_setting(
     cli: VendorProgram,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<usize>, String> {
-    let name = match cli {
-        VendorProgram::Codex => "CODEX_PLACES",
-        VendorProgram::Claude => "CLAUDE_PLACES",
+    let (name, default) = match cli {
+        VendorProgram::Codex => ("CODEX_PLACES", 10),
+        VendorProgram::Claude => ("CLAUDE_PLACES", 4),
         VendorProgram::Cursor => return Ok(None),
     };
-    let places = positive_integer(lookup, name, 10)?;
+    let places = positive_integer(lookup, name, default)?;
     Ok(Some(usize::try_from(places).unwrap_or(usize::MAX)))
 }
 
@@ -657,7 +657,9 @@ mod tests {
         let given = &[("CODEX_PLACES", "3"), ("CLAUDE_PLACES", "0")];
         assert_eq!(places(VendorProgram::Codex, &[]), Ok(Some(10)));
         assert_eq!(places(VendorProgram::Codex, given), Ok(Some(3)));
-        assert_eq!(places(VendorProgram::Claude, &[]), Ok(Some(10)));
+        assert_eq!(places(VendorProgram::Claude, &[]), Ok(Some(4)));
+        let more = &[("CLAUDE_PLACES", "7")];
+        assert_eq!(places(VendorProgram::Claude, more), Ok(Some(7)));
         assert!(places(VendorProgram::Claude, given).is_err());
         assert_eq!(places(VendorProgram::Cursor, given), Ok(None));
         let limits = probe_limits(lookup(&[])).expect("defaults");

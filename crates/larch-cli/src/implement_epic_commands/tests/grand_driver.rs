@@ -290,6 +290,8 @@ pub(super) mod grand_driver_tests {
         let logs = step_logs(&host.run);
         assert!(logs.contains("### @cycle-1\n- 20"), "{logs}");
         assert!(logs.contains(" note: answered round-1/map"), "{logs}");
+        let begun = " note: begin 1 call (epic-generic 1): the Search call of epic-generic";
+        assert!(logs.contains(begun), "{logs}");
     }
 
     /// The same again launches nothing, and other counts are refused.

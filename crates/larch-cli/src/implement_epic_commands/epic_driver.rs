@@ -60,7 +60,7 @@ use larch_core::{
     },
     read_optional_text,
     review_engine::{
-        call::CallId,
+        call::{CallId, tally},
         conversation::Launched,
         costs::untaken,
         evidence::{parse_unit, unit_name},
@@ -701,7 +701,8 @@ pub(super) fn stands(run: &Run, (cycle, dir): (u8, &Path), of: &str, now: Standi
 }
 
 /// What lets a batch of calls of `cycle` begin: it prices what has ended, looks
-/// whether the session stops, and logs the calls.
+/// whether the session stops, and logs how many there are and which. The searches of a
+/// round are one batch, so it says how many the round makes before the first of them.
 pub(super) fn begins<'a>(
     run: &'a Run,
     settings: &'a Settings,
@@ -716,7 +717,8 @@ pub(super) fn begins<'a>(
             return Ok(Some(why));
         }
         let names: Vec<String> = calls.iter().map(ToString::to_string).collect();
-        log(run, cycle, &format!("begin {}", names.join(", ")))?;
+        let begun = format!("begin {}: {}", tally(calls), names.join(", "));
+        log(run, cycle, &begun)?;
         Ok(None)
     }
 }

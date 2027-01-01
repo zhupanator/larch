@@ -473,11 +473,12 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             let text = read_file(file)?;
             evidence(&text).map_err(|why| unread(file, &why))?;
             beside::hand_over(&run, &args.step, &dir, &text)?;
-            write_atomic(&dir.join(ACCOUNT), &text)?;
+            // Before the account, by which the hand-back is recorded.
             if let Some(mut had) = NoteKnown::of(&dir)? {
                 had.known.clone_from(&had.shown);
                 had.keep(&dir)?;
             }
+            write_atomic(&dir.join(ACCOUNT), &text)?;
             if let Some(open) = open {
                 write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;
             }
@@ -682,8 +683,6 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
             lines.push(format!("step-note changed: {what}"));
         }
     }
-    had.shown = words;
-    had.keep(dir)?;
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
         let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);
@@ -730,5 +729,8 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
         lines.extend(beside::asks(run, step, &prs, &EFFECTS)?);
     }
     lines.push(format!("expects {}", dir.join(&open.expects).display()));
+    // Last: a call that failed before showed its owner nothing.
+    had.shown = words;
+    had.keep(dir)?;
     Ok(Outcome::ok(lines))
 }

@@ -19,10 +19,10 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, progress,
+    outcomes, outside, progress, read_optional_file,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
-    red_main::{MOST_TRIES, forget_try, note_try, tries_of},
+    red_main::{forget_try, loop_file, next_waits, note_try},
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -36,6 +36,7 @@ use super::{
     },
     steps, telling,
     watching::{self, AgentEnd, mtime, price_now},
+    write_atomic,
 };
 use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
 use clap::Parser;
@@ -43,7 +44,6 @@ use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
         brief::{NextPhase, Phase, Role},
-        deciding,
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -2116,7 +2116,7 @@ impl Driver<'_> {
     fn unissued(&self, view: &mut View) -> Result<bool, String> {
         let (table, waiting) = (self.run.table()?, self.run.waiting()?);
         let held = scheduler::held(&table, &waiting);
-        let repaired = repaired(self.run, &table);
+        let repaired = repaired(self.run, &table)?;
         let mut changed = false;
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -2186,30 +2186,24 @@ impl Driver<'_> {
                 held.push(key);
                 continue;
             }
-            let failed = tries_of(self.run, &key)?;
-            held.push(key);
             if self.stopping() {
+                held.push(key);
                 continue;
             }
             let whom = red_agent(project);
             if declined.iter().any(|one| one.is_agent_of(&whom)) {
+                held.push(key);
                 continue;
             }
             // What failed twice is tried again all the same, after longer and longer.
-            let last = requests
-                .iter()
-                .rfind(|of| red_project(of).eq_ignore_ascii_case(project));
-            let last = last
-                .and_then(|request| request.ended.as_ref())
-                .map_or(0, |ended| ended.at);
-            if let Some(more) = failed.checked_sub(MOST_TRIES)
-                && self.pace.now() < last + deciding::pause(more)
-            {
-                let why = format!("red after {failed} repairs: the next one begins later");
+            if let Some(why) = next_waits(self.run, &key, issues, self.pace.now())? {
+                let why = format!("{why}: the next one begins later");
                 let name = format!("red-main {project}");
+                // No step of the project waits for it any longer.
                 view.pause(&name, &name, &why);
                 continue;
             }
+            held.push(key);
             let of = (RED, "red-main agent");
             let mut request = self.next_request(of, &requests, Cause::Red);
             request.due = vec![Due {
@@ -2240,15 +2234,17 @@ impl Driver<'_> {
         self.since_start(held)
     }
 
-    /// Those of the projects `red` that have been red since the run's first look.
+    /// Those of the projects `red` that have been red since the first look of the session
+    /// that a person started. A later session of the loop goes on with them.
     fn since_start(&self, mut red: Vec<String>) -> Result<Vec<String>, String> {
-        if self.run.exists(RED_AT_START) {
-            let first = self.run.read(RED_AT_START);
+        let file = loop_file(self.run, RED_AT_START);
+        if file.exists() {
+            let first = read_optional_file(&file)?;
             red.retain(|project| first.lines().any(|own| own == project));
         } else if !self.is_first()? {
             red.clear();
         }
-        self.run.write(RED_AT_START, &red.join("\n"))?;
+        write_atomic(&file, &red.join("\n"))?;
         Ok(red)
     }
 

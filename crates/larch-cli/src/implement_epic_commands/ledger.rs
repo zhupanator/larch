@@ -829,7 +829,11 @@ fn publish(dir: &Path, rows: &[LedgerRow], by: StartedBy, id: &str) -> Result<()
     write_atomic(&dir.join(BY_PERSON), id)?;
     let mut kept = Vec::new();
     let mut replaces = || {
-        for name in [super::red_main::LEFT, super::red_main::TRIES] {
+        for name in [
+            super::red_main::LEFT,
+            super::red_main::TRIES,
+            super::session_requests::RED_AT_START,
+        ] {
             let file = dir.join(name);
             let aside = file.with_extension("before");
             match fs::rename(&file, &aside) {
@@ -1251,7 +1255,7 @@ pub(super) fn check_finished(run: &Path, summary: &Path) -> Result<(), String> {
             .steps
             .iter()
             .any(|step| !step.state.is_finished())
-        || !of.waiting()?.is_empty();
+        || of.waiting()?.iter().any(WaitingRow::is_open_work);
     if open {
         return Err(unfinished(run));
     }

@@ -173,7 +173,7 @@ fn of_no_step(run: &Run) -> Result<String, String> {
 }
 
 /// [`tell`] `line`, which is of no step, and keep it for the loop's later sessions.
-fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
+pub(super) fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
     let line = one_line(line);
     if let Some(dir) = loop_of(run) {
         let mut text = of_no_step(run)?;

@@ -57,6 +57,8 @@ pub trait LandForge: Send + Sync {
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
     /// Take the pull request out of the merge queue: done only once the forge says so.
     fn leave_queue(&self, number: u64) -> RunFuture<'_, ()>;
+    /// Whether it owes the approval of a person.
+    fn owes_approval(&self, number: u64) -> RunFuture<'_, bool>;
 }
 
 /// What the owner's run allows now.

@@ -44,7 +44,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     use std::{
         collections::BTreeSet,
         fs,
-        os::unix::process::parent_id,
+        os::unix::{fs::PermissionsExt as _, process::parent_id},
         path::{Path, PathBuf},
         pin::pin,
         process::id,
@@ -80,6 +80,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         change: Option<String>,
         /// The merge queue has it.
         is_queued: bool,
+        /// It owes a person's approval.
+        is_owed: bool,
     }
 
     /// A forge that answers `red-main` about it.
@@ -333,7 +335,14 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             done(())
         }
 
+        fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
+            done(self.state(|own| own.is_owed))
+        }
+
         fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
+            if self.state(|own| own.is_owed) {
+                return done(Merge::Refused("a review is required".to_owned()));
+            }
             self.merges(false);
             done(self.state(|own| Merge::Merged {
                 commit: commit(own.newest),
@@ -777,6 +786,154 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         "0",
     ];
 
+    /// A repair's agent ends with a pull request that a person has to approve. That is
+    /// asked once, no second agent takes it up, and the project's steps go on, though the
+    /// branch was red at the start. Once it is approved, an agent lands it.
+    fn a_repair_waits_for_an_approval(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Working);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let first = named(&whole, 0);
+        let head = commit(900);
+        branch.state(|own| (own.change, own.is_owed) = (Some(head.clone()), true));
+        agree(app, 5, &head);
+        assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
+        whole.host.agent("id-red", &described, Says::Ended);
+
+        let asked = || {
+            let rows = whole.host.run.waiting().expect("the rows").into_iter();
+            let rows = rows.map(|row| (row.kind.to_string(), row.reference, row.holds));
+            rows.collect::<Vec<_>>()
+        };
+        let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
+        let row = ("approval".to_owned(), format!("{app}{separator}5"), vec![]);
+        assert_eq!(whole.host.next(), "start s1.1");
+        assert_eq!(asked(), [row.clone()]);
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        assert_eq!(whole.host.next(), "wait -");
+        assert_eq!(asked(), [row]);
+        assert_eq!(
+            requests_of(&red_dir(&whole.host.run)).expect("them").len(),
+            1
+        );
+
+        branch.state(|own| own.is_owed = false);
+        let lines = whole.host.call(&[]);
+        let begins = |it: &String| it.starts_with("action start @red-main.2");
+        assert!(lines.iter().any(begins), "{lines:?}");
+    }
+
+    #[test]
+    fn a_repair_waits_for_an_approval_on_github() {
+        a_repair_waits_for_an_approval(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_repair_waits_for_an_approval_on_gitlab() {
+        a_repair_waits_for_an_approval(ForgeKind::GitLab);
+    }
+
+    /// Two repairs failed: the next one begins after a pause, and the steps of the project
+    /// wait no longer.
+    #[test]
+    fn steps_go_on_while_the_next_repair_pauses() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
+            whole.host.agent("id-red", &described, Says::Ended);
+            assert_eq!(whole.host.after(&GIVEN), "start @red-main.2");
+            whole
+                .host
+                .agent("id-2", &format!("{described} 2"), Says::Ended);
+            let words = ["--started", "@red-main.2", "--agent", "id-2"];
+            assert_eq!(whole.host.after(&words), "start s1.1");
+        }
+    }
+
+    /// The host never shows a repair's agent that it said it had started. After an hour
+    /// another one makes the repair.
+    #[test]
+    fn a_repair_that_the_host_does_not_show_is_made_anew() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (whole, ..) = repairing(kind, &[("s1", names(kind).app, "")]);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            let at = |minutes: i64| {
+                let pace = Pace::fake(Host::now() + minutes * 60);
+                whole.host.call_at(&pace, &[]).expect("session").lines
+            };
+            assert_eq!(at(50)[0], "action wait -");
+            let lines = at(62);
+            assert_eq!(lines[0], "action start @red-main.2", "{lines:?}");
+        }
+    }
+
+    /// An agent gives its repair up. The next one begins after a pause, the project's steps
+    /// wait no longer, and why it did so stays on this machine.
+    fn a_given_up_repair_pauses(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (whole, _, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Working);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let why = "alert 7 is a false alarm";
+        let give_up = ["give-up", "--why", why];
+        let first = named(&whole, 0);
+        assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=given-up");
+        whole.host.agent("id-red", &described, Says::Ended);
+
+        let lines = whole.host.call(&[]);
+        assert_eq!(lines[0], "action start s1.1", "{lines:?}");
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        let lines = whole.host.call(&[]);
+        let pauses = |it: &String| it.contains("its agent gave it up");
+        assert!(lines.iter().any(pauses), "{lines:?}");
+        assert!(!lines.iter().any(|it| it.contains(why)), "{lines:?}");
+        let kept = whole.host.looped.dir().join("red-main-gave-up");
+        assert!(fs::read_to_string(&kept).expect("why").contains(why));
+        let mode = fs::metadata(&kept).expect("the file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
+        let later = Pace::fake(Host::now() + 7_200);
+        let lines = whole.host.call_at(&later, &[]).expect("session").lines;
+        let again = |it: &String| it.starts_with("action start @red-main.2");
+        assert!(lines.iter().any(again), "{lines:?}");
+    }
+
+    #[test]
+    fn a_given_up_repair_pauses_on_github() {
+        a_given_up_repair_pauses(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_given_up_repair_pauses_on_gitlab() {
+        a_given_up_repair_pauses(ForgeKind::GitLab);
+    }
+
+    /// A project was red at the start, and its repair outlives the session. The next one
+    /// still holds the project's steps for it, and no other project's.
+    #[test]
+    fn a_surviving_repair_holds_its_own_project_alone() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (app, lib) = (names(kind).app, names(kind).lib);
+            let (mut whole, _, described) = repairing(kind, &[("s1", app, ""), ("s2", lib, "")]);
+            let first = whole.host.run.session().1;
+            fs::write(whole.host.looped.dir().join("by-person"), first).expect("the mark");
+            whole.host.agent("id-red", &described, Says::Working);
+            whole.host.call(&GIVEN);
+            whole.takes_over();
+            let mut began = Vec::new();
+            let mut next = whole.goes().remove(0);
+            while let Some(name) = next.strip_prefix("action start ").map(str::to_owned) {
+                let id = format!("id-{}", began.len());
+                whole.host.agent(&id, &format!("agent {id}"), Says::Working);
+                next = whole.host.after(&["--started", &name, "--agent", &id]);
+                next.insert_str(0, "action ");
+                began.push(name);
+            }
+            assert!(began.contains(&"s2.1".to_owned()), "{began:?} {next}");
+            assert!(!began.contains(&"s1.1".to_owned()), "{began:?} {next}");
+        }
+    }
+
     /// An agreement is for the agent that had the review made, and nobody else.
     #[test]
     fn an_agreement_is_for_one_agent_alone() {
@@ -998,11 +1155,12 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         ends(repair(4));
         ends(repair(5));
         let lines = whole.host.call(&[]);
-        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        // The step waited for the repair, and goes on while the next one pauses.
+        assert_eq!(lines[0], "action start s1.1", "{lines:?}");
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        let lines = whole.host.call(&[]);
         let pauses = |it: &String| it.contains("red after 2 repairs");
         assert!(lines.iter().any(pauses), "{lines:?}");
-        let left = format!("{app}\n");
-        whole.host.run.write("red-main-left", &left).expect("left");
         let token = branch.state(|own| own.owners.first().cloned());
         let token = token.expect("an owner");
         let own = Own {

@@ -43,6 +43,10 @@ mod land_tests {
             self.change(|look| look.is_queued = false);
             done(())
         }
+
+        fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
+            done(false)
+        }
     }
 
     impl Pull {

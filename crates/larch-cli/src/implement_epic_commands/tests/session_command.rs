@@ -1614,7 +1614,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         save(&dir, &kept).expect("not given");
         host.first.borrow_mut().clear();
         host.next();
-        assert_eq!(fs::read_to_string(&tries).expect("tries"), before);
+        // The failed one has its end now, from which the next pause counts.
+        let kept = fs::read_to_string(&tries).expect("tries");
+        assert!(kept.starts_with(before.trim_end()), "{kept}");
+        assert_eq!(kept.lines().count(), 2, "{kept}");
         host.agent("id-a", "a own", Says::Working);
         host.started("a.1", "id-a", "a own");
         *host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];

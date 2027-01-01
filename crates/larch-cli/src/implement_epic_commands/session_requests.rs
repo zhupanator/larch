@@ -8,7 +8,8 @@ use super::{
     binding::Pace,
     epic_driver,
     ledger::{RUN_TSV, read_pairs},
-    recovering,
+    read_optional_file, recovering,
+    red_main::loop_file,
     watching::{AgentEnd, SessionAgent, mtime},
     write_atomic,
 };
@@ -77,25 +78,28 @@ pub(super) fn project_repaired(agent: &SessionAgent) -> Option<String> {
     project.contains('/').then(|| project.to_ascii_lowercase())
 }
 
-/// The projects whose default branch was red at the first look of a run that a
-/// person started, in small letters and one a line, until each is repaired.
+/// The loop's file with the projects whose default branch was red at the first look of a
+/// session that a person started, in small letters and one a line, until each is repaired.
 pub(super) const RED_AT_START: &str = "red-main-at-start";
 
 /// The steps of `table` whose project was red at the start of the run and is
-/// repaired by an agent of this session. The session command tells of requests
-/// that can't be read, and starts nothing meanwhile.
-pub(super) fn repaired(run: &Run, table: &StateTable) -> Vec<String> {
-    let requests = requests_of(&red_dir(run)).unwrap_or_default();
+/// repaired by an agent of this loop.
+///
+/// # Errors
+/// A record of the repairs can't be read: nobody knows then what has to wait.
+pub(super) fn repaired(run: &Run, table: &StateTable) -> Result<Vec<String>, String> {
+    let requests = requests_of(&red_dir(run))?;
     let open = requests
         .iter()
         .filter(|request| request.is_open() && request.given.is_some());
-    let first = run.read(RED_AT_START);
+    let first = read_optional_file(&loop_file(run, RED_AT_START))?;
     let projects = open.map(red_project);
+    let projects = projects.chain(recovering::of_earlier(run)?.repairs.into_keys());
     let projects: Vec<String> = projects
         .filter(|project| first.lines().any(|own| own == project))
         .collect();
     let steps = table.steps.iter().filter(|step| of_any(step, &projects));
-    steps.map(|step| step.name.clone()).collect()
+    Ok(steps.map(|step| step.name.clone()).collect())
 }
 
 /// Whether `step` is of one of `projects`, named in small letters.
@@ -228,7 +232,10 @@ impl Evidence {
         }
         let agent = match self.agent(request) {
             Ok(Some(agent)) => agent,
-            Ok(None) => return Seen::Nothing,
+            // After an hour of this it counts as ended, as one that fell silent does.
+            Ok(None) => {
+                return Seen::Unread("the host's records don't show its agent".to_owned());
+            }
             Err(why) => return Seen::Unread(one_line(why)),
         };
         let id = agent.id();

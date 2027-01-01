@@ -5,7 +5,7 @@ mod red_main_tests {
     use crate::implement_epic_commands::{
         Outcome,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
-        red_main::{IsGreen, IsOpen, before_steps, forget_try, note_try, tries_of},
+        red_main::{IsGreen, IsOpen, before_steps, forget_try, next_waits, note_try, tries_of},
     };
     use larch_core::{
         implement_epic::{
@@ -195,6 +195,65 @@ mod red_main_tests {
         let world = world(ForgeKind::GitHub);
         world.run.write("red-main-left", "x/one\n").expect("left");
         assert_eq!(next(&world, &Ok(Entry::Mine)).1, ["x/two"]);
+    }
+
+    /// The pause after two failed repairs goes on in the loop's next session, and a failure
+    /// that nobody has tried to repair yet doesn't wait for it.
+    #[test]
+    fn a_pause_is_of_one_failure_and_of_the_whole_loop() {
+        let root = tempfile::tempdir().expect("a loop");
+        let of_loop = || {
+            let world = world(ForgeKind::GitHub);
+            let own = format!("loop\t{}\n", root.path().display());
+            world.run.write("run.tsv", &own).expect("run.tsv");
+            world
+        };
+        let first = of_loop();
+        let waits = |world: &World, issues: &str, now: i64| {
+            let why = next_waits(&world.run, "x/one", issues, now).expect("read");
+            why.is_some()
+        };
+        for number in [1, 2] {
+            assert!(!waits(&first, "90", 1_000));
+            note_try(&first.run, ("x/one", "90"), number).expect("a try");
+        }
+        assert!(waits(&first, "90", 1_000));
+        let later = of_loop();
+        assert!(waits(&later, "90", 1_001));
+        // Another failure came beside it, then alone.
+        assert!(!waits(&later, "90,91", 1_002));
+        assert!(!waits(&later, "91", 1_003));
+        assert!(!waits(&later, "90", 1_000 + 86_400));
+    }
+
+    /// An emergency issue that can't be written is told of once, and the repair goes on.
+    #[test]
+    fn an_unwritten_issue_is_told_of_and_stops_no_repair() {
+        let world = world(ForgeKind::GitHub);
+        let run = &world.run;
+        let mut table = run.table().expect("table");
+        table.protocol = 3;
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        run.write("protocol", "3\n").expect("protocol");
+        run.save_table(&table).expect("table");
+        let enter = |_: &str| {
+            let mut own = Entered::new(Entry::Mine, None, None);
+            own.problem = Some(REASON.to_owned());
+            Ok(own)
+        };
+        for _ in 0..2 {
+            let looks: (IsOpen<'_>, IsGreen<'_>) = (&|_, _| Ok(true), &|_| Ok(false));
+            let next = before_steps(run, Outcome::ok(Vec::new()), Ok(()), &enter, looks);
+            assert_eq!(next.expect("lines").lines[0], "red-main X/One mine -");
+        }
+        let told = run.read("anomalies.md");
+        assert_eq!(
+            told.matches("the emergency issue of X/One").count(),
+            1,
+            "{told}"
+        );
+        assert!(!told.contains(REASON));
+        assert!(run.read("red-main-issues-unwritten").contains(REASON));
     }
 
     /// What one session gave up, the loop's next ones leave alone.

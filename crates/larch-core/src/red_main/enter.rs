@@ -143,6 +143,8 @@ pub enum Entry {
     NoRuns,
     /// This session repairs, before anything else.
     Mine,
+    /// This session's repair is ready, and a person has to approve it first.
+    Waiting,
     /// This session's repair is merged, and its run isn't finished.
     Verifying,
     /// Somebody else repairs. All other work goes on.
@@ -162,6 +164,7 @@ impl Entry {
             Self::Green => "green",
             Self::NoRuns => "none",
             Self::Mine => "mine",
+            Self::Waiting => "waiting",
             Self::Verifying => "verifying",
             Self::Claimed => "claimed",
             Self::Retrying => "retrying",

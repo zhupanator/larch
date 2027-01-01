@@ -89,16 +89,17 @@ pub struct Ledger<'a> {
     /// The call that `admit` let in is over, or was never launched. Called once
     /// for each, whatever became of it.
     pub leave: &'a (dyn Fn(&CallId) + Sync),
-    /// Is told of each call that ended without an answer that could be taken, and why.
-    /// Called once for each, before another attempt begins.
-    pub failed: &'a Failed<'a>,
+    /// Is told of each attempt without an answer that could be taken, and why, before the
+    /// next one begins. It is told again when the work is taken up later, so that a stop
+    /// in between loses nothing.
+    pub retries: &'a Retries<'a>,
 }
 
 /// As [`Ledger::admit`]. Several calls ask at the same time.
 pub type Admit<'a> = dyn Fn(&CallId, &Launch) -> Result<(), String> + Sync + 'a;
 
-/// As [`Ledger::failed`]. Several calls end at the same time.
-pub type Failed<'a> = dyn Fn(&CallId, &str) -> Result<(), String> + Sync + 'a;
+/// As [`Ledger::retries`]. Several works go on at the same time.
+pub type Retries<'a> = dyn Fn(&CallId, &str) -> Result<(), String> + Sync + 'a;
 
 /// Why a reviewer can't be called, as the session's probe found it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -192,6 +193,23 @@ impl Drop for Over<'_> {
 /// error means that nothing was launched.
 pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
 
+/// Why a call that ended so is made again, in words that a log may have: of a failure its
+/// kind alone, which stands before the first colon. What follows is a program's own words,
+/// or names a file here.
+fn untaken(end: &End) -> String {
+    match end {
+        End::Refused { why } => format!("its answer was refused: {why}"),
+        End::SessionLost { .. } => "its session was lost".to_owned(),
+        End::Failed { why } => {
+            let kind = why.split(": ").next().unwrap_or_default();
+            format!("it gave no answer: {kind}")
+        }
+        End::Superseded | End::Answered => {
+            "nobody knows how it ended, or its answer is gone".to_owned()
+        }
+    }
+}
+
 /// Have `work` answered, in as many calls of `launch` as its reviewer has attempts
 /// left ([`Conversation::limit`]).
 ///
@@ -241,7 +259,6 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                     }
                     (kept.conversation).end(&open.call, End::Superseded, None)?;
                     kept.save()?;
-                    (work.ledger.failed)(&open.call, "nobody knows how it ended")?;
                     continue;
                 };
                 if let Some(ended) = kept.settle(work, &reply)? {
@@ -255,7 +272,8 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                 };
                 return Ok(Ended::Answered(answer));
             }
-            Next::Ended(_) if id.attempt < kept.conversation.limit(&id, work.most) => {
+            Next::Ended(end) if id.attempt < kept.conversation.limit(&id, work.most) => {
+                (work.ledger.retries)(&id, &untaken(&end))?;
                 id.attempt += 1;
             }
             Next::Ended(end) => {
@@ -513,21 +531,8 @@ impl<'a> Kept<'a> {
                 return self.halted(reply, Ended::NotLaunched(why.clone()));
             }
         };
-        let why = match &end {
-            End::Refused { why } => Some(format!("its answer was refused: {why}")),
-            End::SessionLost { .. } => Some("its session was lost".to_owned()),
-            // What follows the colon is the program's own words.
-            End::Failed { why } => {
-                let kind = why.split(": ").next().unwrap_or_default();
-                Some(format!("it gave no answer: {kind}"))
-            }
-            End::Answered | End::Superseded => None,
-        };
         (self.conversation).end(&reply.of.call, end, Some(reply))?;
         self.save()?;
-        if let Some(why) = why {
-            (work.ledger.failed)(&reply.of.call, &why)?;
-        }
         Ok(None)
     }
 

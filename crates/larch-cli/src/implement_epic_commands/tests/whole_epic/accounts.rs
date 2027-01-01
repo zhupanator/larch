@@ -23,6 +23,7 @@ mod accounts_tests {
         read_optional_text,
         review_engine::{
             call::CallId, conversation::Call, costs::ExecutionKey, evidence::unit_name,
+            subject::Unit,
         },
     };
     use serde_json::Value;
@@ -133,7 +134,9 @@ mod accounts_tests {
         }
         let lines = render(&inputs);
         let cents = |text: &str| {
-            let text = text.trim_start_matches(['≥', '?']).replace(['.', '-'], "");
+            let text = text
+                .trim_start_matches(['≥', '?', ' '])
+                .replace(['.', '-'], "");
             text.parse::<u64>().unwrap_or(0)
         };
         let mut tokens = [0; 3];
@@ -218,27 +221,31 @@ mod accounts_tests {
 
         /// #10705: each later attempt has its reason in the log of its step or cycle.
         fn retries_have_a_reason(&self, launches: &[ExecutionKey]) {
-            let mut logs = String::new();
             let runs = self.host.run.dir.parent().expect("the folder of the runs");
-            let runs = fs::read_dir(runs).expect("the runs");
-            for run in runs {
-                let steps = run.expect("a run").path().join("steps");
-                for step in fs::read_dir(steps).into_iter().flatten() {
-                    let log = step.expect("a step").path().join("log.md");
-                    logs += &fs::read_to_string(log).unwrap_or_default();
-                }
-            }
             for key in launches.iter().filter(|it| it.attempt > 1) {
                 let unit = unit_name(&key.unit);
-                let of = format!(
-                    " {} {}, attempt {}: ",
-                    key.of.round,
-                    key.of.reviewer,
+                let step = match key.unit {
+                    Unit::Repairs { cycle, .. } => unit_name(&Unit::Epic { cycle }),
+                    _ => unit.clone(),
+                };
+                let log = runs.join(&key.run).join("steps").join(step).join("log.md");
+                let log = fs::read_to_string(&log).expect("the log");
+                let answer = key.of.to_string();
+                let answer = answer.strip_suffix(".md").expect("a file");
+                let why = format!(
+                    " note: review: {unit} {answer}, attempt {}: ",
                     key.attempt - 1
                 );
-                let is_it =
-                    |it: &str| it.contains(&format!(" review: {unit} ")) && it.contains(&of);
-                assert!(logs.lines().any(is_it), "{key} in {logs}");
+                let whys: Vec<&str> = log
+                    .lines()
+                    .filter_map(|it| it.split_once(&why))
+                    .map(|it| it.1)
+                    .collect();
+                assert_eq!(whys.len(), 1, "{key} in {log}");
+                assert!(
+                    whys[0].starts_with("it") || whys[0].starts_with("nobody"),
+                    "{whys:?}"
+                );
             }
         }
 

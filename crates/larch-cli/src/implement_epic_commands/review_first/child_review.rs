@@ -14,7 +14,7 @@ use crate::{
         account::EpicAccount,
         advancing::SLOW_FILE,
         binding::with_forge,
-        epic_driver::log_untaken,
+        epic_driver::log_retry,
         evidence_gate::{demands_at, unconfirmed},
         named_step,
         programs::programs,
@@ -25,7 +25,7 @@ use crate::{
         confirming::{self, keep_confirmed},
         covering::{Cover, Covered, cover},
         discussing::{Held, Negotiated, Negotiator, SETTLEMENT, Step},
-        driving::{Failed, Ledger, Out, counting, keep, text},
+        driving::{Ledger, Out, Retries, counting, keep, text},
         keeping::DESCRIBED,
         repair_check::{self, since},
         searching::{Searched, lines as ended, together},
@@ -115,7 +115,7 @@ pub(super) struct Books<'r> {
     key: String,
     run: String,
     prices: PriceTable,
-    failed: Box<Failed<'r>>,
+    retries: Box<Retries<'r>>,
 }
 
 impl<'r> Books<'r> {
@@ -127,7 +127,7 @@ impl<'r> Books<'r> {
             key: round.run.session().1,
             run: run.unwrap_or_default(),
             prices: PriceTable::shipped_panel()?,
-            failed: Box::new(move |call, why| log_untaken(of, step, (call, why))),
+            retries: Box::new(move |call, why| log_retry(of, step, (call, why))),
         })
     }
 
@@ -139,7 +139,7 @@ impl<'r> Books<'r> {
             now: &utc_now,
             admit,
             leave,
-            failed: &*self.failed,
+            retries: &*self.retries,
         }
     }
 }

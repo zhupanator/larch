@@ -992,14 +992,14 @@ fn called(
     })
 }
 
-/// Say in the log of `step`, or of the cycle that it names, why a reviewer's call brought
-/// no answer that could be taken. Each later attempt has its reason there (#10705).
-pub(super) fn log_untaken(
-    run: &Run,
-    step: &str,
-    (call, why): (&CallId, &str),
-) -> Result<(), String> {
+/// Say once in the log of `step`, or of the cycle that it names, why a reviewer's call is
+/// made again (#10705).
+pub(super) fn log_retry(run: &Run, step: &str, (call, why): (&CallId, &str)) -> Result<(), String> {
     let text = untaken(call, why);
+    let log = read_optional_file(&run.dir.join("steps").join(step).join("log.md"))?;
+    if log.lines().any(|line| line.ends_with(&text)) {
+        return Ok(());
+    }
     run.log(step, &timeline::line(&utc_now(), "note", &text))
 }
 
@@ -1054,7 +1054,7 @@ pub(super) fn with_calls<T>(
                 now: &utc_now,
                 admit: &|call, launch| launching.admit(call, launch),
                 leave: &|call| launching.leave(call),
-                failed: &|call, why| log_untaken(run, &own, (call, why)),
+                retries: &|call, why| log_retry(run, &own, (call, why)),
             },
             lost,
             begin,

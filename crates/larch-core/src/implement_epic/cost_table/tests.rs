@@ -210,6 +210,18 @@ mod cost_table_tests {
                 1_100,
                 ["5000", "6000", "7000"],
             ),
+            row(
+                "cli:@q6:review:1:codex:1:ok",
+                "@q6",
+                "review-codex",
+                8_000,
+                &[
+                    ("model", astra),
+                    ("input", "9000"),
+                    ("cache_read", "8000"),
+                    ("output", "7000"),
+                ],
+            ),
         ]
     }
 
@@ -263,6 +275,15 @@ mod cost_table_tests {
             ]
         );
         assert_eq!(epics[22..], ["5/6/7", "-", "-", "-"]);
+        // Work that the operator ordered outside steps, by its own kind of key.
+        let work = cells("@q6  ");
+        assert_eq!(
+            work[5..13],
+            [
+                "0.80", "0.00", "0.00", "0.80", "0.00", "0.00", "0.00", "0.00"
+            ]
+        );
+        assert_eq!(work[22..], ["-", "-", "-", "9/8/7"]);
         // The judge's row of the other table is the sum of its two launches.
         assert_eq!(
             cells("child-judge  ")[3..8],
@@ -271,7 +292,7 @@ mod cost_table_tests {
         assert!(lines.contains(&SHARED_HAS.to_owned()));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("Tried again: s1 sort 1 child-judge.")
+            Some("Tried again: s1 sort-1-child-judge.sort-1-1.")
         );
         assert_eq!(cells("mean  ")[2], "4.33");
 

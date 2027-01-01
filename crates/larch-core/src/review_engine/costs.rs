@@ -16,11 +16,11 @@ use crate::{
     implement_epic::{
         cost::{
             AgentRow, Amount,
-            cli::{self, KEY_PREFIX},
+            cli::{self, CallKey, KEY_PREFIX},
             prices::Billing,
         },
         cost_table::dollars,
-        is_token,
+        is_token, panel_pins,
         records::CostRow,
     },
     reviewer_panel::PanelUsage,
@@ -166,20 +166,29 @@ fn key(call: &CallId, launch: u32, run: &str) -> ExecutionKey {
     }
 }
 
-/// What the reviewer of `row` was called for; `None` when it is no launch of one.
+/// What the reviewer of `row` was called for; `None` when it is no launch of one. Work
+/// outside steps has its calls under keys of the earlier form.
 #[must_use]
 pub fn right(row: &CostRow) -> Option<Right> {
-    ExecutionKey::parse(&row.key).map(|key| key.of.duty.right())
+    let named = ExecutionKey::parse(&row.key).map(|key| key.of.duty.right());
+    named.or_else(|| {
+        Some(match CallKey::parse(&row.key)?.role {
+            panel_pins::Role::Review => Right::Propose,
+            panel_pins::Role::Sort => Right::Sort,
+            panel_pins::Role::Discuss => Right::Negotiate,
+            panel_pins::Role::Check => Right::Check,
+        })
+    })
 }
 
-/// Each later attempt in `rows`: its review, duty, round and reviewer.
+/// The answer that each later attempt in `rows` was for, as its key has it.
 #[must_use]
 pub fn retried<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<String> {
     let keys = rows
         .into_iter()
         .filter_map(|row| ExecutionKey::parse(&row.key));
     let again = keys.filter(|key| key.attempt > 1);
-    let named = again.map(|key| work(&key.unit, &key.of));
+    let named = again.map(|key| answer(&key.unit, &key.of));
     named.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
@@ -187,14 +196,15 @@ pub fn retried<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<String> {
 /// named as [`retried`] names it.
 #[must_use]
 pub fn untaken(call: &CallId, why: &str) -> String {
-    let work = work(&call.place.unit, &AnswerFile::of(call));
-    format!("review: {work}, attempt {}: {why}", call.attempt)
+    let answer = answer(&call.place.unit, &AnswerFile::of(call));
+    format!("review: {answer}, attempt {}: {why}", call.attempt)
 }
 
-/// The review, what its reviewer was called for, the round and the reviewer.
-fn work(unit: &Unit, of: &AnswerFile) -> String {
-    let (unit, duty) = (unit_name(unit), word(of.duty));
-    format!("{unit} {duty} {} {}", of.round, of.reviewer)
+/// The review, and its answer by the name of its file without the ending.
+fn answer(unit: &Unit, of: &AnswerFile) -> String {
+    let name = of.to_string();
+    let name = name.strip_suffix(".md").unwrap_or(&name);
+    format!("{} {name}", unit_name(unit))
 }
 
 /// How the launch ended, as far as anybody knows.
@@ -219,8 +229,11 @@ fn described(key: &ExecutionKey, ended: &str, whole: bool) -> String {
     let stands_for =
         (of.stands_for.as_ref()).map_or_else(String::new, |role| format!(" for {role}"));
     format!(
-        "{}{stands_for} {ended}{}",
-        work(&key.unit, of),
+        "{} {} {} {}{stands_for} {ended}{}",
+        unit_name(&key.unit),
+        key.duty(),
+        of.round,
+        of.reviewer,
         if whole { "" } else { INCOMPLETE }
     )
 }

@@ -49,7 +49,7 @@ Without a changed interface leave that heading out.
 
 - **Done already?** Where a merged change meets the issue, push nothing: `verdict: already-done` with `done_by: <PR>`. Where nothing had to change in a repository, `done_by` says what was done. Where the issue says why the last repair wasn't enough, a PR from before that check is refused: repair what it names, or write your evidence against the check to `{{step_dir}}/check-wrong.md` and give `done_by: check wrong`.
 - **A finding about the words of a landed pull request, an issue or a comment** is repaired there, without a pull request: `own-text --run <run> --step {{step}}` says how. Hand back `already-done` with its `done_by:` line, and name in your account what is `left`.
-- **What is open, you decide**, and say why in the PR. What you have no right to decide: `escalate: question <text>`.
+- **What is open, you decide**, and say why in the PR. What you have no right to decide: `escalate: question <text>`. An answer in the note is the operator's, whoever proposed its words: don't ask again.
 - **Too large?** Only where the note gives a `size:` and your estimate is over it: write `split.md` (`## <i>. <title>`, `needs: <parts or ->`, the part's items as a list) and a `part-<i>.md` for each later part into `{{step_dir}}`: `Part <i> of #<issue number>, split at its start (over the plan's size: <estimate> against <size>)`, its change, its Done-when, no marker line. Push nothing: `escalate: stuck split {{step_dir}}/split.md`.
 
 ## A rule in the way

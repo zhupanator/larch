@@ -113,6 +113,7 @@ mod splitting;
 mod step_log;
 pub mod step_places;
 mod steps;
+mod telling;
 mod unfinished;
 pub mod urgent;
 pub mod version;
@@ -1738,6 +1739,8 @@ struct Repairs {
     pending: PathBuf,
     /// The names of the findings, a line each.
     findings: String,
+    /// One of them is kept private, whether or not its text is on this machine.
+    private: bool,
     /// The private texts that the new step's directory has before the step can
     /// start, by file name.
     kept: Vec<(String, String)>,
@@ -2117,10 +2120,14 @@ pub struct LoopAnswerArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The question's `q<n>`, or under protocol 2 a person row's step.
-    #[arg(long)]
-    reference: String,
-    #[arg(long, allow_hyphen_values = true)]
-    answer: String,
+    #[arg(long, required_unless_present = "open", requires = "answer")]
+    reference: Option<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "reference")]
+    answer: Option<String>,
+    /// Only print those of these questions, comma-separated, that the running
+    /// session still waits for, as `loop-end` prints them, or `none`.
+    #[arg(long, conflicts_with_all = ["reference", "answer", "grant"])]
+    open: Option<String>,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
     #[arg(long, value_parser = ["lift", "hold"])]

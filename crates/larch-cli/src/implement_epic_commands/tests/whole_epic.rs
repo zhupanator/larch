@@ -30,7 +30,7 @@ pub mod whole_epic_tests {
         binding::Pace,
         bindings::{bgjob_registry_root, set_test_processes, set_test_var, test_processes},
         epic_driver::turn_at,
-        epic_snapshot::of_cycle,
+        epic_snapshot::{folder, of_cycle},
         evidence_gate::TEST_DEMANDS,
         handles::expand,
         one_owner::owner_turn_at,
@@ -52,6 +52,8 @@ pub mod whole_epic_tests {
             },
             forge::{Branch, DefaultCi, ForgeKind, RunForge as _},
             grand_driver::{cycle_of, description},
+            grand_review::Reference,
+            repair_children::repaired_by,
             requests::Request,
             table::{StateTable, Step, StepKind},
         },
@@ -494,7 +496,12 @@ pub mod whole_epic_tests {
 
         /// Do what each live job does, and end it. `false` when it was stopped there.
         pub fn runs_jobs(&self) -> bool {
-            for (name, words) in self.host.live_jobs() {
+            let mut jobs = self.host.live_jobs();
+            let is_steps = |it: &(String, Vec<String>)| !it.0.starts_with('@');
+            if self.plot.lock().expect("the plot").steps_first && jobs.iter().any(is_steps) {
+                jobs.retain(is_steps);
+            }
+            for (name, words) in jobs {
                 if (self.halts.borrow_mut())(&name) {
                     return false;
                 }
@@ -1179,6 +1186,8 @@ pub mod whole_epic_tests {
         pub told: &'static [&'static str],
         /// The last repair of a child may stay unchecked: its rounds were used up.
         pub unchecked: bool,
+        /// The jobs of steps end before those of the epic's review.
+        pub steps_first: bool,
         /// What was done so far, and where: the reviewers' calls, the owners' answers
         /// and the landings.
         pub calls: Vec<String>,
@@ -1867,6 +1876,93 @@ pub mod whole_epic_tests {
             assert!(!public.contains(one), "{one}: {public}");
         }
         assert!(public.contains("saw 3 smaller defects beside them"));
+    }
+
+    /// The check of cycle 1 leaves a defect, and cycle 2 finds it again (#10687). The
+    /// child that repairs it lands after the freeze, and so the finding is its own. With
+    /// `is_lost` the cycle's records are gone by then, as in the trial: the cycle is frozen
+    /// anew, in code that has the repair, and the defect gets a second child.
+    fn found_again_in_the_next_cycle(kind: ForgeKind, is_lost: bool) {
+        let again = |at| found(at, "The order is lost", "lib/s1.ex:1");
+        let plot = Plot {
+            finds: vec![again("1-1"), again("2-1")],
+            fails: vec!["@repairs-1"],
+            steps_first: true,
+            ..Plot::default()
+        };
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("found_again", kind, &steps, plot);
+        if is_lost {
+            const JOB: &str = "@cycle-2:grand-review-3";
+            *whole.halts.borrow_mut() = Box::new(|it| it == JOB);
+            let lines = whole.goes();
+            assert!(lines[0].starts_with("action wait"), "{lines:?}");
+            *whole.halts.borrow_mut() = Box::new(|_| false);
+            let records = folder(&whole.host.run).join("cycle-2");
+            fs::remove_dir_all(records).expect("lost");
+            let failed = Outcome::with_code(vec!["it is lost".to_owned()], 1);
+            whole.host.ended(JOB, &failed);
+            let lines = whole.goes();
+            assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+            // Its accounts have the cycle's agents twice.
+            whole.closes();
+        } else {
+            whole = ends(whole).0;
+        }
+        let table = whole.host.run.table().expect("table");
+        // The newest is the first.
+        let repairs: Vec<&Step> = (table.steps.iter())
+            .filter(|it| !repaired_by(it).is_empty())
+            .collect();
+        let names = |it: &&Step| {
+            let all = repaired_by(it);
+            all.iter().map(Reference::name).collect::<Vec<_>>()
+        };
+        let names: Vec<Vec<String>> = repairs.iter().map(names).collect();
+        let state = whole.host.looped.world.forge.state();
+        let said = |at: usize, earlier: usize| {
+            let issue = |at: usize| repairs[at].issue.as_ref().expect("its issue");
+            let by = &repairs[earlier].mr[0];
+            let said = format!(
+                "An earlier repair didn't hold, {}, by {by}.",
+                issue(earlier)
+            );
+            state.issues[issue(at)].body.contains(&said)
+        };
+        if is_lost {
+            assert_eq!(names, [["C2-R1-F1"], ["C1-V-F1"], ["C1-R1-F1"]]);
+            assert!(said(0, 1) && said(0, 2) && said(1, 2));
+        } else {
+            assert_eq!(names, [vec!["C1-V-F1", "C2-R1-F1"], vec!["C1-R1-F1"]]);
+            assert!(said(0, 1));
+        }
+        drop(state);
+        let summary = whole.host.run.read("summary.md");
+        let last = summary.lines().find(|it| it.contains(" C2-R1-F1 "));
+        assert!(
+            last.is_some_and(|it| it.ends_with("; checked: it holds")),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn a_defect_found_again_is_repaired_once_on_github() {
+        found_again_in_the_next_cycle(ForgeKind::GitHub, false);
+    }
+
+    #[test]
+    fn a_defect_found_again_is_repaired_once_on_gitlab() {
+        found_again_in_the_next_cycle(ForgeKind::GitLab, false);
+    }
+
+    #[test]
+    fn a_defect_found_again_is_repaired_anew_on_github() {
+        found_again_in_the_next_cycle(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_defect_found_again_is_repaired_anew_on_gitlab() {
+        found_again_in_the_next_cycle(ForgeKind::GitLab, true);
     }
 
     #[test]

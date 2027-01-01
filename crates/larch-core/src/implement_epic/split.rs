@@ -14,6 +14,7 @@ use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
 use crate::{DONE_PREFIX, IMPLEMENTING_PREFIX};
+use std::borrow::Cow;
 
 /// The header of a step directory's `split.tsv`.
 pub const ROWS_HEADER: &str = "part\tissue\tstep";
@@ -395,10 +396,25 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     }
 }
 
-/// `note` without the `size:` of the plan, which has an owner split its step.
-#[must_use]
-pub fn without_size(note: &str) -> String {
+fn without_size(note: &str) -> String {
     note_without(note, |part| part.starts_with("size: "))
+}
+
+/// Whether a step of `issue` repairs what the epic's review found. Its size was settled
+/// when the findings were grouped, so no step of the issue is split.
+fn is_whole(table: &StateTable, issue: &str) -> bool {
+    (table.sharing(issue).into_iter()).any(|it| !repaired_by(it).is_empty())
+}
+
+/// `note`, that of `step` in `table`, as the step's owner is told it: without the `size:`
+/// to split at where the step is done whole.
+#[must_use]
+pub fn told<'a>(table: &StateTable, step: &Step, note: &'a str) -> Cow<'a, str> {
+    if (step.issue.as_deref()).is_some_and(|issue| is_whole(table, issue)) {
+        Cow::Owned(without_size(note))
+    } else {
+        Cow::Borrowed(note)
+    }
 }
 
 /// Whether `part` of a note is one of the parts that [`split_note`] adds.
@@ -535,8 +551,7 @@ pub fn plan(
     }
     let (_, number) =
         reference_parts(&issue, '#').ok_or_else(|| format!("`{issue}` is no issue"))?;
-    // Its size was settled when the findings were grouped.
-    if (table.sharing(&issue).into_iter()).any(|it| !repaired_by(it).is_empty()) {
+    if is_whole(table, &issue) {
         return Err(format!(
             "step {name} repairs what the epic's review found: do it whole, in one PR"
         ));

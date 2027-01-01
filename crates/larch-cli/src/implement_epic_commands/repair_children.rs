@@ -37,7 +37,6 @@ use larch_core::{
             marked, marker as repair_marker, markers, noted, outlived, private_file, repaired_by,
             unmerged, waited,
         },
-        split::without_size,
         table::{StateTable, Step, StepState, project_of},
     },
     review_engine::{
@@ -1021,12 +1020,6 @@ impl<'a> Work<'a> {
             return Ok(true);
         }
         let mut taken = NewStep::default();
-        // A repair is not split, so no step of its issue is told a size to split at.
-        for row in &mut table.steps {
-            if row.issue.as_ref() == Some(&issue) {
-                row.note = without_size(&row.note);
-            }
-        }
         let changed = table.get_mut(step)?;
         changed.note = noted(&changed.note, &repaired.group.findings);
         for other in new.blocked_by.iter().filter(|it| *it != step) {

@@ -8,12 +8,14 @@ mod repair_children_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        StepOnlyArgs,
+        BriefArgs, StepOnlyArgs,
+        advancing::note_words,
         checkpoint::{composed, state_to_write},
         epic_snapshot::folder,
         progress::begin,
         repair_children::{Next, Reviewed, answered, is_kept_private, next},
         splitting::split_start,
+        steps::brief_at,
     };
     use larch_core::implement_epic::{
         forge::{AccessTier, Account, FailureKind, ForgeKind, RunForge},
@@ -486,11 +488,12 @@ mod repair_children_tests {
 
             let mut table = rounds.table();
             let joined = table.get_mut("s1").expect("step");
-            assert_eq!(joined.note, "the pages ; repairs C1-R1-F1");
+            assert_eq!(
+                joined.note,
+                "size: 400 changed lines ; the pages ; repairs C1-R1-F1"
+            );
             joined.state = StepState::Doing;
-            let beside = table.get_mut("s1b").expect("step");
-            assert!(!beside.note.contains("size:"), "{}", beside.note);
-            beside.state = StepState::Doing;
+            table.get_mut("s1b").expect("step").state = StepState::Doing;
             run.save_table(&table).expect("table");
             let before = rounds.epic.world.forge.state().calls.len();
             for step in ["s1", "s1b"] {
@@ -513,6 +516,31 @@ mod repair_children_tests {
                     )]
                 );
                 assert_eq!(refused.code, 1);
+                let row = table.get(step).expect("step");
+                let words = note_words(&dir, &table, row).expect("words");
+                let template = rounds.epic.world.scratch().join("owner.md");
+                fs::write(&template, "{{description}}: {{note_line}}\n").expect("template");
+                let brief = BriefArgs {
+                    run: run.dir.clone(),
+                    step: step.to_owned(),
+                    work: None,
+                    role: "owner".to_owned(),
+                    template,
+                    why: Some("stuck split".to_owned()),
+                    number: None,
+                    context_file: None,
+                    findings_file: None,
+                    values: Vec::new(),
+                    size: None,
+                    reviewer: None,
+                };
+                let brief = brief_at(&brief, Some("/tmp/x/larch/58.1.0")).expect("brief");
+                let path = brief.lines[0].strip_prefix("brief ").expect("path");
+                let brief = fs::read_to_string(path).expect("brief");
+                for told in [&words, &brief] {
+                    assert!(!told.contains("size:"), "{told}");
+                    assert!(step != "s1" || told.contains("the pages"), "{told}");
+                }
             }
             assert_eq!(rounds.epic.world.forge.state().calls.len(), before);
             assert_eq!(rounds.table(), table);

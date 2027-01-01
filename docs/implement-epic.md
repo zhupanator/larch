@@ -238,7 +238,7 @@ Every reviewer of a panel, from any vendor, reads the same brief for its role, j
 
 ### A split at a step's start
 
-An owner that finds at the start that its issue is over the plan's size (the `size:` line of its brief) splits it into parts and opens no PR. `split-start` records the split. A step that repairs a finding of the final review (protocol 3, inactive until #9577) isn't split: its owner does it whole, whatever its size. So when a finding joins a planned step, the `size:` goes from the notes of all steps of that issue.
+An owner that finds at the start that its issue is over the plan's size (the `size:` line of its brief) splits it into parts and opens no PR. `split-start` records the split. A step that repairs a finding of the final review (protocol 3, inactive until #9577) isn't split: its owner does it whole, whatever its size. So an owner is told its step's note without the `size:` where a step of its issue repairs one.
 
 - **The owner's files.** In `<run>/steps/<step>/` the owner writes `split.md`, one block per part, then hands back verdict `escalate` with the line `stuck split <run>/steps/<step>/split.md`, counts 0, and `blocking` and `other` both `-`. It pushes no branch.
 

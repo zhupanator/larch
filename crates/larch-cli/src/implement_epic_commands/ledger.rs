@@ -6,6 +6,7 @@
 use super::{
     LIMIT_FILE, Run,
     allowance::{self, Left, loop_limit},
+    argument,
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
     check_pin, check_run_of,
@@ -728,10 +729,10 @@ fn write_brief(
 ) -> Result<(), String> {
     values.extend([
         ("epic", start.epic.to_owned()),
-        ("loop", start.dir.display().to_string()),
-        ("scratch", start.scratch.display().to_string()),
+        ("loop", argument(start.dir)),
+        ("scratch", argument(start.scratch)),
         ("protocol", start.protocol.to_string()),
-        ("transcript", start.transcript.display().to_string()),
+        ("transcript", argument(start.transcript)),
         ("panel", start.panel.1.clone()),
     ]);
     let values: BTreeMap<String, String> = values

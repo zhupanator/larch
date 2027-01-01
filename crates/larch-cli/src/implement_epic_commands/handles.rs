@@ -38,6 +38,7 @@ use larch_core::{
         ledger::{BROKEN, LedgerRow},
         read_optional, read_optional_file,
     },
+    shell_quote,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -698,11 +699,13 @@ pub(super) fn shown(line: &str) -> String {
     }
     let Given { name, run, step } = given;
     let short = format!("{FLAG} {name}");
+    let whole = shell_quote(&run);
     let line = if step == NO_STEP {
-        put_short(line, &format!("--run {run}"), &short)
+        put_short(line, &format!("--run {whole}"), &short)
     } else {
-        let by_step = put_short(line, &format!("--run {run} --step {step}"), &short);
-        put_short(&by_step, &format!("--dir {run}/steps/{step}"), &short)
+        let by_step = put_short(line, &format!("--run {whole} --step {step}"), &short);
+        let dir = shell_quote(&format!("{run}/steps/{step}"));
+        put_short(&by_step, &format!("--dir {dir}"), &short)
     };
     let base = format!("{run}/");
     let mut out = String::new();
@@ -714,6 +717,7 @@ pub(super) fn shown(line: &str) -> String {
             parts.next() == Some("steps") && !matches!(parts.nth(1), Some(CLONES | "bgjob"));
         if !taken_back
             || before.ends_with("--dir ")
+            || before.ends_with("--dir '")
             || before.ends_with(|last: char| last.is_alphanumeric() || last == '/')
         {
             out.push_str(&base);

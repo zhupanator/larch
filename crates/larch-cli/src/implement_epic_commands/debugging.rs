@@ -11,7 +11,7 @@
 //! A run with no debugger never comes here.
 
 use super::{
-    AnomalyArgs, Outcome, Run, Verb,
+    AnomalyArgs, Outcome, Run, Verb, argument,
     binding::Pace,
     bindings,
     granting::read_ledger,
@@ -151,7 +151,7 @@ pub fn brief_part(
     Ok(format!(
         "{urgent}\n{}",
         larch_core::implement_epic::brief::fill_root(&text, root)?
-            .replace("{{run}}", &run.dir.display().to_string())
+            .replace("{{run}}", &argument(&run.dir))
             .replace("{{step}}", step)
             .replace("{{by}}", by)
     ))

@@ -105,7 +105,7 @@ mod debugged_tests {
                     } else {
                         let why = [("<what the host answered>", "no such agent")];
                         let words = failed(&run, &lines, &why).expect("the answer");
-                        words.into_iter().map(str::to_owned).collect()
+                        words
                     }
                 }
                 "action judge inbox" => {

@@ -515,6 +515,17 @@ pub fn without_digest(text: &str) -> String {
         .collect()
 }
 
+/// A folder whose name a shell would take apart, and which reads like a round (#10670).
+const ODD_FOLDER: &str = "round 3 of it's \"$5\"";
+
+/// The words that a shell makes of the command `call`, its program by its name.
+fn words(call: &str) -> Result<Vec<String>, String> {
+    match &larch_core::audit_epic_run::read::shell::programs_of(call)[..] {
+        [one] => Ok([&[one.name().to_owned()], &one.arguments[..]].concat()),
+        _ => Err(format!("`{call}` is not one command")),
+    }
+}
+
 /// A filled brief as its agent reads it: each name of its **Paths** line
 /// (`brief::name_paths`) replaced by its path, and the line left out.
 fn expanded(brief: &str) -> String {

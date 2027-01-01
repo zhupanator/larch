@@ -6,6 +6,7 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     answering::{Answers, answers},
+    argument,
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
@@ -1084,8 +1085,8 @@ fn builtins(
     [
         ("step", step.name.clone()),
         ("epic", run.epic()),
-        ("run", run.dir.display().to_string()),
-        ("step_dir", dir.display().to_string()),
+        ("run", argument(&run.dir)),
+        ("step_dir", argument(dir)),
         (
             "issue",
             step.issue.clone().unwrap_or_else(|| "-".to_owned()),

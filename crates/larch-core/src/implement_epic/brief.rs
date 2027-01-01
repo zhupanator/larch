@@ -6,7 +6,7 @@
 
 use super::panel_pins::Cli;
 use super::reformat::may_limit;
-use crate::text::balanced_fence_line_indices;
+use crate::{shell_quote, text::balanced_fence_line_indices};
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 /// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
@@ -911,7 +911,7 @@ pub fn name_part(role: Role, part: String, root: Option<&str>, run: &Path) -> St
     };
     let named = name_root(&part, root);
     if places.iter().any(|(name, _)| *name == "<run>") {
-        named.replace(&run.display().to_string(), "<run>")
+        named.replace(&shell_quote(&run.display().to_string()), "<run>")
     } else {
         named
     }

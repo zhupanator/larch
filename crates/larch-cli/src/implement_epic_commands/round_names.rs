@@ -3,6 +3,7 @@
 
 use super::{ImplementEpicCommand, Outcome, Run, Verb, checkpoint, checks, round_inputs};
 use larch_core::implement_epic::{caps, checks::Files, grand_driver::cycle_of, timeline};
+use regex::{Captures, Regex};
 use std::path::{Path, PathBuf};
 
 /// The start of the log note that names a round, before its name.
@@ -51,7 +52,28 @@ pub(super) fn in_text(run: &Run, step: &str, text: &str) -> String {
         return text.to_owned();
     }
     let rounds = Rounds::of(run, step);
-    caps::name_rounds(text, |round| rounds.name(round))
+    let mut paths = Vec::new();
+    let without = paths_in(run).replace_all(text, |path: &Captures| {
+        paths.push(path[0].to_owned());
+        PATH
+    });
+    let named = caps::name_rounds(&without, |round| rounds.name(round));
+    let mut paths = paths.into_iter();
+    let mut parts = named.split(PATH);
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |text, part| {
+        text + &paths.next().unwrap_or_default() + part
+    })
+}
+
+/// What stands for a path while the rounds are named: no path and no text has it.
+const PATH: &str = "\0";
+
+/// The paths of a text that may hold `round <n>` themselves (#10670): each one that
+/// [`shell_quote`](larch_core::shell_quote) quoted, and the run's own directory.
+fn paths_in(run: &Run) -> Regex {
+    let own = regex::escape(&run.dir.display().to_string());
+    Regex::new(&format!(r#"'/[^']*'(?:"'"'[^']*')*|{own}"#)).expect("an escaped path")
 }
 
 /// `line`, one of a step's log, with the rounds of its free text named. A

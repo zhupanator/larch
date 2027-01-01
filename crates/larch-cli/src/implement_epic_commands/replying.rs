@@ -227,7 +227,8 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         &[(step.to_owned(), dir.to_path_buf())],
         NO_HANDBACK_STOP_REASON,
     )?;
-    lines.extend(jobs_stopped(run, step, dir, owner, why, stopped)?);
+    let why = format!("returned with no hand-back: {why}");
+    lines.extend(jobs_stopped(run, step, dir, owner, &why, stopped)?);
     Ok(Outcome::ok(lines))
 }
 
@@ -246,7 +247,7 @@ pub(super) fn jobs_stopped(
     let _ = fs::remove_file(dir.join("deadline"));
     steps::log_anomaly(
         run,
-        &format!("owner {owner} returned with no hand-back: {why}"),
+        &format!("owner {owner} {why}"),
         &dir.display().to_string(),
         if unanswered {
             "record --reply took the deadline off and started no successor: a job of the owner's did not end"

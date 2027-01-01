@@ -290,7 +290,7 @@ mod review_engine_sorting_tests {
             ),
             (
                 "I read B001 to B003 for the B2B part.\nKEEP, FILE or DISCARD, as the brief says:\n",
-                "\nB002 was the hardest.",
+                "\nB002 was the hardest. For B003 I read cell B2 of the source file.",
             ),
             (
                 "<<<ANSWER\n",
@@ -320,6 +320,7 @@ mod review_engine_sorting_tests {
             "B003 matters after all: KEEP.",
             "B001: FILE",
             "B001, discard, minor, x",
+            "**B003**: keep",
             "DISCARD B9 too.",
             "B001 is the SAME as B003.",
         ] {

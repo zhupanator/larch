@@ -1531,7 +1531,8 @@ pub mod whole_epic_tests {
         // The second call of a judge has its fault alone.
         let corrects = brief.starts_with("# Your last answer\n");
         assert!(
-            !corrects || plot.unsorted.contains(&place.as_str()),
+            !corrects
+                || plot.unsorted.contains(&place.as_str()) && !brief.contains("<<<IMPLEMENT-EPIC"),
             "{place}"
         );
         if corrects || !claims.is_empty() {

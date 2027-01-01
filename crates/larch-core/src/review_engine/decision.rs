@@ -194,18 +194,22 @@ fn around<'a>(
 }
 
 /// Whether a line that is no row could be meant as one: it has a cell, or a
-/// claim's name with the word of a decision, in capitals or not.
+/// claim's name with the word of a decision, which in small letters follows it.
 fn may_decide(line: &str, ids: &[&str]) -> bool {
     let is_name = |word: &str| {
         let number = word.strip_prefix('B').unwrap_or_default();
         ids.contains(&word) || !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit())
     };
-    let decides = |word: &str| {
-        let is = |known: &str| known.eq_ignore_ascii_case(word);
-        is(SAME) || Decision::ALL.iter().any(|known| is(known.words().0))
-    };
-    let words = || line.split(|it: char| !it.is_alphanumeric());
-    line.contains('|') || words().any(is_name) && words().any(decides)
+    let decides =
+        |word: &str| word == SAME || Decision::ALL.iter().any(|known| known.words().0 == word);
+    let words: Vec<&str> = (line.split(|it: char| !it.is_alphanumeric()))
+        .filter(|it| !it.is_empty())
+        .collect();
+    line.contains('|')
+        || words.iter().any(|it| is_name(it)) && words.iter().any(|it| decides(it))
+        // In small letters such a word is mostly prose, unless the name has it.
+        || (words.windows(2))
+            .any(|it| ids.contains(&it[0]) && decides(&it[1].to_ascii_uppercase()))
 }
 
 /// Read an answer about the new claims of a change that may name duplicates: one

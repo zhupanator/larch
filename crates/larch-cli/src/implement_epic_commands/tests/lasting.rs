@@ -519,6 +519,21 @@ mod lasting_tests {
         review_anew::again(run, Position::START).expect("anew");
         begins(3);
         assert_eq!(named(), [gone]);
+        // Records of another review don't stand in for it, wherever they are.
+        begins(1);
+        phases_tests::in_review(run, 3);
+        assert_eq!(named(), [gone]);
+        review_anew::again(run, Position::START).expect("anew");
+        assert!(folder.with_file_name("epic-review-lost-3").is_dir());
+        assert_eq!(named(), [gone]);
+        // Those without a number are of the review after the last lost one, whatever an
+        // older run of the session says.
+        fs::create_dir(&folder).expect("the records");
+        assert_eq!(review_anew::present(&folder, || Ok(1)), Ok(Some(4)));
+        assert_eq!(review_anew::present(&folder, || Ok(5)), Ok(Some(5)));
+        run.write("reviews-had", "1\n2\nx\n").expect("damaged");
+        let damaged = named();
+        assert!(damaged[0].contains("reviews-had: "), "{damaged:?}");
     }
 
     /// Records that are there and can't be read are damaged, and not lost. Those of another

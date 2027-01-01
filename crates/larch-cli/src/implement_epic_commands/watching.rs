@@ -1192,7 +1192,7 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     }
     if protocol::names_reviewers(run.protocol()?) {
         // The epic's own review is shared by the sessions of the loop.
-        let launched = reviewed(run, &session)?;
+        let launched = reviewed(run, &session);
         rows.extend(launched.rows);
         gaps.extend(launched.gaps);
     }
@@ -1204,10 +1204,12 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
 }
 
 /// The launches of `session` in the reviews of the steps of `run` and of the epic.
-fn reviewed(run: &Run, session: &str) -> Result<CliCosts, String> {
+fn reviewed(run: &Run, session: &str) -> CliCosts {
     let mut all = conversed(&run.dir.join(REVIEWS), session, 1);
     let folder = super::epic_snapshot::folder(run);
-    all.add(in_reviews(&folder, session, super::progress::review(run)?));
+    all.add(in_reviews(&folder, session, || {
+        super::progress::review(run)
+    }));
     match super::review_anew::launches_gone(run) {
         Ok(false) => {}
         Ok(true) => all.gaps.push(format!(
@@ -1216,7 +1218,7 @@ fn reviewed(run: &Run, session: &str) -> Result<CliCosts, String> {
         )),
         Err(why) => all.gaps.push(cli::review_gap(&why)),
     }
-    Ok(all)
+    all
 }
 
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
@@ -1267,25 +1269,34 @@ fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
     }
 }
 
-/// The launches that the session `key` made in the epic's reviews, whose records are in
-/// `folder`, of the `present` one, and in those set aside (#10725).
-fn in_reviews(folder: &Path, key: &str, present: u32) -> CliCosts {
-    let mut all = CliCosts::default();
-    match super::review_anew::all(folder, present) {
-        Ok(folders) => {
-            for (review, at) in folders {
-                all.add(conversed(&at.join(REVIEWS), key, review));
+/// The launches that the session `key` made in the epic's reviews: in the present one, whose
+/// records are in `folder`, and in those set aside (#10725). The epic is in `review`.
+fn in_reviews(folder: &Path, key: &str, review: impl FnOnce() -> Result<u32, String>) -> CliCosts {
+    let mut faults = Vec::new();
+    let present = super::review_anew::present(folder, review).unwrap_or_else(|why| {
+        faults.push(why);
+        None
+    });
+    let mut all = conversed(&folder.join(REVIEWS), key, present.unwrap_or(1));
+    match super::review_anew::asides(folder) {
+        Ok(lost) => {
+            for (number, at) in lost {
+                all.add(conversed(&at.join(REVIEWS), key, number));
             }
         }
-        Err(why) => all.gaps.push(cli::review_gap(&why)),
+        Err(why) => faults.push(why),
     }
+    let named = faults.iter().map(|why| cli::review_gap(why));
+    all.gaps.extend(named);
     all
 }
 
 /// The same, as the place that outlasts the loop in `dir` has them (#10696).
-pub(super) fn launched_by(dir: &Path, key: &str, present: u32) -> CliCosts {
+pub(super) fn launched_by(dir: &Path, key: &str, review: u32) -> CliCosts {
     let place = super::lasting::of_loop(dir);
-    place.map_or_default(|place| in_reviews(&super::epic_snapshot::in_loop(&place), key, present))
+    place.map_or_default(|place| {
+        in_reviews(&super::epic_snapshot::in_loop(&place), key, || Ok(review))
+    })
 }
 
 /// Why they may still come to more, if they may: [`unsettled`] in the review that goes on.

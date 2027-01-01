@@ -54,19 +54,46 @@ fn own_number(folder: &Path) -> Result<Option<u32>, String> {
     Ok(text.and_then(|text| text.trim().parse().ok()))
 }
 
-/// The folders with records of the epic's reviews, each with the number of its review:
-/// `folder`, of the `present` one, and those set aside (#10725).
+/// The number of the review whose records are in `folder`; `None` when nothing is there.
+/// Records without one are of the epic's `review` by the run of the session that asks, or
+/// of the one after the last lost review, where that is later.
 ///
 /// # Errors
 /// What can't be read.
-pub(super) fn all(folder: &Path, present: u32) -> Result<Vec<(u32, PathBuf)>, String> {
-    let mut found = lost_ones(folder)?;
-    found.push((present, folder.to_owned()));
-    // A launch goes by the same number before its review is set aside and after.
-    for (number, at) in &mut found {
-        *number = own_number(at)?.unwrap_or(*number);
+pub(super) fn present(
+    folder: &Path,
+    review: impl FnOnce() -> Result<u32, String>,
+) -> Result<Option<u32>, String> {
+    if !is_there(folder)? {
+        return Ok(None);
     }
-    Ok(found)
+    if let Some(number) = own_number(folder)? {
+        return Ok(Some(number));
+    }
+    let lost = lost_ones(folder)?.into_iter().map(|(number, _)| number);
+    let next = lost.max().map_or(1, |last| last.saturating_add(1));
+    Ok(Some(next.max(review()?)))
+}
+
+/// What was set aside of the lost reviews beside `folder`, that of the present one
+/// (#10725): a folder for each, and the number of the review that its records are of, by
+/// which a launch went before too. List it after a look at the present one: a review that
+/// is moved meanwhile is in one of the two.
+///
+/// # Errors
+/// What can't be read.
+pub(super) fn asides(folder: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
+    let found = lost_ones(folder)?.into_iter();
+    let known = found.map(|(number, at)| Ok((own_number(&at)?.unwrap_or(number), at)));
+    known.collect()
+}
+
+/// The reviews whose records the session of `run` had.
+fn had_ones(run: &Run) -> Result<Vec<u32>, String> {
+    let text = run.read_kept(HAD)?;
+    let numbers = text.lines().map(str::parse::<u32>);
+    let damaged = |error| format!("{}: {error}", run.path(HAD).display());
+    numbers.collect::<Result<_, _>>().map_err(damaged)
 }
 
 /// The session of `run` has the records of the epic's present review at hand.
@@ -74,11 +101,11 @@ pub(super) fn all(folder: &Path, present: u32) -> Result<Vec<(u32, PathBuf)>, St
 /// # Errors
 /// What can't be read or written.
 pub(super) fn had(run: &Run) -> Result<(), String> {
-    let (known, review) = (run.read_kept(HAD)?, progress::review(run)?.to_string());
-    if known.lines().any(|line| line == review) {
+    let (known, review) = (had_ones(run)?, progress::review(run)?);
+    if known.contains(&review) {
         return Ok(());
     }
-    run.write(HAD, &format!("{known}{review}\n"))
+    run.write(HAD, &format!("{}{review}\n", run.read_kept(HAD)?))
 }
 
 /// Whether nothing is left of a review whose records the session of `run` had: what it
@@ -87,15 +114,10 @@ pub(super) fn had(run: &Run) -> Result<(), String> {
 /// # Errors
 /// What can't be read.
 pub(super) fn launches_gone(run: &Run) -> Result<bool, String> {
-    let (folder, had) = (folder(run), run.read_kept(HAD)?);
-    let mut left: Vec<u32> = (lost_ones(&folder)?.into_iter())
-        .map(|(number, _)| number)
-        .collect();
-    if is_there(&folder)? {
-        left.push(own_number(&folder)?.unwrap_or(progress::review(run)?));
-    }
-    let mut had = had.lines().filter_map(|line| line.parse().ok());
-    Ok(had.any(|number| !left.contains(&number)))
+    let (folder, had) = (folder(run), had_ones(run)?);
+    let mut left = Vec::from_iter(present(&folder, || progress::review(run))?);
+    left.extend(asides(&folder)?.into_iter().map(|(number, _)| number));
+    Ok(had.iter().any(|number| !left.contains(number)))
 }
 
 /// Whether anything is at `path`.

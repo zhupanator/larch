@@ -4,12 +4,15 @@
 //! it. The check of the review's changes runs after the push, beside CI, in a
 //! checkout of its own, and has to pass before the run ends or merges.
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Weak,
-        mpsc::{Receiver, channel},
+        mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -17,14 +20,17 @@ use std::{
 
 use larch_adapters::{GitRef, GixRepository, WorktreePath, WorktreeRequest};
 use larch_core::{
-    ChildEnvironment, RepositoryRead as _, Revision,
-    checked_run::{CheckEnd, CheckState},
+    ChildEnvironment, Head, ObjectId, RepositoryRead as _, Revision,
+    checked_run::{CheckEnd, CheckState, Verdict},
+    hex_lower,
     implement::{checks_run_relevant_args, parse_whitespace_kv_line},
     private_atomic_write,
+    review_engine::checks::INSTRUCTIONS,
 };
 
 use crate::{
-    checks_run_commands::records::{asked_place, starts},
+    changed_files::committed_paths,
+    checks_run_commands::records::{Place, asked_place, starts},
     child_process::ShutdownScope,
     git_command_runtime::GitCommandRuntime,
     implement_child_seam::{background_larch, delegate_larch_with_options},
@@ -33,7 +39,8 @@ use crate::{
     review_engine_commands::checks::{demanded_at, list_in, recorded},
 };
 
-/// Step 6 leaves this file until the check of the review's changes has passed.
+/// Step 6 leaves this file for the check of the review's changes. It holds the
+/// commit that the check passed on, if any.
 const CHECK_DUE: &str = ".step6-check-due";
 /// The demands of the repository's instructions, as the main agent read them.
 const DEMANDED_LIST: &str = "demanded.json";
@@ -45,6 +52,12 @@ const BY_HAND: &str = "demanded-by-hand.txt";
 const MERGE_BY_HAND: &str = "demanded-merge-by-hand.txt";
 /// What the last failed demanded check said, for the fixer.
 const DEMANDED_FAILURE: &str = "demanded-check-failure.md";
+/// What the list of demanded checks was written for.
+const DEMANDED_FOR: &str = "demanded-for.json";
+/// A list that is due again, for the agent to start from.
+const DEMANDED_BEFORE: &str = "demanded-before.json";
+/// So often in a row the main agent may be asked for the same.
+const REFUSALS: u32 = 3;
 const BESIDE_SITE: &str = "step8-beside";
 const BESIDE_CHECKOUT: &str = "beside-ci-checkout";
 /// After that the check runs in the worktree instead.
@@ -58,18 +71,33 @@ pub fn owe_check(tmpdir: &Path) -> io::Result<()> {
     fs::write(tmpdir.join(CHECK_DUE), "")
 }
 
-pub fn check_is_owed(tmpdir: &Path) -> bool {
-    tmpdir.join(CHECK_DUE).exists()
+/// Whether the check is due and hasn't passed on the commit now checked out.
+pub fn check_is_owed(tmpdir: &Path, repo_root: &Path) -> bool {
+    match fs::read_to_string(tmpdir.join(CHECK_DUE)) {
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+        Ok(passed) => head_of(repo_root).map_or(true, |head| passed.trim() != head.to_hex()),
+    }
 }
 
-/// Note that the check passed.
-pub fn settle_check(tmpdir: &Path) {
-    let _ = fs::remove_file(tmpdir.join(CHECK_DUE));
+/// Note that the check passed on `head`, if it was due.
+pub fn settle_check(tmpdir: &Path, head: &ObjectId) {
+    let due = tmpdir.join(CHECK_DUE);
+    if due.exists() {
+        // Unwritten, it stays owed.
+        let _ = private_atomic_write(&due, &format!("{}\n", head.to_hex()), tmpdir);
+    }
 }
 
-/// How the check beside CI ended.
+pub fn head_of(repo_root: &Path) -> Result<ObjectId, String> {
+    GixRepository::open(repo_root)
+        .and_then(|repository| repository.resolve_revision(&Revision::new(b"HEAD")))
+        .map_err(|error| error.to_string())
+}
+
+/// How the check beside CI stands.
 #[derive(Debug, Eq, PartialEq)]
-enum Ended {
+enum Stand {
+    Running,
     Passed,
     /// What it found, or why it has no result.
     Fault(String),
@@ -80,76 +108,107 @@ pub struct Beside {
     tmpdir: PathBuf,
     /// The thread's own, so that it ends with the thread.
     scope: Weak<ShutdownScope>,
-    ended: Receiver<Ended>,
-    fault: Option<String>,
+    ended: Receiver<Stand>,
+    stand: Stand,
+    /// The commit that it checks, or why that can't be told.
+    head: Result<ObjectId, String>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Beside {
     /// Check the commit now checked out at `repo_root`, if the check is owed.
     pub fn start(tmpdir: &Path, repo_root: &Path) -> Option<Self> {
-        if !check_is_owed(tmpdir) {
+        if !check_is_owed(tmpdir, repo_root) {
             return None;
         }
+        let head = head_of(repo_root);
         let scope = Arc::new(ShutdownScope::enter());
         let larch = background_larch();
         let (sender, ended) = channel();
         let stop = Arc::downgrade(&scope);
         let thread = thread::spawn({
             let (tmpdir, repo_root) = (tmpdir.to_owned(), repo_root.to_owned());
+            let head = head.clone();
             handed_on(move || {
                 let checkout = tmpdir.join(BESIDE_CHECKOUT);
                 // A killed run may have left one.
                 remove_checkout(&repo_root, &checkout);
-                let end = add_checkout(&repo_root, &checkout).and_then(|()| {
-                    let output = larch(
-                        &checks_run_relevant_args(BESIDE_SITE, &tmpdir, &checkout),
-                        &[
-                            (ChildEnvironment::ClaudeProjectDir, checkout.clone().into()),
-                            (ChildEnvironment::RepoRoot, checkout.clone().into()),
-                            (ChildEnvironment::ImplementTmpdir, tmpdir.clone().into()),
-                        ],
-                        &checkout,
-                        BESIDE_LIMIT,
-                        &scope,
-                    )?;
-                    Ok(if output.status().success() {
-                        Ended::Passed
-                    } else {
-                        Ended::Fault(found(&String::from_utf8_lossy(output.stdout())))
-                    })
-                });
+                let end = (head.and_then(|head| add_checkout(&repo_root, &checkout, &head)))
+                    .and_then(|()| {
+                        let output = larch(
+                            &checks_run_relevant_args(BESIDE_SITE, &tmpdir, &checkout),
+                            &[
+                                (ChildEnvironment::ClaudeProjectDir, checkout.clone().into()),
+                                (ChildEnvironment::RepoRoot, checkout.clone().into()),
+                                (ChildEnvironment::ImplementTmpdir, tmpdir.clone().into()),
+                            ],
+                            &checkout,
+                            BESIDE_LIMIT,
+                            &scope,
+                        )?;
+                        Ok(if output.status().success() {
+                            Stand::Passed
+                        } else {
+                            Stand::Fault(found(&String::from_utf8_lossy(output.stdout())))
+                        })
+                    });
                 remove_checkout(&repo_root, &checkout);
-                let _ = sender.send(
-                    end.unwrap_or_else(|why| Ended::Fault(format!("It has no result: {why}\n"))),
-                );
+                let _ = sender.send(end.unwrap_or_else(|why| Stand::Fault(no_result(&why))));
             })
         });
         Some(Self {
             tmpdir: tmpdir.to_owned(),
             scope: stop,
             ended,
-            fault: None,
+            stand: Stand::Running,
+            head,
             thread: Some(thread),
         })
     }
 
-    /// What the check found, if it ends with a fault within `limit`.
-    pub fn fault_within(&mut self, limit: Duration) -> Option<&str> {
-        if self.fault.is_none()
-            && let Ok(ended) = self.ended.recv_timeout(limit)
-        {
-            match ended {
-                Ended::Passed => settle_check(&self.tmpdir),
-                Ended::Fault(what) => self.fault = Some(what),
-            }
+    /// Have the check that is owed run on the commit now checked out. One of another
+    /// commit, such as that before a rebase, ends.
+    pub fn follow(beside: &mut Option<Self>, tmpdir: &Path, repo_root: &Path) {
+        if (beside.as_ref()).is_some_and(|check| check.head == head_of(repo_root)) {
+            return;
         }
-        self.fault.as_deref()
+        // Both use the one checkout.
+        *beside = None;
+        *beside = Self::start(tmpdir, repo_root);
     }
 
-    /// The same at the check's end, which its own limit brings.
+    /// What the check found, if it ends with a fault within `limit`.
+    pub fn fault_within(&mut self, limit: Duration) -> Option<&str> {
+        if self.stand == Stand::Running {
+            match self.ended.recv_timeout(limit) {
+                Ok(stand) => self.stand = stand,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.stand = Stand::Fault(no_result("its thread broke off"));
+                }
+            }
+            if let (Stand::Passed, Ok(head)) = (&self.stand, &self.head) {
+                settle_check(&self.tmpdir, head);
+            }
+        }
+        match &self.stand {
+            Stand::Fault(what) => Some(what),
+            Stand::Running | Stand::Passed => None,
+        }
+    }
+
+    /// The same at the check's end, which its own limit brings. `None` says that it
+    /// passed.
     pub fn fault(&mut self) -> Option<&str> {
-        self.fault_within(BESIDE_LIMIT * 2)
+        self.fault_by(BESIDE_LIMIT * 2)
+    }
+
+    fn fault_by(&mut self, limit: Duration) -> Option<&str> {
+        self.fault_within(limit);
+        if self.stand == Stand::Running {
+            self.stand = Stand::Fault(no_result("it didn't end in time"));
+        }
+        self.fault_within(Duration::ZERO)
     }
 }
 
@@ -164,6 +223,10 @@ impl Drop for Beside {
     }
 }
 
+fn no_result(why: &str) -> String {
+    format!("It has no result: {why}\n")
+}
+
 /// The digest that a failed `checks run-relevant` names, or its answer.
 fn found(answer: &str) -> String {
     let answer = answer.lines().next().unwrap_or("it gave no answer");
@@ -173,10 +236,7 @@ fn found(answer: &str) -> String {
         .unwrap_or_else(|| format!("{answer}\n"))
 }
 
-fn add_checkout(repo_root: &Path, checkout: &Path) -> Result<(), String> {
-    let head = GixRepository::open(repo_root)
-        .and_then(|repository| repository.resolve_revision(&Revision::new(b"HEAD")))
-        .map_err(|error| error.to_string())?;
+fn add_checkout(repo_root: &Path, checkout: &Path, head: &ObjectId) -> Result<(), String> {
     worktree(
         repo_root,
         WorktreeRequest::Add {
@@ -219,8 +279,43 @@ pub enum Hold {
 /// Hold the list of demanded checks against the repository's instructions.
 ///
 /// # Errors
-/// What is wrong with it. A repository without instructions needs no list.
-pub fn demanded_list(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
+/// What is wrong with it, or that it was refused too often. A repository without
+/// instructions needs no list.
+pub fn demanded_list(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
+    asked_for(tmpdir, "list", listed(tmpdir, repo_root))
+}
+
+/// Count the refusals of one `kind` in a row. Past the limit the run stalls.
+fn asked_for(tmpdir: &Path, kind: &str, result: Result<(), String>) -> Result<(), Hold> {
+    let count = tmpdir.join(format!("demanded-{kind}-refusals"));
+    let before = match fs::read_to_string(&count) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error.to_string()),
+        Ok(text) => (text.trim().parse::<u32>()).map_err(|error| error.to_string()),
+    };
+    let before = before.map_err(|why| Hold::Untold(format!("{}: {why}", count.display())))?;
+    let over = result.is_ok() || before >= REFUSALS;
+    let noted = if !over {
+        private_atomic_write(&count, &format!("{}\n", before + 1), tmpdir)
+            .map_err(|error| error.to_string())
+    } else if before > 0 {
+        fs::remove_file(&count).map_err(|error| error.to_string())
+    } else {
+        Ok(())
+    };
+    noted.map_err(Hold::Untold)?;
+    result.map_err(|why| {
+        if over {
+            Hold::Untold(format!(
+                "refused more than {REFUSALS} times in a row: {why}"
+            ))
+        } else {
+            Hold::List(why)
+        }
+    })
+}
+
+fn listed(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
     let list = tmpdir.join(DEMANDED_LIST);
     let place = asked_place(repo_root, None, tmpdir)?;
     let head = place
@@ -232,14 +327,93 @@ pub fn demanded_list(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
         private_atomic_write(&list, "{\"read\": [], \"checks\": []}\n", tmpdir)
             .map_err(|error| error.to_string())?;
     }
-    demanded_at(&place, &head, &list).map_err(|why| {
+    let demanded = demanded_at(&place, &head, &list).map_err(|why| {
         if is_new {
             let _ = fs::remove_file(&list);
+            let _ = fs::remove_file(tmpdir.join(DEMANDED_FOR));
             return format!("{} is missing", list.display());
         }
         why
     })?;
-    startable(tmpdir, repo_root, &list)
+    startable(tmpdir, repo_root, &list)?;
+    if demanded.read.is_empty() {
+        return Ok(());
+    }
+    still_for(
+        tmpdir,
+        &list,
+        &WrittenFor::now(&place, &head, &demanded.read)?,
+    )
+}
+
+/// What a list of demanded checks is an answer to.
+#[derive(Deserialize, Serialize)]
+struct WrittenFor {
+    /// The paths that the change touches.
+    paths: BTreeSet<String>,
+    /// The accepted instructions, each with the digest of its text if it is there.
+    instructions: BTreeMap<String, Option<String>>,
+}
+
+impl WrittenFor {
+    fn now(place: &Place, head: &ObjectId, read: &[String]) -> Result<Self, String> {
+        let base = place.accepted_base(head)?;
+        let paths = match &base {
+            Some(base) => committed_paths(&place.repository, Some(&base.to_hex()))
+                .map_err(|error| error.to_string())?,
+            None => Vec::new(),
+        };
+        let at = base.as_ref().unwrap_or(head);
+        let instructions = (INSTRUCTIONS.into_iter())
+            .chain(read.iter().map(String::as_str))
+            .map(|file| {
+                let text = place.text_at(at, file)?;
+                let digest = text.map(|text| hex_lower(&Sha256::digest(text)));
+                Ok((file.to_owned(), digest))
+            });
+        Ok(Self {
+            paths: paths.into_iter().collect(),
+            instructions: instructions.collect::<Result<_, String>>()?,
+        })
+    }
+
+    /// What is new since `self`, that a demand may depend on.
+    fn news(&self, now: &Self) -> Option<String> {
+        let changed = |(file, text): &(&String, &Option<String>)| {
+            (self.instructions.get(*file)).is_some_and(|before| before != *text)
+        };
+        if let Some((file, _)) = now.instructions.iter().find(changed) {
+            return Some(format!("{file} has another text"));
+        }
+        let path = now.paths.difference(&self.paths).next()?;
+        Some(format!("the change touches {path} too"))
+    }
+}
+
+/// Whether the list still answers what it was written for. One that doesn't is set
+/// aside, so that a list written since is told from it.
+fn still_for(tmpdir: &Path, list: &Path, now: &WrittenFor) -> Result<(), String> {
+    let file = tmpdir.join(DEMANDED_FOR);
+    let why = match fs::read_to_string(&file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let text = serde_json::to_string(now).map_err(|error| error.to_string())?;
+            return private_atomic_write(&file, &text, tmpdir).map_err(|error| error.to_string());
+        }
+        text => match text.map(|text| serde_json::from_str::<WrittenFor>(&text)) {
+            Ok(Ok(before)) => before.news(now),
+            _ => Some(format!("{} can't be read", file.display())),
+        },
+    };
+    let Some(why) = why else { return Ok(()) };
+    let before = tmpdir.join(DEMANDED_BEFORE);
+    fs::rename(list, &before)
+        .and_then(|()| fs::remove_file(&file))
+        .map_err(|error| error.to_string())?;
+    Err(format!(
+        "{} is due again, and the other lists with it, since {why}. The old one is {}",
+        list.display(),
+        before.display()
+    ))
 }
 
 /// Whether `checks run` starts each check of `list`.
@@ -251,17 +425,6 @@ fn startable(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), String>
     Ok(())
 }
 
-/// Whether the main agent wrote a list of demanded checks for this run.
-pub fn has_demanded_list(tmpdir: &Path) -> bool {
-    tmpdir.join(DEMANDED_LIST).exists()
-}
-
-/// Whether the repository's instructions demand a check before a push.
-pub fn holds_a_push(tmpdir: &Path) -> bool {
-    tmpdir.join(BY_HAND).exists()
-        || list_in(&tmpdir.join(DEMANDED_LIST)).is_ok_and(|list| !list.checks.is_empty())
-}
-
 /// Whether what `list` names, if anything, passed by hand on the commit now
 /// checked out. The file beside it says so: the commit's id, then each check that
 /// passed there. So a new commit and a check that is added later are asked for.
@@ -271,10 +434,7 @@ fn by_hand(tmpdir: &Path, repo_root: &Path, list: &str) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         text => text.map_err(|error| format!("{}: {error}", list.display()))?,
     };
-    let head = GixRepository::open(repo_root)
-        .and_then(|repository| repository.resolve_revision(&Revision::new(b"HEAD")))
-        .map_err(|error| error.to_string())?
-        .to_hex();
+    let head = head_of(repo_root)?.to_hex();
     let told = fs::read_to_string(list.with_extension("passed")).unwrap_or_default();
     let mut told = lines(&told);
     let there: Vec<&str> = if told.next() == Some(head.as_str()) {
@@ -307,8 +467,8 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// # Errors
 /// Why the push has to wait.
 pub fn demanded_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold> {
-    demanded_list(tmpdir, repo_root).map_err(Hold::List)?;
-    by_hand(tmpdir, repo_root, BY_HAND).map_err(Hold::List)?;
+    demanded_list(tmpdir, repo_root)?;
+    asked_for(tmpdir, "by-hand", by_hand(tmpdir, repo_root, BY_HAND))?;
     run_list(tmpdir, repo_root, &tmpdir.join(DEMANDED_LIST))
 }
 
@@ -320,17 +480,29 @@ pub fn demanded_merge_checks(tmpdir: &Path, repo_root: &Path) -> Result<(), Hold
     let list = tmpdir.join(DEMANDED_MERGE_LIST);
     let is_listed = list.exists();
     if is_listed {
-        startable(tmpdir, repo_root, &list).map_err(Hold::List)?;
+        asked_for(tmpdir, "merge-list", startable(tmpdir, repo_root, &list))?;
     }
-    by_hand(tmpdir, repo_root, MERGE_BY_HAND).map_err(Hold::List)?;
+    asked_for(
+        tmpdir,
+        "merge-by-hand",
+        by_hand(tmpdir, repo_root, MERGE_BY_HAND),
+    )?;
     if !is_listed {
         return Ok(());
     }
     run_list(tmpdir, repo_root, &list)
 }
 
+/// The branch and the commit that are checked out.
+fn checked_out(repo_root: &Path) -> Result<Head, Hold> {
+    GixRepository::open(repo_root)
+        .and_then(|repository| repository.head())
+        .map_err(|error| Hold::Untold(error.to_string()))
+}
+
 fn run_list(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), Hold> {
     let records = || recorded(&tmpdir.join("checks")).map_err(Hold::Untold);
+    let before = checked_out(repo_root)?;
     for demand in list_in(list).map_err(Hold::List)?.checks {
         #[rustfmt::skip]
         let mut arguments = vec![
@@ -370,18 +542,28 @@ fn run_list(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), Hold> {
         match state {
             None => {
                 let why = String::from_utf8_lossy(output.stderr());
-                return Err(Hold::List(format!("`{check}`: {}", why.trim())));
+                return asked_for(tmpdir, "start", Err(format!("`{check}`: {}", why.trim())));
             }
             Some(CheckState::Ended(record)) => match record.end {
-                // Whether or not larch can read its output: a demanded command's
-                // own word counts.
-                CheckEnd::Exited(0) => {}
+                // Also when larch can't read its output: a demanded command's own
+                // word counts, unless it is known to have shown nothing.
+                CheckEnd::Exited(0)
+                    if !matches!(
+                        record.verdict,
+                        Verdict::NothingRan | Verdict::Contradictory | Verdict::Incomplete
+                    ) => {}
                 CheckEnd::Cancelled | CheckEnd::Lost(_) => {
                     return Err(Hold::Untold(format!("`{check}` was stopped")));
                 }
                 _ => return failed(&said),
             },
             Some(_) => return Err(Hold::Untold(format!("`{check}` was stopped"))),
+        }
+        // What passed before it, and by hand, passed on another commit.
+        if checked_out(repo_root)? != before {
+            return failed(&format!(
+                "`{check}` ended with 0, but another commit or branch is checked out since. Nothing was pushed or merged. Keep of its commits what belongs to the change, on the run's branch. The checks then run there.\n"
+            ));
         }
         let changed = working_tree_paths(repo_root)
             .ok_or_else(|| Hold::Untold("the checkout's state can't be read".to_owned()))?;
@@ -392,7 +574,7 @@ fn run_list(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), Hold> {
             ));
         }
     }
-    Ok(())
+    asked_for(tmpdir, "start", Ok(()))
 }
 
 #[cfg(test)]
@@ -419,6 +601,14 @@ pub mod tests {
 
     /// What `checks run` leaves in `tmpdir` of a check that ended with `code`.
     pub fn ran(tmpdir: &Path, code: i32) {
+        ran_as(
+            tmpdir,
+            code,
+            if code == 0 { "unverified" } else { "failed" },
+        );
+    }
+
+    fn ran_as(tmpdir: &Path, code: i32, verdict: &str) {
         let checks = tmpdir.join("checks");
         let number = (1..100)
             .find(|number| !checks.join(number.to_string()).exists())
@@ -428,7 +618,7 @@ pub mod tests {
         let record = serde_json::json!({
             "schema_version": 1, "command": ["make", "test"], "repo_root": "/r",
             "working_directory": "/r", "head": "-", "started_at": 0, "seconds": 0,
-            "end": {"exited": code}, "verdict": if code == 0 { "unverified" } else { "failed" },
+            "end": {"exited": code}, "verdict": verdict,
             "why": "", "exit": 80, "log_complete": true, "stdout_bytes": 0, "stderr_bytes": 0,
             "tests": null, "warnings": 0,
         });
@@ -469,9 +659,16 @@ pub mod tests {
         repo.canonicalize().expect("real path")
     }
 
+    /// Put the branch's changes on top of `main` as one commit.
+    fn rebase(repo: &Path) {
+        let code = fs::read_to_string(repo.join("code.py")).expect("code");
+        git(repo, &["reset", "--quiet", "--hard", "main"]);
+        commit(repo, &code);
+    }
+
     /// Carry out the driver's own git commands in the test's process.
     fn answer_git(root: &Path) {
-        let origin = root.join("origin.git");
+        let (root, origin) = (root.to_owned(), root.join("origin.git"));
         set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
             let line = asked.line();
             let (&"git", arguments) = line.split_first()? else {
@@ -496,6 +693,10 @@ pub mod tests {
                     let there = git_try(&origin, &["rev-parse", branch]).unwrap_or_default();
                     assert_eq!(there, expected, "the lease");
                     asked.git(&["push", "--quiet", "--force", remote, refspec])
+                }
+                ["rebase", ..] => {
+                    rebase(&root.join("repo"));
+                    ProcessOutputBuilder::success().build()
                 }
                 _ => asked.git(arguments),
             })
@@ -551,7 +752,7 @@ pub mod tests {
             drop(beside);
             assert_eq!(fault.is_none(), passes);
             assert!(passes || fault.as_deref() == Some("code.py:1: a fault\n"));
-            assert_eq!(check_is_owed(&tmpdir), !passes, "a fault stays owed");
+            assert_eq!(check_is_owed(&tmpdir, &repo), !passes, "a fault stays owed");
             assert_eq!(
                 fs::read_to_string(repo.join("code.py")).expect("code"),
                 "in work\n"
@@ -567,7 +768,8 @@ pub mod tests {
         let (_root, repo, tmpdir) = places(None);
         owe_check(&tmpdir).expect("owed");
         // A killed run left its checkout, of an older commit.
-        add_checkout(&repo, &tmpdir.join(BESIDE_CHECKOUT)).expect("left over");
+        let head = head_of(&repo).expect("head");
+        add_checkout(&repo, &tmpdir.join(BESIDE_CHECKOUT), &head).expect("left over");
         commit(&repo, "three\n");
         install_larch(|_, _| Err("the process was cancelled".to_owned()));
         let mut beside = Beside::start(&tmpdir, &repo).expect("the check");
@@ -576,7 +778,7 @@ pub mod tests {
             fault.contains("no result: the process was cancelled"),
             "{fault}"
         );
-        assert!(check_is_owed(&tmpdir));
+        assert!(check_is_owed(&tmpdir, &repo));
         install_larch(|arguments, _| {
             let code = value(arguments, "--repo-root").join("code.py");
             assert_eq!(fs::read_to_string(code).expect("code"), "three\n");
@@ -584,7 +786,40 @@ pub mod tests {
         });
         let mut beside = Beside::start(&tmpdir, &repo).expect("the check again");
         assert_eq!(beside.fault(), None);
-        assert!(!check_is_owed(&tmpdir));
+        assert_eq!(beside.fault(), None, "it stays passed");
+        assert!(!check_is_owed(&tmpdir, &repo));
+        // That says nothing of the next commit.
+        commit(&repo, "rebased\n");
+        assert!(check_is_owed(&tmpdir, &repo));
+        clear_hooks();
+    }
+
+    #[test]
+    fn a_check_beside_ci_that_says_nothing_has_not_passed() {
+        let (_root, repo, tmpdir) = places(None);
+        owe_check(&tmpdir).expect("owed");
+        install_larch(|_, _| panic!("the worker is lost"));
+        let mut beside = Beside::start(&tmpdir, &repo).expect("the check");
+        let fault = beside.fault().expect("no result").to_owned();
+        assert!(fault.contains("no result"), "{fault}");
+        drop(beside);
+        let (answer, answered) = channel();
+        let answered = std::sync::Mutex::new(answered);
+        install_larch(move |_, _| {
+            let answered = answered.lock().expect("answer");
+            answered
+                .recv_timeout(Duration::from_mins(1))
+                .expect("an end");
+            Ok(output(0, "", ""))
+        });
+        let mut beside = Beside::start(&tmpdir, &repo).expect("the check again");
+        let soon = Duration::from_millis(1);
+        assert_eq!(beside.fault_within(soon), None, "it still runs");
+        let fault = beside.fault_by(soon).expect("no result in time").to_owned();
+        assert!(fault.contains("no result"), "{fault}");
+        answer.send(()).expect("end it");
+        drop(beside);
+        assert!(check_is_owed(&tmpdir, &repo));
         clear_hooks();
     }
 
@@ -605,11 +840,9 @@ pub mod tests {
         ];
         for (name, checks) in moments {
             let (_root, repo, tmpdir) = places(None);
-            assert!(!holds_a_push(&tmpdir));
             let list = tmpdir.join(name);
             let passed = list.with_extension("passed");
             fs::write(&list, "cd api && make test\n").expect("the check");
-            assert_eq!(holds_a_push(&tmpdir), name == BY_HAND);
             for change in ["three\n", "a repair\n"] {
                 commit(&repo, change);
                 let head = git(&repo, &["rev-parse", "HEAD"]);
@@ -628,9 +861,57 @@ pub mod tests {
     }
 
     #[test]
+    fn a_list_is_due_again_for_another_change_or_other_instructions() {
+        let (_root, repo, tmpdir) = places(Some("For a schema run `make db`.\n"));
+        let list = tmpdir.join(DEMANDED_LIST);
+        let write = || {
+            fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
+            demanded_list(&tmpdir, &repo).expect("it is for this change");
+        };
+        let due = |why: &str| {
+            let Err(Hold::List(said)) = demanded_list(&tmpdir, &repo) else {
+                panic!("due again: {why}")
+            };
+            assert!(said.contains(why), "{said}");
+            // It stays due until it is written again.
+            let Err(Hold::List(said)) = demanded_list(&tmpdir, &repo) else {
+                panic!("still due")
+            };
+            assert!(said.contains("is missing"), "{said}");
+            assert!(tmpdir.join(DEMANDED_BEFORE).exists());
+        };
+        write();
+        commit(&repo, "the same file\n");
+        demanded_list(&tmpdir, &repo).expect("nothing new");
+        fs::write(repo.join("schema.sql"), "").expect("schema");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "a CI repair"]);
+        due("schema.sql");
+        write();
+        // A rebase brings another rule.
+        git(&repo, &["checkout", "--quiet", "main"]);
+        fs::write(repo.join("AGENTS.md"), "Always run `make db`.\n").expect("rules");
+        git(&repo, &["commit", "--quiet", "-am", "rules"]);
+        git(&repo, &["push", "--quiet", "origin", "main"]);
+        git(&repo, &["checkout", "--quiet", "feature/ship"]);
+        demanded_list(&tmpdir, &repo).expect("not its base yet");
+        rebase(&repo);
+        due("AGENTS.md has another text");
+        write();
+        // What an older larch or a broken write left is no answer.
+        fs::write(tmpdir.join(DEMANDED_FOR), "{").expect("broken");
+        due("can't be read");
+    }
+
+    #[test]
     fn a_demanded_check_holds_the_push_until_it_ends_with_0() {
         let (_root, repo, tmpdir) = places(Some("Before each push run `make test`.\n"));
         let list = tmpdir.join(DEMANDED_LIST);
+        // After three refusals in a row the run stalls, and may begin again.
+        for refusal in 1..=5 {
+            let hold = demanded_list(&tmpdir, &repo).expect_err("no list");
+            assert_eq!(matches!(hold, Hold::Untold(_)), refusal == 4, "{hold:?}");
+        }
         for text in [None, Some(r#"{"read": [], "checks": []}"#)] {
             if let Some(text) = text {
                 fs::write(&list, text).expect("list");
@@ -666,6 +947,38 @@ pub mod tests {
             "what it said\n"
         );
         assert!(matches!(ends(2, false), Err(Hold::List(why)) if why.contains("no such line")));
+        // That others of the list start ends no row of refusals.
+        let two = r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "lint"]}, {"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#;
+        let one = fs::read_to_string(&list).expect("list");
+        fs::write(&list, two).expect("list");
+        install_larch(|arguments, _| {
+            let starts = arguments.ends_with(&["make".into(), "lint".into()]);
+            if starts {
+                ran(&value(arguments, "--tmpdir"), 0);
+            }
+            Ok(output(i32::from(!starts), "", "refused"))
+        });
+        for refusal in 2..=4 {
+            let hold = demanded_checks(&tmpdir, &repo).expect_err("one can't start");
+            assert_eq!(matches!(hold, Hold::Untold(_)), refusal == 4, "{hold:?}");
+        }
+        fs::write(&list, one).expect("list");
+        // An exit with 0 that is known to have shown nothing.
+        for (verdict, passes) in [
+            ("nothing-ran", false),
+            ("contradictory", false),
+            ("incomplete", false),
+            ("unread", true),
+            ("passed", true),
+        ] {
+            install_larch(move |arguments, _| {
+                ran_as(&value(arguments, "--tmpdir"), 0, verdict);
+                Ok(output(0, "what it said\n", ""))
+            });
+            let end = demanded_checks(&tmpdir, &repo);
+            assert_eq!(end.is_ok(), passes, "{verdict}: {end:?}");
+            assert!(passes || matches!(end, Err(Hold::Failed { .. })), "{end:?}");
+        }
         // What is due only before the merge doesn't hold the push.
         let later = tmpdir.join(DEMANDED_MERGE_LIST);
         demanded_merge_checks(&tmpdir, &repo).expect("nothing is due");
@@ -689,12 +1002,29 @@ pub mod tests {
         let hold = demanded_merge_checks(&tmpdir, &repo);
         assert!(matches!(hold, Err(Hold::List(why)) if why.contains("make test")));
         fs::rename(&later, &list).expect("before the push");
-        let why = demanded_list(&tmpdir, &repo).expect_err("make below the top");
-        assert!(why.contains("make test"), "{why}");
+        let hold = demanded_list(&tmpdir, &repo);
+        assert!(matches!(hold, Err(Hold::List(why)) if why.contains("make test")));
         fs::write(&list, &text).expect("list");
         // What it leaves behind would stop the driver's next look at the checkout.
         fs::write(repo.join("coverage.xml"), "").expect("left over");
         assert!(matches!(ends(0, true), Err(Hold::Failed { .. })));
+        fs::remove_file(repo.join("coverage.xml")).expect("gone");
+        // Nor does what it checked count for a commit that it makes.
+        let (at, generated) = (repo.clone(), std::sync::Mutex::new(false));
+        install_larch(move |arguments, _| {
+            if !std::mem::replace(&mut *generated.lock().expect("made"), true) {
+                commit(&at, "generated\n");
+            }
+            ran(&value(arguments, "--tmpdir"), 0);
+            Ok(output(0, "", ""))
+        });
+        let hold = demanded_checks(&tmpdir, &repo).expect_err("another commit");
+        let Hold::Failed { evidence, .. } = hold else {
+            panic!("{hold:?}")
+        };
+        let evidence = fs::read_to_string(evidence).expect("evidence");
+        assert!(evidence.contains("another commit"), "{evidence}");
+        demanded_checks(&tmpdir, &repo).expect("checked on its own commit");
         clear_hooks();
     }
 }

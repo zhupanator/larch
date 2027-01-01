@@ -652,7 +652,7 @@ Run `"$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh ship 
 
 Branch on pre-driver `NEXT_ACTION`:
 
-- **`stall`**: the Rust runtime guard failed. Set `STALL_TRACKING=true`, skip `step-8-ship.sh`, and go directly to Step 18 (stall recovery runs before the final report). Pre-driver `stall` never routes through post-driver Step 16 prose.
+- **`stall`**: the Rust runtime guard failed, or the lists of demanded checks were refused too often. Set `STALL_TRACKING=true`, skip `step-8-ship.sh`, and go directly to Step 18 (stall recovery runs before the final report). Pre-driver `stall` never routes through post-driver Step 16 prose.
 - **`halt-seed`**: initial seeding failed. Stop before `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh oos file` and `step-8-ship.sh`; the child output is already on stderr for Tool Failures logging.
 - **`demanded-list`**: **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/implement/references/demanded-checks.md`. Then run `ship pre-driver` again.
 - **`halt-oos`**: pre-driver OOS filing failed. Stop before `step-8-ship.sh`, log the failure under Tool Failures, and route to Step 18 per the normal stall path.

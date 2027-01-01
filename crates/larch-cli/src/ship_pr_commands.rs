@@ -44,10 +44,7 @@ use crate::{
     implement_scope_disposition_commands::{ship_pr_disposition, validate_ship_disposition},
     migration_governance_commands::lower_sha1,
     push_guard::{own_tip, theirs},
-    ship_checks::{
-        Beside, Hold, QUICK, check_is_owed, demanded_checks, demanded_merge_checks,
-        has_demanded_list,
-    },
+    ship_checks::{Beside, Hold, QUICK, check_is_owed, demanded_checks, demanded_merge_checks},
     ship_commands::validate_tmpdir,
 };
 
@@ -284,7 +281,7 @@ fn run_fresh(context: &ShipPrContext, repo_root: &Path) -> Result<ShipResult, Dr
     let assessments = assessment_gate(context, repo_root)?;
     if context.repo_unavailable {
         // Nothing is pushed, so the check runs beside nothing.
-        if check_is_owed(&context.tmpdir) {
+        if check_is_owed(&context.tmpdir, repo_root) {
             return Err(recheck(context, "the check of the review's changes is due"));
         }
         patch_done(context).map_err(|error| DriverFailure::Result(internal(error)))?;
@@ -335,7 +332,7 @@ fn run_fresh(context: &ShipPrContext, repo_root: &Path) -> Result<ShipResult, Dr
         ..ShipResult::default()
     };
     if phase == "done" {
-        end_beside(context, repo_root)?;
+        end_unmerged(context, repo_root)?;
         Ok(result)
     } else {
         run_merge_loop(context, repo_root, number, result.pr_url)
@@ -384,9 +381,7 @@ fn run_resume(
         return postmerge(context, &pull_request, number, url);
     }
     if pull_request.state() == PullRequestState::Closed {
-        return Err(DriverFailure::Result(stalled(
-            "PR is closed but was not merged; refusing pre-merge mutations",
-        )));
+        return Err(DriverFailure::Result(stalled(CLOSED)));
     }
     if pull_request.head_ref() != context.branch {
         let detail = format!(
@@ -440,7 +435,7 @@ fn run_resume(
         || context.repo_unavailable
         || pull_request.draft()
     {
-        end_beside(context, repo_root)?;
+        end_unmerged(context, repo_root)?;
         patch_done(context).map_err(|error| DriverFailure::Result(internal(error)))?;
         return Ok(ShipResult {
             pr_number: result_number(number)?,
@@ -475,6 +470,8 @@ fn run_merge_loop(
                 "merge loop iteration cap reached",
             )));
         }
+        // After a rebase another commit is to be checked.
+        Beside::follow(&mut beside, &context.tmpdir, repo_root);
         #[rustfmt::skip]
         let progress = [
             ("PHASE", "ci-initial".to_owned()), ("ITERATION", iteration.to_string()),
@@ -787,6 +784,8 @@ fn reconcile_open_pull_request(
     }
     governance_gate(context, repo_root)?;
     let (title, body) = pull_request_content(context, repo_root, &assessments)?;
+    // For a closed one this would open another.
+    still_open(context, expected_number)?;
     let (number, _created) = ensure_pull_request(context, &title, &body)?;
     if number != expected_number {
         return Err(DriverFailure::Result(stalled(
@@ -1868,6 +1867,8 @@ fn assessment_gate(
     Ok(notes)
 }
 
+const CLOSED: &str = "PR is closed but was not merged; refusing pre-merge mutations";
+
 /// Send the run to Step 6's check in the worktree, which is what decides, and
 /// whose repair the driver then pushes.
 fn recheck(context: &ShipPrContext, fault: &str) -> DriverFailure {
@@ -1882,11 +1883,14 @@ fn recheck(context: &ShipPrContext, fault: &str) -> DriverFailure {
     )
 }
 
-/// Wait for the check beside CI where the run ends without a merge.
-fn end_beside(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
+/// Where the run ends without a merge, wait for the check beside CI, and run what
+/// is due before the merge, since a person merges.
+fn end_unmerged(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
     let mut beside = Beside::start(&context.tmpdir, repo_root);
-    let fault = beside.as_mut().and_then(Beside::fault);
-    fault.map_or(Ok(()), |fault| Err(recheck(context, fault)))
+    if let Some(fault) = beside.as_mut().and_then(Beside::fault) {
+        return Err(recheck(context, fault));
+    }
+    demanded_merge_checks(&context.tmpdir, repo_root).map_err(|hold| held(context, hold))
 }
 
 fn needs_user(
@@ -1907,13 +1911,31 @@ fn needs_user(
     }))
 }
 
-/// Run what the repository demands before a push.
+/// Run what the repository demands before a push, and see that the pull request is
+/// still open: the checks can take an hour.
 fn demanded_before_push(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
-    // A run whose pull request an older larch opened never got a list.
-    if !state_value(context, "PR_NUMBER").is_empty() && !has_demanded_list(&context.tmpdir) {
-        return Ok(());
+    demanded_checks(&context.tmpdir, repo_root).map_err(|hold| held(context, hold))?;
+    match state_counter(context, "PR_NUMBER", 0) {
+        0 => Ok(()),
+        number => still_open(context, number),
     }
-    demanded_checks(&context.tmpdir, repo_root).map_err(|hold| held(context, hold))
+}
+
+/// Stop where somebody merged or closed the pull request meanwhile.
+fn still_open(context: &ShipPrContext, number: u64) -> Result<(), DriverFailure> {
+    let pull_request = read_pull_request(context, number)?;
+    if pull_request.merged() {
+        // The next run takes it from there, without another rebase.
+        patch_state(context, &[("PR_CLOSED", "true".to_owned())])
+            .map_err(|error| DriverFailure::Result(internal(error)))?;
+        return Err(DriverFailure::Result(transient(
+            "the pull request was merged while this run worked on it",
+        )));
+    }
+    if pull_request.state() == PullRequestState::Closed {
+        return Err(DriverFailure::Result(stalled(CLOSED)));
+    }
+    Ok(())
 }
 
 /// What a check that the repository demands leaves to do.
@@ -1930,7 +1952,9 @@ fn held(context: &ShipPrContext, hold: Hold) -> DriverFailure {
         Hold::Failed { check, evidence } => needs_user(
             context,
             DEMANDED_FAILED_REASON,
-            &safe_detail(&format!("`{check}`, which the repository demands, failed")),
+            &safe_detail(&format!(
+                "`{check}`, which the repository demands, hasn't passed"
+            )),
             &evidence.display().to_string(),
         ),
         Hold::Untold(why) => DriverFailure::Result(stalled(why)),
@@ -2625,7 +2649,7 @@ mod tests {
         let is_kept = context.tmpdir.join(STEP6_RESULT).exists();
         assert_eq!(is_kept, end.needs_user_reason != CHECK_REASON);
         let asked = asked.lock().expect("log").clone();
-        (end, asked, check_is_owed(&context.tmpdir))
+        (end, asked, check_is_owed(&context.tmpdir, &repo))
     }
 
     #[test]
@@ -2760,56 +2784,108 @@ mod tests {
         assert_eq!(result(held).needs_user_reason, DEMANDED_FAILED_REASON);
         assert_eq!(on_origin(), there);
         assert!(safe_regular(&context.tmpdir.join(PHASE14_FLAG)));
-        // A run of an older larch, whose pull request is open, has no list.
+        // A lost list demands no less.
         fs::remove_file(context.tmpdir.join("demanded.json")).expect("no list");
         patch_state(&context, &[("PR_NUMBER", "12".to_owned())]).expect("state");
-        demanded_before_push(&context, &repo).expect("as before");
+        let lost = demanded_before_push(&context, &repo).expect_err("no list");
+        assert_eq!(result(lost).needs_user_reason, DEMANDED_LIST_REASON);
         clear_hooks();
     }
 
     #[test]
-    fn a_push_replaces_nothing_that_others_pushed() {
+    fn nothing_is_pushed_once_the_pull_request_is_merged_or_closed() {
+        for merged in [true, false] {
+            let (root, context) = fixture();
+            let repo = made_up(root.path(), None);
+            install_larch(|arguments, _| panic!("{arguments:?}"));
+            push_branch(&context, &repo).expect("the first push");
+            let there = git(&repo, &["rev-parse", "HEAD"]);
+            patch_state(&context, &[("PR_NUMBER", "12".to_owned())]).expect("state");
+            let pushes = [push_repairs, push_branch];
+            let ends = pushes.map(|_| (200, pull_request(12, "closed", merged, "")));
+            let (factory, server) = service(ends);
+            commit(&repo, "a repair\n");
+            with_test_github_service(factory, || {
+                for push in pushes {
+                    let end = result(push(&context, &repo).expect_err("too late"));
+                    let expected = if merged {
+                        ShipOutcome::Transient
+                    } else {
+                        ShipOutcome::Stalled
+                    };
+                    assert_eq!(end.outcome, expected);
+                }
+            });
+            // The rebase before a relaunch stays away from a merged one.
+            assert_eq!(state_value(&context, "PR_CLOSED"), merged.to_string());
+            let runtime = GitCommandRuntime::for_repository(&repo).expect("runtime");
+            assert_eq!(
+                remote_head(&context, &runtime).expect("remote"),
+                Some(there)
+            );
+            server.join().expect("stub completed");
+            clear_hooks();
+        }
+    }
+
+    #[test]
+    fn a_run_that_merges_nothing_runs_what_is_due_before_the_merge() {
         let (root, context) = fixture();
         let repo = made_up(root.path(), None);
-        let on_origin = || {
-            let runtime = GitCommandRuntime::for_repository(&repo).expect("runtime");
-            remote_head(&context, &runtime).expect("remote")
-        };
-        let head = || Some(git(&repo, &["rev-parse", "HEAD"]));
-        let rebased = |code: &str| {
-            git(&repo, &["reset", "--quiet", "--hard", "main"]);
-            commit(&repo, code);
-        };
-        install_larch(|arguments, _| panic!("nothing is demanded: {arguments:?}"));
-        push_branch(&context, &repo).expect("the first push");
-        // A run that ended between its rebase and its push.
-        rebased("rebased\n");
-        push_repairs(&context, &repo).expect("its own commits");
-        assert_eq!(on_origin(), head());
+        end_unmerged(&context, &repo).expect("nothing is due");
+        let by_hand = context.tmpdir.join("demanded-merge-by-hand.txt");
+        fs::write(&by_hand, "cd api && make test\n").expect("list");
+        let end = result(end_unmerged(&context, &repo).expect_err("by hand"));
+        assert_eq!(end.needs_user_reason, DEMANDED_LIST_REASON);
+        assert!(end.detail.contains("cd api && make test"), "{}", end.detail);
+        fs::remove_file(by_hand).expect("list");
+        fs::write(
+            context.tmpdir.join("demanded-merge.json"),
+            r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#,
+        )
+        .expect("list");
+        install_larch(|arguments, _| {
+            ran(&value(arguments, "--tmpdir"), 2);
+            Ok(output(2, "1 failed\n"))
+        });
+        let end = result(end_unmerged(&context, &repo).expect_err("it failed"));
+        assert_eq!(end.needs_user_reason, DEMANDED_FAILED_REASON);
+        clear_hooks();
+    }
 
-        git(&repo, &["checkout", "--quiet", "-b", "others"]);
-        commit(&repo, "theirs\n");
-        git(&repo, &["push", "--quiet", "origin", "others:feature/ship"]);
-        let theirs = head();
-        git(&repo, &["checkout", "--quiet", "feature/ship"]);
-        push_repairs(&context, &repo).expect("nothing to push");
-        commit(&repo, "a repair\n");
-        for push in [push_repairs, push_branch] {
-            // The second time is that of a resumed run.
-            for _ in 0..2 {
-                let end = result(push(&context, &repo).expect_err("others' commit"));
-                assert_eq!(end.needs_user_reason, REMOTE_MOVED_REASON);
-                let named = &theirs.as_deref().expect("a commit")[..12];
-                assert!(end.detail.contains(named), "{}", end.detail);
-                assert_eq!(on_origin(), theirs);
-            }
-            rebased("rebased again\n");
-        }
-        // Once taken in, it may be rebased with the rest.
-        git(&repo, &["reset", "--quiet", "--hard", "others"]);
-        rebased("theirs too\n");
-        push_branch(&context, &repo).expect("pushed");
-        assert_eq!(on_origin(), head());
+    #[test]
+    fn a_rebase_before_the_merge_starts_the_check_beside_ci_anew() {
+        let (root, context) = fixture();
+        let repo = made_up(root.path(), None);
+        owe_check(&context.tmpdir).expect("owed");
+        let checked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&checked);
+        let (at, waits) = (repo.clone(), Mutex::new(vec!["merge", "wait"]));
+        install_larch(move |arguments, _| {
+            let verb = arguments[1].to_string_lossy().into_owned();
+            Ok(match verb.as_str() {
+                "run-relevant" => {
+                    let code = value(arguments, "--repo-root").join("code.py");
+                    let code = fs::read_to_string(code).expect("code");
+                    let fails = code == "rebased\n";
+                    log.lock().expect("log").push(code);
+                    output(i32::from(fails), "STATUS=fail a fault\n")
+                }
+                "wait" => {
+                    let action = waits.lock().expect("waits").pop().expect("an action");
+                    if action == "wait" {
+                        commit(&at, "rebased\n");
+                    }
+                    output(0, &format!("ACTION={action}\n{CI_FIELDS}"))
+                }
+                _ => panic!("{arguments:?}"),
+            })
+        });
+        let end = run_merge_loop(&context, &repo, 12, "url".to_owned());
+        let end = result(end.expect_err("the check holds the merge"));
+        assert_eq!(end.needs_user_reason, CHECK_REASON);
+        assert_eq!(*checked.lock().expect("log"), ["two\n", "rebased\n"]);
+        assert!(check_is_owed(&context.tmpdir, &repo));
         clear_hooks();
     }
 

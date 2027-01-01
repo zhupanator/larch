@@ -133,7 +133,7 @@ CODER_SUMMARY=<one line>
 4. **NEVER modify files outside the named scope.** Put anything else out of scope; do not "improve" adjacent code.
 5. **NEVER spawn or maintain persistent interactive subprocess sessions.** Pass input up front (heredoc, pipe, input file, or single-shot command).
 6. Never read or edit files outside the repository root given in your prompt (except `$IMPLEMENT_TMPDIR` artifact writes in `MODE=step2-plan`, and the `$DESIGN_TMPDIR/plan.txt` edit in `MODE=plan-revise`).
-7. In `MODE=step2-plan`, never `git add` / `git commit` / `git push`. In `MODE=plan-revise`, edit only `plan.txt` and never `git add` / `git commit` / `git push`. In `MODE=step8-fix`, commit and push exactly once on success.
+7. In `MODE=step2-plan`, never `git add` / `git commit` / `git push`. In `MODE=plan-revise`, edit only `plan.txt` and never `git add` / `git commit` / `git push`. In `MODE=step8-fix`, commit exactly once on success and never `git push`.
 
 ## Constraints
 

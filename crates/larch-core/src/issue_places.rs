@@ -18,8 +18,8 @@ pub const TURN_SECONDS: i64 = 60;
 pub struct Work {
     /// Its name within its run.
     pub name: String,
-    /// The directory that its jobs are registered by.
-    pub jobs: PathBuf,
+    /// The directories that its jobs are registered by.
+    pub jobs: Vec<PathBuf>,
     /// The run directory of an epic's step, whose records tell of its agents.
     pub run: Option<PathBuf>,
     /// Whether work on it began earlier.
@@ -150,7 +150,7 @@ mod tests {
     fn work(name: &str, begun: bool) -> Work {
         Work {
             name: name.to_owned(),
-            jobs: PathBuf::from("/run").join(name),
+            jobs: vec![PathBuf::from("/run").join(name)],
             run: None,
             begun,
         }

@@ -201,6 +201,27 @@ mod machine_places_tests {
         assert_eq!(second.lines()[0], "action start b.1");
     }
 
+    /// The session after a broken one breaks off too, and a job of the first goes on.
+    #[test]
+    fn a_job_of_an_earlier_session_keeps_the_place_of_its_step() {
+        let machine = Machine::new();
+        let mut first = machine.run(ForgeKind::GitHub, &["a"], 1);
+        let second = machine.run(ForgeKind::GitHub, &["b"], 1);
+        assert_eq!(first.starts().0, ["a"]);
+        let job = leave(&first.host.step_dir("a"), &machine.registry(), "advance-1");
+        first.host.broken_off_quietly(2);
+        first.host.read_on();
+        first.lines();
+        assert_eq!(second.lines()[0], "action wait -");
+        machine.processes.end(first.pid);
+        let lines = second.lines();
+        assert_eq!(lines[0], "action wait -");
+        let why = "keeps its place: its job advance-1 may still run";
+        assert!(lines.iter().any(|it| it.ends_with(why)), "{lines:?}");
+        drop(job);
+        assert_eq!(second.lines()[0], "action start b.1");
+    }
+
     /// The process of its session lives, and nothing was heard of the run for long: the
     /// agents' own records tell it, here to an asker that is no epic's run.
     #[test]
@@ -215,7 +236,7 @@ mod machine_places_tests {
         };
         let work = Work {
             name: "issue".to_owned(),
-            jobs: machine.root.path().to_owned(),
+            jobs: vec![machine.root.path().to_owned()],
             run: None,
             begun: false,
         };

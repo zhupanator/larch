@@ -12,7 +12,7 @@ use crate::{
         round_files::write_durable,
         step_places::agents_gone,
     },
-    run_and_debug_commands::review::held_in_turn,
+    run_and_debug_commands::review::made_and_held,
 };
 use larch_core::{
     issue_places::{Asker, Entry, Places, Work},
@@ -20,8 +20,6 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
-    fs::DirBuilder,
-    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
 };
 
@@ -35,11 +33,15 @@ const TRUSTED_SECONDS: i64 = 600;
 /// delete what is left of an issue that is over.
 const IDLE_JOBS: [&str; 3] = ["land-", "post-merge-", "clean-"];
 
+/// Whether `job` is none that works on its issue.
+pub fn is_idle(job: &str) -> bool {
+    IDLE_JOBS.iter().any(|name| job.starts_with(name))
+}
+
 /// What may still work on an issue in a job registered by `dir`.
 #[must_use]
 pub fn jobs_at_work(dir: &Path) -> Option<String> {
     let (jobs, unread) = entries_left_under(dir, &bgjob_registry_root());
-    let is_idle = |job: &str| IDLE_JOBS.iter().any(|name| job.starts_with(name));
     let job = jobs.iter().find(|job| !is_idle(&job.step));
     job.map(|job| format!("its job {} may still run", job.step))
         .or_else(|| unread.map(|why| format!("its jobs can't be read: {why}")))
@@ -117,12 +119,7 @@ impl Register {
     fn change<T>(&self, change: impl FnOnce(&mut Places) -> T) -> Result<T, String> {
         let file = self.dir.join(FILE);
         let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|error| failed(&error))?;
-        let _held = held_in_turn(&self.dir)?;
+        let _held = made_and_held(&self.dir)?;
         let text = read_optional_text(&file)?;
         let mut places = text.map_or_else(Places::default, |text| {
             // Each run writes its own part again with its next call.
@@ -154,7 +151,7 @@ fn is_over(entry: &Entry, now: i64) -> Over {
     if !is_gone && now - entry.seen < TRUSTED_SECONDS {
         return Over::No;
     }
-    if let Some(why) = jobs_at_work(&entry.work.jobs) {
+    if let Some(why) = entry.work.jobs.iter().find_map(|dir| jobs_at_work(dir)) {
         return Over::Untold(why);
     }
     // Agents end with the process that they run in.
@@ -177,7 +174,7 @@ mod tests {
     fn work(dir: &Path, name: &str) -> Work {
         Work {
             name: name.to_owned(),
-            jobs: dir.join(name),
+            jobs: vec![dir.join(name)],
             run: None,
             begun: false,
         }

@@ -32,7 +32,7 @@ use super::{
     },
     write_atomic,
 };
-use crate::bgjob_commands::jobs_left_under;
+use crate::{bgjob_commands::jobs_left_under, issue_places::is_idle};
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
@@ -1247,8 +1247,9 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
 pub(super) struct Earlier {
     /// The steps, as [`held`] gives them.
     pub steps: BTreeSet<String>,
-    /// Those of them that an agent or a job may still work on.
-    pub at_work: BTreeSet<String>,
+    /// Those of them that an agent or a job may still work on, each with its
+    /// directories in the earlier sessions' runs.
+    pub at_work: BTreeMap<String, Vec<PathBuf>>,
     /// The projects, or [`ANY_PROJECT`], whose red default branch an agent may still
     /// repair, each with whether it is surely at work.
     pub repairs: BTreeMap<String, bool>,
@@ -1264,8 +1265,29 @@ pub(super) fn of_earlier(run: &Run) -> Result<Earlier, String> {
             *repairs.entry(project.clone()).or_default() |= hold.kind == Kind::Running;
         }
     }
-    let at_work = holds.iter().filter(|hold| !hold.kind.left_behind());
-    let at_work = at_work.flat_map(|hold| hold.steps.clone()).collect();
+    let works = |hold: &&Hold| match hold.kind {
+        Kind::Job => !is_idle(&hold.who),
+        kind => !kind.left_behind(),
+    };
+    let at_work: BTreeSet<&String> = holds
+        .iter()
+        .filter(works)
+        .flat_map(|it| &it.steps)
+        .collect();
+    let mut runs = Vec::new();
+    if let Some(dir) = loop_of(run).filter(|_| !at_work.is_empty()) {
+        for row in rows_to_own(run, &dir)? {
+            runs.extend(Broken::read(run, &dir, &row)?.runs);
+        }
+    }
+    let dirs = |step: &String| {
+        let dirs = runs.iter().map(|old| old.dir.join("steps").join(step));
+        dirs.filter(|dir| dir.is_dir()).collect()
+    };
+    let at_work = at_work
+        .into_iter()
+        .map(|step| (step.clone(), dirs(step)))
+        .collect();
     let steps = holds.into_iter().flat_map(|hold| hold.steps).collect();
     Ok(Earlier {
         steps,

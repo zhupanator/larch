@@ -202,7 +202,7 @@ struct View {
     /// what an earlier session left may still be carried in over it.
     barred: bool,
     /// The steps that an earlier session's agent or job may still work on.
-    left_at_work: BTreeSet<String>,
+    left_at_work: BTreeMap<String, Vec<PathBuf>>,
     /// A result was recorded, or refused: the look is made again.
     taken: bool,
     /// The steps with a result recorded since the last checkpoint.

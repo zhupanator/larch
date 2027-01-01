@@ -16,7 +16,7 @@ use larch_core::{
     issue_places::{Asker, Work},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -62,7 +62,7 @@ pub(super) fn asker(run: &Run) -> Asker {
 pub(super) fn work_of(run: &Run, step: &Step) -> Work {
     Work {
         name: step.name.clone(),
-        jobs: run.dir.join("steps").join(&step.name),
+        jobs: vec![run.dir.join("steps").join(&step.name)],
         run: Some(run.dir.clone()),
         begun: step.state != StepState::Todo,
     }
@@ -74,7 +74,7 @@ pub(super) fn work_of(run: &Run, step: &Step) -> Work {
 pub(super) fn at_work(
     run: &Run,
     table: &StateTable,
-    left: &BTreeSet<String>,
+    left: &BTreeMap<String, Vec<PathBuf>>,
     repaired: &[String],
 ) -> Vec<Work> {
     let has_ended = |dir: &Path| {
@@ -82,14 +82,17 @@ pub(super) fn at_work(
     };
     let mut all = Vec::new();
     for step in &table.steps {
-        let work = work_of(run, step);
+        let mut work = work_of(run, step);
+        let dir = run.dir.join("steps").join(&step.name);
         // No job of a step runs before its first request. Where the jobs can't be
         // read, that keeps them all from counting.
         let may_have_jobs = work.begun && step.state != StepState::Done;
-        let works = left.contains(&step.name)
-            || !has_ended(&work.jobs)
-            || may_have_jobs && jobs_at_work(&work.jobs).is_some();
+        let of_earlier = left.get(&step.name);
+        let works = of_earlier.is_some()
+            || !has_ended(&dir)
+            || may_have_jobs && jobs_at_work(&dir).is_some();
         if works {
+            work.jobs.extend(of_earlier.into_iter().flatten().cloned());
             all.push(work);
         }
     }
@@ -102,7 +105,7 @@ pub(super) fn at_work(
         .collect();
     all.extend(projects.into_iter().map(|project| Work {
         name: format!("{RED}:{project}"),
-        jobs: dir.clone(),
+        jobs: vec![dir.clone()],
         run: Some(run.dir.clone()),
         begun: true,
     }));

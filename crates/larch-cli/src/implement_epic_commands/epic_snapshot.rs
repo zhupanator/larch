@@ -11,7 +11,7 @@ use super::{
     binding::{epic_host, with_forge},
     epic_check,
     evidence_gate::with_words,
-    landed, lasting,
+    grand_findings, landed, lasting,
     lift_carry::{Bare, BareGit, is_detached_at},
     lifting::loop_dir,
     programs::programs,
@@ -24,7 +24,7 @@ use super::{
 use crate::review_engine_commands::{
     driving::written,
     grand::{MAP, TO_JUDGE, as_read},
-    keeping::REVIEWS,
+    keeping::{Keeper, REVIEWS},
     records::Records,
 };
 use clap::Args;
@@ -37,7 +37,7 @@ use larch_core::{
             criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
             later_edits,
             map::{Interface, Judged, Map, inventory},
-            named_in, place, renamed, tree_name, unknown_rest,
+            named_in, place, renamed, shown_before, tree_name, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
         going_on::Harm,
@@ -814,6 +814,7 @@ impl Freeze<'_> {
         self.references(forge, &mut read).await;
         self.targets(forge, &mut read).await?;
         self.remainders(forge, &mut read).await?;
+        self.lost_reviews(forge, &mut read).await?;
         let projects = read.revisions.iter().map(|it| it.project.as_str());
         read.clones = clones(forge, projects, self.moves).await;
         Ok(read)
@@ -974,6 +975,23 @@ impl Freeze<'_> {
                     read.missing.push(missing(what, why));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// What the epic and its projects show of reviews whose records are lost.
+    async fn lost_reviews(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
+        if !matches!(self.at.unit, Unit::Epic { cycle: 1 }) {
+            return Ok(());
+        }
+        let keeper = Keeper {
+            root: &folder(self.run).join(REVIEWS),
+            subject: &self.at.subject,
+            unit: &self.at.unit,
+        };
+        match grand_findings::before(forge, self.run, &keeper).await {
+            Ok(shown) => read.carried.extend(shown_before(&shown, &self.table)?),
+            Err(why) => (read.missing).push(missing("what the lost review posted", why)),
         }
         Ok(())
     }

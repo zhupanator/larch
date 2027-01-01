@@ -71,6 +71,7 @@ pub mod phases_tests {
 
     pub fn progress() -> Progress {
         Progress {
+            review: 1,
             position: Position {
                 phase: Phase::GrandReview,
                 cycle: 2,
@@ -102,11 +103,16 @@ pub mod phases_tests {
     #[test]
     fn it_survives_writing_and_reading() {
         let start = Progress {
+            review: 1,
             position: Position::START,
             outstanding: Vec::new(),
             ..progress()
         };
-        for one in [progress(), start] {
+        let again = Progress {
+            review: 3,
+            ..progress()
+        };
+        for one in [progress(), start, again] {
             let text = one.render();
             let block = format!("Protocol: 3\n\n{text}\n```state.tsv\nPhase: x\n```\n");
             assert_eq!(Progress::parse(&block), Ok(one));
@@ -153,9 +159,45 @@ pub mod phases_tests {
         other.machine = "m-ffff".to_owned();
         let why = own.answers(&other).expect_err("another machine");
         assert!(
-            why.contains(&own.machine) && why.contains("m-ffff"),
+            why.contains(&own.machine)
+                && why.contains("m-ffff")
+                && why.contains("no command takes"),
             "{why}"
         );
+    }
+
+    /// Only the loss of its records begins another review, with the children, and no count
+    /// ends that.
+    #[test]
+    fn another_review_begins_at_the_start_alone() {
+        let mut written = progress();
+        for review in 2..6 {
+            let mut next = progress();
+            next.review = review;
+            let why = next.follows(Some(&written)).expect_err("in its middle");
+            assert!(why.contains(&format!("review {review}")), "{why}");
+            next.position = Position::START;
+            assert_eq!(next.follows(Some(&written)), Ok(()));
+            written.position = Position::START;
+            assert!(next.follows(Some(&written)).is_err(), "nothing was lost");
+            next.review += 1;
+            written.position = progress().position;
+            assert!(next.follows(Some(&written)).is_err(), "one was left out");
+            written.review = review;
+        }
+        let text = written.render();
+        for bad in [
+            "Review: 1",
+            "Review: 0",
+            "Review: x",
+            "Review: 5\nReview: 5",
+        ] {
+            let bad = text.replace("Review: 5", bad);
+            assert!(Progress::parse(&bad).is_err(), "{bad}");
+        }
+        assert!(is_progress_line("Review: 2"));
+        assert_eq!(in_review("a/b#1", 1), "a/b#1");
+        assert_eq!(in_review("a/b#1", 2), "a/b#1, review 2");
     }
 
     #[test]

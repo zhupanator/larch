@@ -37,6 +37,9 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Findings {
     pub place: Place,
+    /// Which final review of the epic a posted record is of, from the second on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<u32>,
     pub project: String,
     /// The project's branches as the round read them.
     pub revisions: Vec<Revision>,
@@ -251,6 +254,7 @@ pub fn operation(epic: &str, number: u16) -> Place {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FindingsId {
     pub place: Place,
+    pub review: Option<u32>,
     pub project: String,
 }
 
@@ -262,7 +266,9 @@ impl AsRef<Place> for FindingsId {
 
 impl fmt::Display for FindingsId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the findings in {}, {}", self.project, self.place)
+        write!(f, "the findings in {}, {}", self.project, self.place)?;
+        self.review
+            .map_or(Ok(()), |review| write!(f, ", of review {review}"))
     }
 }
 
@@ -358,6 +364,7 @@ impl Record for Findings {
     fn id(&self) -> FindingsId {
         FindingsId {
             place: self.place.clone(),
+            review: self.review,
             project: self.project.clone(),
         }
     }
@@ -500,6 +507,7 @@ pub fn findings(
         let own_branch = |it: &&Revision| project_in(&it.of).as_ref() == Some(&project);
         let record = Findings {
             place: settlement.place.clone(),
+            review: None,
             revisions: revisions.filter(own_branch).cloned().collect(),
             project,
             findings: own,

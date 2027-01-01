@@ -1473,8 +1473,8 @@ impl Job<'_> {
         project: &str,
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
-        let (title, body) = one.issue(series, own, &self.projects())?;
-        let marker = one.marker(&self.epic);
+        let marker = one.marker(&progress::epic_in_review(self.run)?);
+        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),

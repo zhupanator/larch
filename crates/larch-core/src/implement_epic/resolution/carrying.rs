@@ -215,6 +215,7 @@ impl Operation {
             let is_own = |it: &&Revision| project_in(&it.of).as_deref() == Some(part.project);
             let record = Findings {
                 place: place.clone(),
+                review: None,
                 project: part.project.to_owned(),
                 revisions: revisions.iter().filter(is_own).cloned().collect(),
                 findings: vec![finding],
@@ -311,6 +312,7 @@ impl Operation {
         of: &Series,
         (epic, project): (&str, &str),
         projects: &[String],
+        marker: &str,
     ) -> Result<(String, String), String> {
         let note = self.note(project);
         let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
@@ -336,7 +338,7 @@ impl Operation {
         if let Some(remains) = leaving.map(|it| &it.remains).filter(|it| fits(it)) {
             let _ = writeln!(text, "\nWhat remains: {remains}");
         }
-        let _ = writeln!(text, "\n{}", self.marker(epic));
+        let _ = writeln!(text, "\n{marker}");
         let redacted = |text: &str| redact_issue_text_outbound(text);
         let title = redacted(&note.title).map_err(|error| error.to_string())?;
         let text = redacted(&text).map_err(|error| error.to_string())?;
@@ -667,6 +669,7 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
 pub fn repaired(project: &str, epic: &str, number: u16) -> Reference {
     let record = Findings {
         place: operation(epic, number),
+        review: None,
         project: project.to_owned(),
         revisions: Vec::new(),
         findings: Vec::new(),

@@ -665,6 +665,7 @@ mod grand_resolution_tests {
                 told: None,
             };
             let found = Findings {
+                review: None,
                 place: Place {
                     subject: run.epic(),
                     unit: Unit::Epic { cycle: 1 },

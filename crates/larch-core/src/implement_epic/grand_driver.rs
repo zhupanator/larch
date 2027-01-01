@@ -438,6 +438,7 @@ mod tests {
     #[test]
     fn a_hand_back_names_what_was_found_again() {
         let of = |project: &str, findings| Findings {
+            review: None,
             place: place(2),
             project: project.to_owned(),
             revisions: Vec::new(),

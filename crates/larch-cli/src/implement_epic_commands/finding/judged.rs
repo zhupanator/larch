@@ -15,7 +15,7 @@ use super::{
     sorted::{issue, record_row, row},
 };
 use crate::implement_epic_commands::{
-    Outcome, Run, Verb, epic_snapshot, named_step, read_optional_file,
+    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file,
 };
 use larch_core::{
     implement_epic::{
@@ -66,6 +66,8 @@ pub struct Looked {
 /// Whose review it is, where its rows are kept and what an issue says of it.
 struct Review {
     name: String,
+    /// The epic, as the marks of this review name it.
+    epic: String,
     rows: PathBuf,
     found: String,
 }
@@ -84,12 +86,15 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
         return Err(format!("the claims are of {place}: nothing was filed"));
     }
     // No step has such a name.
-    let of_epic = |name: &str, what: &str| Review {
-        name: format!("@{name}"),
-        rows: filed_in(run).join(rows_file(name)),
-        found: format!(
-            "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
-        ),
+    let of_epic = |name: &str, what: &str| -> Result<Review, String> {
+        Ok(Review {
+            name: format!("@{name}"),
+            epic: progress::epic_in_review(run)?,
+            rows: filed_in(run).join(rows_file(name)),
+            found: format!(
+                "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
+            ),
+        })
     };
     match &place.unit {
         Unit::Child { step } => {
@@ -99,19 +104,20 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
                 .of;
             Ok(Review {
                 name: step.clone(),
+                epic: epic.clone(),
                 rows: filed_in(run).join(rows_file(&format!("step-{step}"))),
                 found: format!(
                     "Found while {pr} was reviewed: older than that change, so not repaired there. The review says:"
                 ),
             })
         }
-        Unit::Epic { cycle } => Ok(of_epic(&format!("cycle-{cycle}"), "the final review")),
-        Unit::Repairs { cycle, check } => Ok(of_epic(
+        Unit::Epic { cycle } => of_epic(&format!("cycle-{cycle}"), "the final review"),
+        Unit::Repairs { cycle, check } => of_epic(
             &format!("repairs-{cycle}-{check}"),
             "a check of the repairs",
-        )),
-        Unit::Resolution { check } => Ok(of_epic(&format!("resolution-{check}"), "the resolution")),
-        Unit::Closing { check } => Ok(of_epic(&format!("closing-{check}"), "the last check")),
+        ),
+        Unit::Resolution { check } => of_epic(&format!("resolution-{check}"), "the resolution"),
+        Unit::Closing { check } => of_epic(&format!("closing-{check}"), "the last check"),
     }
 }
 
@@ -288,7 +294,7 @@ async fn file_one(
         }
         return Ok(vec![format!("kept {round} {id} {issue}")]);
     }
-    let marker = one.older.marker(&run.epic(), &review.name);
+    let marker = one.older.marker(&review.epic, &review.name);
     if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {
         record_row(&review.rows, &mut rows, &one.older, &issue)?;
         return Ok(vec![format!("kept {round} {id} {issue}")]);

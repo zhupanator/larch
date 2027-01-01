@@ -18,9 +18,12 @@ mod tests;
 use super::{
     forge::ForgeKind,
     going_on::Harm,
+    grand_review::{Findings, Reference},
     landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
     relocation::rename_project,
+    repair_children::repaired_before,
     staging::issues_named,
+    table::StateTable,
 };
 use crate::{
     gitlab::GitLabHost,
@@ -1076,6 +1079,43 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         add("gap", &name, Handed::Gap(gap.clone()))?;
     }
     Ok(items)
+}
+
+/// What the posted `records` of lost reviews say that no landed step of `table` repaired.
+/// Nothing tells whether it still holds, so the new review is handed it. What is private
+/// was posted without its text, and nobody has that.
+///
+/// # Errors
+/// As [`ItemId::new`].
+pub fn shown_before(records: &[Findings], table: &StateTable) -> Result<Vec<Carried>, String> {
+    let mut all: Vec<Carried> = Vec::new();
+    for record in records {
+        let review = record.review.unwrap_or(1);
+        let landed = table.steps.iter().filter(|it| it.state.is_landed());
+        let repaired: BTreeSet<Reference> =
+            landed.flat_map(|it| repaired_before(it, review)).collect();
+        for finding in &record.findings {
+            let reference = record.reference(finding.number);
+            let Some(told) = finding.told.as_ref().filter(|_| !finding.private) else {
+                continue;
+            };
+            let id = item_id(&[&format!("review-{review}"), &reference.to_string()])?;
+            if repaired.contains(&reference) {
+                continue;
+            }
+            all.push(Carried {
+                id,
+                step: None,
+                what: Handed::Open(Open {
+                    item: finding.known_as().clone(),
+                    severity: finding.severity,
+                    why: format!("{}\n\n{}", told.due.failure, told.due.required),
+                }),
+                demands: None,
+            });
+        }
+    }
+    Ok(all)
 }
 
 /// Let `carried` say what a check found wrong there, by the names in its `harms`. An item

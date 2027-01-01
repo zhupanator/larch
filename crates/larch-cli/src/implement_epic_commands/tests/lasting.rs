@@ -5,13 +5,16 @@ mod lasting_tests {
     use super::super::{
         grand_driver::grand_driver_tests::freeze,
         names,
+        phases::phases_tests,
         session_command::session_command_tests::{Host, verb},
         whole_epic::whole_epic_tests::{Find, Plot, Whole, found},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, epic_snapshot, lasting, looping::record_answer, readers,
+        binding::Pace, epic_snapshot, lasting, looping::record_answer, readers, review_anew,
     };
-    use larch_core::implement_epic::{forge::ForgeKind, ledger::loop_key, relocation::RELOCATIONS};
+    use larch_core::implement_epic::{
+        forge::ForgeKind, ledger::loop_key, phases::Position, relocation::RELOCATIONS,
+    };
     use std::{
         fs,
         os::unix::fs::{PermissionsExt as _, symlink},
@@ -135,6 +138,82 @@ mod lasting_tests {
     #[test]
     fn a_review_outlives_the_folder_of_its_loop_on_gitlab() {
         the_review_goes_on(ForgeKind::GitLab);
+    }
+
+    /// The review loses its records twice: before its second cycle, and at the check of its
+    /// repairs the next time. Nobody is asked. It begins anew with its first cycle each
+    /// time, takes no finding for one of a lost review, and the epic closes.
+    fn the_review_begins_anew(kind: ForgeKind) {
+        let plot = Plot {
+            finds: vec![found("1-1", "Every order is lost", "lib/s1.ex:1")],
+            ..Plot::default()
+        };
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, plot);
+        let filed = |whole: &Whole| whole.host.run.table().expect("table").steps.len();
+        whole.stops_at("@cycle-2:epic-snapshot-1");
+        assert_eq!(filed(&whole), 2);
+        whole.loses_its_folder(FOLDERS[0], true);
+        whole.plot.lock().expect("the plot").finds =
+            vec![found("1-1", "Every page is lost", "lib/shop.ex:2")];
+        whole.stops_at("after @cycle-1:grand-check-1");
+        // It has the same name as the one before, and a child of its own.
+        assert_eq!(filed(&whole), 3);
+        whole.loses_its_folder(FOLDERS[1], true);
+        whole.plot.lock().expect("the plot").finds = Vec::new();
+        let lines = whole.stops_at("action end phase-done");
+        assert!(!lines.join("\n").contains("question"), "{lines:?}");
+        assert_eq!(filed(&whole), 3);
+        whole.closes();
+        let notes: Vec<String> = (whole.host.run.table().expect("table").steps.iter())
+            .map(|step| step.note.clone())
+            .collect();
+        for review in ["1", "2"] {
+            let note = format!("repaired in review {review} C1-R1-F1");
+            assert!(notes.iter().any(|it| it.contains(&note)), "{notes:?}");
+            let lost = format!("the records of review {review} are gone");
+            assert!(whole.public().contains(&lost), "{lost}");
+        }
+        let calls = whole.plot.lock().expect("the plot").calls.clone();
+        let searches = calls.iter().filter(|it| it.starts_with("search 1-1 "));
+        assert_eq!(searches.count(), 3 * 7, "{calls:?}");
+    }
+
+    #[test]
+    fn a_review_begins_anew_after_each_loss_on_github() {
+        the_review_begins_anew(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_review_begins_anew_after_each_loss_on_gitlab() {
+        the_review_begins_anew(ForgeKind::GitLab);
+    }
+
+    /// Records that are there and can't be read are damaged, and not lost. Those of another
+    /// review count for nothing.
+    #[test]
+    fn only_records_that_are_gone_are_lost() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (run, folder) = (&host.run, epic_snapshot::folder(&host.run));
+        let at = Position::START.next()[0];
+        let lost = || review_anew::is_lost(run, at);
+        phases_tests::in_review(run, 1);
+        assert_eq!(review_anew::is_lost(run, Position::START), Ok(false));
+        assert_eq!(lost(), Ok(true));
+        // An earlier build wrote no number.
+        fs::create_dir_all(folder.join("cycle-1")).expect("a cycle");
+        assert_eq!(lost(), Ok(false));
+        review_anew::begins(run).expect("begun");
+        fs::remove_dir(folder.join("cycle-1")).expect("a part");
+        assert_eq!(lost(), Ok(false));
+        phases_tests::in_review(run, 2);
+        assert_eq!(lost(), Ok(true));
+        let file = folder.join("review");
+        fs::write(&file, "one\n").expect("damaged");
+        assert!(lost().expect_err("damaged").contains("names no review"));
+        fs::remove_file(&file).expect("none");
+        fs::create_dir(&file).expect("a folder");
+        lost().expect_err("unreadable");
     }
 
     /// An epic with one child, in a project that not all its readers can read, and a

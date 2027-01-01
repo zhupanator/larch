@@ -92,6 +92,7 @@ mod replying;
 mod reports;
 mod resolving;
 mod restricting;
+mod review_anew;
 pub mod review_cli;
 pub mod review_first;
 pub mod reviewers;

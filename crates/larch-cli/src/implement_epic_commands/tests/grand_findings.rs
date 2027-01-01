@@ -4,7 +4,7 @@
 pub mod grand_findings_tests {
     use super::super::{World, block_on, names, phases::phases_tests};
     use crate::{
-        implement_epic_commands::grand_findings::{publish, read},
+        implement_epic_commands::grand_findings::{before, publish, read},
         review_engine_commands::keeping::Keeper,
     };
     use larch_core::{
@@ -66,6 +66,7 @@ pub mod grand_findings_tests {
             let world = World::new(kind, n.epic);
             phases_tests::larch_runs(3);
             fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+            phases_tests::in_review(&world.run, 1);
             if n.epic.contains('#') {
                 world.forge.add_issue(n.epic, "the epic", "");
             }
@@ -95,6 +96,7 @@ pub mod grand_findings_tests {
         pub fn findings(&self, round: u8, project: &str, findings: Vec<Finding>) -> Findings {
             let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
             Findings {
+                review: None,
                 place: Place {
                     subject: self.world.run.epic(),
                     unit: self.unit.clone(),
@@ -211,6 +213,24 @@ pub mod grand_findings_tests {
                 }
             }
             assert_eq!(epic.read(&one.id()), Ok(None));
+        }
+    }
+
+    /// The next review posts its own record of the same round, and is shown the lost one's.
+    #[test]
+    fn a_later_review_posts_beside_a_lost_one() {
+        for kind in KINDS {
+            let (epic, n) = (Epic::new(kind), names(kind));
+            let (run, forge) = (&epic.world.run, &*epic.world.forge);
+            let one = epic.findings(1, n.lib, vec![finding(1, "C1-R1-B001", "it is late")]);
+            epic.publish(&one).expect("published");
+            let shown = || epic.keep(|keeper| block_on(before(forge, run, keeper)));
+            assert_eq!(shown(), Ok(Vec::new()));
+            crate::implement_epic_commands::progress::again(run).expect("anew");
+            let other = epic.findings(1, n.lib, vec![finding(1, "C1-R1-B001", "it is lost")]);
+            let first = epic.publish(&other).expect("published");
+            assert_eq!(epic.publish(&other), Ok(first));
+            assert_eq!(shown(), Ok(vec![one.public().expect("public")]));
         }
     }
 

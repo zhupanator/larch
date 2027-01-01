@@ -12,7 +12,7 @@ use super::{
     going_on::Verified,
     grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
     landed::merged_prs,
-    lift::{note_parts, with_note},
+    lift::{note_parts, note_without, with_note},
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
     table::{StateTable, Step, StepState, project_of},
@@ -32,6 +32,8 @@ use std::{
 };
 
 const ENTRY: &str = "repairs ";
+/// How an entry of a lost review begins, whose findings nobody has any more.
+const RETIRED: &str = "repaired in review ";
 const MARK: &str = "<!-- implement-epic:repairs ";
 const WAITS: &str = "<!-- implement-epic:repair-waits ";
 const COUNT: &str = "Findings to repair: ";
@@ -69,8 +71,31 @@ pub fn kept(saved: Option<&Step>, step: &Step) -> String {
     let project = |it: &Step| it.issue.as_deref().and_then(project_of).map(str::to_owned);
     let saved = saved.filter(|it| project(it) == project(step));
     let entries = saved.into_iter().flat_map(|it| note_parts(&it.note));
+    let retired: Vec<&str> = note_parts(&step.note).filter_map(of_retired).collect();
     (entries.filter(|it| is_entry(it)))
+        .filter(|it| !(it.strip_prefix(ENTRY)).is_some_and(|names| retired.contains(&names)))
         .fold(step.note.clone(), |text, entry| with_note(&text, entry))
+}
+
+/// The findings that the entry `part` of a lost review names.
+fn of_retired(part: &str) -> Option<&str> {
+    let (review, names) = part.strip_prefix(RETIRED)?.split_once(' ')?;
+    review
+        .bytes()
+        .all(|it| it.is_ascii_digit())
+        .then_some(names)
+}
+
+/// `note` once the records of `review` are lost: what its step repaired there is history,
+/// and no repair of a later review (#10677).
+#[must_use]
+pub fn retired(note: &str, review: u32) -> String {
+    let own = |it: &&str| it.starts_with(ENTRY) && is_entry(it);
+    let left = note_without(note, |it| own(&it));
+    (note_parts(note).filter(own)).fold(left, |note, it| {
+        let names = &it[ENTRY.len()..];
+        with_note(&note, &format!("{RETIRED}{review} {names}"))
+    })
 }
 
 /// How the name of a file begins that keeps something of a private finding on this
@@ -86,21 +111,41 @@ pub fn private_file(what: &str) -> String {
 /// Whether `part` of a note is one of [`noted`], and nothing else.
 #[must_use]
 pub fn is_entry(part: &str) -> bool {
-    part.strip_prefix(ENTRY).is_some_and(|names| {
+    let names = part.strip_prefix(ENTRY).or_else(|| of_retired(part));
+    names.is_some_and(|names| {
         names
             .split(' ')
             .all(|name| format!("o/r {name}").parse::<Reference>().is_ok())
     })
 }
 
-/// The findings that `step` repairs.
+/// The findings of the epic's present review that `step` repairs.
 #[must_use]
 pub fn repaired_by(step: &Step) -> Vec<Reference> {
+    named_by(step, |part| part.strip_prefix(ENTRY))
+}
+
+/// As [`repaired_by`], for the present review and each lost one.
+#[must_use]
+pub fn ever_repaired_by(step: &Step) -> Vec<Reference> {
+    named_by(step, |part| {
+        part.strip_prefix(ENTRY).or_else(|| of_retired(part))
+    })
+}
+
+/// The findings that `step` repaired in `review`, whose records are lost.
+#[must_use]
+pub fn repaired_before(step: &Step, review: u32) -> Vec<Reference> {
+    let of = format!("{RETIRED}{review} ");
+    named_by(step, |part| part.strip_prefix(&of))
+}
+
+fn named_by<'a>(step: &'a Step, names: impl Fn(&'a str) -> Option<&'a str>) -> Vec<Reference> {
     let Some(project) = step.issue.as_deref().and_then(project_of) else {
         return Vec::new();
     };
     let mut all: Vec<Reference> = Vec::new();
-    for entry in note_parts(&step.note).filter_map(|it| it.strip_prefix(ENTRY)) {
+    for entry in note_parts(&step.note).filter_map(names) {
         let read = entry.split(' ').map(|it| format!("{project} {it}").parse());
         // A sentence may begin with the same word.
         for one in read.collect::<Result<Vec<_>, _>>().unwrap_or_default() {
@@ -119,7 +164,7 @@ pub fn repaired_by(step: &Step) -> Vec<Reference> {
 pub fn plan_titles(epic: &str, table: &StateTable) -> BTreeMap<String, String> {
     let mut titles = BTreeMap::new();
     for step in &table.steps {
-        let findings = repaired_by(step);
+        let findings = ever_repaired_by(step);
         let (Some(first), Some(issue)) = (findings.first(), &step.issue) else {
             continue;
         };
@@ -625,7 +670,13 @@ fn redacted(text: &str) -> Result<String, String> {
 /// that it doesn't.
 #[must_use]
 pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference]) -> bool {
-    let shown = marked(body, epic, project);
+    // The mark of a review after the first names that too.
+    let plain = |line: &str| match line.split_once(&format!(" in {epic}, review ")) {
+        Some((names, _)) => format!("{names} in {epic} -->"),
+        None => line.to_owned(),
+    };
+    let lines: Vec<String> = body.lines().map(plain).collect();
+    let shown = marked(&lines.join("\n"), epic, project);
     (body.lines()).any(|line| [PLACES_KEPT, TEXT_KEPT].contains(&line.trim_end()))
         || !findings.iter().all(|it| shown.contains(it))
 }

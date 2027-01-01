@@ -4,6 +4,7 @@
 //! both fake forges.
 #[cfg(test)]
 mod split_start_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{Outcome, StepArgs, StepOnlyArgs, splitting, steps};
     use larch_core::implement_epic::{
@@ -694,10 +695,9 @@ mod split_start_tests {
         set_state(&world, "s4", StepState::Merged);
         set_state(&world, "s4-p2", StepState::Review);
         set_state(&world, "s4-p3", StepState::Merged);
-        assert_eq!(
-            close(&world).map(|outcome| outcome.lines),
-            Err("close refused: parts s4-p2 not merged".to_owned())
-        );
+        let refused = close(&world).expect_err("a part is left");
+        assert_eq!(refused, "close: parts s4-p2 not merged");
+        told_once("close", &refused);
         assert!(world.forge.state().issues[&issue(kind, 4)].open);
         set_state(&world, "s4-p2", StepState::Merged);
         let closed = lines(close(&world));

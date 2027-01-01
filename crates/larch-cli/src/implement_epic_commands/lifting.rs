@@ -134,20 +134,19 @@ pub(super) fn newest_carry(
 /// lock that can't be taken, writing nothing.
 pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: &Pace) -> Verb {
     if kind != WaitingKind::Question {
-        return Err("waiting-add refused: --lift binds a question".to_owned());
+        return Err("waiting-add: --lift binds a question".to_owned());
     }
     let holds = list(&args.holds);
     let dir = loop_dir(run).ok_or_else(|| {
-        "waiting-add refused: --lift needs the run's loop, which holds its bindings".to_owned()
+        "waiting-add: --lift needs the run's loop, which holds its bindings".to_owned()
     })?;
     let _ledger = hold_ledger(pace, &dir).map_err(|why| format!("{why}: nothing added"))?;
     let lock = StateLock::take(run, "waiting-add")?;
     let table = held_table(run, &holds)?;
     let (step, head) =
-        agreed_head(&table, &holds, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
+        agreed_head(&table, &holds, pr).map_err(|why| format!("waiting-add: {why}"))?;
     let mut why = format!("{}{}", one_line(&args.why), lift_suffix(pr, &head));
-    let newest =
-        newest_carry(run, &step, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
+    let newest = newest_carry(run, &step, pr).map_err(|why| format!("waiting-add: {why}"))?;
     if let Some((carry, file)) = newest
         && carry.not_carried.is_some()
         && carry.to == head
@@ -210,7 +209,7 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
 /// # Errors
 /// Refuses, writing nothing and saying why, when any of that fails.
 pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
-    let refused = |why: String| format!("waiting-settle refused: {why}; nothing settled");
+    let refused = |why: String| format!("waiting-settle: {why}; nothing settled");
     let dir = loop_dir(run);
     let _ledger = match &dir {
         Some(dir) => Some(hold_ledger(pace, dir).map_err(refused)?),

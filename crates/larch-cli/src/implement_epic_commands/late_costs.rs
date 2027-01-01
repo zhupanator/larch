@@ -6,7 +6,7 @@
 
 use super::{
     Run,
-    checkpoint::carry_costs,
+    checkpoint::{CARRYING, carry_costs},
     lasting::is_folder,
     ledger::{ledger, session_runs},
     lifting::loop_dir,
@@ -274,8 +274,12 @@ pub(super) fn first_gap(run: &Run) -> Result<Option<(String, String)>, String> {
 }
 
 /// Whether a session that `run` waits for has no work under way, or has by now settled
-/// what was open when it was recorded.
+/// what was open when it was recorded. Also whether the last carry was cut short: what it
+/// recorded is in no total of `run` yet.
 pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
+    if run.read(CARRIED_PARTIAL_FILE) == CARRYING {
+        return Ok(true);
+    }
     let waiting = run.read_kept(WAITING)?;
     let Some(dir) = loop_dir(run).filter(|_| !waiting.trim().is_empty()) else {
         return Ok(false);
@@ -303,12 +307,7 @@ pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
         return Ok(Vec::new());
     }
     let (_, key) = run.session();
-    // One that can't be read is written anew.
     let before = run.read_kept(CARRIED_PARTIAL_FILE).ok();
-    if before.is_none() {
-        // Where it can't be, nothing is recorded that couldn't be carried.
-        run.write(CARRIED_PARTIAL_FILE, "carrying\n")?;
-    }
     let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
     let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
         && !lines.iter().any(|line| line.starts_with("recorded "));

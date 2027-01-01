@@ -14,12 +14,15 @@ mod record_session_tests {
         blocks::{self, DurableState, comment_marker, compose_comments},
         cost::{
             AGENTS_HEADER, AgentRow, CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures,
-            prices::HEADER, render_agents, render_checkpoints, render_session,
+            cli::{calls_gap, review_gap},
+            prices::HEADER,
+            render_agents, render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
         ledger::LEDGER_HEADER,
         phases::{Position, Progress, Responsible},
         table::{StateTable, Step, StepKind},
+        withheld_words::WITHHELD,
     };
     use serde_json::json;
     use std::{collections::BTreeSet, fs, path::PathBuf};
@@ -753,6 +756,28 @@ mod record_session_tests {
                 .find(|line| line.contains(KEY))
                 .expect("row");
             assert!(row.contains("\t≥ 1.0000\t"), "{sessions}");
+        }
+    }
+
+    /// By hand no conversation is read again, so a gap of a review stands too, also where
+    /// the epic withheld its words.
+    #[test]
+    fn a_gap_of_a_review_stands_until_its_records_are_read() {
+        for gap in [
+            review_gap("conversation.json: cut"),
+            review_gap(WITHHELD),
+            calls_gap(WITHHELD),
+        ] {
+            let epic = names(ForgeKind::GitHub).epic;
+            let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");
+            let gap = format!("missing - {gap}\n");
+            earlier_costs_with(&world, epic, &[], &gap);
+            let mut args = args(epic, None, Some(KEY));
+            args.transcript = Some(transcript);
+            let printed = lines(record_session(&args));
+            assert_eq!(printed, [format!("recorded {KEY} ≥ 1.00 {epic}")]);
+            let costs = &marked(&world, epic, "costs", KEY)[0].body;
+            assert!(costs.contains(&gap), "{costs}");
         }
     }
 

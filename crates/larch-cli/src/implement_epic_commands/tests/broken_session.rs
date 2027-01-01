@@ -10,7 +10,7 @@ mod broken_session_tests {
     };
     use crate::implement_epic_commands::{
         ContinuationMarkArgs, FileArgs, RecoverArgs, Run, carrying,
-        checkpoint::checkpoint,
+        checkpoint::{CARRYING, checkpoint},
         instructions::{INSTRUCTIONS, mark},
         ledger::read_pairs,
         record_session::{self, Late, record},
@@ -21,7 +21,7 @@ mod broken_session_tests {
     };
     use larch_core::implement_epic::{
         blocks::{comment_marker, write_block},
-        cost::{AgentRow, Amount, CARRIED_FILE, cli},
+        cost::{AgentRow, Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, cli},
         forge::ForgeKind,
     };
     use serde_json::json;
@@ -761,6 +761,24 @@ mod broken_session_tests {
         agent(&looped, "a1", "session 1", None, Says::Ended);
         let line = format!("recorded {id} 0.50 {}", looped.epic);
         assert!(recovered(&second).contains(&line));
+        assert_eq!(carried(&second), (50, true));
+    }
+
+    /// A recorded session is never looked at again, so a carry that was cut short after the
+    /// recording is known by its mark, and made anew.
+    #[test]
+    fn a_carry_cut_short_is_made_anew() {
+        let kind = ForgeKind::GitHub;
+        let (looped, run) = first(kind);
+        agent(&looped, "a1", "session 1", None, Says::Ended);
+        call(&run, 1);
+        save(&looped, &run);
+        break_off(&looped);
+        let (second, _) = started(&looped, 2);
+        assert_eq!(carried(&second), (50, true));
+        fs::remove_file(second.path(CARRIED_FILE)).expect("not carried");
+        second.write(CARRIED_PARTIAL_FILE, CARRYING).expect("mark");
+        recovered(&second);
         assert_eq!(carried(&second), (50, true));
     }
 

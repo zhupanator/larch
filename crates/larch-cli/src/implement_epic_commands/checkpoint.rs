@@ -295,6 +295,9 @@ fn keep_continuation(run: &Run, text: Option<&str>) -> Result<String, String> {
     Ok(format!("continuation {}", path.display()))
 }
 
+/// The mark of a carry that is under way.
+pub(super) const CARRYING: &str = "carrying\n";
+
 /// Record the broken sessions of the run's loop `loop_dir` whose work has
 /// ended, then carry the costs ([`carry_rows`]). Those of one still at work are
 /// a fault, and incomplete (#9791).
@@ -305,6 +308,11 @@ pub(super) async fn carry_costs(
     key: &str,
     loop_dir: Option<&std::path::Path>,
 ) -> Vec<String> {
+    // Marked before anything is recorded: a recorded session is never looked at again, so a
+    // carry cut short has to be known by its mark ([`late_costs::any_ended`]).
+    if let Err(why) = run.write(CARRIED_PARTIAL_FILE, CARRYING) {
+        return vec![format!("carried unread {}", one_line_of(&why))];
+    }
     let ended = match loop_dir.filter(|dir| dir.is_dir()) {
         Some(dir) => record_ended(forge, run, dir).await,
         None => Recorded::default(),
@@ -336,10 +344,6 @@ async fn carry_rows(
     loop_dir: Option<&std::path::Path>,
     mut lines: Vec<String>,
 ) -> Vec<String> {
-    // Marked partial before reading, so a carry cut short stays marked.
-    if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
-        return vec![format!("carried unread {}", one_line_of(&why))];
-    }
     let comments = match session_comments(forge, epic).await {
         Ok(comments) => comments,
         Err(why) => {

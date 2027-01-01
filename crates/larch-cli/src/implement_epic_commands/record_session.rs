@@ -377,7 +377,7 @@ fn price_session<'a>(
     files: &[AgentFile],
     pricing: &Pricing,
     (session, recorded, earlier): (u32, &[String], Option<&Costs>),
-    (launches, run_gone): (CliCosts, bool),
+    (launches, run_gone): (Option<CliCosts>, bool),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
     let runs: Vec<&Run> = runs.collect();
@@ -405,7 +405,8 @@ fn price_session<'a>(
         Ok(cli) => cli,
         Err(why) => return Ok(Err(why)),
     };
-    cli.add(launches);
+    let review_read = launches.is_some();
+    cli.add(launches.unwrap_or_default());
     members.gaps.extend(cli.gaps);
     // The session is over: what the call spends is not in it yet.
     let running = |call| format!("{CALLS_GAP}: under way {call}");
@@ -423,7 +424,8 @@ fn price_session<'a>(
         members.gaps.extend(
             missing
                 .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
-                .filter(|(_, what)| !is_review_gap(what))
+                // One of the epic's review stands until its records are read again.
+                .filter(|(_, what)| !(review_read && is_review_gap(what)))
                 .map(|(_, what)| what.clone()),
         );
     }
@@ -626,7 +628,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
     // Those of a run that is there are among its calls.
     let launches = (late.loop_dir.as_deref())
         .filter(|_| run.is_none() && protocol::names_reviewers(protocol))
-        .map_or_default(|dir| launched_by(dir, key, late.review));
+        .and_then(|dir| launched_by(dir, key, late.review));
     let mut members = match price_session(
         run.iter().chain(&others),
         &steps,

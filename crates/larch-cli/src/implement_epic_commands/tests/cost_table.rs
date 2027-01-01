@@ -477,6 +477,21 @@ per 1,000 lines, the shared in                                         283.50";
         }
     }
 
+    /// The run's own session can't be priced now: what its comment has is no whole sum.
+    #[test]
+    fn a_session_that_cannot_be_priced_now_costs_at_least_its_last_comment() {
+        for kind in KINDS {
+            let world = fixture(kind, true, false, false);
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            world.run.write("protocol", "3\n").expect("protocol");
+            let printed = table_lines(&world.run, true).expect("table");
+            let lacks = "what it spent after its last published costs";
+            assert!(printed[0].contains(lacks), "{}", printed[0]);
+            let s4 = cells(&printed, "s4");
+            assert!(s4.iter().any(|cell| cell == "≥ 4.00"), "{s4:?}");
+        }
+    }
+
     /// Acceptance 5: without `--all`, the session's own step alone.
     #[test]
     fn one_session_leaves_out_a_step_only_an_earlier_session_worked() {

@@ -111,6 +111,7 @@ mod shared_note;
 mod splitting;
 mod step_log;
 mod steps;
+mod telling;
 mod unfinished;
 pub mod urgent;
 pub mod version;
@@ -2094,10 +2095,14 @@ pub struct LoopAnswerArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The question's `q<n>`, or under protocol 2 a person row's step.
-    #[arg(long)]
-    reference: String,
-    #[arg(long, allow_hyphen_values = true)]
-    answer: String,
+    #[arg(long, required_unless_present = "open", requires = "answer")]
+    reference: Option<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "reference")]
+    answer: Option<String>,
+    /// Only print the running session's questions that still wait for an
+    /// answer, as `loop-end` prints them, or `none`.
+    #[arg(long, conflicts_with_all = ["reference", "grant"])]
+    open: bool,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
     #[arg(long, value_parser = ["lift", "hold"])]

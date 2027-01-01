@@ -531,24 +531,38 @@ struct Found {
     run: Option<PathBuf>,
 }
 
+/// The session under way of the loop in `dir`, and its run if it has one: `None` between
+/// sessions, whose questions `asked.tsv` has.
+///
+/// # Errors
+/// Names a record that can't be read, or a run that is another epic's.
+pub(super) fn running(dir: &Path) -> Result<Option<(u32, Option<PathBuf>)>, String> {
+    let rows = ledger::ledger(dir)?;
+    let under_way = |last: &&larch_core::implement_epic::ledger::LedgerRow| {
+        last.verdict == "-" && !dir.join(ASKED).exists()
+    };
+    let Some(last) = rows.last().filter(under_way) else {
+        return Ok(None);
+    };
+    let epic = read(dir, "epic").trim().to_owned();
+    let run = session_run(dir, None, &epic, last.session, &last.id)?;
+    run.iter().try_for_each(|run| check_run_of(dir, run))?;
+    Ok(Some((last.session, run)))
+}
+
 /// Find `reference`'s question in the loop directory `dir`: in `asked.tsv`
 /// between sessions; while a session runs (its ledger line's verdict `-`
 /// and no `asked.tsv`), among the question and person rows of that
 /// session's run. A person row's question is its `why` (#9408).
 fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
-    let rows = ledger::ledger(dir)?;
-    let asked = dir.join(ASKED);
-    match rows.last() {
-        Some(last) if last.verdict == "-" && !asked.exists() => {
-            let epic = read(dir, "epic").trim().to_owned();
-            let n = last.session;
-            let run = session_run(dir, None, &epic, n, &last.id)?.ok_or_else(|| {
+    match running(dir)? {
+        Some((n, run)) => {
+            let run = run.ok_or_else(|| {
                 format!(
                     "{} asked no question, and session {n} has no run under way to answer one in",
                     dir.display()
                 )
             })?;
-            check_run_of(dir, &run)?;
             let row = questions(Some(&run))
                 .into_iter()
                 .find(|row| row.reference == reference)
@@ -564,7 +578,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                 run: Some(run),
             })
         }
-        _ => {
+        None => {
             let rows = parse_asked(&read(dir, ASKED))?;
             let row = rows
                 .into_iter()

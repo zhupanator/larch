@@ -866,12 +866,12 @@ roots = [
   "skills/shared/readability-style.md",
   "skills/shared/run-lifecycle.md",
 ]
-root-max-lines = 366
-root-max-tokens = 7541
-root-max-content-tokens = 7512
-closure-max-lines = 366
-closure-max-tokens = 7541
-closure-max-content-tokens = 7512
+root-max-lines = 367
+root-max-tokens = 7684
+root-max-content-tokens = 7655
+closure-max-lines = 367
+closure-max-tokens = 7684
+closure-max-content-tokens = 7655
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -949,12 +949,12 @@ roots = [
   "skills/implement-epic/references/v3/session.md",
 ]
 conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
-root-max-lines = 202
-root-max-tokens = 4845
-root-max-content-tokens = 4830
-closure-max-lines = 202
-closure-max-tokens = 4845
-closure-max-content-tokens = 4830
+root-max-lines = 203
+root-max-tokens = 4897
+root-max-content-tokens = 4881
+closure-max-lines = 203
+closure-max-tokens = 4897
+closure-max-content-tokens = 4881
 conditional-max-lines = 16
 conditional-max-tokens = 500
 conditional-max-content-tokens = 498
@@ -966,11 +966,11 @@ roots = [
   "skills/implement-epic/references/v3/owner.md",
 ]
 root-max-lines = 183
-root-max-tokens = 4102
-root-max-content-tokens = 4089
+root-max-tokens = 4123
+root-max-content-tokens = 4111
 closure-max-lines = 183
-closure-max-tokens = 4102
-closure-max-content-tokens = 4089
+closure-max-tokens = 4123
+closure-max-content-tokens = 4111
 
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"

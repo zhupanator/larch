@@ -1153,8 +1153,72 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 costs_comment("20260103T000000Z-00bb", 3, "9.0000", "9.0000", false),
                 costs_comment("20260104T000000Z-00cc", 4, "0.0050", "0.8000", true),
             ];
-            assert_eq!(value(&looped.start(), "spend"), "3.24\t0.8000\t0.8000");
+            // No state says which steps there are.
+            assert_eq!(value(&looped.start(), "spend"), "3.24\t-\t-");
         }
+    }
+
+    /// A costs comment whose agents' rows are `rows`, each of a step and its dollars.
+    fn charged_comment(n: u32, total: &str, rows: &[(&str, &str)], gap: &str) -> Comment {
+        let key = format!("2026010{n}T000000Z-00aa");
+        let mut comment = costs_comment(&key, n, total, "0.3100", true);
+        let mut text = String::new();
+        for (at, (step, cost)) in rows.iter().enumerate() {
+            let cell = |name: &str| match name {
+                "key" => format!("{key}.{n}"),
+                "agent" => format!("id-{n}-{at}"),
+                "item" => (*step).to_owned(),
+                "role" => "own".to_owned(),
+                "model" => "m".to_owned(),
+                "cost" => (*cost).to_owned(),
+                "first" | "last" => format!("2026-01-0{n}T00:0{at}:00Z"),
+                "description" => format!("{step} own"),
+                "first_id" | "last_id" | "held_ids" | "billing" => "-".to_owned(),
+                _ => "0".to_owned(),
+            };
+            let row: Vec<String> = AGENTS_HEADER.split('\t').map(cell).collect();
+            let _ = writeln!(text, "{}", row.join("\t"));
+        }
+        let agents = format!("{AGENTS_HEADER}\n");
+        comment.body = comment.body.replace(&agents, &format!("{agents}{text}"));
+        comment.body = comment
+            .body
+            .replace("\ntable session", &format!("{gap}\ntable session"));
+        comment
+    }
+
+    /// #10686: the averages are of the steps and the sessions of the sum, in a run that
+    /// goes on in a new loop too, and `-` where nobody can know them.
+    #[test]
+    fn the_averages_cover_what_the_sum_covers() {
+        use larch_core::implement_epic::table::{StateTable, Step, StepKind};
+        let steps = |done: usize| {
+            let names = ["a", "b", "c", "d"].into_iter().enumerate();
+            let steps = names.map(|(at, name)| {
+                let mut step = Step::new(name, StepKind::Issue, None);
+                if at < done {
+                    step.state = [StepState::Done, StepState::Merged][at % 2];
+                }
+                step
+            });
+            StateTable::new(steps.collect())
+        };
+        let first = charged_comment(1, "7.0000", &[("a", "4.0000"), ("b", "1.0000")], "");
+        // The session of a new loop, which finished no step: its own average says little.
+        let second = [("b", "1.0000"), ("c", "0.3000"), ("-", "0.2000")];
+        let second = charged_comment(2, "2.0000", &second, "");
+        let all = [first.clone(), second];
+        let spend = |comments: &[Comment], done| ledger::spend_line(comments, Some(&steps(done)));
+        assert_eq!(spend(&all, 2), "spend\t9.00\t3.00\t2.10");
+        // `d` cost nothing that larch knows of: it counts in neither.
+        assert_eq!(spend(&all, 4), "spend\t9.00\t2.10\t2.10");
+        assert_eq!(spend(&all, 0), "spend\t9.00\t-\t2.10");
+        let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "missing - lost\n");
+        let short = [first.clone(), short];
+        assert_eq!(spend(&short, 2), "spend\t9.00\t≥ 2.50\t≥ 1.77");
+        let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");
+        unread.body = unread.body.replace("table agents", "table other");
+        assert_eq!(spend(&[first, unread], 2), "spend\t≥ 7.00\t-\t-");
     }
 
     // ---- Questions and answers ledger (#9159) ------------------------------

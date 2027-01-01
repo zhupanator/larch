@@ -19,7 +19,7 @@ use super::{
 use larch_core::implement_epic::{
     authority, deciding, elsewhere,
     lift::with_note,
-    parse_utc,
+    parse_utc, protocol,
     sync::{is_any_closed_early_question, is_closed_early_question},
     table::{Step, WaitingKind, WaitingRow, one_line},
     timeline::{self, Form as _},
@@ -97,6 +97,14 @@ fn is_pause(why: &str) -> bool {
 /// Whether the question `row` is the operator's.
 pub(super) fn is_wall(row: &WaitingRow) -> bool {
     matches!(way(row), Way::Wall)
+}
+
+/// Whether `row`, a question or person row of `run`, waits for the operator: the run
+/// decides by itself what is no wall.
+pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
+    row.kind != WaitingKind::Question
+        || is_wall(row)
+        || !run.protocol().is_ok_and(protocol::decides_alone)
 }
 
 /// The questions of `run` that are no wall, and that the operator hasn't answered.

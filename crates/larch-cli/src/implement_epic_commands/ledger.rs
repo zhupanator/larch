@@ -9,7 +9,7 @@ use super::{
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
     brief_place, check_pin, check_run_of,
-    deciding_alone::is_wall,
+    deciding_alone::is_operators,
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
@@ -25,6 +25,7 @@ use larch_core::implement_epic::{
         Amount, parse_dollars4,
         prices::{PriceTable, row_model},
     },
+    cost_table::{Charged, by_step},
     evidence::Evidence,
     forge::{Comment, EpicView, Moved},
     grants::Grant,
@@ -42,10 +43,10 @@ use larch_core::implement_epic::{
         render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    parse_utc, protocol, read_optional,
+    parse_utc, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars},
-    table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
+    table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
 use std::{
@@ -342,16 +343,18 @@ pub fn now_millis() -> String {
 }
 
 /// `spend`, from the trusted costs comments: the sum of each session's own
-/// row's `total`, to two places, then the newest such row's averages.
+/// row's `total`, to two places, then what a finished and a started step of
+/// `table` cost on average in those same sessions: `-` where that can't be known.
 #[must_use]
-pub fn spend_line(comments: &[Comment]) -> String {
+pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
     let gathered = gather(comments);
     // A session whose total can't be read leaves the sum at least the rest.
     let mut total = Amount::ZERO;
     if gathered.faults.iter().any(|fault| fault.unreadable) {
         total = total.lacking();
     }
-    let mut newest = None;
+    let mut is_any = false;
+    let mut sessions = Vec::new();
     for (key, named) in &gathered.sessions {
         let costs = named
             .get("costs")
@@ -361,18 +364,52 @@ pub fn spend_line(comments: &[Comment]) -> String {
             .and_then(|row| Amount::parse(row.get("total")?, parse_dollars4))
             .unwrap_or(Amount::Unknown);
         total = total.plus(cost);
-        newest = row.cloned().or(newest);
+        is_any |= row.is_some();
+        if let Some((costs, bad)) = costs {
+            let gap = |(_, what): &(String, String)| what.clone();
+            let missing = costs.missing.iter().filter(|(item, _)| item == "-");
+            sessions.push(Charged {
+                key: key.clone(),
+                missing: missing.map(gap).chain(bad).collect(),
+                rows: costs.rows,
+                ..Charged::default()
+            });
+        }
     }
-    let Some(row) = newest else {
+    if !is_any {
         return "spend\tnone".to_owned();
+    }
+    // A session whose rows are missing may have charged any step, or none.
+    let is_whole = sessions.len() == gathered.sessions.len()
+        && !gathered.faults.iter().any(|fault| fault.unreadable);
+    let steps = table.filter(|_| is_whole).map_or_default(|table| {
+        let names: Vec<&str> = table.steps.iter().map(|step| step.name.as_str()).collect();
+        let charged = by_step(&sessions, &names);
+        table.steps.iter().zip(charged).collect::<Vec<_>>()
+    });
+    let average = |counts: &dyn Fn(StepState) -> bool| {
+        let of = |(step, cost): &(&Step, Option<Amount>)| cost.filter(|_| counts(step.state));
+        let costs: Vec<Amount> = steps.iter().filter_map(of).collect();
+        let sum: Amount = costs.iter().copied().sum();
+        let each = sum.map(|sum| sum / costs.len().max(1) as u128);
+        let shown = each.show(shown_dollars);
+        if costs.is_empty() || shown == "?" {
+            "-".to_owned()
+        } else {
+            shown
+        }
     };
-    let cell = |name: &str| row.get(name).cloned().unwrap_or_else(|| "-".to_owned());
     format!(
         "spend\t{}\t{}\t{}",
-        total.show(|cost| dollars(to_cents(u64::try_from(cost).unwrap_or(u64::MAX)))),
-        cell("average_finished"),
-        cell("average_started")
+        total.show(shown_dollars),
+        average(&|state| matches!(state, StepState::Merged | StepState::Done)),
+        average(&|_| true)
     )
+}
+
+/// Ten-thousandths of a dollar, to two places.
+fn shown_dollars(cost: u128) -> String {
+    dollars(to_cents(u64::try_from(cost).unwrap_or(u64::MAX)))
 }
 
 /// Whether session `n`'s continuation `file` of `epic`, the session with
@@ -822,7 +859,7 @@ pub fn start_session(
         .as_ref()
         .map(|state| tabbed(&blocks::steps_line(&state.table)));
     let given = delivery(dir, state.as_ref(), &body)?;
-    let spend = spend_line(start.comments);
+    let spend = spend_line(start.comments, state.as_ref().map(|state| &state.table));
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
     let skill = skill_tabbed(&(start.skill)(start.new_loop)?);
@@ -1472,8 +1509,7 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, Str
     }
     // The next session decides by itself what is no wall (#10679).
     let own = run.and_then(|run| Run::open(run).ok());
-    let alone = own.is_some_and(|run| run.protocol().is_ok_and(protocol::decides_alone));
-    asked.retain(|row| !alone || row.kind != WaitingKind::Question || is_wall(row));
+    asked.retain(|row| own.as_ref().is_none_or(|run| is_operators(run, row)));
     Ok(asked)
 }
 
@@ -2006,6 +2042,9 @@ fn conclude_as(
         rows[at].continuation = file;
     }
     keep_stop(dir, &rows[at], ended.as_deref(), stop)?;
+    if let Some(run) = ended.filter(|_| lines[0].starts_with("ask\t")) {
+        super::telling::asked_at_end(dir, &Run { dir: run })?;
+    }
     if let Some((_, keep_lines)) = relocated {
         keep_lines(&lines)?;
     }

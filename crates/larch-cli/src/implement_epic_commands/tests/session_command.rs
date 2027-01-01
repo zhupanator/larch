@@ -1037,7 +1037,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         outcomes::keep(&dir, "a:land-1:refused", &[]).expect("kept");
         host.ask("a");
         assert_eq!(host.next(), "start c.1");
-        assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");
+        assert_eq!(
+            host.started("c.1", "id-c", "c own"),
+            "send notice:questions"
+        );
+        assert_eq!(host.after(&["--done", "notice:questions"]), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 0);
         host.run.save_waiting(&[]).expect("settled");
         // The landing is a job of the session's, once, and holds its step.
@@ -1357,6 +1361,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         host.ask("b");
         fs::write(&words, "damaged\n").expect("damaged");
         assert_eq!(host.next(), "judge inbox");
+        assert_eq!(host.next(), "send notice:questions");
         assert_eq!(host.next(), "wait -");
         fs::remove_file(&words).expect("settled");
         assert_eq!(host.next(), "start c.1");
@@ -1759,6 +1764,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::write(&answers, format!("{ANSWERED_HEADER_60}\n{row}\n")).expect("answered");
         assert_eq!(host.next(), "start a.1");
         assert_eq!(host.started("a.1", "id-a", "a own"), "judge unmatched");
+        assert_eq!(host.next(), "send notice:questions");
         assert_eq!(host.next(), "wait -");
         host.finish("a");
         host.hand_back_read("a");

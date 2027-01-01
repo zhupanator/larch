@@ -135,6 +135,7 @@ mod spied_clis;
 mod split_start;
 mod step_panel;
 mod tables_v2;
+mod telling;
 mod timeline;
 mod transcripts;
 mod trip_outcomes;

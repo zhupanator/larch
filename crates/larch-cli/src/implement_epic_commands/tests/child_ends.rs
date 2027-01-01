@@ -159,7 +159,11 @@ mod child_ends_tests {
             answers(&host, "a", "escalate", &line);
             answers(&host, "b", "more", "left: none");
             assert_eq!(host.next(), "wake b.2");
-            assert_eq!(host.started("b.2", "id-b", "b own"), "wait -");
+            assert_eq!(
+                host.started("b.2", "id-b", "b own"),
+                "send notice:questions"
+            );
+            assert_eq!(host.next(), "wait -");
             let rows = host.run.waiting().expect("rows");
             let [row] = &rows[..] else {
                 panic!("{rows:?}");

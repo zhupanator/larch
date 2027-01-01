@@ -3,7 +3,7 @@
 mod review_engine_costs_tests {
     use super::super::{
         call::{CallId, Duty},
-        conversation::{Conversation, End, Launched, Ran, Reply, RunsOn, Spent, Terms},
+        conversation::{Conversation, End, Lack, Launched, Ran, Reply, RunsOn, Spent, Terms},
         costs::{ExecutionKey, rows, table},
         panel::Setup,
         subject::{Assignment, Party, Place, Unit},
@@ -200,7 +200,7 @@ mod review_engine_costs_tests {
         assert_eq!(
             data.expect("its row")[1..],
             [
-                "data", "search", "2", "0", "0", "3000/0/0", "3.00", "0", "0/0/0"
+                "data", "search", "2", "0", "0", "0", "3000/0/0", "3.00", "0", "0/0/0"
             ]
         );
     }
@@ -367,6 +367,7 @@ mod review_engine_costs_tests {
         let mut all = Conversation::new(&first);
         let refused = || End::Refused {
             why: "no answer in form".to_owned(),
+            of: Some(Lack::Form),
         };
         make(
             &mut all,
@@ -411,14 +412,77 @@ mod review_engine_costs_tests {
         let kept = kept_trip_record(&trip.lines).expect("kept");
         assert!(kept.contains("kind review"), "{kept}");
         let table = table(&recorded(&rows).rows);
-        let shown: Vec<&[String]> = table[1..].iter().map(|row| &row[..5]).collect();
+        let shown: Vec<&[String]> = table[1..].iter().map(|row| &row[..6]).collect();
         assert_eq!(
             shown,
             [
-                ["epic-judge", "-", "sort", "2", "1"],
-                ["epic-judge-substitute", "-", "sort", "1", "0"],
+                ["epic-judge", "-", "sort", "2", "1", "1"],
+                ["epic-judge-substitute", "-", "sort", "1", "0", "0"],
             ]
         );
+    }
+
+    /// #10722: only an attempt after an answer that was refused for its form counts as
+    /// one for the form.
+    #[test]
+    fn the_calls_repeated_for_their_form_are_counted() {
+        let refused = |of| End::Refused {
+            why: "no".to_owned(),
+            of,
+        };
+        let lost = End::SessionLost {
+            why: "no".to_owned(),
+        };
+        for (first, count) in [
+            (refused(Some(Lack::Form)), "1"),
+            (refused(Some(Lack::Content)), "0"),
+            (refused(None), "0"),
+            (timed_out(), "0"),
+            (lost, "0"),
+        ] {
+            let judge = |attempt| call("child-judge", "whole", Duty::Sort, 1, attempt);
+            let mut all = Conversation::new(&judge(1));
+            for (attempt, end) in [(1, first), (2, End::Answered)] {
+                let spent = Some(whole(u64::from(attempt)));
+                make(&mut all, &judge(attempt), terms("run-1", 1), end, spent);
+            }
+            let of = |rows: &[AgentRow]| table(&recorded(rows).rows);
+            let mut made = rows(&all, "run-1");
+            let whole = of(&made);
+            assert_eq!(whole[0][4..6], ["Retries", "For the form"]);
+            assert_eq!(whole[1][3..6], ["2", "1", count]);
+            // The session that made only the second call says it too.
+            assert_eq!(of(&made.split_off(1))[1][3..6], ["1", "1", count]);
+        }
+    }
+
+    /// A launch that was stopped or never began is made again as the same attempt: one call
+    /// for the form, or none while nothing ran.
+    #[test]
+    fn a_stopped_launch_repeats_nothing() {
+        let judge = |attempt| call("child-judge", "whole", Duty::Sort, 1, attempt);
+        let mut all = Conversation::new(&judge(1));
+        let refused = End::Refused {
+            why: "no".to_owned(),
+            of: Some(Lack::Form),
+        };
+        make(&mut all, &judge(1), terms("run-1", 1), refused, None);
+        let second = judge(2);
+        all.plan(&second, &metered()).expect("planned");
+        all.start(&second, terms("run-1", 1)).expect("started");
+        all.again(&reply(&second, 1, whole(0))).expect("stopped");
+        let shown = |all: &Conversation| {
+            let table = table(&recorded(&rows(all, "run-1")).rows);
+            table[1][5].clone()
+        };
+        assert_eq!(shown(&all), "0");
+        all.plan(&second, &metered()).expect("planned again");
+        all.start(&second, terms("run-1", 1))
+            .expect("started again");
+        let brought = reply(&second, 2, whole(1));
+        all.end(&second, End::Answered, Some(&brought))
+            .expect("ended");
+        assert_eq!(shown(&all), "1");
     }
 
     /// What a subscription pays, what is metered and what is unknown stay apart.
@@ -444,7 +508,16 @@ mod review_engine_costs_tests {
         let table = table(&recorded(&found).rows);
         assert_eq!(
             table[1][3..],
-            ["3", "0", "1", "2000/0/0", "\u{2265} 2.00", "1", "9000/0/0"]
+            [
+                "3",
+                "0",
+                "0",
+                "1",
+                "2000/0/0",
+                "\u{2265} 2.00",
+                "1",
+                "9000/0/0"
+            ]
         );
     }
 }

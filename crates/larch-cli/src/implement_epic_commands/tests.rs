@@ -526,27 +526,31 @@ fn words(call: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// A filled brief as its agent reads it: each name of its **Paths** line
-/// (`brief::name_paths`) replaced by its path, as a command has it, and the line left out.
+/// The names that the **Paths** line of `brief` gives (`brief::name_paths`), each with its
+/// path as a command has it, and that line.
+fn named_paths(brief: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+    use larch_core::implement_epic::brief::{IN_A_COMMAND, PATHS};
+    let line = brief.lines().find(|line| line.starts_with(PATHS))?;
+    let words: Vec<&str> = line.split('`').collect();
+    let names = words.iter().enumerate();
+    let names = names.filter(|(_, name)| name.starts_with('<') && name.ends_with('>'));
+    let names = names.map(|(at, name)| {
+        let has_both = words.get(at + 3) == Some(&IN_A_COMMAND);
+        (*name, words[if has_both { at + 4 } else { at + 2 }])
+    });
+    Some((line, names.collect()))
+}
+
+/// A filled brief as its agent reads it: each name of its **Paths** line replaced by its
+/// path, and the line left out.
 fn expanded(brief: &str) -> String {
-    let Some(line) = brief.lines().find(|line| line.starts_with("**Paths**")) else {
+    let Some((line, names)) = named_paths(brief) else {
         return brief.to_owned();
     };
-    let words: Vec<&str> = line.split('`').collect();
-    let names = words
-        .iter()
-        .enumerate()
-        .filter(|(_, name)| name.starts_with('<') && name.ends_with('>'))
-        .map(|(at, name)| {
-            let has_both = words.get(at + 3) == Some(&", in a command ");
-            (name, words[if has_both { at + 4 } else { at + 2 }])
-        });
-    names.fold(
+    let plugin = names[0].1;
+    names.iter().fold(
         brief.replacen(&format!("\n{line}\n"), "", 1),
-        |text, (name, path)| {
-            let path = path.replace("<plugin>", words[3]);
-            text.replace(name, &path)
-        },
+        |text, (name, path)| text.replace(name, &path.replace("<plugin>", plugin)),
     )
 }
 

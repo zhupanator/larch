@@ -3,7 +3,7 @@
 //! changed, and what a call by handle prints names the run by it.
 #[cfg(test)]
 mod handle_tests {
-    use super::super::{ODD_FOLDER, World, names, without_digest};
+    use super::super::{ODD_FOLDER, World, names, without_digest, words as of_shell};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Run, allowance, argument,
         bindings::set_test_var,
@@ -597,12 +597,22 @@ mod handle_tests {
         ] {
             assert_eq!(shown(&same), same);
         }
-        let spaced =
-            format!("--pr-text '{run}/steps/s1/PR it'\"'\"'s.md' --clone '{run}/steps/s1/a$'");
-        assert_eq!(
-            shown(&spaced),
-            format!("--pr-text '{run}/steps/s1/PR it'\"'\"'s.md' --clone 'steps/s1/a$'")
-        );
+        for (file, comes_back) in [
+            ("PR it's.md", false),
+            ("users' guide.md", false),
+            ("it's-a$.md", true),
+        ] {
+            let path = world.run.dir.join("steps/s1").join(file);
+            let line = shown(&format!(
+                "log --handle {handle} --file {} --phase note",
+                argument(&path)
+            ));
+            assert_eq!(line.contains(&run), !comes_back, "{line}");
+            let given = of_shell(&line).expect("a command");
+            let given: Vec<&str> = given.iter().map(String::as_str).collect();
+            let back = put(&given).expect("log");
+            assert!(back.contains(&path.display().to_string()), "{back:?}");
+        }
         assert_eq!(
             shown(&format!(
                 "then `settle --dir {run}/steps/s1 --round 1` and `log --run {run} --step s1`"

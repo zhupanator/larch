@@ -715,8 +715,10 @@ pub(super) fn shown(line: &str) -> String {
         let mut parts = after.split('/');
         // [`expand`] takes no path with a space in it. Only a quoted one has any.
         let has_space = before.ends_with('\'') && {
-            let end = after.find("' ").unwrap_or(after.len());
-            after[..end].contains(char::is_whitespace)
+            // How `shell_quote` writes a quote within the quotes.
+            let after = after.replace(r#"'"'"'"#, "");
+            let (path, _) = after.split_once('\'').unwrap_or((&after, ""));
+            path.contains(char::is_whitespace)
         };
         let taken_back = parts.next() == Some("steps")
             && !matches!(parts.nth(1), Some(CLONES | "bgjob"))

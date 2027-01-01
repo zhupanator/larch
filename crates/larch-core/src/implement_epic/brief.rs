@@ -892,7 +892,7 @@ pub fn name_paths(role: Role, template: &str, root: &str) -> String {
     };
     let mut named = name_root(template, root);
     let mut line = format!(
-        "**Paths**, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`"
+        "{PATHS}, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`"
     );
     for (name, place) in places {
         named = named.replace(place, name);
@@ -902,19 +902,28 @@ pub fn name_paths(role: Role, template: &str, root: &str) -> String {
     format!("{title}\n\n{line}.\n{rest}")
 }
 
+/// How the line of names begins.
+pub const PATHS: &str = "**Paths**";
+/// What stands in it between a path as it is and the one for a command.
+pub const IN_A_COMMAND: &str = ", in a command ";
+
 /// `filled`, a brief whose line of names has some of `paths` quoted for a shell, with
 /// each such path also as it is: a file or a hand-back has no use for the quotes (#10670).
 #[must_use]
 pub fn tell_plain(filled: String, paths: &[&Path]) -> String {
-    paths.iter().fold(filled, |text, path| {
+    let Some(line) = filled.lines().find(|line| line.starts_with(PATHS)) else {
+        return filled;
+    };
+    let told = paths.iter().fold(line.to_owned(), |line, path| {
         let plain = path.display().to_string();
         let quoted = shell_quote(&plain);
         if plain == quoted {
-            return text;
+            return line;
         }
-        let both = format!("` is `{plain}`, in a command `{quoted}`");
-        text.replacen(&format!("` is `{quoted}`"), &both, 1)
-    })
+        let both = format!("` is `{plain}`{IN_A_COMMAND}`{quoted}`");
+        line.replacen(&format!("` is `{quoted}`"), &both, 1)
+    });
+    filled.replacen(line, &told, 1)
 }
 
 /// `part`, which joins the brief of `role` in `run`, by the names that the
@@ -3082,6 +3091,21 @@ mod tests {
 
     // #9827, item 10: a filled brief states each path once, under names that
     // it uses, and a template with no names repeats no path.
+    /// #10670: what a brief quotes of others stays as it was written.
+    #[test]
+    fn only_the_line_of_names_tells_both_forms_of_a_path() {
+        let rest = "**Context**: The argument `--run` is `'/a b'`.";
+        let brief = format!("T\n\n**Paths**: `<run>` is `'/a b'`, `<x>` is `/x`.\n{rest}\n");
+        let paths = [Path::new("/a b"), Path::new("/x")];
+        assert_eq!(
+            tell_plain(brief, &paths),
+            format!(
+                "T\n\n**Paths**: `<run>` is `/a b`, in a command `'/a b'`, `<x>` is `/x`.\n{rest}\n"
+            )
+        );
+        assert_eq!(tell_plain(rest.to_owned(), &paths), rest);
+    }
+
     #[test]
     fn a_filled_brief_states_each_path_once() {
         const ROOT: &str = "/plugins/larch/59.0.0";

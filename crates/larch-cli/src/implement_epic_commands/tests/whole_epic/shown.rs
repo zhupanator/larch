@@ -3,7 +3,7 @@
 #[cfg(test)]
 pub(in super::super) mod shown_tests {
     use super::super::{
-        super::words,
+        super::{named_paths, words},
         whole_epic_tests::{Plot, Whole},
     };
     use larch_core::implement_epic::{
@@ -88,15 +88,11 @@ pub(in super::super) mod shown_tests {
 
     /// `text` with the paths typed out that a brief gives once, in its first lines.
     pub fn typed_out(text: &str) -> String {
-        let given = text.lines().find(|it| it.starts_with("**Paths**"));
-        let named = Regex::new(r"`(<[a-z ]+>)` is `([^`]+)`(?:, in a command `([^`]+)`)?")
-            .expect("a pattern");
         let mut whole = text.to_owned();
         // A path can begin with one that was given before it.
-        let all: Vec<_> = named.captures_iter(given.unwrap_or_default()).collect();
-        for one in all.iter().rev() {
-            let path = one.get(3).map_or(&one[2], |quoted| quoted.as_str());
-            whole = whole.replace(&one[1], path);
+        let (_, names) = named_paths(text).unwrap_or_default();
+        for (name, path) in names.iter().rev() {
+            whole = whole.replace(name, path);
         }
         whole
     }

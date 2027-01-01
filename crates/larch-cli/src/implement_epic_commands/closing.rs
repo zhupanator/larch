@@ -12,12 +12,17 @@ use super::{
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
     cost_table, epic_check, epic_resolution,
-    finding::judged::{in_dir, of_epic},
+    finding::{
+        OUTSIDE,
+        judged::{in_dir, of_epic},
+    },
     issuing, landed, lasting,
     lifting::loop_dir,
     progress,
     readers::{self, Readers},
-    recovering, repair_children, revision, session_requests,
+    recovering, repair_children, revision,
+    rule_change::RULE,
+    session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -199,8 +204,8 @@ pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, S
     })
 }
 
-/// The files that keep the private findings: those of the repairs, in every run of the
-/// loop, and of what stays. A step's file that a later run has too is told once.
+/// The files that keep what is private: the findings of the repairs, and the work and the
+/// rules' changes that were not told, in every run of the loop, and of what stays. A step's file that a later run has too is told once.
 pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
     let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
     runs.push(run.dir.clone());
@@ -212,7 +217,11 @@ pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
         for step in steps.into_iter().filter(|it| it.is_dir()) {
             for file in in_dir(&step)? {
                 let name = file.file_name().unwrap_or_default().to_owned();
-                if name.to_string_lossy().starts_with(PRIVATE_FILE) {
+                let begins = [PRIVATE_FILE, OUTSIDE, RULE];
+                if begins
+                    .iter()
+                    .any(|it| name.to_string_lossy().starts_with(it))
+                {
                     let step = step.file_name().unwrap_or_default().to_owned();
                     // Each session has notes of its own.
                     let of = (step == NOTES).then(|| file.clone());

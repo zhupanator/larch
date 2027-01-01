@@ -250,10 +250,7 @@ impl Merged<'_> {
             begin: &first,
             ..*calls
         };
-        let note = of.note.to_owned()
-            + &returning(&known_defects(&earlier)?, &known)
-            + &already_named(&noted);
-        let of = &Check { note: &note, ..*of };
+        let directions = returning(&known_defects(&earlier)?, &known) + &already_named(&noted);
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,
@@ -261,7 +258,7 @@ impl Merged<'_> {
         };
         let mut material = material(self.snapshot, self.map, self.described)?;
         add_architecture(&mut material, (self.snapshot, self.trees), self.changes)?;
-        let checked = match self.checked(of, &keeper, (&material, &known), calls)? {
+        let checked = match self.checked(of, &keeper, (&material, &known, &directions), calls)? {
             Ok(checked) => checked,
             Err(held) => return Ok(Err(Stand::Held(held))),
         };
@@ -337,7 +334,7 @@ impl Merged<'_> {
         &self,
         of: &Check<'_>,
         keeper: &Keeper<'_>,
-        (material, before): (&[(String, String)], &[Inventory]),
+        (material, before, directions): (&[(String, String)], &[Inventory], &str),
         calls: &Calls<'_>,
     ) -> Result<Result<Vec<Checked>, Held>, String> {
         let roles = of.roles.iter().map(|it| Party::new(it));
@@ -352,6 +349,7 @@ impl Merged<'_> {
         let repairs = RecordRef::of(of.repairs, &write(of.repairs)?);
         let material = Material {
             note: of.note,
+            directions,
             repairs: of.repairs,
             changes: self.changes,
             review: material,

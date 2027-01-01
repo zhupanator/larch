@@ -17,10 +17,22 @@ use std::fmt::Write as _;
 
 const CHECK: &str = include_str!("../../../../skills/shared/review/check.md");
 
+/// The heading of what a checker may raise once more, in [`Material::directions`].
+pub const AGAIN: &str = "## What to raise again";
+
+/// [`Material::directions`] of a child's round that a repair was checked before.
+#[must_use]
+pub fn returned() -> String {
+    format!("\n{AGAIN}\n\nA defect of `raised.md` that was repaired and is back.\n")
+}
+
 /// Everything a check is about.
 pub struct Material<'a> {
-    /// The step's note.
+    /// What the change is about, in the words of its author and of the plan: evidence.
     pub note: &'a str,
+    /// What larch itself tells the checker of this round. It stands in the brief, since
+    /// no text beside that can give leave.
+    pub directions: &'a str,
     pub repairs: &'a Repairs,
     /// One for each PR, in the order of the repairs' revisions.
     pub changes: &'a [PrChange],
@@ -118,6 +130,7 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
     if material.repairs.only_repairs {
         text.push_str(&only_repairs());
     }
+    text.push_str(material.directions);
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");

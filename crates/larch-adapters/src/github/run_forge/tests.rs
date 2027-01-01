@@ -7447,8 +7447,11 @@ pub(super) mod github_run_forge_tests {
                 target(&ext, Some(&other), &[]),
                 Expected::Checks("rel has the check pr".to_owned()),
             ),
-            // It comes for a push to the target alone.
-            (target(&ext, Some(&none), &[]), Expected::Nothing),
+            // It comes late, or for a push to the target alone (#10537).
+            (
+                target(&ext, Some(&none), &[]),
+                Expected::OnTarget("rel has the check ext".to_owned()),
+            ),
             (target(&none, None, &[]), Expected::Nothing),
             // Its files say of GitHub's own whether it runs.
             (target(&none, None, &["push"]), Expected::Nothing),

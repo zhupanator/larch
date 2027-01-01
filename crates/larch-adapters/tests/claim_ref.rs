@@ -83,6 +83,15 @@ fn a_project_that_takes_no_such_push_is_told_from_a_failure() {
     assert!(gone.is_err());
 }
 
+/// Git makes no commit of an empty text. No server was asked.
+#[test]
+fn a_commit_that_fails_here_is_no_refusal() {
+    let (_root, url) = project();
+    let write = (CLAIMS.write)(&url, None, Some(""));
+    let failed = write.expect_err("a failure");
+    assert!(failed.detail.contains("can't commit the claim"), "{failed:?}");
+}
+
 /// A failure that may pass is no refusal, whatever the project's address holds.
 #[test]
 fn a_ref_that_is_locked_for_a_moment_is_no_refusal() {

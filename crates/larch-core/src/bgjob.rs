@@ -3945,7 +3945,7 @@ mod tests {
             assert!(read_entry(&row).is_none());
             // The listing has the damaged text when it looks at the row's log.
             let heal = move || fs::write(&row, text).expect("whole row");
-            AFTER_SEEN.set(Some((job.stdout_log.clone(), Box::new(heal))));
+            AFTER_SEEN.set(Some((job.stdout_log, Box::new(heal))));
             let host = LivenessHost {
                 live,
                 current_pid: 0,

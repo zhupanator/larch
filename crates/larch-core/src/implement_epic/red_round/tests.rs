@@ -706,10 +706,10 @@ mod red_round_tests {
             logs
         };
         let left = |old: usize, new: usize| {
-            let mut red = round((1, HEAD), &checks, &read(old), &[]);
+            let mut first = round((1, HEAD), &checks, &read(old), &[]);
             let answered = fixed(Some("r1-g1 f1: it needs #12"));
-            answer(&mut red, "job-1", &answered).expect("answered");
-            let next = round((2, NEXT), &checks, &read(new), &[red]);
+            answer(&mut first, "job-1", &answered).expect("answered");
+            let next = round((2, NEXT), &checks, &read(new), &[first]);
             let all = next.jobs[0].unread.iter().map(|it| it.left);
             all.collect::<Vec<_>>()
         };

@@ -30,6 +30,7 @@ use larch_core::{
     },
     review_engine::{
         call::Duty,
+        checked::ultra_serious,
         claims::Inventory,
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
@@ -253,6 +254,7 @@ impl Review<'_> {
             material: &material,
             keeper: self.keeper,
             panel: self.panel,
+            only_repairs: false,
         };
         let sorted = match settling.settled(&found, &earlier, calls, tell)? {
             Ok(sorted) => sorted,
@@ -548,6 +550,8 @@ pub(super) struct Settling<'a> {
     /// Its unit is that of `place`.
     pub keeper: &'a Keeper<'a>,
     pub panel: &'a Panel,
+    /// As in [`Repairs::only_repairs`].
+    pub only_repairs: bool,
 }
 
 impl Settling<'_> {
@@ -597,8 +601,12 @@ impl Settling<'_> {
         let trees = self.trees(&found.revisions)?;
         let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
         let mut scope = JUDGES_SCOPE.to_owned();
-        if found.place.reads_only_repairs() {
-            scope += ONLY_REPAIRS;
+        if self.only_repairs {
+            let _ = write!(
+                scope,
+                " These claims come from a check that read only repairs and what they changed. Keep one that is said to lie beside the repairs only when the code shows that {}. One that is real and smaller is `DISCARD minor`: the operator is told its name.",
+                ultra_serious()
+            );
         }
         let asked = sorting::Asked {
             dir: self.dir,
@@ -906,12 +914,6 @@ const JUDGES_SCOPE: &str = scope!(
     "`epic/carried.md` has the facts and the evidence of what the children's reviews and the last \
 cycle handed on. None of it is settled for you."
 );
-
-/// What the judge of a check that reads only repairs is told beside that.
-const ONLY_REPAIRS: &str = " These claims come from a check that read only repairs and what they \
-changed. Keep one that is said to lie beside the repairs only when the code shows that it loses or \
-damages data, publishes what is private, opens a security hole, or makes the epic's result \
-unusable. One that is real and smaller is `DISCARD minor`: the operator is told its name.";
 
 /// `material` for the judge: of what was handed on it has the facts alone, by
 /// [`Handed::facts`]. An item's id tells how it was judged and by whom, so the

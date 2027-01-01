@@ -11,7 +11,9 @@ pub(super) mod epic_check_tests {
             binding::Pace,
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, handed_on, works},
-            epic_driver::{dir, open, position, review_at, stand_file, standing, take},
+            epic_driver::{
+                asked, dir, keep, open, position, review_at, stand_file, standing, take,
+            },
             epic_resolution,
             epic_snapshot::{cycle_dir, folder, of_cycle, with_records},
             fell_short::{By, refusal, tell_owner},
@@ -42,7 +44,7 @@ pub(super) mod epic_check_tests {
             },
             forge::{ForgeKind, RunForge as _},
             going_on::{Action, check_place},
-            grand_driver::asked_in,
+            grand_driver::{Standing, asked_in},
             grand_review::Finding,
             landed::Landed as Landings,
             ops::Op,
@@ -561,6 +563,32 @@ pub(super) mod epic_check_tests {
         let said = course(&epic.epic.run).expect("a course").decided;
         let said: Vec<&str> = said.iter().map(|it| it.1.as_str()).collect();
         assert_eq!(said[..2], ["round 1: C1 B0", "round 2: C0 B0"]);
+    }
+
+    /// #10655: an earlier larch froze a third cycle and asked for its map. It has no
+    /// search any more, so nobody is asked, and a late answer is refused. A map says
+    /// that the search began, and the other cycles have one.
+    #[test]
+    fn a_search_that_never_began_asks_nobody() {
+        let epic = Reviewed::new();
+        let run = &epic.epic.run;
+        for (cycle, began, asks) in [(2, false, true), (3, false, false), (3, true, true)] {
+            let folder = dir(run, cycle);
+            fs::create_dir_all(&folder).expect("a folder");
+            let file = folder.join("map.md");
+            fs::write(&file, "Judge the map\n").expect("a question");
+            let question = asked(run, "map", &file).expect("a question");
+            keep(run, &folder, "round-1", Standing::asking(vec![question])).expect("kept");
+            if began {
+                fs::write(cycle_dir(run, cycle).join("map.json"), "{}").expect("a map");
+            }
+            let open = open(run, &folder).expect("read");
+            assert_eq!(!open.is_empty(), asks, "cycle {cycle}, {began}");
+            if !asks {
+                let late = take(run, cycle, "round-1/map", "satisfied").expect_err("late");
+                assert!(late.contains("is not asked"), "{late}");
+            }
+        }
     }
 
     /// What a cycle hands on of a private finding's repair says so, in whatever words.

@@ -6,7 +6,7 @@
 
 use super::{
     call::{CallId, Duty},
-    claims::{Inventory, Proposal, failure},
+    claims::{Inventory, Proposal, even, failure},
     conversation::review_of,
     left::Cause,
     posted::public,
@@ -54,7 +54,7 @@ pub struct Raised {
     pub text: String,
     /// The evidence that the defect is older than the change.
     pub older: Option<String>,
-    /// Where it lies, in a check that [reads only repairs](Place::reads_only_repairs).
+    /// Where it lies, in a check of [nothing but repairs](Repairs::only_repairs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
 }
@@ -79,20 +79,71 @@ pub const GROUNDS: [(&str, &str); 4] = [
     ("unusable", "it makes the epic's result unusable"),
 ];
 
+/// The lines that say where a new claim lies, and the word for a smaller one.
+const CHANGE: &str = "change:";
+const BESIDE: &str = "beside:";
+const SMALL: &str = "smaller";
+
+/// The words of [`GROUNDS`], as `a, b or c`, each between two `mark`s.
+fn grounds(mark: &str) -> String {
+    let [one, two, three, last] = GROUNDS.map(|(word, _)| format!("{mark}{word}{mark}"));
+    format!("{one}, {two}, {three} or {last}")
+}
+
+/// What makes a defect beside the repairs ultra-serious, as the end of a sentence.
+#[must_use]
+pub fn ultra_serious() -> String {
+    let [one, two, three, last] = GROUNDS.map(|(_, what)| what);
+    format!("{one}, {two}, {three}, or {last}")
+}
+
+/// What a checker that reads only repairs is told of its round.
+pub(super) fn only_repairs() -> String {
+    let mut text = format!(
+        "
+## Which kind of round this is
+
+The epic was searched as a whole twice, and isn't searched again. This round establishes one thing: whether each change since the last round repairs the problem that an earlier round found, and breaks nothing else. Read those changes and what they touch, and search nothing beyond them. This holds in place of what is said above on new claims.
+
+A new claim says in its line `{CHANGE}` which change brings it. One that lies beside the repairs is the exception. Raise it only when you can show by the code that it is ultra-serious, with one of these words in its line `{BESIDE}`:
+
+"
+    );
+    for (word, what) in GROUNDS {
+        let _ = writeln!(text, "- `{word}`: {what}");
+    }
+    let _ = write!(
+        text,
+        "
+Don't look for anything smaller beside the repairs. What you happen to see gets the line `{BESIDE} {SMALL}`: the operator is told its name, and nothing else follows from it.
+"
+    );
+    text
+}
+
 impl Reach {
+    /// Whether the defect concerns what nobody may read in public.
+    fn is_private(&self) -> bool {
+        let Self::Beside(what) = self else {
+            return false;
+        };
+        let ground = what.split_once(':').map(|(ground, _)| ground.trim());
+        matches!(ground, Some("private" | "security"))
+    }
+
     /// What a `line` below a claim's heading says of it, `None` for any other line.
     fn read(line: &str) -> Option<Result<Self, Fault>> {
         let fault = |text: &str| Err(Fault::new(text.to_owned()));
-        if let Some(what) = line.strip_prefix("change:") {
+        if let Some(what) = line.strip_prefix(CHANGE) {
             let what = what.trim();
             return Some(if what.is_empty() {
-                fault("a `change:` line names nothing")
+                fault(&format!("a `{CHANGE}` line names nothing"))
             } else {
                 Ok(Self::Change(what.to_owned()))
             });
         }
-        let what = line.strip_prefix("beside:")?.trim();
-        if what == "smaller" {
+        let what = line.strip_prefix(BESIDE)?.trim();
+        if what == SMALL {
             return Some(Ok(Self::Smaller));
         }
         let is_shown = what.split_once(':').is_some_and(|(ground, shown)| {
@@ -101,19 +152,25 @@ impl Reach {
         Some(if is_shown {
             Ok(Self::Beside(what.to_owned()))
         } else {
-            fault(
-                "a `beside:` line is neither `smaller` nor `<data, private, security or unusable>: <what shows it>`",
-            )
+            fault(&format!(
+                "a `{BESIDE}` line is neither `{SMALL}` nor `<{}>: <what shows it>`",
+                grounds("")
+            ))
         })
     }
 }
 
-/// The smaller defects beside the repairs that `all` name, a line each.
+/// The smaller defects beside the repairs that `all` name, a line each. What another
+/// of them raised as a claim is settled as one, and its settlement says what it is.
 #[must_use]
 pub fn smaller(all: &[Checked]) -> Vec<String> {
+    let said = |it: &Raised| (even(&it.at), failure(&it.text));
     let raised = all.iter().flat_map(|it| &it.raised);
-    let smaller = raised.filter(|it| it.reach == Some(Reach::Smaller));
-    smaller
+    let (smaller, claims): (Vec<&Raised>, Vec<&Raised>) =
+        raised.partition(|it| it.reach == Some(Reach::Smaller));
+    let claims: Vec<_> = claims.into_iter().map(said).collect();
+    (smaller.into_iter())
+        .filter(|it| !claims.contains(&said(it)))
         .map(|it| named(&it.at, &it.title, &it.text))
         .collect()
 }
@@ -209,7 +266,8 @@ impl Checked {
 /// The same checks always give the same inventory, so they are judged
 /// once. One that repeats a claim of `before`, the review's earlier inventories,
 /// isn't judged again. Without a new claim there is nothing to decide, and no judge
-/// is called. They are `kept` on this machine where what was checked is.
+/// is called. They are `kept` on this machine where what was checked is, and so is one
+/// that publishes what is private or opens a security hole.
 ///
 /// # Errors
 /// What [`Record::check`] refuses, no check, and checks of different revisions.
@@ -241,7 +299,7 @@ pub fn together(
                 },
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
-                kept,
+                kept: kept || raised.reach.as_ref().is_some_and(Reach::is_private),
             });
         }
     }
@@ -270,10 +328,13 @@ pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
             due.cause
         );
     }
-    let reach = if repairs.place.reads_only_repairs() {
-        "change: <the changed file and line that brings it, or `raised before`. Without that, a line `beside:` in place of this one: `smaller`, or `data`, `private`, `security` or `unusable` with a colon and what shows it>\n"
+    let reach = if repairs.only_repairs {
+        format!(
+            "{CHANGE} <the changed file and line that brings it, or `raised before`. Without that, a line `{BESIDE}` in place of this one: `{SMALL}`, or {} with a colon and what shows it>\n",
+            grounds("`")
+        )
     } else {
-        ""
+        String::new()
     };
     let _ = write!(
         text,
@@ -335,7 +396,7 @@ pub fn read_answer(
     let mut raised: Vec<Raised> = Vec::new();
     // The part that the lines below a heading go on.
     let mut part: Option<Part> = None;
-    let limited = repairs.place.reads_only_repairs();
+    let limited = repairs.only_repairs;
     for (index, line) in body.iter().enumerate() {
         let heading = line
             .strip_prefix("## ")
@@ -379,7 +440,7 @@ pub fn read_answer(
     check_raised(&raised, count)?;
     if limited && let Some(at) = raised.iter().position(|it| it.reach.is_none()) {
         return Err(Fault::new(format!(
-            "new claim {} has neither a `change:` nor a `beside:` line above its text",
+            "new claim {} has neither a `{CHANGE}` nor a `{BESIDE}` line above its text",
             at + 1
         )));
     }
@@ -487,10 +548,9 @@ impl Raised {
             }
             if let Some(reach) = Reach::read(line).filter(|_| limited) {
                 if self.reach.replace(reach?).is_some() {
-                    return Err(Fault::new(
-                        "a new claim says twice where it lies: one line `change:` or `beside:`"
-                            .to_owned(),
-                    ));
+                    return Err(Fault::new(format!(
+                        "a new claim says twice where it lies: one line `{CHANGE}` or `{BESIDE}`"
+                    )));
                 }
                 return Ok(());
             }

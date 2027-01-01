@@ -64,7 +64,7 @@ use larch_core::{
         conversation::Launched,
         evidence::{parse_unit, unit_name},
         panel::Panel,
-        subject::{Digest, LIMIT, Place, Unit},
+        subject::{Digest, LIMIT, Place, SEARCHES, Unit},
     },
 };
 use std::{
@@ -241,12 +241,21 @@ pub(super) fn works(dir: &Path) -> Result<Vec<String>, String> {
     Ok(works)
 }
 
+/// Whether `of`, in the driver's folder `dir`, is the search of a cycle that searches
+/// nothing. An earlier larch may have asked for its map and never begun it.
+fn is_dropped(run: &Run, dir: &Path, of: &str) -> bool {
+    let mut later = SEARCHES + 1..=LIMIT;
+    of.starts_with("round-")
+        && later.any(|it| self::dir(run, it) == dir && epic_snapshot::searched(run, it) != it)
+}
+
 /// What the driver owes to the works in `dir`, in their order.
 ///
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn open(run: &Run, dir: &Path) -> Result<Vec<Due>, String> {
-    let works = works(dir)?;
+    let mut works = works(dir)?;
+    works.retain(|of| !is_dropped(run, dir, of));
     let done = answered(dir)?;
     let mut all = Vec::new();
     for of in works {

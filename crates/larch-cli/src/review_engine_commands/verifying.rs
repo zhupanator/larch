@@ -274,6 +274,7 @@ impl Merged<'_> {
             material: &material,
             keeper: &keeper,
             panel: self.panel,
+            only_repairs: of.repairs.only_repairs,
         };
         let found = together(of.place, (&checked, of.kept), &known)?;
         let sorted = match settling.settled(&found, &earlier, calls, tell)? {

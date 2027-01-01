@@ -186,6 +186,11 @@ pub struct Repairs {
     pub due: Vec<Due>,
     /// One for each of `due`, in its order.
     pub answers: Vec<Answer>,
+    /// Whether their check reads nothing but them, as
+    /// [`Place::reads_only_repairs`](super::subject::Place::reads_only_repairs) says.
+    /// What an earlier larch had checked doesn't say it, and is asked and read as then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_repairs: bool,
 }
 
 /// What became of one thing asked for.
@@ -590,6 +595,7 @@ pub fn answered(
         revisions: revisions.to_vec(),
         due: due.to_vec(),
         answers,
+        only_repairs: false,
     };
     if faults.is_empty()
         && let Err(why) = repairs.check()

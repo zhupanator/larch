@@ -345,6 +345,7 @@ mod review_engine_tests {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
             kept: false,
+            only_repairs: false,
             described: std::collections::BTreeMap::new(),
             place: check_place(EPIC, 3),
             revisions: inventory().revisions,

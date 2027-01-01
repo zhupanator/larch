@@ -15,7 +15,7 @@ use super::{
     sorting::record::is_private,
 };
 use crate::review_engine::{
-    checked::{Checked, GROUNDS, Verdict},
+    checked::{Checked, Verdict},
     claims::Inventory,
     discussion::{Earlier, Sources},
     left::Cause,
@@ -64,6 +64,9 @@ pub struct Subject {
     /// left nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// As in [`Repairs::only_repairs`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_repairs: bool,
 }
 
 impl Record for Subject {
@@ -269,19 +272,6 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
     Ok(all)
 }
 
-/// How a check that reads only repairs differs, for its note.
-const ONLY_REPAIRS: &str = "
-## Which kind of round this is
-
-The epic was searched as a whole twice, and isn't searched again. This round establishes one thing: whether each change since the last round repairs the problem that an earlier round found, and breaks nothing else. Read those changes and what they touch, and search nothing beyond them.
-
-A new claim says in its line `change:` which change brings it. One that lies beside the repairs is the exception. Raise it only when you can show by the code that it is ultra-serious, with one of these words in its line `beside:`:
-
-";
-const SMALLER: &str = "
-Don't look for anything smaller beside the repairs. What you happen to see gets the line `beside: smaller`: the operator is told its name, and nothing else follows from it.
-";
-
 impl Subject {
     /// Whether it has something that is kept on this machine: a step, a repair, or what
     /// the review of one left.
@@ -326,7 +316,7 @@ impl Subject {
                 cause: cause(REPAIR, number)?,
                 ..told.due.clone()
             };
-            if self.place.reads_only_repairs() {
+            if self.only_repairs {
                 one.cases = one.all_cases().to_vec();
                 one.cases.push(CRITERIA.to_owned());
             }
@@ -370,6 +360,7 @@ impl Subject {
             revisions: self.revisions.clone(),
             due,
             answers,
+            only_repairs: self.only_repairs,
         })
     }
 
@@ -414,13 +405,6 @@ impl Subject {
             );
         }
         note_left(&self.left, &mut text);
-        if self.place.reads_only_repairs() {
-            text.push_str(ONLY_REPAIRS);
-            for (word, what) in GROUNDS {
-                let _ = writeln!(text, "- `{word}`: {what}");
-            }
-            text.push_str(SMALLER);
-        }
         text
     }
 

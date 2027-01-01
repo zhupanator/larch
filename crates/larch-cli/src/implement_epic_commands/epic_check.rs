@@ -634,6 +634,7 @@ impl Known {
             left: Vec::new(),
             described: BTreeMap::new(),
             kept: false,
+            only_repairs: place.reads_only_repairs(),
             place,
         };
         let landed = landings(run)?;

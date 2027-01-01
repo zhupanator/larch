@@ -344,7 +344,7 @@ mod words {
 }
 
 /// `text` with its spaces evened out.
-fn even(text: &str) -> String {
+pub(super) fn even(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -1,7 +1,31 @@
 //! Domain use cases for the narrow GitHub Actions command surface.
 
-use crate::{GitHubActionsService, GitHubRepositoryRef, ProcessCancellation, WorkflowLogArchive};
+use crate::{
+    GitHubActionsService, GitHubRepositoryRef, ProcessCancellation, WorkflowLogArchive,
+    implement_epic::ci::Conclusion,
+};
 use std::io::{Cursor, Read};
+
+/// The status of a job or check run that has ended.
+pub const COMPLETED: &str = "completed";
+
+/// The `status` that GitHub's answer about a job or check run comes to (#10716).
+///
+/// GitHub can say `in_progress` of one for good though it gives its `conclusion` and when it
+/// `completed`. Such a one, with a conclusion that larch knows, has ended, unless it `began` after that, as one does that runs
+/// again and still shows how it ended before. A workflow run gives no end, so its status
+/// stands.
+#[must_use]
+pub fn settled_status<'a, T: PartialOrd>(
+    status: &'a str,
+    conclusion: Option<&str>,
+    completed: Option<&T>,
+    began: [Option<&T>; 2],
+) -> &'a str {
+    let is_over = conclusion.and_then(Conclusion::parse).is_some()
+        && completed.is_some_and(|end| began.into_iter().flatten().all(|start| start <= end));
+    if is_over { COMPLETED } else { status }
+}
 
 /// Stable outcome for `larch gh run-logs`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,7 +62,7 @@ pub async fn run_logs(
         Ok(run) => run,
         Err(error) => return failure(&pointer, error),
     };
-    if run.status != "completed" {
+    if run.status != COMPLETED {
         return RunLogsOutput {
             stdout: format!(
                 "{pointer}\nrun is still in progress; logs will be available when it is complete\n"

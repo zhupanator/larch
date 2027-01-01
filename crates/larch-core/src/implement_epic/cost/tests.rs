@@ -1152,6 +1152,7 @@ mod tripwire_tests {
                 carried("k0.1", "old-root", "1", "session", 50),
             ],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
         assert_eq!(
@@ -1178,6 +1179,23 @@ mod tripwire_tests {
         steps.partial = true;
         let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
         assert_eq!(trip.lines[5], "steps 2 b ≥ 21.00 partial");
+        // It says from which session on, when that is known (#10696), also as it trips.
+        let carried = "missing carried costs of earlier sessions, carried only in part";
+        assert!(trip.lines.iter().any(|line| line == carried));
+        steps.since = Some("20260101T000000Z".to_owned());
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert!(trip.tripped);
+        let named = format!("{carried} from session 20260101T000000Z on");
+        assert!(trip.lines.contains(&named), "{:?}", trip.lines);
+        // The verdict has room for three gaps, and the operator reads this one.
+        let inputs = TripInputs {
+            missing: ["one", "two", "three"].map(str::to_owned).to_vec(),
+            ..inputs
+        };
+        let trip = step_tripwire(&rows, &inputs, &steps, 20_000, 3);
+        let last = trip.lines.last().expect("the verdict");
+        let told = "can't tell: costs of earlier sessions, carried only in part from session 20260101T000000Z on; one; two; 1 more";
+        assert!(last.ends_with(told), "{last}");
         let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
         assert_eq!(none.lines[5], "steps 0 - -");
         assert_eq!(none.lines[6], "tripwire 1.00 ok");
@@ -1198,6 +1216,7 @@ mod tripwire_tests {
             steps: owned(&["a"]),
             carried: vec![check("2026-01-01T00:01:00Z", 6)],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
         assert_eq!(
@@ -1241,6 +1260,7 @@ mod tripwire_tests {
                 steps: owned(&["a"]),
                 carried: read_carried(rows),
                 partial: false,
+                since: None,
             };
             step_totals(&[], &steps)["a"]
         };
@@ -1283,6 +1303,7 @@ mod tripwire_tests {
                 carried("k0.1", "old-w", "@q7", "rewrite", 30),
             ],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
         assert_eq!(trip.lines[5], "steps 2 @q6 17.00");
@@ -1518,6 +1539,7 @@ mod known_cost_tests {
             steps: vec!["a".to_owned()],
             carried: earlier,
             partial: false,
+            since: None,
         };
         let total = step_totals(&of(3).rows, &steps)["a"];
         assert_eq!(total, Amount::Known(254 * DOLLAR));
@@ -2167,6 +2189,7 @@ mod known_cost_tests {
                 cost,
             }],
             partial: false,
+            since: None,
         }
     }
 

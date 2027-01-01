@@ -3739,7 +3739,8 @@ const LATE_LOOKS: u32 = 3;
 /// past it looks once and retries nothing: what is not settled then stays
 /// unknown, as does what the forge still refuses to show. Before the limit a
 /// refusal is asked again. A read that fails otherwise leaves the check owed;
-/// of the calls past the limit, the [`LATE_LOOKS`]th ends it as unknown.
+/// of the calls past the limit, the [`LATE_LOOKS`]th ends it as unknown. Answers that
+/// contradict each other past the patient tries end it as unknown at once (#10716).
 ///
 /// # Errors
 /// A read that fails past its patient tries before the limit, and a failed
@@ -3772,6 +3773,10 @@ pub(super) async fn post_merge_wait(
             Err(PostMergeStop::Unkept(why)) => return Err(why),
             Err(PostMergeStop::Unread(failure)) => failure,
         };
+        // Patient tries have shown that waiting settles nothing.
+        if failure.kind == FailureKind::Contradicted {
+            return Ok(Some(Settled::unknown(&failure.to_string())));
+        }
         if last || (late && lasts(failure.kind)) {
             eprintln!("post-merge on {}: {failure}", at.1);
             return Ok(Some(Settled::unknown("the forge does not show it")));

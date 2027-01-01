@@ -21,7 +21,7 @@ use std::{
     fs,
     num::NonZeroUsize,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -392,6 +392,60 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     // Well before the late child's sleep ends on its own.
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
+}
+
+/// Ends the process recorded in the file, which no call ends.
+struct Ends(PathBuf);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        if let Some(pid) = recorded(&self.0) {
+            let pid = nix::unistd::Pid::from_raw(pid);
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+}
+
+/// A process outside the call's reach holds its output open for good. The turn
+/// that was reported before the stop, or the time limit, counts all the same,
+/// and the usage is said to be one that may be short.
+#[test]
+fn a_call_whose_output_stays_open_counts_its_reported_turns() {
+    for stops in [true, false] {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("canonical");
+        let holder = Ends(dir.join("holder.pid"));
+        // Written once the holder has lost its parent, and so is out of reach.
+        let apart = dir.join("apart.pid");
+        let body = format!(
+            "echo '{TURN}'\n/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid() > 0 or die; open(F, \">{holder}\") or die; print F \"$$\\n\"; close F; sleep 600' </dev/null\nwhile ! test -s '{holder}'; do sleep 0.02; done\necho $$ >'{apart}'\nwhile :; do sleep 1; done",
+            holder = holder.0.display(),
+            apart = apart.display(),
+        );
+        fake(&dir.join("bin"), "codex", &body);
+        let limits = limits("30", "0.05");
+        let runner = TokioProcessRunner::default();
+        let cancellation = Cancellation::new();
+        let (stopper, pid) = (cancellation.clone(), apart);
+        let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
+            run_to_limit(
+                Duration::from_secs(30),
+                move || {
+                    let is_up = recorded(&pid).is_some();
+                    if is_up && stops {
+                        stopper.cancel();
+                    }
+                    is_up
+                },
+                run_panel_call(&runner, request, &cancellation),
+            )
+        })
+        .expect("call runs");
+        assert!(alive(&holder.0), "nothing held the output");
+        assert_eq!(result.outcome == Outcome::Stopped, stops, "{result:?}");
+        assert_eq!((result.usage.input, result.usage.output), (6, 3));
+        assert!(!result.usage_whole, "{result:?}");
+    }
 }
 
 #[test]

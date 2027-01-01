@@ -7,12 +7,13 @@ use super::{
     bindings::record_agents,
     carrying, closing, instructions,
     issuing::UNCOUNTED,
-    late_costs::{Recorded, carry_ended, record_ended},
+    late_costs::{Recorded, carry_ended, record_ended, unread_line},
     ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
+    open_costs,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
     owed_checks, progress,
     readers::{self, Readers, projects_of},
@@ -357,11 +358,7 @@ async fn carry_rows(
         .iter()
         .filter(|fault| fault.block == "costs" && fault.unreadable && fault.session != key)
     {
-        lines.push(format!(
-            "carried unread session {}: {}",
-            fault.session,
-            one_line_of(&fault.why)
-        ));
+        lines.push(unread_line(&fault.session, &fault.why));
     }
     for (session, blocks) in gathered
         .sessions
@@ -376,34 +373,27 @@ async fn carry_rows(
                 fault.block == "costs" && fault.unreadable && fault.session == *session
             });
             if blocks.contains_key("timeline") && !unreadable {
-                lines.push(format!(
-                    "carried unread session {session}: no costs comment"
-                ));
+                lines.push(unread_line(session, "no costs comment"));
             }
             continue;
         };
         let costs = match larch_core::implement_epic::records::parse_costs(&joined.text) {
             Ok((costs, bad)) => {
                 if !bad.is_empty() {
-                    lines.push(format!(
-                        "carried unread session {session}: {} lines rejected",
-                        bad.len()
-                    ));
+                    let why = format!("{} lines rejected", bad.len());
+                    lines.push(unread_line(session, &why));
                 }
                 costs
             }
             Err(why) => {
-                lines.push(format!(
-                    "carried unread session {session}: {}",
-                    one_line_of(&why)
-                ));
+                lines.push(unread_line(session, &why));
                 continue;
             }
         };
         sessions += 1;
         // A gap of one row is in its amount; one of no item may be any step's.
         for (_, what) in costs.missing.iter().filter(|(item, _)| item == "-") {
-            lines.push(format!("carried unread session {session}: {what}"));
+            lines.push(unread_line(session, what));
         }
         rows.extend(
             costs
@@ -1835,7 +1825,9 @@ pub async fn checkpoint_with(
             Ok(costs_text.map(|text| shown(&hidden, withheld_words::costs, text))),
         ),
     ];
-    lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
+    let posted = post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await;
+    lines.extend(posted.lines);
+    open_costs::published(run, posted.has_costs)?;
     lines.extend(sync_children(forge, run).await?);
     for step in super::cleaning::with_clones(run, &run.table()?.steps) {
         let cleaned = if super::cleaning::is_settled(step.state) {
@@ -1864,18 +1856,26 @@ pub async fn checkpoint_with(
     Ok(Outcome::with_code(lines, exit))
 }
 
+/// What became of the checkpoint's comments.
+#[derive(Default)]
+struct Posted {
+    /// A line for each refusal.
+    lines: Vec<String>,
+    /// Whether the session's costs were written.
+    has_costs: bool,
+}
+
 /// Write the checkpoint's comments, leaving each one with no update as it is
 /// and retiring one whose update is empty. The loop driver's
-/// cut is recorded once the costs comment is written. Gives a line for each
-/// refusal.
+/// cut is recorded once the costs comment is written.
 async fn post_comments(
     forge: &dyn RunForge,
     epic: &str,
     key: &str,
     comments: [(&str, Update); 3],
     loop_row: Option<&LoopRow>,
-) -> Vec<String> {
-    let mut lines = Vec::new();
+) -> Posted {
+    let mut posted = Posted::default();
     for (name, update) in comments {
         let written = match update {
             Ok(None) => continue,
@@ -1883,16 +1883,17 @@ async fn post_comments(
             Err(why) => Err(why),
         };
         match written {
-            Err(why) => lines.push(format!("comment {name} refused {why}")),
+            Err(why) => posted.lines.push(format!("comment {name} refused {why}")),
             Ok(()) if name == "costs" => {
+                posted.has_costs = true;
                 if let Some(Err(why)) = loop_row.map(LoopRow::record) {
-                    lines.push(format!("{DRIVER_TSV} refused {why}"));
+                    posted.lines.push(format!("{DRIVER_TSV} refused {why}"));
                 }
             }
             Ok(()) => {}
         }
     }
-    lines
+    posted
 }
 
 /// The changes of the plan that no comment tells yet.

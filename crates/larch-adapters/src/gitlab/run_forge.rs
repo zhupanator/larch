@@ -608,7 +608,8 @@ impl RebaseWatch {
     }
 }
 
-/// Where a job or bridge of this status stands.
+/// Where a job or bridge of this status stands. Its status alone says so: GitLab gives no
+/// conclusion beside it that could contradict it, as GitHub does (#10716).
 const fn ci_state(status: &GitLabCiStatus, allow_failure: bool) -> CheckState {
     match status {
         GitLabCiStatus::Success => CheckState::Done(Conclusion::Success),

@@ -391,9 +391,12 @@ fn spent(Figures { times, spent }: Figures<'_>) -> String {
             return text;
         }
     };
+    let since = (spent.since.as_ref()).map_or_else(String::new, |key| {
+        format!(", incomplete from session {key} on")
+    });
     let _ = writeln!(
         text,
-        "- the sessions, the loop and what no step owns, without what the closing still costs: {}\n- in all: {}",
+        "- the sessions, the loop and what no step owns, without what the closing still costs: {}\n- in all: {}{since}",
         spent.shared.show(dollars),
         spent.total().show(dollars)
     );

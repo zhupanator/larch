@@ -1700,6 +1700,8 @@ struct CapturedPair {
 }
 
 struct Captures {
+    /// Has the output's tasks read what is there and end.
+    last: Cancellation,
     stdin: JoinHandle<io::Result<()>>,
     stdout: JoinHandle<io::Result<CapturedStream>>,
     stderr: JoinHandle<io::Result<CapturedStream>>,
@@ -1716,21 +1718,28 @@ impl Captures {
         let stderr = child.stderr().ok_or_else(|| missing_pipe("stderr"))?;
         let input = request.stdin().to_vec();
         let hold = request.stdin_hold();
+        let last = Cancellation::new();
+        let (last_out, last_err) = (last.clone(), last.clone());
         if let Some(sinks) = sinks {
             // Nothing reads the answers here, so only the limit ends a hold.
             let stdin = tokio::spawn(write_input(stdin, input, hold, std::future::pending()));
             return Ok(Self {
+                last,
                 stdin,
-                stdout: tokio::spawn(sink_stream(stdout, sinks.stdout)),
-                stderr: tokio::spawn(sink_stream(stderr, sinks.stderr)),
+                stdout: tokio::spawn(sink_stream(stdout, sinks.stdout, last_out)),
+                stderr: tokio::spawn(sink_stream(stderr, sinks.stderr, last_err)),
             });
         }
         let limit = request.output_limit().get();
         let (watch, answered) = watch_for_answer(hold);
+        let (out_ends, err_ends) = (async move { last_out.cancelled().await }, async move {
+            last_err.cancelled().await;
+        });
         Ok(Self {
+            last,
             stdin: tokio::spawn(write_input(stdin, input, hold, answered)),
-            stdout: tokio::spawn(capture_stream(stdout, limit, watch)),
-            stderr: tokio::spawn(capture_stream(stderr, limit, None)),
+            stdout: tokio::spawn(capture_stream(stdout, limit, watch, out_ends)),
+            stderr: tokio::spawn(capture_stream(stderr, limit, None, err_ends)),
         })
     }
 
@@ -1770,6 +1779,10 @@ async fn given_up(
     }
 }
 
+/// How long the last read of what is in the pipes may take. It waits for nothing but
+/// the machine, and for a sink that blocks.
+const LAST_READ: Duration = Duration::from_secs(10);
+
 /// Wait for the child's pipes to close, at most until `given_up`.
 ///
 /// A process the leader left behind can hold a pipe open after the leader
@@ -1778,7 +1791,8 @@ async fn given_up(
 /// KILL after the grace. If the group has been ended before, by what
 /// `interrupted` the child or by [`reap_left_behind`], a cancellation signals it
 /// no more: its number may be another's by now. Pipes still open after one more
-/// grace are abandoned. The kind says why the wait was cut off: what
+/// grace are read as far as they go, and given up: what came by then is kept,
+/// marked as cut off. The kind says why the wait was cut off: what
 /// `interrupted` the child, or else what ended the wait.
 async fn finish_streams(
     child: &mut OwnedChild,
@@ -1788,6 +1802,7 @@ async fn finish_streams(
     interrupted: Option<ProcessErrorKind>,
 ) -> (Result<CapturedPair, ProcessError>, Option<ProcessErrorKind>) {
     let aborts = streams.abort_handles();
+    let last = streams.last.clone();
     let finish = streams.finish();
     tokio::pin!(finish);
     let kind = tokio::select! {
@@ -1809,6 +1824,12 @@ async fn finish_streams(
         return (finished, Some(kind));
     }
     if let Ok(finished) = time::timeout(request.shutdown_grace(), &mut finish).await {
+        return (finished, Some(kind));
+    }
+    // Nobody may ever read the rest of the input.
+    aborts[0].abort();
+    last.cancel();
+    if let Ok(finished) = time::timeout(LAST_READ, &mut finish).await {
         return (finished, Some(kind));
     }
     for abort in aborts {
@@ -1910,53 +1931,95 @@ pub(crate) async fn write_input(
     stdin.shutdown().await
 }
 
-pub(crate) async fn capture_stream(
+/// More than a pipe holds.
+const PIPE_HOLDS: usize = 1024 * 1024;
+
+/// Give `take` what comes from `stream`, until it ends or `last` does. What is there
+/// already is taken then too. Whether the stream ended.
+async fn read_until(
     mut stream: impl AsyncRead + Unpin,
+    buffer: &mut [u8],
+    last: impl Future<Output = ()>,
+    mut take: impl FnMut(&[u8]),
+) -> io::Result<bool> {
+    tokio::pin!(last);
+    loop {
+        let read = tokio::select! {
+            biased;
+            () = &mut last => break,
+            read = stream.read(buffer) => read?,
+        };
+        if read == 0 {
+            return Ok(true);
+        }
+        take(&buffer[..read]);
+    }
+    // Bounded, since something may go on writing.
+    let mut taken = 0;
+    while taken < PIPE_HOLDS {
+        let read = tokio::select! {
+            biased;
+            read = tokio::task::unconstrained(stream.read(buffer)) => read?,
+            () = std::future::ready(()) => return Ok(false),
+        };
+        if read == 0 {
+            return Ok(true);
+        }
+        take(&buffer[..read]);
+        taken += read;
+    }
+    Ok(false)
+}
+
+/// Keep up to `limit` bytes of `stream`, read to its end or until `last` ends.
+pub(crate) async fn capture_stream(
+    stream: impl AsyncRead + Unpin,
     limit: usize,
     mut watch: Option<AnswerWatch>,
+    last: impl Future<Output = ()>,
 ) -> io::Result<CapturedStream> {
     let mut bytes = Vec::with_capacity(limit.min(8 * 1024));
     let mut buffer = [0_u8; 8 * 1024];
     let mut truncated = false;
-    loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
+    let ended = read_until(stream, &mut buffer, last, |read| {
         let remaining = limit.saturating_sub(bytes.len());
-        let keep = read.min(remaining);
-        bytes.extend_from_slice(&buffer[..keep]);
+        let keep = read.len().min(remaining);
+        bytes.extend_from_slice(&read[..keep]);
         if let Some(watch) = &mut watch {
             watch.look(&bytes, bytes.len() - keep);
         }
-        truncated |= keep != read;
-    }
+        truncated |= keep != read.len();
+    })
+    .await?;
+    truncated |= !ended;
     Ok(CapturedStream { bytes, truncated })
 }
 
 async fn sink_stream(
-    mut stream: impl AsyncRead + Unpin,
+    stream: impl AsyncRead + Unpin,
     mut sink: Box<dyn Write + Send>,
+    last: Cancellation,
 ) -> io::Result<CapturedStream> {
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut truncated = false;
-    loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        truncated = truncated || sink.write_all(&buffer[..read]).is_err();
-    }
-    truncated |= sink.flush().is_err();
+    let ended = read_until(stream, &mut buffer, last.cancelled(), |read| {
+        truncated = truncated || sink.write_all(read).is_err();
+    })
+    .await?;
+    truncated |= sink.flush().is_err() || !ended;
     Ok(CapturedStream {
         bytes: Vec::new(),
         truncated,
     })
 }
 
+/// A task that was given up with the pipes is no fault of the input.
 async fn join_input(handle: JoinHandle<io::Result<()>>) -> Result<(), ProcessError> {
-    handle
-        .await
+    let written = match handle.await {
+        Err(error) if error.is_cancelled() => return Ok(()),
+        written => written,
+    };
+    written
         .map_err(|error| {
             ProcessError::new(
                 ProcessErrorKind::Input,
@@ -2153,7 +2216,7 @@ mod tests {
         };
         let (written, captured, ended) = tokio::join!(
             write_input(input, b"ask".to_vec(), Some(HOLD), answered),
-            capture_stream(output, limit, watch),
+            capture_stream(output, limit, watch, std::future::pending()),
             server
         );
         written.expect("input");
@@ -2194,7 +2257,7 @@ mod tests {
             .expect("answer");
         tokio::select! {
             written = write_input(input, Vec::new(), Some(HOLD), answered) => written.expect("input"),
-            _ = capture_stream(output, 64, watch) => panic!("the output is still open"),
+            _ = capture_stream(output, 64, watch, std::future::pending()) => panic!("the output is still open"),
         }
         assert_eq!(begun.elapsed(), Duration::ZERO);
     }
@@ -2224,7 +2287,7 @@ mod tests {
         let (watch, answered) = watch_for_answer(Some(HOLD));
         let (written, captured) = tokio::join!(
             write_input(input, Vec::new(), Some(HOLD), answered),
-            capture_stream(tokio::io::empty(), 64, watch)
+            capture_stream(tokio::io::empty(), 64, watch, std::future::pending())
         );
         written.expect("input");
         assert_eq!(captured.expect("output").bytes, [] as [u8; 0]);
@@ -2650,8 +2713,55 @@ mod tests {
                 output.stdout_truncated() && output.stderr_truncated(),
                 "{what}"
             );
+            // What it had said is kept.
+            let said: &[u8] = if sinks { b"" } else { b"said\n" };
+            assert_eq!(output.stdout(), said, "{what}");
             assert!(took < LIMIT / 5, "{what}");
         }
+    }
+
+    /// A time limit keeps what was said as a stop does, whether the program still runs
+    /// or has ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_time_limit_keeps_the_output_that_came_before_it() {
+        for runs_on in [true, false] {
+            let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
+            let left = LeftBehind(place.path());
+            let last = if runs_on { "exec sleep 600" } else { "exit 0" };
+            let recipe = LeftBehind::recipe("sleep 600", last);
+            let limit = Duration::from_mins(10);
+            let grace = Duration::from_millis(50);
+            let request = made(place.path(), &recipe, limit, grace, 4096);
+            let cancellation = Cancellation::new();
+            let runner = TokioProcessRunner::default();
+            let at = place.path().to_owned();
+            let ready = move || {
+                let left = std::mem::ManuallyDrop::new(LeftBehind(&at));
+                left.lives("child") == Some(runs_on)
+            };
+            let error = run_past_limit(limit, ready, runner.run(request, &cancellation))
+                .expect_err("the limit");
+            assert_eq!(left.lives("pid"), Some(true), "{error:?}");
+            assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{error:?}");
+            let output = error.output().expect("the output");
+            assert_eq!(output.stdout(), b"said\n", "{error:?}");
+            assert!(output.stdout_truncated(), "{error:?}");
+            assert_eq!(output.status().success(), !runs_on, "{error:?}");
+        }
+    }
+
+    /// What is in the pipe when the wait is given up is read, and no more is waited for.
+    #[test]
+    fn the_last_read_takes_what_is_there() {
+        LarchRuntime::new().expect("runtime").block_on(async {
+            let (mut said, output) = tokio::io::duplex(64);
+            said.write_all(b"a turn\n").await.expect("said");
+            let read = capture_stream(output, 64, None, std::future::ready(())).await;
+            let read = read.expect("the output");
+            assert_eq!(read.bytes, b"a turn\n");
+            assert!(read.truncated);
+        });
     }
 
     /// Output that ends within the grace after the stop is kept whole.

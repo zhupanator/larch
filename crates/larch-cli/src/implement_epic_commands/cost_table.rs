@@ -6,7 +6,9 @@ use super::{
     Outcome, Run, TableArgs, Verb,
     binding::with_forge,
     checkpoint::{migrated, step_logs},
+    lifting::loop_dir,
     loop_driver::at_checkpoint,
+    open_costs,
     round_inputs::trusted,
     watching::{pricing, session_costs},
 };
@@ -69,6 +71,9 @@ pub fn limit_lines(run: &str, first: &str) -> Vec<String> {
         })
         .unwrap_or_else(|why| vec![none_line(&why)])
 }
+
+/// What a session lacks that never published its last costs.
+const LAST: &str = "what it spent after its last published costs";
 
 /// Which sessions a table is over.
 pub(super) enum Scope {
@@ -235,6 +240,32 @@ pub(super) async fn spent(
     }))
 }
 
+/// Say of each session before that of `run` what it lacks whose last costs are not on
+/// record (#10696), also of one that published none.
+fn add_open(run: &Run, inputs: &mut Inputs, keys: &mut Vec<String>) -> Result<(), String> {
+    let Some(dir) = loop_dir(run) else {
+        return Ok(());
+    };
+    for one in open_costs::before(run, &dir)? {
+        let known = (inputs.sessions.iter_mut()).find(|it| it.key == one.key);
+        if let Some(known) = known {
+            if known.missing.is_empty() {
+                known.missing.push(LAST.to_owned());
+            }
+        } else if (inputs.since.as_ref()).is_none_or(|first| one.key >= *first) {
+            inputs.sessions.push(Charged {
+                key: one.key.clone(),
+                missing: vec![LAST.to_owned()],
+                ..Charged::default()
+            });
+            keys.push(one.key);
+        }
+    }
+    keys.sort();
+    (inputs.sessions).sort_by(|one, other| one.key.cmp(&other.key));
+    Ok(())
+}
+
 /// What the table of `run` over the sessions of `scope` is made from.
 pub(super) async fn inputs(
     forge: &dyn RunForge,
@@ -321,6 +352,9 @@ pub(super) async fn inputs(
                 .map(|(_, what)| what.clone())
                 .collect(),
         });
+    }
+    if wide {
+        add_open(run, &mut inputs, &mut keys)?;
     }
     inputs.prices_read = dates.into_iter().max();
     if wide {

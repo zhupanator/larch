@@ -413,7 +413,12 @@ async fn converse(
     let (watch, answered) = watch_for_answer(hold);
     // One that answers without reading closes its input early.
     let talk = write_input(input, stdin.as_bytes().to_vec(), hold, answered);
-    let read = capture_stream(output.take(OUTPUT_LIMIT + 1), OUTPUT_BYTES, watch);
+    let read = capture_stream(
+        output.take(OUTPUT_LIMIT + 1),
+        OUTPUT_BYTES,
+        watch,
+        std::future::pending(),
+    );
     tokio::pin!(read);
     // One that has said all it will needs no open input either.
     let printed = tokio::select! {

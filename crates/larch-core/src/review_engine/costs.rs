@@ -142,16 +142,27 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
         .collect()
 }
 
+/// Whether `row` is of a launch that no reply has settled.
+#[must_use]
+pub fn is_outstanding(row: &AgentRow) -> bool {
+    let told = row.description.strip_suffix(INCOMPLETE);
+    told.is_some_and(|told| told.ends_with(OUTSTANDING))
+}
+
 /// Whether `row` tells no less of a launch than `other`, another row of it. Their
 /// tokens are compared and not their costs, which a comment rounds.
 #[must_use]
 pub fn tells_as_much(row: &AgentRow, other: &AgentRow) -> bool {
     let told = |row: &AgentRow| {
         let told = row.description.strip_suffix(INCOMPLETE);
-        let is_open = told.is_some_and(|told| told.ends_with(OUTSTANDING));
         let written = row.write_5m + row.write_1h;
         let tokens = row.input + row.output + row.cache_read + written;
-        (told.is_none(), tokens, row.last.clone(), !is_open)
+        (
+            told.is_none(),
+            tokens,
+            row.last.clone(),
+            !is_outstanding(row),
+        )
     };
     told(row) >= told(other)
 }

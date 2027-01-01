@@ -157,7 +157,7 @@ fn misnamed(dir: &Path) -> String {
 ///
 /// # Errors
 /// Nobody can tell, or anything else is there: a link leads to what isn't larch's.
-fn is_folder(path: &Path) -> Result<bool, String> {
+pub(super) fn is_folder(path: &Path) -> Result<bool, String> {
     match path.symlink_metadata() {
         Ok(found) if found.is_dir() => Ok(true),
         Ok(_) => Err(format!("{} is no folder", path.display())),
@@ -167,7 +167,7 @@ fn is_folder(path: &Path) -> Result<bool, String> {
 }
 
 /// Have a folder at `path` that is the user's alone.
-fn own_folder(path: &Path) -> Result<(), String> {
+pub(super) fn own_folder(path: &Path) -> Result<(), String> {
     if !is_folder(path)? {
         let made = (fs::DirBuilder::new().recursive(true).mode(0o700)).create(path);
         made.map_err(|error| failed(path, &error))?;

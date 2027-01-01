@@ -300,6 +300,11 @@ impl Round<'_> {
             .map(|it| serde_json::from_str(&it))
             .transpose()
             .map_err(|error| failed(&error))?;
+        if known.is_none() && is_judged && folder(&self.dir, round).is_dir() {
+            return Err(failed(&format!(
+                "{DESCRIBED} is gone, so nobody can tell what round {round} read of its PRs"
+            )));
+        }
         let mut all = Vec::new();
         let mut now = BTreeMap::new();
         for (number, change) in (1..).zip(&inputs.fixed.changes) {

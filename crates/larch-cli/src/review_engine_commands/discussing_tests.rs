@@ -1074,7 +1074,8 @@ mod review_engine_discussing_tests {
         ];
         let texts = texts.map(|(name, text)| (name.to_owned(), text.to_owned()));
         keep_evidence(&grand.dir, &texts).expect("kept");
-        let beside = |name: &str| fs::read_to_string(file.with_file_name(EVIDENCE).join(name));
+        let beside_of = |name: &str| file.with_file_name(EVIDENCE).join(name);
+        let beside = |name: &str| fs::read_to_string(beside_of(name));
         assert_eq!(beside(&texts[0].0).ok().as_ref(), Some(&texts[0].1));
         assert_eq!(beside(&texts[1].0).ok().as_ref(), Some(&texts[1].1));
         assert!(beside(&texts[2].0).is_err());
@@ -1089,6 +1090,11 @@ mod review_engine_discussing_tests {
             assert!(why.contains("is no entry of an architecture file"), "{why}");
         }
         by(entry).expect("ruled out");
+        assert!(matches!(grand.open().next(), Ok(Step::Settled(_))));
+        // What is on record counts only while the entry is there.
+        fs::write(beside_of(&texts[0].0), "# I\n").expect("cut");
+        let why = grand.open().next().expect_err("no such line");
+        assert!(why.contains("is no entry of an architecture file"), "{why}");
     }
 
     /// Acceptance 6 of #9565 on this side: a settled round has its findings on

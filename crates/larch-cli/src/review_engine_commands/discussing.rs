@@ -236,6 +236,7 @@ impl<'a> Held<'a> {
             let place = &self.discussion.place;
             let choices = load::<Choices>(self.dir, CHOICES, place)?;
             let table = if let Some(choices) = &choices {
+                self.grounded(choices)?;
                 table.with_choices(RecordRef::of(choices, &write(choices)?), choices)?
             } else if let Some(request) = table.choice_request()? {
                 return self.requested(CHOICE_REQUEST, &request).map(Step::Choose);
@@ -307,15 +308,19 @@ impl<'a> Held<'a> {
         Ok(choices)
     }
 
+    /// Refuse `choices` that rule a repair out by an entry that isn't there.
+    fn grounded(&self, choices: &Choices) -> Result<(), String> {
+        let evidence = self.dir.join(EVIDENCE);
+        (choices.broken()).try_for_each(|one| is_there(&evidence, one))
+    }
+
     /// Keep the lead's `choices`, also those that came back from a comment.
     ///
     /// # Errors
     /// They don't answer the positions here, or others are kept.
     pub fn keep_choices(&self, choices: &Choices) -> Result<(), String> {
         let _held = held_in_turn(self.dir)?;
-        for one in choices.broken() {
-            is_there(&self.dir.join(EVIDENCE), one)?;
-        }
+        self.grounded(choices)?;
         let given = self.given()?;
         let record = RecordRef::of(choices, &write(choices)?);
         Table::new(&self.discussion, self.inventory, &given)?.with_choices(record, choices)?;

@@ -816,8 +816,14 @@ pub mod review_engine_grand_tests {
     fn a_broken_invariant_of_an_epic_is_kept() {
         let mut epic = Epic::new();
         let tree = epic.folder.path().join("cycle-1/trees").join(TREE);
-        let name = "ARCHITECTURAL_INVARIANTS.md";
+        // An ordinary rule file imports it, and the epic took that out too. Another one
+        // that is no text is in nobody's way.
+        let name = "policy/ARCHITECTURAL_INVARIANTS.md";
+        fs::create_dir_all(tree.join("policy")).expect("a directory");
+        fs::write(tree.join("CONTRIBUTING.md"), [0xff]).expect("no text");
         let commit = |text: &str| {
+            let import = if text.contains("I-1") { "@" } else { "no " };
+            fs::write(tree.join("AGENTS.md"), format!("{import}{name}\n")).expect("a rule");
             fs::write(tree.join(name), text).expect("a rule");
             git(&tree, &["add", "-A"]);
             git(&tree, &["commit", "-q", "-m", "x"]);

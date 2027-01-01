@@ -34,9 +34,10 @@ pub struct FellShort {
     pub why: String,
 }
 
-/// Tell each finding of `own`, the records of one round or check, what `checks`, those
-/// up to it, said of it: of its own condition, or of what a child's review had left and
-/// one of its claims, in `settlement` and `claims`, is about.
+/// Tell each finding of `own`, the records of one round or check, what `checks` said of it.
+///
+/// The `checks` are those up to it. They speak of its own condition, or of what a child's
+/// review had left and one of its claims, in `settlement` and `claims`, is about.
 ///
 /// The words of a check were never judged as a finding's are. Where they may be about
 /// security, tell of a repair that has a private finding, or name another project, the

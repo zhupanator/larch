@@ -13,6 +13,7 @@ use super::{
     read_optional_file,
     recovering::earlier_dirs,
 };
+use crate::review_engine_commands::records::Records;
 use larch_core::{
     implement_epic::{
         already_done,
@@ -44,7 +45,7 @@ fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
     if all.is_empty() {
         return Ok(None);
     }
-    let read = with_records(run, |records| records.read())?;
+    let read = with_records(run, Records::read)?;
     let told = all
         .iter()
         .filter_map(|it| named(&read.findings, it)?.told.as_ref());

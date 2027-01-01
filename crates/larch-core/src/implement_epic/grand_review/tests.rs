@@ -822,7 +822,7 @@ mod told_tests {
             ],
             new: New::default(),
             left: vec![Harm {
-                defect: left.clone(),
+                defect: left,
                 severity: Severity::Blocking,
                 private: false,
                 findings: Vec::new(),

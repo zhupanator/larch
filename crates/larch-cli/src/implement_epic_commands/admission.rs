@@ -10,7 +10,7 @@ use super::{
     programs::{handed_on, joined},
     round_files::write_durable,
 };
-use crate::run_and_debug_commands::review::held_in_turn;
+use crate::run_and_debug_commands::review::made_and_held;
 use larch_core::{
     ProcessBirthIdentityProbeOutput, ProcessEvent, ProcessEventKind, ProcessIdentityHost,
     ProcessObserver, ProcessRow, VendorProgram, hex_lower,
@@ -21,9 +21,8 @@ use larch_core::{
 };
 use sha2::{Digest as _, Sha256};
 use std::{
-    fs::{self, DirBuilder},
+    fs,
     io::ErrorKind,
-    os::unix::fs::DirBuilderExt as _,
     path::PathBuf,
     sync::{
         Arc,
@@ -122,12 +121,7 @@ impl Places {
     fn held<T>(&self, change: impl FnOnce(&mut Queue) -> T) -> Result<T, String> {
         let file = self.dir.join(QUEUE);
         let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|error| failed(&error))?;
-        let _held = held_in_turn(&self.dir)?;
+        let _held = made_and_held(&self.dir)?;
         let mut queue: Queue = match fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str(&text).map_err(|error| failed(&error))?,
             Err(error) if error.kind() == ErrorKind::NotFound => Queue::default(),

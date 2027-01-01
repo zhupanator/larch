@@ -6,8 +6,9 @@ use super::protocol;
 use crate::VendorProgram;
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 27] = [
+pub const SETTINGS: [(&str, &str); 28] = [
     ("AGENTS", "12"),
+    ("TOTAL", "10"),
     ("TRIPWIRE", "100"),
     ("TRIPWIRE_STEPS", "3"),
     ("DRIVER_CONTEXT", "200000"),
@@ -124,6 +125,8 @@ pub mod limits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub agents: usize,
+    /// How many child issues all runs on the machine work on at once (#10674).
+    pub total: usize,
     /// The tripwire's limit in cents; `None` keeps the default of the run's
     /// protocol.
     pub tripwire_cents: Option<u64>,
@@ -177,6 +180,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             agents: 12,
+            total: 10,
             tripwire_cents: None,
             tripwire_steps: 3,
             driver_context: 200_000,
@@ -221,6 +225,7 @@ impl Settings {
         };
         Ok(Self {
             agents: usize::try_from(number("AGENTS", 12)?).unwrap_or(usize::MAX),
+            total: usize::try_from(number("TOTAL", 10)?).unwrap_or(usize::MAX),
             tripwire_cents,
             tripwire_steps: number("TRIPWIRE_STEPS", 3)?,
             driver_context: driver_context_setting(&lookup)?,
@@ -544,7 +549,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 27);
+        assert_eq!(SETTINGS.len(), 28);
         let listed = SETTINGS.iter().find(|(name, _)| *name == "TRIPWIRE");
         let cents = listed.and_then(|(_, default)| parse_dollars(default));
         assert_eq!(cents, Some(TRIPWIRE_CENTS));
@@ -554,6 +559,7 @@ mod tests {
     fn settings_parse_and_refuse_malformed_values() {
         let settings = Settings::from_lookup(lookup(&[
             ("AGENTS", "3"),
+            ("TOTAL", "4"),
             ("TRIPWIRE", "$7.5"),
             ("MERGE_METHOD", "merge, squash"),
             ("SKILL_BUGS_REPO", "me/bugs"),
@@ -561,7 +567,7 @@ mod tests {
             ("PRICES", "/x/prices.tsv"),
         ]))
         .expect("settings");
-        assert_eq!(settings.agents, 3);
+        assert_eq!((settings.agents, settings.total), (3, 4));
         assert_eq!(settings.tripwire_cents, Some(750));
         assert_eq!(
             settings.merge_method,
@@ -573,6 +579,7 @@ mod tests {
         for (name, value) in [
             ("AGENTS", "0"),
             ("AGENTS", "x"),
+            ("TOTAL", "0"),
             ("TRIPWIRE", "1.234"),
             ("TRIPWIRE", "0"),
             ("MERGE_METHOD", "squash,squash"),

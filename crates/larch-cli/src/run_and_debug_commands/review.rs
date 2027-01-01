@@ -44,7 +44,7 @@ use larch_core::{
 };
 use std::{
     fs, io,
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -128,6 +128,19 @@ pub fn held(dir: &Path) -> Result<HeldFile, String> {
 pub fn held_in_turn(dir: &Path) -> Result<HeldFile, String> {
     let (file, path) = lock_file(dir)?;
     HeldFile::lock(file).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// [`held_in_turn`] of a directory for this user alone, which is made if it isn't there.
+///
+/// # Errors
+/// As [`held_in_turn`], and the directory can't be made.
+pub fn made_and_held(dir: &Path) -> Result<HeldFile, String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    held_in_turn(dir)
 }
 
 fn lock_file(dir: &Path) -> Result<(fs::File, PathBuf), String> {

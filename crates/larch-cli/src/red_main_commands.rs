@@ -215,7 +215,8 @@ fn process_host() -> Box<dyn ProcessIdentityHost> {
     Box::new(SystemProcessIdentityHost::new())
 }
 
-/// A test starts no `ps`: its sessions have these two processes, or real ones.
+/// A test starts no `ps`: its sessions have the processes of its thread, these two, or
+/// real ones.
 #[cfg(test)]
 fn process_host() -> Box<dyn ProcessIdentityHost> {
     use larch_test_support::{
@@ -230,6 +231,9 @@ fn process_host() -> Box<dyn ProcessIdentityHost> {
         return Box::new(SystemProcessIdentityHost::with_runner(
             AnsweringRunner::new(ps),
         ));
+    }
+    if let Some(processes) = bindings::test_processes() {
+        return Box::new(FakeProcessHost::on(processes));
     }
     let live = [FAKE_DAEMON_PID, FAKE_CHILD_PID].map(|pid| (pid, FakeProcess::Live));
     Box::new(FakeProcessHost::new(&live))

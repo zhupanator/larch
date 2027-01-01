@@ -1815,51 +1815,63 @@ pub fn read_for_at(
     Ok((path, row))
 }
 
-/// Iterate durable entries in deterministic filename order.
-#[must_use]
-pub fn iter_entries() -> Vec<(PathBuf, Option<RegistryEntry>)> {
-    let Ok(root) = registry_root() else {
-        return Vec::new();
-    };
-    iter_entries_at(&root)
+/// What one look at a registry shows.
+#[derive(Debug, Default)]
+pub struct RegistryScan {
+    /// Every registration, by its path and in the order of the names. One that
+    /// went during the look is missing.
+    pub rows: Vec<(PathBuf, RegistryRow)>,
+    /// Why there may be more than [`Self::rows`], with the registry's path.
+    pub unlisted: Vec<(PathBuf, String)>,
 }
 
-/// [`iter_entries`] under an explicit registry root.
+/// Read every row of the registry `root` once. One that isn't there has none.
 #[must_use]
-pub fn iter_entries_at(root: &Path) -> Vec<(PathBuf, Option<RegistryEntry>)> {
-    let Ok(read_dir) = fs::read_dir(root) else {
-        return Vec::new();
+pub fn scan_registry(root: &Path) -> RegistryScan {
+    let mut scan = RegistryScan::default();
+    let unlisted = |why: String| (root.to_path_buf(), why);
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return scan,
+        Err(error) => {
+            scan.unlisted.push(unlisted(error.to_string()));
+            return scan;
+        }
     };
-    let mut paths = read_dir
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "env"))
-        .filter(|path| {
-            fs::symlink_metadata(path)
-                .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
-        })
-        .collect::<Vec<_>>();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| {
-            let entry = read_entry(&path);
-            (path, entry)
-        })
-        .collect()
+    if let Err(error) = private_registry_root(root) {
+        scan.unlisted.push(unlisted(error.to_string()));
+        return scan;
+    }
+    for entry in entries {
+        match entry.map(|entry| entry.path()) {
+            Ok(path) if path.extension().is_some_and(|extension| extension == "env") => {
+                let row = read_row(&path);
+                scan.rows.push((path, row));
+            }
+            Ok(_) => {}
+            Err(error) => scan.unlisted.push(unlisted(error.to_string())),
+        }
+    }
+    scan.rows.sort_by(|(one, _), (other, _)| one.cmp(other));
+    scan
 }
 
 /// Remove a regular registry entry, leaving symlinks untouched, with what the
 /// stops of its job stored.
-pub fn unlink_entry(path: &Path) {
+///
+/// # Errors
+///
+/// Why something is still at `path`. The evidence of the stops then stays too.
+pub fn unlink_entry(path: &Path) -> std::io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return;
+        return Err(std::io::Error::other("a registry row is no symbolic link"));
     }
-    let _ = fs::remove_file(path);
-    // The evidence outlives a row that could not be removed.
-    if fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
-        let _ = fs::remove_file(stop_evidence_path(path));
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
+    let _ = fs::remove_file(stop_evidence_path(path));
+    Ok(())
 }
 
 /// Ask whoever ends the job of `entry`, its daemon or a recovery, to stop it.
@@ -1903,7 +1915,7 @@ fn stop_request(entry: &RegistryEntry) -> Result<String, BgjobError> {
 }
 
 /// Where the stops of a registry row's job store what they learn: beside the
-/// row, under a name [`iter_entries_at`] does not read as one.
+/// row, under a name [`scan_registry`] does not read as one.
 fn stop_evidence_path(registry: &Path) -> PathBuf {
     let name = registry
         .file_name()
@@ -2089,11 +2101,11 @@ pub const fn entry_expired_at(entry: &RegistryEntry, now_epoch: i64) -> bool {
 /// Only the look at its processes proves a job gone. A job goes on without a
 /// heartbeat when its row can't be written. A probe that failed or timed out
 /// proves nothing, and neither does a row that can't be read and has the run in
-/// its name: the job then counts as live.
+/// its name, or a registry that can't be listed: the job then counts as live.
 #[must_use]
 pub fn has_live_entry(host: &dyn ProcessIdentityHost, repo_root: &Path, run_id: &str) -> bool {
     let Ok(root) = registry_root() else {
-        return false;
+        return true;
     };
     has_live_entry_at(host, repo_root, run_id, &root)
 }
@@ -2109,18 +2121,26 @@ pub fn has_live_entry_at(
     let Ok(run_id) = validate_run_id(run_id) else {
         return false;
     };
-    let Ok(repo_root) = fs::canonicalize(repo_root) else {
-        return false;
-    };
-    iter_entries_at(registry_root)
-        .into_iter()
-        .any(|(path, entry)| match entry {
-            Some(entry) => {
-                entry.run_id == run_id
-                    && fs::canonicalize(&entry.clone_path).is_ok_and(|clone| clone == repo_root)
-                    && !job_is_gone(host, &entry)
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let repo_root = resolved(repo_root);
+    let scan = scan_registry(registry_root);
+    !scan.unlisted.is_empty()
+        || scan.rows.into_iter().any(|(path, row)| {
+            // A job that ended since the listing has taken its row away, and
+            // one that is read only now is judged as any other.
+            let row = match row {
+                RegistryRow::Unreadable => read_row(&path),
+                row => row,
+            };
+            match row {
+                RegistryRow::Missing => false,
+                RegistryRow::Present(entry) => {
+                    entry.run_id == run_id
+                        && resolved(&entry.clone_path) == repo_root
+                        && !job_is_gone(host, &entry)
+                }
+                RegistryRow::Unreadable => unread_row_may_be_live(host, &path, &run_id),
             }
-            None => unread_row_may_be_live(host, &path, &run_id),
         })
 }
 
@@ -2131,10 +2151,7 @@ fn unread_row_may_be_live(host: &dyn ProcessIdentityHost, path: &Path, run_id: &
         .file_name()
         .and_then(|name| name.to_str()?.strip_prefix(run_id))
         .is_some_and(|rest| rest.starts_with('-'));
-    is_of_run
-        // A job that ended since the listing has taken its row away.
-        && matches!(read_row(path), RegistryRow::Unreadable)
-        && !StrandedEntry::read(path).is_some_and(|job| job.is_gone(host))
+    is_of_run && !StrandedEntry::read(path).is_some_and(|job| job.is_gone(host))
 }
 
 /// Atomically write a regular session-owned wire file with mode `0600`.
@@ -2725,12 +2742,12 @@ mod tests {
         RegistryRow, absolute_path, bgjob_dir, checked_dir, child_liveness, claim_recovery,
         completion_result_is_visible, daemon_liveness, daemon_status_path, default_run_id,
         ensure_directory, ensure_under, entry_expired_at, epoch_now, expand_home,
-        finish_completion_transaction, has_live_entry_at, identity_rows, iter_entries_at,
-        job_is_gone, log_paths, parse_identity, prepare_completion_transaction,
-        private_atomic_write, read_completion_transaction, read_entry, read_for_at,
-        read_recovery_lease, refresh_wait_lease, refresh_wait_lease_at, refresh_wait_lease_for_pid,
-        registry_path, reject_line_value, release_recovery_claim, render_rows, resolve_candidate,
-        resolve_run_id, resolved_directory, result_env_path, set_recovery_lease_fault,
+        finish_completion_transaction, has_live_entry_at, identity_rows, job_is_gone, log_paths,
+        parse_identity, prepare_completion_transaction, private_atomic_write,
+        read_completion_transaction, read_entry, read_for_at, read_recovery_lease,
+        refresh_wait_lease, refresh_wait_lease_at, refresh_wait_lease_for_pid, registry_path,
+        reject_line_value, release_recovery_claim, render_rows, resolve_candidate, resolve_run_id,
+        resolved_directory, result_env_path, scan_registry, set_recovery_lease_fault,
         startup_env_path, temporary_path, unlink_entry, validate_initial_merge_rows,
         validate_merge_result_env, validate_parent_chain, validate_run_id, validate_slug,
         validate_terminal_stdout_key, validated_path, wait_lease_is_fresh, wait_lease_is_fresh_at,
@@ -3724,9 +3741,9 @@ mod tests {
 
         let path = write_entry_at(&record, Some(&registry)).expect("write registry");
         assert!(read_entry(&path).is_some());
-        unlink_entry(&path);
+        unlink_entry(&path).expect("removed");
         assert!(!path.exists());
-        unlink_entry(&path);
+        unlink_entry(&path).expect("nothing left");
 
         #[cfg(unix)]
         {
@@ -3766,7 +3783,7 @@ mod tests {
             let transaction = prepare_completion_transaction(&job_tmpdir, "demo-step", &[], result)
                 .expect("completion intent");
             finish_completion_transaction(&transaction).expect("completed result");
-            unlink_entry(&row);
+            unlink_entry(&row).expect("removed");
         };
         AFTER_SEEN.set(Some((path.clone(), Box::new(end_job))));
 
@@ -3878,6 +3895,62 @@ mod tests {
         assert!(!may_live("another-run", false));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_registry_that_cant_be_listed_may_hold_a_job_of_the_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let registry = sandbox.path().join("registry");
+        write_entry_at(&entry(sandbox.path(), None), Some(&registry)).expect("row");
+        let may_live = || {
+            let host = LivenessHost {
+                live: true,
+                current_pid: 0,
+                probe_error_pid: None,
+            };
+            has_live_entry_at(&host, &env::current_dir().expect("cwd"), "run-1", &registry)
+        };
+        let mode = |mode| fs::set_permissions(&registry, fs::Permissions::from_mode(mode));
+        mode(0o300).expect("no listing");
+        let unlisted = may_live();
+        mode(0o700).expect("mode");
+        assert!(unlisted);
+        fs::remove_dir_all(&registry).expect("no registry");
+        assert!(!may_live());
+    }
+
+    /// A row that only the first read fails on is judged by what it then says.
+    #[test]
+    fn a_row_that_becomes_readable_is_judged_as_any_other() {
+        for live in [true, false] {
+            let sandbox = tempfile::tempdir().expect("tempdir");
+            let registry = sandbox.path().join("registry");
+            let mut job = entry(sandbox.path(), None);
+            job.daemon = live_identity(11);
+            job.child = live_identity(12);
+            let row = write_entry_at(&job, Some(&registry)).expect("row");
+            let text = fs::read_to_string(&row).expect("text");
+            fs::write(&row, "RUN_ID=run-1\n").expect("damaged row");
+            // The listing reads the row of another run next, and meanwhile the
+            // first is whole again.
+            job.run_id = "run-2".to_owned();
+            job.stdout_log = job.log_dir.join("other.stdout.log");
+            fs::write(&job.stdout_log, "").expect("log");
+            write_entry_at(&job, Some(&registry)).expect("the other row");
+            let heal = move || fs::write(&row, text).expect("whole row");
+            AFTER_SEEN.set(Some((job.stdout_log.clone(), Box::new(heal))));
+            let host = LivenessHost {
+                live,
+                current_pid: 0,
+                probe_error_pid: None,
+            };
+            let cwd = env::current_dir().expect("cwd");
+            assert_eq!(has_live_entry_at(&host, &cwd, "run-1", &registry), live);
+            assert!(AFTER_SEEN.take().is_none(), "healed during the listing");
+        }
+    }
+
     #[test]
     fn internal_registry_helpers_preserve_identity_and_liveness_rules() {
         let sandbox = tempfile::tempdir().expect("tempdir");
@@ -3919,8 +3992,9 @@ mod tests {
         assert!(!has_live_entry_at(
             &live_host, &tmpdir, "bad/run", &registry
         ));
-        let entries = iter_entries_at(&registry);
-        assert_eq!(entries, vec![(path, Some(record.clone()))]);
+        let scan = scan_registry(&registry);
+        let row = RegistryRow::Present(Box::new(record.clone()));
+        assert_eq!((scan.rows, scan.unlisted), (vec![(path, row)], Vec::new()));
 
         let rows = identity_rows("TEST", Some(&record.daemon));
         assert_eq!(rows.len(), 6);
@@ -4005,7 +4079,7 @@ mod tests {
         let entry_link = sandbox.path().join("entry.env");
         symlink(&target, &entry_link).expect("registry symlink");
         assert!(read_entry(&entry_link).is_none());
-        unlink_entry(&entry_link);
+        assert!(unlink_entry(&entry_link).is_err());
         assert!(entry_link.exists());
 
         let write_dir = sandbox.path().join("write-dir");
@@ -4019,12 +4093,7 @@ mod tests {
         assert!(validated_path(&entry_link, sandbox.path()).is_none());
         assert!(resolved_directory(entry_link.to_str().expect("utf8 path")).is_none());
         assert!(ensure_directory(&parent_link, "link").is_err());
-        assert_eq!(
-            iter_entries_at(&sandbox.path().join("missing-registry")),
-            [] as [(
-                std::path::PathBuf,
-                std::option::Option<crate::bgjob::RegistryEntry>
-            ); 0]
-        );
+        let missing = scan_registry(&sandbox.path().join("missing-registry"));
+        assert!(missing.rows.is_empty() && missing.unlisted.is_empty());
     }
 }

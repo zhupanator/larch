@@ -493,9 +493,7 @@ fn unlink_claimed_entry(
     context: &str,
     completed_result: bool,
 ) -> BgjobRecoveryOutcome {
-    unlink_entry(recovery_claim_entry_path(claim));
-    let removed = fs::symlink_metadata(recovery_claim_entry_path(claim))
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let removed = unlink_entry(recovery_claim_entry_path(claim)).is_ok();
     release_recovery_claim(claim);
     if removed {
         if completed_result {

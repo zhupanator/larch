@@ -10,12 +10,16 @@ use std::{
     time::Duration,
 };
 
-use larch_adapters::{GixRepository, SystemProcessIdentityHost};
+use larch_adapters::{
+    GixRepository, SystemProcessIdentityHost,
+    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_abandoned_entry},
+};
 use larch_core::{
     CHECKS_TERMINAL_ACTIONS, ChildEnvironment, CommentPolicy, DuplicateInputPolicy,
     DuplicatePolicy, ExternalProgram, KvDocument, LarchProgram, ParseOptions, ProcessError,
-    ProcessErrorKind, ProcessOutput, ProcessRequest, ProcessStatus, RecoveryPorcelainInputs,
-    StatusOptions, bgjob_dir, compute_recovery_paths, ensure_under,
+    ProcessErrorKind, ProcessIdentityHost, ProcessOutput, ProcessRequest, ProcessStatus,
+    RecoveryPorcelainInputs, RegistryEntry, StatusOptions, bgjob_dir, compute_recovery_paths,
+    ensure_under,
     implement::{
         ChecksIdentityError, ChecksInputIdentity, checks_run_relevant_args,
         classify_completed_result, classify_live_seed, identities_match, parse_porcelain_z,
@@ -524,6 +528,7 @@ pub fn run_bgjob_adapt_with_owner(
     public_args: &[OsString],
     repo_root: Option<&Path>,
     replace_completed_result: bool,
+    // Of the whole request: its finished work is then returned, not repeated.
     input_fingerprint: &str,
     explicit_owner_pid: Option<&str>,
 ) -> Result<ExitCode, String> {
@@ -563,6 +568,9 @@ pub fn run_bgjob_adapt_with_owner(
     }
     if !input_fingerprint.is_empty() {
         argv.extend(["--input-fingerprint".into(), input_fingerprint.into()]);
+        if replace_completed_result {
+            argv.push("--reuse-recovered-result".into());
+        }
     }
     argv.extend([
         "--".into(),
@@ -821,14 +829,28 @@ pub fn prepare_checks_rejoin(
     merge_env: &Path,
     identity: &LaunchIdentity,
 ) -> Result<(), String> {
-    let result_env = result_env_path(tmpdir, step).map_err(|e| e.to_string())?;
-    let host = SystemProcessIdentityHost::new();
-    // A job that could not be checked may still run, so it counts as live.
-    let live = read_for(tmpdir, step, None)
+    let row = read_for(tmpdir, step, None)
         .ok()
-        .and_then(|(_, entry)| entry)
-        .filter(|entry| !job_is_gone(&host, entry));
-    if live.is_some() {
+        .and_then(|(registry, entry)| Some((registry, entry?)));
+    let host = SystemProcessIdentityHost::new();
+    prepare_rejoin_of(&host, row, tmpdir, step, merge_env, identity)
+}
+
+/// [`prepare_checks_rejoin`] with the step's registry row, if it has one.
+fn prepare_rejoin_of(
+    host: &dyn ProcessIdentityHost,
+    row: Option<(PathBuf, RegistryEntry)>,
+    tmpdir: &Path,
+    step: &str,
+    merge_env: &Path,
+    identity: &LaunchIdentity,
+) -> Result<(), String> {
+    let result_env = result_env_path(tmpdir, step).map_err(|e| e.to_string())?;
+    // A job that could not be checked may still run, so it counts as live.
+    if row
+        .as_ref()
+        .is_some_and(|(_, entry)| !job_is_gone(host, entry))
+    {
         let (seed, _) = classify_seed(identity, merge_env)?;
         if seed != "matching" {
             return Err(format!("live checks job identity mismatch: {seed}"));
@@ -840,6 +862,22 @@ pub fn prepare_checks_rejoin(
             unlink_safe(&result_env, tmpdir)?;
         }
         return Ok(());
+    }
+    // Finished checks of a dead daemon have their outcome in the envelope only,
+    // so they are published, and then judged like any result, before it goes.
+    if let Some((registry, entry)) = &row {
+        let request = RecoveryRequest {
+            caller: "checks-rejoin",
+            context: "checks-daemon-dead",
+            until: None,
+        };
+        match recover_abandoned_entry(host, registry, entry, request) {
+            BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}
+            BgjobRecoveryOutcome::Busy => return Err("checks job is being recovered".into()),
+            BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {
+                return Err(format!("checks job recovery failed: {reason}"));
+            }
+        }
     }
     let (completed, reason) = classify_completed(identity, &result_env, step)?;
     if completed == "matching" {
@@ -1331,12 +1369,13 @@ mod tests {
     use super::{
         CHECKS_FP, CHECKS_HEAD, CHECKS_SCHEMA, IDENTITY_FAILED, LaunchIdentity, TEST_LARCH,
         format_rows, integrity_rows, kv_value, opt_string, prepare_checks_rejoin,
-        publish_identity_child, publish_rows, run_child, run_parent, run_step_checks,
-        run_step_checks_worker, safe_merge_env, select_step2_owner_pid, session_key, status_byte,
-        stdout_is_merge_rows, terminal_action_in_output, unlink_safe, worker_deadline,
+        prepare_rejoin_of, publish_identity_child, publish_rows, run_child, run_parent,
+        run_step_checks, run_step_checks_worker, safe_merge_env, select_step2_owner_pid,
+        session_key, status_byte, stdout_is_merge_rows, terminal_action_in_output, unlink_safe,
+        worker_deadline,
     };
-    use larch_core::{ChangeKind, ProcessOutput, ProcessStatus};
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_core::{ChangeKind, ProcessOutput, ProcessStatus, write_entry_at};
+    use larch_test_support::{FakeProcessHost, GitFixture, GitRepository, fake_registry_entry};
     use std::{
         ffi::{OsStr, OsString},
         fs,
@@ -1589,6 +1628,60 @@ mod tests {
         )
         .expect_err("unsafe");
         assert!(err.contains("non-regular-result-env"), "{err}");
+        clear_hooks();
+    }
+
+    /// The checks ended and wrote `merged`, and then their daemon died. What of
+    /// it a second launch of the step leaves: the result, the merge envelope and
+    /// the registry row.
+    fn rejoin_finished_checks(merged: &str, worker_status: &str) -> [Option<String>; 3] {
+        let (repository, root) = (git_repository(), TempDir::new().expect("temp"));
+        let step = "implement-step3-checks";
+        let mut entry = fake_registry_entry(root.path(), "run-1", step);
+        let tmp = entry.tmpdir.clone();
+        let merge = tmp.join(format!("bgjob/{step}.merge.env"));
+        fs::write(&merge, merged).expect("merge");
+        let status = tmp.join(format!("bgjob/{step}.worker-status.env"));
+        fs::write(status, worker_status).expect("the worker's end");
+        entry.merge_result_env = Some(merge.clone());
+        let row = write_entry_at(&entry, Some(&tmp.join("registry"))).expect("row");
+        let files = [entry.result_env.clone(), merge.clone(), row.clone()];
+        let host = FakeProcessHost::new(&[]);
+        let launch = live(repository.root());
+        let _ = prepare_rejoin_of(&host, Some((row, entry)), &tmp, step, &merge, &launch);
+        files.map(|file| fs::read_to_string(file).ok())
+    }
+
+    #[test]
+    fn finished_checks_of_a_dead_daemon_keep_their_outcome() {
+        clear_hooks();
+        let ended = "WORKER_RC=0\nSTEP=implement-step3-checks\n";
+        let rows = |identity: &LaunchIdentity| {
+            format!("NEXT_ACTION=continue\n{}", format_rows(&identity.as_rows()))
+        };
+        let repository = git_repository();
+        let present = live(repository.root());
+        let [result, _, row] = rejoin_finished_checks(&rows(&present), ended);
+        let result = result.expect("the recovered result");
+        assert!(result.starts_with("BGJOB_RC=0\n"), "{result}");
+        assert!(result.contains(&rows(&present)), "{result}");
+        assert_eq!(row, None);
+
+        // Of another tree they are no answer, and nothing of them is left.
+        let other = LaunchIdentity {
+            head_sha: "0".repeat(40),
+            ..present.clone()
+        };
+        assert_eq!(
+            rejoin_finished_checks(&rows(&other), ended),
+            [const { None }; 3]
+        );
+
+        // What can't be recovered stays for a later attempt.
+        let [result, merge, row] = rejoin_finished_checks(&rows(&present), "damaged\n");
+        assert_eq!(result, None);
+        assert_eq!(merge, Some(rows(&present)));
+        assert!(row.is_some());
         clear_hooks();
     }
 

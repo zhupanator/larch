@@ -32,22 +32,22 @@ use larch_core::{
     BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
     ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
     MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions, ProcessBirthIdentity,
-    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
-    StrandedEntry, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir,
+    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, RegistryScan,
+    SlotLock, StrandedEntry, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir,
     child_liveness, clear_completion_residue, collect_process_group_members_checked,
     daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
     entry_stop_grace, epic_stop_grace_from_env, epoch_now, finish_completion_transaction,
-    is_epic_command, is_same_job, iter_entries, job_budget, job_groups, log_paths, log_tail_bytes,
-    merge_rows, ordered_rows, ordinary_stop_grace, orphan_diagnostic, owner_grace_s,
-    owner_pid_candidate, parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
+    is_epic_command, is_same_job, job_budget, job_groups, log_paths, log_tail_bytes, merge_rows,
+    ordered_rows, ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
+    parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
     prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
     read_confined_result_env, read_for_at, read_live_process_identity, read_merge_result_env,
     read_process_identity, read_row, refresh_wait_lease, registry_path, registry_root, render_rows,
-    request_stop, resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s,
-    startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
-    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
-    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
-    write_merge_result_env as write_merge_result_env_file,
+    request_stop, resolve_run_id, result_env_path, result_rows, scan_registry,
+    startup_ack_timeout_s, startup_env_path, startup_in_progress, startup_rows, stop_is_requested,
+    unlink_entry, validate_merge_result_env, validate_run_id, validate_slug,
+    validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
+    worker_status_path, write_entry, write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -589,12 +589,21 @@ pub fn status(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob status");
     }
+    let scan = match registry_root() {
+        Ok(root) => scan_registry(&root),
+        Err(failure) => return error(&recovery_diag(&one_line(&failure))),
+    };
     let host = SystemProcessIdentityHost::new();
     let mut output = String::new();
-    for (path, entry) in iter_entries() {
-        let row = match entry {
-            None => format!("BGJOB_STATUS=INVALID REGISTRY={}\n", path.display()),
-            Some(entry) => {
+    let invalid = |path: &Path| format!("BGJOB_STATUS=INVALID REGISTRY={}\n", path.display());
+    for (registry, _) in &scan.unlisted {
+        output.push_str(&invalid(registry));
+    }
+    for (path, row) in scan.rows {
+        let row = match row {
+            RegistryRow::Missing => continue,
+            RegistryRow::Unreadable => invalid(&path),
+            RegistryRow::Present(entry) => {
                 let live = child_liveness(&host, &entry);
                 format!(
                     "BGJOB_STATUS=REGISTRY STEP={} RUN_ID={} LIVE={} REASON={}\n",
@@ -607,6 +616,9 @@ pub fn status(arguments: &[OsString]) -> ExitCode {
     print!("{output}");
     ExitCode::SUCCESS
 }
+
+/// Why a row of a job that is gone is still there.
+const UNLINK_FAILED: &str = "registry-unlink-failed";
 
 /// A row that a reap kept though no live daemon has it.
 #[derive(Debug, Eq, PartialEq)]
@@ -654,10 +666,11 @@ pub fn reap(arguments: &[OsString]) -> ExitCode {
         _ => return error("unknown-argument"),
     };
     // A registry that can't be trusted is no empty one.
-    if let Err(failure) = registry_root() {
-        return error(&recovery_diag(&one_line(&failure)));
-    }
-    let (count, failures) = reap_entries(&SystemProcessIdentityHost::new(), iter_entries(), limit);
+    let scan = match registry_root() {
+        Ok(root) => scan_registry(&root),
+        Err(failure) => return error(&recovery_diag(&one_line(&failure))),
+    };
+    let (count, failures) = reap_entries(&SystemProcessIdentityHost::new(), scan, limit);
     if failures.is_empty() {
         println!("BGJOB_REAPED={count}");
         return ExitCode::SUCCESS;
@@ -679,19 +692,24 @@ pub fn reap(arguments: &[OsString]) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Reap `entries`: the count of rows removed, and why each other row whose
-/// daemon is not live was kept. Every probe ends within `limit`, and past it no
-/// further row is looked at.
+/// Reap the rows of `scan`: the count of those removed, and why each other row
+/// whose daemon is not live was kept, or some weren't listed. Every probe ends
+/// within `limit`, and past it no further row is looked at.
 fn reap_entries(
     host: &dyn ProcessIdentityHost,
-    entries: Vec<(PathBuf, Option<RegistryEntry>)>,
+    scan: RegistryScan,
     limit: Option<Duration>,
 ) -> (u64, Vec<KeptRow>) {
     let until = limit.map(|limit| host.monotonic_now().saturating_add(limit));
     host.bound_probes(until);
     let mut count = 0_u64;
-    let mut failures = Vec::new();
-    for (path, entry) in entries {
+    let unlisted = |(registry, why): &(PathBuf, String)| {
+        let why = format!("not every row could be listed ({why})");
+        let remedy = "repair the directory, then run `larch.sh bgjob reap` again";
+        KeptRow::telling("registry-unlisted", registry, &why, remedy)
+    };
+    let mut failures: Vec<KeptRow> = scan.unlisted.iter().map(unlisted).collect();
+    for (path, row) in scan.rows {
         if until.is_some_and(|until| host.monotonic_now() >= until) {
             failures.push(KeptRow {
                 reason: "reap-time-limit".to_owned(),
@@ -699,13 +717,17 @@ fn reap_entries(
             });
             break;
         }
-        let Some(entry) = entry else {
-            match reap_unread(host, &path, until) {
-                Ok(true) => count += 1,
-                Ok(false) => {}
-                Err(kept) => failures.push(kept),
+        let entry = match row {
+            RegistryRow::Present(entry) => entry,
+            RegistryRow::Missing => continue,
+            RegistryRow::Unreadable => {
+                match reap_unread(host, &path, until) {
+                    Ok(true) => count += 1,
+                    Ok(false) => {}
+                    Err(kept) => failures.push(kept),
+                }
+                continue;
             }
-            continue;
         };
         let daemon = daemon_liveness(host, &entry);
         // A live daemon is the sole normal owner of its child and timeout
@@ -795,8 +817,15 @@ fn reap_unread(
             "once nothing of the job runs, run `larch.sh bgjob reap` again",
         ));
     }
-    unlink_entry(path);
-    Ok(true)
+    match unlink_entry(path) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(KeptRow::telling(
+            UNLINK_FAILED,
+            path,
+            &format!("its job is gone, but the row can't be removed ({error})"),
+            "make it removable, then run `larch.sh bgjob reap` again",
+        )),
+    }
 }
 
 /// Launch the detached daemon for `spec` and return its `STARTED` stdout line.
@@ -1044,12 +1073,7 @@ fn free_slot(slot: &SlotLock) -> Result<(), String> {
     if !daemon.gone || !child.gone || job_groups(&entry, slot.registry()).may_survive(&host) {
         return Err("slot-unverifiable".to_owned());
     }
-    unlink_entry(slot.registry());
-    if slot.row() == RegistryRow::Missing {
-        Ok(())
-    } else {
-        Err("slot-clear-failed".to_owned())
-    }
+    unlink_entry(slot.registry()).map_err(|_| "slot-clear-failed".to_owned())
 }
 
 fn inherited_owner() -> OwnerIdentity {
@@ -1926,7 +1950,9 @@ fn teardown_registered_startup(
     );
     match teardown {
         Ok(()) => {
-            unlink_entry(registry);
+            if let Err(error) = unlink_entry(registry) {
+                append_teardown_diagnostic(spec, UNLINK_FAILED, &one_line(&error));
+            }
             if let Some(startup) = startup {
                 let _ = fs::remove_file(startup);
             }
@@ -2195,7 +2221,9 @@ fn monitor(
     if let Ok(path) = worker_status_path(&spec.tmpdir, &spec.step) {
         let _ = remove_result_residue(&path);
     }
-    unlink_entry(registry);
+    if let Err(error) = unlink_entry(registry) {
+        append_teardown_diagnostic(spec, UNLINK_FAILED, &one_line(&error));
+    }
     Ok(())
 }
 
@@ -2966,7 +2994,7 @@ mod tests {
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
         BgjobError, JobSpec, OwnerIdentity, ProcessBirthIdentity, ProcessIdentityHost as _,
-        RecordedProcessIdentity, iter_entries_at, ordered_rows, read_entry, render_rows,
+        RecordedProcessIdentity, ordered_rows, read_entry, render_rows, scan_registry,
         validate_merge_result_env, write_entry_at,
     };
     use larch_test_support::{
@@ -3245,7 +3273,7 @@ mod tests {
         registry: &Path,
         limit: Option<Duration>,
     ) -> (u64, Vec<String>) {
-        let (count, kept) = reap_entries(host, iter_entries_at(registry), limit);
+        let (count, kept) = reap_entries(host, scan_registry(registry), limit);
         (count, kept.into_iter().map(|kept| kept.reason).collect())
     }
 
@@ -3271,7 +3299,7 @@ mod tests {
             let row = write_entry_at(&entry, Some(&registry)).expect("row");
             fs::remove_dir_all(&session).expect("no session");
             let host = FakeProcessHost::new(processes);
-            let (count, kept) = reap_entries(&host, iter_entries_at(&registry), None);
+            let (count, kept) = reap_entries(&host, scan_registry(&registry), None);
             assert_eq!(
                 (count, kept.len()),
                 (reaped, usize::from(reaped == 0)),
@@ -3288,6 +3316,45 @@ mod tests {
         }
     }
 
+    /// A row that reap may remove and can't is kept, and told of.
+    #[cfg(unix)]
+    #[test]
+    fn reap_counts_no_row_that_it_could_not_remove() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("root");
+        let (registry, session) = (root.path().join("registry"), root.path().join("session"));
+        fs::create_dir(&session).expect("session");
+        let entry = fake_registry_entry(&session, "run-1", "stranded");
+        let row = write_entry_at(&entry, Some(&registry)).expect("row");
+        drop(super::SlotLock::try_acquire(&row).expect("the slot's lock file"));
+        fs::remove_dir_all(&session).expect("no session");
+        let mode = |mode| fs::set_permissions(&registry, fs::Permissions::from_mode(mode));
+        mode(0o500).expect("a registry that lets nothing go");
+        let (count, kept) =
+            reap_entries(&FakeProcessHost::new(&[]), scan_registry(&registry), None);
+        mode(0o700).expect("mode");
+        assert!(row.exists());
+        assert_eq!((count, kept.len()), (0, 1));
+        let told = kept[0].told.as_deref().expect("what the operator is told");
+        assert!(told.contains(file_name(&row)), "{told}");
+        assert!(told.contains("bgjob reap"), "{told}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_tells_of_a_registry_that_it_could_not_list() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("root");
+        let (host, registry, _) = job_with_daemon(root.path(), None);
+        let mode = |mode| fs::set_permissions(&registry, fs::Permissions::from_mode(mode));
+        mode(0o300).expect("no listing");
+        let reaped = reap_all(&host, &registry, None);
+        mode(0o700).expect("mode");
+        assert_eq!(reaped, (0, vec!["registry-unlisted".to_owned()]));
+    }
+
     /// Any other row that can't be read says nothing certain of its processes.
     #[test]
     fn reap_keeps_and_names_a_row_it_cannot_read() {
@@ -3297,7 +3364,7 @@ mod tests {
         let newer = text.replace("RECOVERY_INPUTS_VERSION=1\n", "RECOVERY_INPUTS_VERSION=2\n");
         assert_ne!(text, newer);
         fs::write(&row, newer).expect("a later larch's row");
-        let (count, kept) = reap_entries(&host, iter_entries_at(&registry), None);
+        let (count, kept) = reap_entries(&host, scan_registry(&registry), None);
         assert_eq!((count, kept.len()), (0, 1));
         assert_eq!(kept[0].reason, "registry-invalid");
         let told = kept[0].told.as_deref().expect("what the operator is told");

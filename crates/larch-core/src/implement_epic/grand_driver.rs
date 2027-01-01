@@ -343,8 +343,12 @@ impl Handback {
         let it = &self.result;
         let findings = named(&it.findings);
         let again = named(&self.found_again);
+        let unseen = match it.unseen.len() {
+            0 => String::new(),
+            count => format!(", examined by nobody {count}"),
+        };
         format!(
-            "{}: snapshot {}, examined {} of {}, gaps {}, confirmed {}, new {}, findings {findings}, found again {} {again}",
+            "{}: snapshot {}, examined {} of {}{unseen}, gaps {}, confirmed {}, new {}, findings {findings}, found again {} {again}",
             it.place,
             it.snapshot,
             it.examined,
@@ -398,6 +402,7 @@ mod tests {
             settlement: record,
             owed: 1,
             examined: 1,
+            unseen: Vec::new(),
             gaps: 0,
             confirmed: Count {
                 critical: 0,

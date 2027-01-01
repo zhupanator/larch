@@ -62,6 +62,7 @@ mod closing_tests {
             findings: Vec::new(),
             open: Vec::new(),
             unfiled: Vec::new(),
+            unseen: Vec::new(),
             private: Vec::new(),
         }
     }

@@ -614,6 +614,13 @@ impl Change {
         format!("{}.patch", file_name(&self.pr))
     }
 
+    /// The commits that its patch lies between, for one that has a patch.
+    #[must_use]
+    pub fn patched(&self) -> Option<(&Commit, &Commit)> {
+        let between = self.before.as_ref().zip(self.last.as_ref());
+        between.filter(|_| !self.paths.is_empty())
+    }
+
     /// `landing` of `child` as `git` shows it at the commit `at`, with the
     /// `text` of its PR.
     ///
@@ -901,6 +908,40 @@ pub struct Carried {
     /// adds one above them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demands: Option<Vec<Demand>>,
+}
+
+/// The words of a pull request or a commit, as somebody names them.
+static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    let request = "(?:pull request|merge request|PR|MR)";
+    let words = "(?:description|title|body)";
+    let pattern = format!(
+        r"(?i)\b{request}(?:\s+\S*\d+)?(?:['’]s)?\s+{words}\b|\b{words}\s+(?:of|in)\s+(?:\w+\s+)?{request}\b|\bcommit(?:['’]s)?\s+messages?\b|\bmessages?\s+of\s+(?:\w+\s+){{0,2}}commits?\b"
+    );
+    Regex::new(&pattern).expect("a pattern")
+});
+
+impl Carried {
+    /// Whether it asks about what a pull request or a commit says of itself. Only the
+    /// failure tells that, as the earlier review put it: not the evidence, nor what the
+    /// author says of a repair.
+    #[must_use]
+    pub fn is_about_words(&self) -> bool {
+        let asks = match &self.what {
+            Handed::Named(name) => name.clone(),
+            Handed::Repair(repair) => repair.due.failure.clone(),
+            Handed::Disagreement(one) => one.about.join("\n"),
+            Handed::Open(open) => {
+                let failure = open.why.split("\nRequired:").next().unwrap_or_default();
+                let kinds = ["code", "test", "contract", "run"];
+                let is_evidence =
+                    |line: &&str| line.split(' ').next().is_some_and(|it| kinds.contains(&it));
+                let lines: Vec<&str> = failure.lines().filter(|it| !is_evidence(it)).collect();
+                lines.join("\n")
+            }
+            Handed::Gap(_) => String::new(),
+        };
+        OWN_WORDS.is_match(&asks)
+    }
 }
 
 /// A criterion by what it says, wherever it stands in its source.
@@ -1260,7 +1301,14 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
             let as_read = |key: &str| {
                 matches!(
                     key,
-                    "title" | "body" | "url" | "why" | "text" | "branch" | "description"
+                    "title"
+                        | "body"
+                        | "url"
+                        | "why"
+                        | "text"
+                        | "branch"
+                        | "description"
+                        | "messages"
                 ) || matches!(key, "requirement" | "reason" | "none")
                     || is_interface && key == "name"
             };
@@ -1304,6 +1352,17 @@ pub fn place(epic: &str, cycle: u8) -> Place {
     }
 }
 
+/// What the authors of a landed PR say of it, as it stood at the freeze.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Told {
+    pub pr: String,
+    /// Its title and description.
+    pub description: String,
+    /// The messages of its commits as they landed, or why nobody knows them.
+    pub messages: String,
+}
+
 /// What one cycle of the review of an epic reads. See the module.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1322,6 +1381,10 @@ pub struct Snapshot {
     /// The inventory that [`criteria`] gives of the sources.
     pub criteria: Vec<Criterion>,
     pub later: Vec<LaterEdit>,
+    /// What each landed PR says of itself, also one that an earlier cycle read: it can
+    /// have been edited since. None in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<Told>,
     /// In a later cycle, the interfaces that the last one's map has and that
     /// the changes since touch.
     pub touches: Vec<Interface>,

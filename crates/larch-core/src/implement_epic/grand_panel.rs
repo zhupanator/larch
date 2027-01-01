@@ -18,7 +18,6 @@ use crate::review_engine::{
     claims::{Coverage, Examined, Inventory},
     conversation::{ATTEMPTS, attempt_of},
     examined::Looked,
-    left::Gap,
     localizing::of_an_epic,
     panel::{Level, Panel, ROLES, Role, Specialty},
     record::Record,
@@ -437,25 +436,6 @@ impl Assignments {
         }
         Ok(wave)
     }
-
-    /// What stays unexamined for good, with where it was last looked for.
-    #[must_use]
-    pub fn gaps(&self, answers: &[Answered<'_>]) -> Vec<Gap> {
-        let mut gaps = Vec::new();
-        for reviewer in self.reviewers() {
-            for (what, why, _) in self.left(reviewer, answers) {
-                let mut own = self.waves.iter().rev().flatten();
-                let last = own.find(|it| it.reviewer == *reviewer && it.part.owes.contains(what));
-                gaps.extend(last.map(|it| Gap {
-                    reviewer: reviewer.clone(),
-                    assignment: it.assignment.clone(),
-                    what: Some(what.clone()),
-                    why,
-                }));
-            }
-        }
-        gaps
-    }
 }
 
 /// What each of `answers` says of what it was assigned.
@@ -566,9 +546,7 @@ impl Assigned {
                     writeln!(text, "{number}: The interface `{name}`: {paths}")
                 }
                 Obligation::Carried(id) => {
-                    let mut all = snapshot.gathered.carried.iter();
-                    let facts = all.find(|it| it.id == *id).map(|it| it.what.facts());
-                    let facts = facts.unwrap_or_default().join("\n   ");
+                    let facts = facts_of(snapshot, id).join("\n   ");
                     writeln!(
                         text,
                         "{number}: The item `{id}` of `epic/carried.json`:\n   {facts}"
@@ -581,6 +559,13 @@ impl Assigned {
         }
         text
     }
+}
+
+/// What `snapshot` says of the item `id` that an earlier review handed on.
+pub(super) fn facts_of(snapshot: &Snapshot, id: &ItemId) -> Vec<String> {
+    let mut all = snapshot.gathered.carried.iter();
+    let item = all.find(|it| it.id == *id);
+    item.map_or_default(|it| it.what.facts())
 }
 
 /// The file `epic/earlier.md` for the round `place`: the claims of the review's
@@ -759,6 +744,7 @@ mod tests {
                     from: Vec::new(),
                     older: None,
                     carried: BTreeSet::new(),
+                    unseen: None,
                     kept: false,
                 }],
                 known: Vec::new(),

@@ -14,7 +14,7 @@ use super::{
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
-    epic_snapshot::{self, TREES, clones, left_by, mapped, named_by, tree},
+    epic_snapshot::{self, TREES, clones, left_by, mapped, messages, named_by, tree},
     fell_short,
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
@@ -27,9 +27,9 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{Calls, Question, take_judgment},
+    grand::{Calls, GENERIC, Question, WHOLE, take_judgment},
     keeping::REVIEWS,
-    local_findings::past,
+    local_findings::{Past, past},
     records::{Read, Records},
     repair_check::since,
     sorting::{Begin, at_once},
@@ -42,11 +42,12 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Pinned, Snapshot, TreePath, kept_private,
             map::{Interface, Map},
-            renamed,
+            renamed, tree_name,
         },
         forge::{ChangeRequest, RunForge},
         going_on::{self, Action, Course, Late, Repaired, boundaries, check_place, late_place},
         grand_driver::Standing,
+        grand_result::still_unseen,
         grand_review::{Reference, named},
         landed::{Landed, merged_prs, owed as unrecorded},
         lift_carry::CarryGit as _,
@@ -58,13 +59,14 @@ use larch_core::{
     read_optional_text,
     review_engine::{
         call::CallId,
+        claims::Claim,
         conversation::Launched,
         evidence::unit_name,
-        left::{Left, Open},
+        left::{Gap, Left, Open},
         material::{PrChange, revisions},
         panel::Panel,
         remedies::Choice,
-        subject::{Commit, LIMIT, Place, Revision, Unit},
+        subject::{Assignment, Commit, LIMIT, Obligation, Party, Place, Revision, Unit},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -346,6 +348,14 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     let snapshot = known.last.as_ref().filter(|it| it.cycle() == cycle);
     let snapshot = snapshot.ok_or_else(|| format!("cycle {cycle} is not the last one"))?;
     let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
+    let (reviewer, assignment) = (Party::new(GENERIC)?, Assignment::new(WHOLE)?);
+    let gaps = unseen(&rounds).into_iter().map(|(what, claim)| Gap {
+        reviewer: reviewer.clone(),
+        assignment: assignment.clone(),
+        what: Some(what.clone()),
+        why: claim.texts.join("\n"),
+    });
+    let gaps = gaps.collect();
     let (mut place, mut disagreements) = (None, Vec::new());
     for one in rounds {
         match &one.settlement.place.unit {
@@ -374,8 +384,32 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
         repairs: Vec::new(),
         disagreements,
         open: open.collect::<Result<_, String>>()?,
-        gaps: Vec::new(),
+        gaps,
     })
+}
+
+/// What the last search of `rounds` left unexamined, each with its claim.
+fn unseen(rounds: &[Past]) -> Vec<(&Obligation, &Claim)> {
+    let searches = rounds
+        .iter()
+        .filter(|it| matches!(it.claims.place.unit, Unit::Epic { .. }));
+    let searches: Vec<_> = searches.map(|it| (&it.claims, &it.settlement)).collect();
+    still_unseen(&searches)
+}
+
+/// A line for each obligation that nobody could examine by the end of the review of
+/// `run`'s epic. Only the operator may read them.
+///
+/// # Errors
+/// Records that can't be read.
+pub(super) fn named_unseen(run: &Run) -> Result<Vec<String>, String> {
+    let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
+    let told = unseen(&rounds).into_iter().map(|(_, claim)| {
+        let text = claim.texts.join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{}: {text}", claim.at)
+    });
+    Ok(told.collect())
 }
 
 /// Log each decision of `cycle`, the newest one, with its figures, once.
@@ -578,6 +612,11 @@ impl Known {
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
             subject.described = described(run, &subject.prs)?;
+            with_messages(
+                &mut subject.described,
+                self.last.as_ref(),
+                (&landed, frozen),
+            )?;
             return Ok(subject);
         };
         for step in self.review().repairs(cycle) {
@@ -617,7 +656,13 @@ impl Known {
         let works = subject.repairs.iter();
         let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
         subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
-        subject.described = described(run, subject.repairs.iter().flat_map(|it| &it.prs))?;
+        // A repair can lie in what another PR says of itself.
+        subject.described = described(run, landed.landings.iter().map(|it| &it.pr))?;
+        with_messages(
+            &mut subject.described,
+            self.last.as_ref(),
+            (&landed, frozen),
+        )?;
         Ok(subject)
     }
 
@@ -671,6 +716,50 @@ pub(super) fn left(
     Ok(all)
 }
 
+/// Add to each of `described` the messages of its commits, as the trees in `frozen`
+/// have them, but for the PRs whose messages `snapshot` has.
+///
+/// # Errors
+/// A tree that is not as it was made.
+pub(super) fn with_messages(
+    described: &mut BTreeMap<String, String>,
+    snapshot: Option<&Snapshot>,
+    (landed, frozen): (&Landed, &Frozen),
+) -> Result<(), String> {
+    let known = snapshot.map_or(&[][..], |it| &it.told);
+    // A snapshot of an older build has no messages.
+    for one in snapshot.iter().flat_map(|it| &it.gathered.changes) {
+        if !known.iter().any(|it| it.pr == one.pr) && !described.contains_key(&one.pr) {
+            described.insert(one.pr.clone(), one.description.clone());
+        }
+    }
+    in_git(|| {
+        for (pr, text) in described {
+            if known.iter().any(|it| it.pr == *pr) {
+                continue;
+            }
+            let Some(landing) = landed.get(pr) else {
+                text.push_str("\n\n# Its commits are in no record of a landing\n");
+                continue;
+            };
+            let of = tree_name(landing.project(), &landing.branch);
+            let bare = match frozen.revisions.iter().find(|it| it.of == of) {
+                Some(it) => Some(frozen_tree(frozen, landing.project(), it)?),
+                None => None,
+            };
+            text.push_str(&messages(landing, bare.as_ref()));
+        }
+        Ok(())
+    })
+}
+
+/// The tree of `revision` in `frozen`, which is there already.
+fn frozen_tree(frozen: &Frozen, project: &str, revision: &Revision) -> Result<Bare, String> {
+    let made = Err("the tree is not as it was made");
+    let to = frozen.trees.join(&revision.of);
+    Bare::checked_out((made, project), &to, revision.head.as_str())
+}
+
 /// The title and description of each of `prs`, by its reference.
 ///
 /// # Errors
@@ -709,16 +798,12 @@ pub(super) fn touched(
             return Err(format!("nobody knows the commits of {}", landing.pr));
         }
         let project = landing.project();
-        let of = larch_core::implement_epic::epic_snapshot::tree_name(project, &landing.branch);
+        let of = tree_name(project, &landing.branch);
         let revision = frozen.revisions.iter().find(|it| it.of == of);
-        let head = revision
-            .ok_or_else(|| format!("{of} was not read"))?
-            .head
-            .as_str();
-        let made = Err("the tree is not as it was made");
-        let bare = Bare::checked_out((made, project), &frozen.trees.join(&of), head)?;
+        let revision = revision.ok_or_else(|| format!("{of} was not read"))?;
+        let bare = frozen_tree(frozen, project, revision)?;
         let git = BareGit::open(&bare)?;
-        let change = Change::of(&git, (landed, landing), step, "", head)?;
+        let change = Change::of(&git, (landed, landing), step, "", revision.head.as_str())?;
         all.extend(change.paths.into_iter().map(|it| it.path));
     }
     Ok(all)

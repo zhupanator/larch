@@ -4,7 +4,7 @@ mod review_engine_discovering_tests {
     use super::super::{
         discovering::discover,
         driving::{Brought, CONVERSATION, Ledger, Out},
-        grand::{Calls, Discovered, Discovering, Held, material},
+        grand::{Calls, Discovered, Discovering, Held, description_file, material},
         grand_tests::review_engine_grand_tests::{Epic, TREE, assignment, brought, party, runs_on},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
@@ -180,7 +180,8 @@ mod review_engine_discovering_tests {
                     Ok(says(call, launch, stage))
                 },
             };
-            let material = material(&self.epic.snapshot, &self.map).expect("material");
+            let material =
+                material(&self.epic.snapshot, &self.map, &BTreeMap::new()).expect("material");
             discover(&Discovering {
                 place: &place,
                 dir: &dir,
@@ -392,6 +393,28 @@ mod review_engine_discovering_tests {
         assert_eq!(searched(panel.goes(&nobody)), inventory);
     }
 
+    /// Nobody is asked to review a patch that the brief lacks, and what was answered
+    /// without a gap stays.
+    #[test]
+    fn a_patch_that_is_gone_holds_the_round_by_name() {
+        let panel = Panel::new(10, Vec::new());
+        let change = panel.epic.snapshot.gathered.changes[0].patch();
+        let patch = (panel.epic.folder.path().join("cycle-1/changes")).join(&change);
+        let was = fs::read_to_string(&patch).expect("the patch");
+        fs::remove_file(&patch).expect("gone");
+        let Discovered::Held(Held::Refused(why)) = panel.goes(&all_well) else {
+            panic!("the round is not held");
+        };
+        assert!(why.contains(&change), "{why}");
+        assert_eq!(panel.launched(), Vec::<String>::new());
+        fs::write(&patch, was).expect("the patch");
+        searched(panel.goes(&all_well));
+        assert_ne!(panel.launched(), Vec::<String>::new());
+        fs::remove_file(&patch).expect("gone");
+        searched(panel.goes(&all_well));
+        assert_eq!(panel.launched(), Vec::<String>::new());
+    }
+
     /// Acceptance 3: an interface that the answer skips is asked again of the same
     /// reviewer, in the same round, though a specialist examined it.
     #[test]
@@ -432,11 +455,11 @@ mod review_engine_discovering_tests {
         assert_eq!(of, [("area-1", false), ("gap-1", true)]);
     }
 
-    /// Acceptance 3 and 4: omitted again and again it stays a gap by name, after
-    /// two attempts of the reviewer and two of its stand-in. The specialist that
-    /// examined it fills nothing, and a restart launches nobody.
+    /// Left out again and again it is on record as unseen by name, after two attempts of
+    /// the reviewer and two of its stand-in. The specialist that examined it fills
+    /// nothing, and the search goes on. So does a restart, which launches nobody.
     #[test]
-    fn an_interface_that_is_never_examined_stays_a_gap() {
+    fn an_interface_that_is_never_examined_is_on_record_as_unseen() {
         let panel = Panel::new(200, Vec::new());
         let says = |call: &CallId, _: &Launch, stage: &Path| {
             let generic = call.reviewer.as_str().starts_with("epic-generic");
@@ -447,11 +470,18 @@ mod review_engine_discovering_tests {
             }
             said
         };
-        let gaps = incomplete(panel.goes(&says));
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].what, Some(interface()));
-        assert_eq!(gaps[0].reviewer, party("epic-generic"));
-        assert!(gaps[0].why.contains("not in the trees"), "{}", gaps[0].why);
+        let found = searched(panel.goes(&says));
+        let generic = [party("epic-generic"), party("epic-generic-substitute")];
+        let own = found.coverage.iter().filter(|it| it.what == interface());
+        let own: Vec<_> = own.filter(|it| generic.contains(&it.reviewer)).collect();
+        assert_eq!(own.len(), 4, "{own:?}");
+        let unseen =
+            |it: &&_| matches!(it, Examined::No { why } if why.contains("not in the trees"));
+        assert_eq!(own.iter().map(|it| &it.result).filter(unseen).count(), 3);
+        assert!(
+            !own.iter()
+                .any(|it| matches!(it.result, Examined::Yes { .. }))
+        );
         let mut again = panel.launched();
         again.retain(|it| it.contains(" gap-"));
         let again: Vec<&str> = again
@@ -466,7 +496,7 @@ mod review_engine_discovering_tests {
                 "epic-generic-substitute gap-3"
             ]
         );
-        assert_eq!(incomplete(panel.goes(&nobody)), gaps);
+        assert_eq!(searched(panel.goes(&nobody)), found);
     }
 
     /// An answer whose evidence is nowhere examined nothing.
@@ -481,8 +511,13 @@ mod review_engine_discovering_tests {
                 }
                 said
             };
-            let gaps = incomplete(panel.goes(&says));
-            assert!(gaps[0].why.contains(bad), "{gaps:?}");
+            let found = searched(panel.goes(&says));
+            let own = found.coverage.iter();
+            let own = own.filter(|it| it.reviewer == party("epic-data"));
+            for one in own {
+                let is_no = matches!(&one.result, Examined::No { why } if why.contains(bad));
+                assert!(is_no, "{one:?}");
+            }
             // Two answers, and a specialist has no stand-in.
             let mut own = panel.launched();
             own.retain(|it| it.starts_with("epic-data "));
@@ -743,5 +778,55 @@ mod review_engine_discovering_tests {
         let second = panel.round((&[first], ledger()), &runs_on, &all_well);
         searched(second.expect("a round"));
         assert!(panel.asked.lock().expect("asked").is_empty());
+    }
+
+    /// What a PR says of itself shows an item that asks for those words, and shows
+    /// nothing of an unchecked repair (I-Gate-1).
+    #[test]
+    fn a_prs_own_words_show_nothing_of_its_code() {
+        let none = "code none: nowhere\ntest none: nowhere\n";
+        for (fact, more, is_seen) in [
+            (
+                "the description of the pull request names no order",
+                "",
+                true,
+            ),
+            ("the repair of the lost order was not checked", "", false),
+            ("the repair of the lost order was not checked", none, false),
+        ] {
+            let item = Obligation::Carried(ItemId::new("s1.q3").expect("id"));
+            let mut panel = Panel::new(
+                200,
+                vec![Carried {
+                    id: ItemId::new("s1.q3").expect("id"),
+                    step: Some("s1".to_owned()),
+                    demands: None,
+                    what: Handed::Named(fact.to_owned()),
+                }],
+            );
+            let change = &mut panel.epic.snapshot.gathered.changes[0];
+            change.description = "It is repaired".to_owned();
+            let pr = description_file(&change.pr);
+            panel.tell("specialists", "s1.q3: state\n");
+            let says = |_: &CallId, _: &Launch, stage: &Path| {
+                let mut said = finds(stage, 0, &|line| !line.contains("The item `"));
+                let assigned = file(stage, "assigned.md");
+                let own = assigned.lines().find(|it| it.contains("The item `"));
+                if let Some((number, _)) = own.and_then(|it| it.split_once(": ")) {
+                    let own = format!("{number}: holds\ncontract {pr}:1: it says so\n{more}read: ");
+                    said.answer = said.answer.replace("read: ", &own);
+                }
+                said
+            };
+            let found = searched(panel.goes(&says));
+            let own = found.coverage.iter().filter(|it| it.what == item);
+            let own: Vec<bool> = own
+                .map(|it| matches!(it.result, Examined::Yes { .. }))
+                .collect();
+            assert!(
+                own.contains(&is_seen) && !own.contains(&!is_seen),
+                "{fact}: {own:?}"
+            );
+        }
     }
 }

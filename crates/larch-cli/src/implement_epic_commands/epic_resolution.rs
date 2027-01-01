@@ -859,7 +859,7 @@ impl Job<'_> {
             landed: &asking.inputs.landed,
             criteria: &criteria,
         };
-        let mut material = material(&self.snapshot, &self.map)?;
+        let mut material = material(&self.snapshot, &self.map, &BTreeMap::new())?;
         let frozen = &asking.frozen;
         add_architecture(
             &mut material,
@@ -1021,8 +1021,10 @@ impl Job<'_> {
             }
         };
         let beside = beside.into_iter().map(commits).collect();
+        let mut described = epic_check::described(self.run, &prs)?;
+        epic_check::with_messages(&mut described, Some(&self.snapshot), (&landed, &frozen))?;
         let owing = Owing {
-            described: epic_check::described(self.run, &prs)?,
+            described,
             place,
             revisions: frozen.revisions.clone(),
             prs,

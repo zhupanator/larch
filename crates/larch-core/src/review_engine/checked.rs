@@ -164,6 +164,7 @@ pub fn together(
                 text: &raised.text,
                 older: raised.older.as_deref(),
                 carried: std::collections::BTreeSet::new(),
+                unseen: None,
                 kept,
             });
         }

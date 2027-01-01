@@ -542,6 +542,7 @@ pub fn collect_with(
                     .filter(|it| it.settled)
                     .map(|it| it.item.clone())
                     .collect(),
+                unseen: None,
                 kept: carried.iter().filter(own).any(|it| it.kept),
             });
         }

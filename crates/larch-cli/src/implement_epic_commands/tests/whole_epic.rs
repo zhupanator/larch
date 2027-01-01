@@ -1090,6 +1090,10 @@ pub mod whole_epic_tests {
         pub unsorted: Vec<&'static str>,
         /// The programs whose every call fails.
         pub away: Vec<&'static str>,
+        /// What no reviewer of the epic can examine, by a word of its line.
+        pub unseen: Option<&'static str>,
+        /// What was handed on is about what a landed PR says of itself: these words.
+        pub told: &'static [&'static str],
         /// The last repair of a child may stay unchecked: its rounds were used up.
         pub unchecked: bool,
         /// What was done so far, and where: the reviewers' calls, the owners' answers
@@ -1162,7 +1166,9 @@ pub mod whole_epic_tests {
         // What stands before them is the form, with names of its own.
         let text = text.split_once("\n# The items\n").map_or(text, |it| it.1);
         let mut all: Vec<String> = Vec::new();
-        for one in name.find_iter(text) {
+        // An item that was handed on ends with the name that its own review gave it.
+        let own = |at: usize| !text[..at].ends_with('.');
+        for one in name.find_iter(text).filter(|it| own(it.start())) {
             if !all.iter().any(|it| it == one.as_str()) {
                 all.push(one.as_str().to_owned());
             }
@@ -1175,9 +1181,24 @@ pub mod whole_epic_tests {
         let binding = request.lines().next().expect("binding");
         let mut text = format!("{binding}\n");
         for item in items(request) {
-            let title = request.lines().find(|it| it.contains(&format!("{item}. ")));
+            let asked = request.split_once("\n# The items\n");
+            let mut lines = asked.map_or(request, |it| it.1).lines();
+            let title = lines.find(|it| it.contains(&format!("{item}. ")));
             let is_vital = title.is_some_and(|it| it.contains("Every order"));
             let severity = if is_vital { "critical" } else { "blocking" };
+            if title.is_some_and(|it| it.contains("Nobody could examine")) {
+                let _ = writeln!(
+                    text,
+                    "## {item}. not needed: nobody could examine it\nevidence: code lib/shop.ex:1: that is what it shows"
+                );
+                continue;
+            }
+            // What the PR says of itself is at fault, and not the code.
+            let of_words = title.and_then(|it| it.split_once("The description"));
+            let failure = of_words.map_or_else(
+                || "the order is lost".to_owned(),
+                |(_, rest)| format!("The description{rest}"),
+            );
             // In a child's review the owner alone decides how.
             let way = if item.starts_with('R') {
                 String::new()
@@ -1186,7 +1207,7 @@ pub mod whole_epic_tests {
             };
             let _ = write!(
                 text,
-                "## {item}. repair {severity}\nfailure: the order is lost\nrequired: it is kept\nproof: order twice\nevidence: code lib/shop.ex:1: it drops it\n{way}"
+                "## {item}. repair {severity}\nfailure: {failure}\nrequired: it is kept\nproof: order twice\nevidence: code lib/shop.ex:1: it drops it\n{way}"
             );
         }
         marked(&text)
@@ -1347,6 +1368,9 @@ pub mod whole_epic_tests {
             .expect("a form");
         if form.contains("\nnew: ") {
             says("check");
+            if place.starts_with("@repairs-") {
+                has_messages(&stage.join("review/epic/changes"));
+            }
             println!("---- {program} {place}\n{brief}\n----");
             let mut text = format!("heads: {heads}\n");
             let is_done = !plot.fails.contains(&place.as_str());
@@ -1380,22 +1404,69 @@ pub mod whole_epic_tests {
         if found.is_empty() {
             body += "result: none\n";
         }
-        let assigned = file(stage, "assigned.md");
-        if let Some((_, owed)) = assigned.split_once("## Examine\n") {
-            body += "## Examined\n";
-            for line in owed.lines() {
-                if let Some(number) = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok()) {
-                    let _ = write!(
-                        body,
-                        "{number}: holds\ncode {tree}lib/shop.ex:1: it is\ntest {tree}lib/shop.ex:2: it is\n"
-                    );
-                }
-            }
-        }
+        body += &examined(plot, stage, &tree);
         marked(&format!(
             "{body}read: lib/shop.ex\nfindings: {}",
             found.len()
         ))
+    }
+
+    /// What the answer says of each thing that it was to examine.
+    fn examined(plot: &Plot, stage: &Path, tree: &str) -> String {
+        let assigned = file(stage, "assigned.md");
+        let Some((_, owed)) = assigned.split_once("## Examine\n") else {
+            return String::new();
+        };
+        let mut all = vec!["## Examined\n".to_owned()];
+        for line in owed.lines() {
+            let number = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok());
+            let Some(number) = number else {
+                continue;
+            };
+            all.push(if plot.unseen.is_some_and(|it| line.contains(it)) {
+                format!("{number}: unseen\nno file shows it\n")
+            } else if line.contains("The item `") && !plot.told.is_empty() {
+                says_of_itself(stage, number, plot.told)
+            } else {
+                format!(
+                    "{number}: holds\ncode {tree}lib/shop.ex:1: it is\ntest {tree}lib/shop.ex:2: it is\n"
+                )
+            });
+        }
+        all.concat()
+    }
+
+    fn one_is_told(name: &str) -> bool {
+        Path::new(name).extension().is_some_and(|it| it == "md")
+    }
+
+    /// Each landed PR stands in `dir` with the messages of its commits, a repair too.
+    fn has_messages(dir: &Path) {
+        let files = fs::read_dir(dir).expect("the PRs' words");
+        let files = files.map(|it| it.expect("a file").file_name());
+        let names = files.map(|it| it.to_string_lossy().into_owned());
+        let names: Vec<String> = names.filter(|it| one_is_told(it)).collect();
+        assert!(names.len() > 1, "{names:?}");
+        for name in names {
+            let text = file(dir, &name);
+            // Or why there are none.
+            let is_told = text.contains("\n# Commit ") || text.contains("\n# Its commits ");
+            assert!(is_told, "{name}: {text}");
+        }
+    }
+
+    /// The answer on the item `number`, which asks whether a landed PR says `words`.
+    fn says_of_itself(stage: &Path, number: u8, words: &[&str]) -> String {
+        let dir = stage.join("epic/changes");
+        let files = fs::read_dir(&dir).into_iter().flatten();
+        for one in files.map(|it| it.expect("a file").file_name()) {
+            let name = one.to_string_lossy().into_owned();
+            let text = file(&dir, &name);
+            if one_is_told(&name) && words.iter().all(|it| text.contains(it)) {
+                return format!("{number}: holds\ncontract epic/changes/{name}:1: it says so\n");
+            }
+        }
+        format!("{number}: unseen\nno file has what the PR says\n")
     }
 
     impl Whole {

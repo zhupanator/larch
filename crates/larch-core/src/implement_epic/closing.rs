@@ -43,6 +43,9 @@ pub struct Review {
     /// The older defects that go to no tracker, each with why. Only the operator may
     /// read of them.
     pub unfiled: Vec<String>,
+    /// What nobody could examine to the end, by its name and why. It doesn't count as
+    /// met. Only the operator may read of it.
+    pub unseen: Vec<String>,
     /// The files on this machine that hold the private findings.
     pub private: Vec<String>,
 }
@@ -214,6 +217,21 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
     if said.is_some() && !review.findings.is_empty() {
         text += "\nWhat became of each finding, for you alone:\n";
         for one in &review.findings {
+            let _ = writeln!(text, "- {one}");
+        }
+    }
+    if !review.unseen.is_empty() {
+        let count = counted(review.unseen.len(), "obligation");
+        let _ = writeln!(
+            text,
+            "\nNobody could examine {count} of the epic, so nothing shows that it is met{}",
+            if said.is_some() {
+                ". For you alone:"
+            } else {
+                "."
+            }
+        );
+        for one in review.unseen.iter().filter(|_| said.is_some()) {
             let _ = writeln!(text, "- {one}");
         }
     }

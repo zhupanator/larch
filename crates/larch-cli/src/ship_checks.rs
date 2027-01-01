@@ -814,10 +814,8 @@ pub mod tests {
         let (answer, answered) = channel();
         let answered = std::sync::Mutex::new(answered);
         install_larch(move |_, _| {
-            let answered = answered.lock().expect("answer");
-            answered
-                .recv_timeout(Duration::from_mins(1))
-                .expect("an end");
+            let end = (answered.lock().expect("answer")).recv_timeout(Duration::from_mins(1));
+            end.expect("an end");
             Ok(output(0, "", ""))
         });
         let mut beside = Beside::start(&tmpdir, &repo).expect("the check again");
@@ -923,6 +921,7 @@ pub mod tests {
         write();
         fs::remove_file(tmpdir.join(DEMANDED_FOR)).expect("lost");
         due("nothing tells which change");
+        fs::remove_file(tmpdir.join("demanded-list-refusals")).expect("another row");
         // A rule that moves before the list is written makes it due again too.
         fs::write(repo.join("late.sql"), "").expect("schema");
         git(&repo, &["add", "."]);
@@ -930,6 +929,22 @@ pub mod tests {
         fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
         fs::write(tmpdir.join(MERGE_BY_HAND), "").expect("list");
         due("late.sql");
+    }
+
+    /// The list of a repository that demands `make test`.
+    const MAKE_TEST: &str = r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#;
+
+    /// Run what is demanded, where `make test` ends with `code`, or isn't started.
+    fn make_test_ends(tmpdir: &Path, repo: &Path, code: i32, is_started: bool) -> Result<(), Hold> {
+        install_larch(move |arguments, _| {
+            if is_started {
+                ran(&value(arguments, "--tmpdir"), code);
+            }
+            assert_eq!(arguments[..3], ["checks", "run", "--once"]);
+            assert!(arguments.ends_with(&["--".into(), "make".into(), "test".into()]));
+            Ok(output(code, "what it said\n", "refused: no such line"))
+        });
+        demanded_checks(tmpdir, repo)
     }
 
     #[test]
@@ -948,22 +963,8 @@ pub mod tests {
             let hold = demanded_checks(&tmpdir, &repo).expect_err("the rule was not read");
             assert!(matches!(hold, Hold::List(_)), "{hold:?}");
         }
-        fs::write(
-            &list,
-            r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#,
-        )
-        .expect("list");
-        let ends = |code: i32, is_started: bool| {
-            install_larch(move |arguments, _| {
-                if is_started {
-                    ran(&value(arguments, "--tmpdir"), code);
-                }
-                assert_eq!(arguments[..3], ["checks", "run", "--once"]);
-                assert!(arguments.ends_with(&["--".into(), "make".into(), "test".into()]));
-                Ok(output(code, "what it said\n", "refused: no such line"))
-            });
-            demanded_checks(&tmpdir, &repo)
-        };
+        fs::write(&list, MAKE_TEST).expect("list");
+        let ends = |code: i32, is_started: bool| make_test_ends(&tmpdir, &repo, code, is_started);
         ends(0, true).expect("passed");
         // What `make` exits with when a recipe fails, and larch when it refuses.
         let hold = ends(2, true).expect_err("failed");
@@ -1010,14 +1011,21 @@ pub mod tests {
             assert_eq!(end.is_ok(), passes, "{verdict}: {end:?}");
             assert!(passes || matches!(end, Err(Hold::Failed { .. })), "{end:?}");
         }
-        // What is due only before the merge doesn't hold the push.
+        clear_hooks();
+    }
+
+    #[test]
+    fn what_is_due_before_the_merge_holds_no_push() {
+        let (_root, repo, tmpdir) = places(Some("Before each push run `make test`.\n"));
+        let list = tmpdir.join(DEMANDED_LIST);
+        demanded_list(&tmpdir, &repo).expect_err("no list");
+        fs::write(&list, MAKE_TEST).expect("list");
         let later = tmpdir.join(DEMANDED_MERGE_LIST);
         demanded_merge_checks(&tmpdir, &repo).expect("nothing is due");
         fs::rename(&list, &later).expect("later");
         fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
         install_larch(|_, _| panic!("nothing is due before a push"));
         demanded_checks(&tmpdir, &repo).expect("pushed");
-        ends(0, true).expect("pushed");
         install_larch(|arguments, _| {
             ran(&value(arguments, "--tmpdir"), 1);
             Ok(output(1, "", ""))
@@ -1036,9 +1044,19 @@ pub mod tests {
         let hold = demanded_list(&tmpdir, &repo);
         assert!(matches!(hold, Err(Hold::List(why)) if why.contains("make test")));
         fs::write(&list, &text).expect("list");
-        // What it leaves behind would stop the driver's next look at the checkout.
+        clear_hooks();
+    }
+
+    /// A check leaves the checkout at the commit that it ran on, with nothing new.
+    #[test]
+    fn what_a_check_leaves_behind_holds_the_push() {
+        let (_root, repo, tmpdir) = places(Some("Before each push run `make test`.\n"));
+        demanded_list(&tmpdir, &repo).expect_err("no list");
+        fs::write(tmpdir.join(DEMANDED_LIST), MAKE_TEST).expect("list");
+        // It would stop the driver's next look at the checkout.
         fs::write(repo.join("coverage.xml"), "").expect("left over");
-        assert!(matches!(ends(0, true), Err(Hold::Failed { .. })));
+        let hold = make_test_ends(&tmpdir, &repo, 0, true);
+        assert!(matches!(hold, Err(Hold::Failed { .. })), "{hold:?}");
         fs::remove_file(repo.join("coverage.xml")).expect("gone");
         // Nor does what it checked count for a commit that it makes.
         let (at, generated) = (repo.clone(), std::sync::Mutex::new(false));

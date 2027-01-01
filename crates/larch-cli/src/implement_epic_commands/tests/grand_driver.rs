@@ -17,6 +17,7 @@ mod grand_driver_tests {
             epic_driver::{dir, handed_back, keep, position, review_at, standing, turn_at},
             epic_snapshot::folder,
             handles::{Holder, expand, make},
+            looping::record_answer,
             one_owner::keep_mode,
             progress,
             session_requests::{requests_of, save},
@@ -169,6 +170,49 @@ mod grand_driver_tests {
             told(host, Some((question, "yes")));
         }
         host.agent(id, n, Says::Ended);
+    }
+
+    /// #10688: what the review says happened is told once, whatever the session judges
+    /// meanwhile, and again where it happens anew.
+    #[test]
+    fn an_answer_has_no_line_of_the_review_told_twice() {
+        for kind in KINDS {
+            let host = at(kind, Phase::GrandReview, 1);
+            let (mut snapshot, _) = freeze(&host);
+            snapshot.place.subject = host.looped.epic.to_owned();
+            let text = write(&snapshot).expect("text");
+            let cycle = folder(&host.run).join("cycle-1");
+            fs::write(
+                cycle.join("snapshot.id"),
+                format!("{}\n", Digest::of(&text)),
+            )
+            .expect("id");
+            fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
+            let own = dir(&host.run, 1);
+            assert_eq!(host.next(), "wait -");
+            let says = |lines: &[&str]| {
+                let mut stand = Standing::asking(Vec::new());
+                stand.lines = lines.iter().map(|&line| line.to_owned()).collect();
+                keep(&host.run, &own, "extra", stand).expect("told");
+            };
+            let told = ["again a C1-R1-F1", "private b C1-R1-F2 of it"];
+            says(&told);
+            let judge = format!("judge {KEY}");
+            assert_eq!([host.next(), host.next()], [&*judge, &*judge]);
+            host.ask("a");
+            let (q, pace) = ("q1", Pace::fake(0));
+            record_answer(&host.looped.dir(), q, "go ahead", None, &pace).expect("recorded");
+            assert_eq!(host.next(), "judge inbox");
+            let run = host.run.dir.display().to_string();
+            verb(&["waiting-settle", "--run", &run, "--reference", q]).expect("settled");
+            assert_eq!(host.next(), "wait -");
+            // The work begins anew, and says one of them again.
+            fs::remove_file(own.join("stand-extra.json")).expect("its record");
+            assert_eq!(host.next(), "wait -");
+            says(&told[..1]);
+            assert_eq!(host.next(), judge);
+            assert_eq!(host.next(), "wait -");
+        }
     }
 
     /// Acceptance 1 and 4: the driver judges, and everything else is computed.

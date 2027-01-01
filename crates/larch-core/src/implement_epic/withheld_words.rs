@@ -118,11 +118,17 @@ impl Hidden {
         self.any
     }
 
-    /// Whether those of `step` are, or of anything that is no such step. `run` is the
-    /// session itself, also where an older state has a step of that name.
+    /// Whether those of `step` are, or of anything that is no such step.
     #[must_use]
     pub fn is(&self, step: &str) -> bool {
-        self.any && (step == "run" || !self.shown.contains(step))
+        self.any && !self.shown.contains(step)
+    }
+
+    /// Whether those of the log `label` are: a step's, or the session's own, `run`, also
+    /// where an older state has a step of that name.
+    #[must_use]
+    pub fn hides_log(&self, label: &str) -> bool {
+        self.any && label == "run" || self.is(label)
     }
 
     /// What the plan says in place of the words of `step`, and why.
@@ -1015,6 +1021,15 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// The log named `run` is the session's, whatever step has the name.
+    #[test]
+    fn a_step_named_as_the_session_shows_no_log_of_it() {
+        let of = |s1| Hidden::of([("run", Some(true)), ("s1", Some(s1))], BTreeSet::new());
+        let (some, none) = (of(false), of(true));
+        assert!(some.hides_log("run") && some.hides_log("s1"));
+        assert!(!some.is("run") && !none.hides_log("run"));
     }
 
     /// Words in the shape of a mark are words like others.

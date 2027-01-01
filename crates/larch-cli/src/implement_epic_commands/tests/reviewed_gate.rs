@@ -853,6 +853,7 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
                 operation: "review".to_owned(),
                 step: "s1".to_owned(),
                 argument: None,
+                answer: None,
             }));
             assert_eq!(gate.state(), StepState::Review);
             assert!(next().iter().all(|line| line != "land s1"), "{:?}", next());

@@ -660,6 +660,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_text_of_a_landed_pr_is_repaired_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::every_cycle_finds_something_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::every_cycle_finds_something_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::the_operator_ends_a_repair_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::the_operator_ends_a_repair_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_clean_first_review_makes_the_listed_calls_on_both_forges	github	1.25 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges	github	1.74 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_redundant_owner_command_changes_the_count_alone	github	0.64 s of processor time

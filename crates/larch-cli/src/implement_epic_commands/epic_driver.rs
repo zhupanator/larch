@@ -62,6 +62,7 @@ use larch_core::{
     review_engine::{
         call::CallId,
         conversation::Launched,
+        costs::untaken,
         evidence::{parse_unit, unit_name},
         panel::Panel,
         subject::{Digest, LIMIT, Place, SEARCHES, Unit},
@@ -999,6 +1000,17 @@ fn called(
     })
 }
 
+/// Say once in the log of `step`, or of the cycle that it names, why a reviewer's call is
+/// made again (#10705).
+pub(super) fn log_retry(run: &Run, step: &str, (call, why): (&CallId, &str)) -> Result<(), String> {
+    let text = untaken(call, why);
+    let log = read_optional_file(&run.dir.join("steps").join(step).join("log.md"))?;
+    if log.lines().any(|line| line.ends_with(&text)) {
+        return Ok(());
+    }
+    run.log(step, &timeline::line(&utc_now(), "note", &text))
+}
+
 /// Let `act` call the reviewers of `panel` for the epic's review in `cycle`, each
 /// in the folder of `trees` that it reads.
 ///
@@ -1050,6 +1062,7 @@ pub(super) fn with_calls<T>(
                 now: &utc_now,
                 admit: &|call, launch| launching.admit(call, launch),
                 leave: &|call| launching.leave(call),
+                retries: &|call, why| log_retry(run, &own, (call, why)),
             },
             lost,
             begin,

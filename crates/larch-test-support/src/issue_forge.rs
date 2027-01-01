@@ -25,7 +25,7 @@ pub const TRACKER_USER: &str = "octocat";
 pub const TRACKER_USER_ID: u64 = 9;
 
 /// One issue the tracker holds.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct TrackedIssue {
     pub title: String,
     pub body: String,
@@ -44,6 +44,9 @@ pub struct TrackedIssue {
     pub status: Option<String>,
     /// GitHub: the issue this one is a native sub-issue of.
     pub parent: Option<u64>,
+    /// GitLab: changes what the forge answers about this issue, over REST and as a
+    /// work item, so a test can give larch an answer that it can't read.
+    pub spoil: Option<fn(&mut Value)>,
 }
 
 impl TrackedIssue {
@@ -109,6 +112,7 @@ impl IssueTracker {
                 epic: false,
                 status: None,
                 parent: None,
+                spoil: None,
             },
         );
         number
@@ -459,7 +463,7 @@ fn gitlab_issue(iid: u64, issue: &TrackedIssue) -> Value {
         .iter()
         .map(|username| json!({ "id": TRACKER_USER_ID, "username": username }))
         .collect();
-    json!({
+    let mut answer = json!({
         "id": gitlab_rest_id(iid),
         "iid": iid,
         "project_id": GITLAB_PROJECT_ID,
@@ -472,7 +476,11 @@ fn gitlab_issue(iid: u64, issue: &TrackedIssue) -> Value {
         "updated_at": "2026-11-30T12:00:00.000Z",
         "confidential": issue.confidential,
         "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
-    })
+    });
+    if let Some(spoil) = issue.spoil {
+        spoil(&mut answer);
+    }
+    answer
 }
 
 fn gitlab_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpResponse {
@@ -625,7 +633,7 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
             "status": { "id": "gid://gitlab/WorkItems::Statuses::Custom::Status/1", "name": name },
         }));
     }
-    json!({
+    let mut answer = json!({
         "id": gitlab_gid(iid),
         "iid": iid.to_string(),
         "title": issue.title,
@@ -635,7 +643,11 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
         "reference": if issue.epic { format!("g&{iid}") } else { format!("g/p#{iid}") },
         "workItemType": { "name": if issue.epic { "Epic" } else { "Issue" } },
         "widgets": widgets,
-    })
+    });
+    if let Some(spoil) = issue.spoil {
+        spoil(&mut answer);
+    }
+    answer
 }
 
 fn gitlab_connection(nodes: &[Value]) -> Value {

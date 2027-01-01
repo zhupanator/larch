@@ -243,6 +243,7 @@ pub(super) mod continuation_replay_tests {
                     operation: operation.to_owned(),
                     step: "s3".to_owned(),
                     argument: None,
+                    answer: None,
                 }))
             };
             assert_eq!(review("review"), Ok(()));

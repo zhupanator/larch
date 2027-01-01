@@ -175,7 +175,9 @@ pub(super) fn is_late(dir: &Path, run: &Run) -> Result<bool, String> {
     if !protocol::drives_session(run.protocol()?) {
         return Ok(false);
     }
-    let asked = asked(run)?;
+    let mut asked = asked(run)?;
+    let seen = super::declined::seen(run)?;
+    asked.retain(|row| !seen.contains(&row.reference));
     Ok(unanswered(dir, run, asked.clone())?.len() < asked.len())
 }
 

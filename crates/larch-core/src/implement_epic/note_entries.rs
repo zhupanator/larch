@@ -5,7 +5,7 @@
 //! record's own module knows its form.
 
 use super::{
-    already_done, elsewhere,
+    already_done, elsewhere, ended_by_word,
     handback::{recording, remainder},
     is_token,
     lift::{self, NOTE_SEPARATOR, note_parts, note_without},
@@ -35,6 +35,7 @@ fn is_of_the_way(part: &str) -> bool {
 pub fn is_entry(part: &str) -> bool {
     is_of_the_way(part)
         || already_done::is_entry(part)
+        || ended_by_word::is_entry(part)
         || split::is_entry(part)
         || part
             .strip_prefix(NOTE_HOLDS)
@@ -60,6 +61,7 @@ pub fn is_like_one(part: &str) -> bool {
     ];
     is_of_the_way(part)
         || already_done::is_entry(part)
+        || ended_by_word::is_entry(part)
         || begins.iter().any(|begin| part.starts_with(begin))
 }
 

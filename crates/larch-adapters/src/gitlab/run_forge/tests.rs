@@ -618,7 +618,7 @@ pub(super) mod gitlab_run_forge_tests {
                     .map(|iid| {
                         json!({"id": iid, "iid": iid, "project_id": 4, "title": "The verb",
                             "state": if request.path.contains("odd") { "odd" } else { "opened" },
-                            "description": "B", "web_url": "u"})
+                            "description": "B", "labels": [], "web_url": "u"})
                     })
                     .collect();
                 let builder = if long || page == 1 {

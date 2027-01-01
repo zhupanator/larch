@@ -16,6 +16,7 @@ const ASKS: &str = "end-step ";
 const OF_ISSUE: &str = ": its issue is ";
 const CHECKED: &str = "The check of the repairs of cycle ";
 const ENTRY: &str = "ended by the operator ";
+const OF: &str = " of ";
 
 /// The question whether to end `step` of `issue`, which the check of the repairs of
 /// cycle `check` found insufficient, if one did.
@@ -59,7 +60,7 @@ pub struct Ended {
 
 impl Ended {
     fn parse(part: &str) -> Option<Self> {
-        let (question, issue) = part.strip_prefix(ENTRY)?.split_once(" of ")?;
+        let (question, issue) = part.strip_prefix(ENTRY)?.split_once(OF)?;
         question_number(question)?;
         (!issue.contains(char::is_whitespace)).then(|| Self {
             question: question.to_owned(),
@@ -70,7 +71,7 @@ impl Ended {
     /// `note` with this entry.
     #[must_use]
     pub fn noted(&self, note: &str) -> String {
-        with_note(note, &format!("{ENTRY}{} of {}", self.question, self.issue))
+        with_note(note, &format!("{ENTRY}{}{OF}{}", self.question, self.issue))
     }
 }
 

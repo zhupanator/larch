@@ -715,6 +715,11 @@ fn transcript_id_of(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} is no `<id>.jsonl` transcript", path.display()))
 }
 
+/// What the brief's `start-run` says of `limit`: nothing without one.
+fn limit_option(limit: Option<&RunLimit>) -> String {
+    limit.map_or_else(String::new, |limit| format!(" --limit {}", limit.render()))
+}
+
 /// Fill the session's brief with `values` and what `start` gives, at `path`.
 fn write_brief(
     start: &SessionStart,
@@ -855,6 +860,7 @@ pub fn start_session(
                 ("answers", answers.clone()),
                 ("handback", handback.display().to_string()),
                 ("limit", limit.clone()),
+                ("limit_option", limit_option(issued.limit.as_ref())),
                 ("tripwire", tripwire.clone()),
             ],
         )?;

@@ -83,10 +83,11 @@ impl Ending {
             format!("ends {} {}", self.cause, self.why),
         ];
         lines.extend(self.left.iter().cloned());
-        lines.push(format!(
-            "then settle that and run session --run {}: it makes the same end again, and starts nothing before",
-            run.dir.display()
-        ));
+        lines.push(
+            "when that is settled, it makes the same end again, and starts nothing before:"
+                .to_owned(),
+        );
+        lines.push(format!("then session --run {}", run.dir.display()));
         Act::new(Kind::Judge, "ending", "-", lines)
     }
 }
@@ -176,10 +177,8 @@ impl Driver<'_> {
     fn unfinished(&self, ending: Ending) -> Act {
         let mut lines = vec![format!("why {}", ending.why)];
         lines.extend(ending.left);
-        lines.push(format!(
-            "then once `finish` closed the epic, session --run {}: it writes the hand-back",
-            self.run_dir()
-        ));
+        lines.push("when `finish` has closed the epic, it writes the hand-back:".to_owned());
+        lines.push(format!("then session --run {}", self.run_dir()));
         Act::new(Kind::End, &ending.cause, "-", lines)
     }
 

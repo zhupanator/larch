@@ -6,7 +6,7 @@
 //! copied only when no check refused: a refusal copies nothing.
 
 use super::{
-    Outcome, Run, Verb, all_file_names,
+    Outcome, Run, Verb, all_file_names, argument,
     cleaning::CLONES,
     file_names,
     ledger::{RUN_TSV, read_pairs},
@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         recording::{self, digest, records},
         v2::{parse_owner_v2, prepare},
     },
-    panel_sessions, read_optional_file,
+    panel_sessions, protocol, read_optional_file,
     reports::HANDBACK_LEDGER,
     skill_step,
     table::{StepKind, StepState, one_line},
@@ -609,7 +609,15 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         lines.extend(source.notes);
     }
     lines.extend(rebuilt);
-    lines.extend(ahead(run, &steps)?);
+    let unrecorded = ahead(run, &steps)?;
+    let waits = unrecorded.iter().any(|line| line.starts_with("ahead "));
+    lines.extend(unrecorded);
+    if waits && protocol::drives_session(run.protocol()?) {
+        lines.push(format!(
+            "first session --run {}: it records each hand-back that is `ahead`, which may settle an entry. Then act on the entries, before the action that it gives",
+            argument(&run.dir)
+        ));
+    }
     lines.extend(super::instructions::entry_lines(run, &text)?);
     Ok(Outcome::ok(lines))
 }

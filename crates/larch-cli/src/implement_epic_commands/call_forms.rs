@@ -114,7 +114,14 @@ pub(super) fn items(form: &str) -> Vec<Item> {
         }
         let word = word.trim_start_matches('[').trim_end_matches("...");
         let bare = word.trim_end_matches(']');
-        let waits = items.last_mut();
+        let mut waits = items.last_mut();
+        // A quoted word is one more value of the option before it.
+        if bare.starts_with('\'')
+            && let Some(value) = waits.as_mut().and_then(|last| last.value.as_mut())
+        {
+            *value = format!("{value} {bare}");
+            continue;
+        }
         let waits = waits.filter(|last| last.flag.is_some() && last.value.is_none() && !opens);
         if bare.starts_with("--") {
             items.push(Item {

@@ -19,6 +19,7 @@ use crate::implement_epic_commands::{
 };
 use larch_core::{
     implement_epic::{
+        epic_snapshot::tree_name,
         forge::{Issue, RunForge},
         found::{FoundKind, labels_for},
         phases::mark_of,
@@ -34,6 +35,7 @@ use larch_core::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -335,9 +337,13 @@ async fn file_one(
         } else {
             "the epic lands in several projects"
         };
-        lines.push(format!(
-            "word {round} {id}: not filed yet, say it for {project} alone, since {why}"
-        ));
+        let mut line =
+            format!("word {round} {id}: not filed yet, say it for {project} alone, since {why}");
+        if projects.len() > 1 {
+            let tree = tree_name(project, "<branch>");
+            let _ = write!(line, ". Evidence of its code is {tree}/<path>:<line>");
+        }
+        lines.push(line);
     }
     if !lines.is_empty() {
         return Ok(lines);

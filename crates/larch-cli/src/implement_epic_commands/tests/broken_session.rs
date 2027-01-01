@@ -559,6 +559,13 @@ mod broken_session_tests {
             keep("Wait."),
             ["continuation ok", "left 2 owed - Start s2."]
         );
+        // A name that begins with the other's is another step's.
+        for other in ["Start s20.", "Start s2.1.", "Start s2-rest.", "Restart s2."] {
+            let other = format!("- {other}");
+            let left = ["continuation ok", "left 2 owed - Start s2."];
+            assert_eq!(keep(&other), left, "{other}");
+        }
+        assert_eq!(keep("- Wait. Start s2. Then s3."), ["continuation ok"]);
         assert_eq!(keep("- Wait.\n- Start s2."), ["continuation ok"]);
         looped.hand_back(2, "next", &run.dir, "none", "none");
         end_in_order(&looped);

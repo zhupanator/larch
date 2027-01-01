@@ -840,6 +840,10 @@ mod review_engine_discussion_tests {
             (simple("R1-B003", "no defect"), "no item asked about"),
             (simple(ONE, "no defect").repeat(2), "answered twice"),
             (String::new(), "R1-B001 has no position"),
+            (
+                "unread: src/a.rs, it can't be opened\n".to_owned(),
+                "you could not read",
+            ),
         ] {
             talk.refused(ASTRA, 1, &format!("{item}{good}"), why);
         }

@@ -87,6 +87,12 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "session --run <run>"),
     (&[Session], "session --run <run> --rest"),
     (&[Session], "grand-review --run <run> [--lost <launch>]..."),
+    (&[Session], "grand-check --run <run> [--lost <launch>]..."),
+    (&[Session], "grand-resolve --run <run> [--lost <launch>]..."),
+    (
+        &[Session],
+        "epic-snapshot --run <run> --cycle <n> --without <issue> '<why>'",
+    ),
     (
         &[Session],
         "session --run <run> --started <request> --agent <agent-id>",
@@ -184,7 +190,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "inbox --run <run> [--done <ids>]"),
     (
         &[Session],
-        "waiting-add --run <run> --kind question --why <why> [--holds <steps>] [--reference <question>] [--lift <PR>]",
+        "waiting-add --run <run> --kind question --lift <PR> --why <why> [--holds <steps>] [--reference <question>]",
     ),
     (
         &[Session],

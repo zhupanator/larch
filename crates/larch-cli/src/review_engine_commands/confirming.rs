@@ -129,6 +129,19 @@ fn stands_at(
     Err(why)
 }
 
+/// Whether the owner wrote a list in `step_dir`.
+///
+/// # Errors
+/// Nobody can tell.
+pub fn has_lists(step_dir: &Path) -> Result<bool, String> {
+    for name in [DEMANDED, DEMANDED_MERGE] {
+        if text(&step_dir.join(name))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Every check of the owner's lists in `step_dir`, for what counts as a failure of
 /// a demanded one.
 ///

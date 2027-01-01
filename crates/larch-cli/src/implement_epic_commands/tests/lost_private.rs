@@ -9,9 +9,9 @@ mod lost_private_tests {
     };
     use crate::implement_epic_commands::{
         deciding_alone, lasting,
-        repair_children::{keep_text, of_lost_review},
+        repair_children::{keep_text, nothing_told, of_lost_review},
     };
-    use larch_core::implement_epic::forge::ForgeKind;
+    use larch_core::implement_epic::{forge::ForgeKind, table::Step};
     use std::{fs, path::Path};
 
     const SECRET: &str = "The password is printed";
@@ -79,6 +79,34 @@ mod lost_private_tests {
     #[test]
     fn what_is_private_outlives_the_folder_on_gitlab() {
         what_is_private_outlives_the_folder(ForgeKind::GitLab);
+    }
+
+    /// The rest of a repair has a step of its own, which names no finding. Its owner gets the
+    /// text too, and isn't started where it is gone.
+    #[test]
+    fn the_rest_of_a_repair_gets_the_text() {
+        let whole = with_a_secret(ForgeKind::GitHub);
+        whole.stops_at("action start b*.1");
+        let run = &whole.host.run;
+        let mut table = run.table().expect("table");
+        let first = table.get(&repair(&whole)).expect("the repair").clone();
+        let rest = Step {
+            name: "rest".to_owned(),
+            note: String::new(),
+            ..first.clone()
+        };
+        table.steps.push(rest.clone());
+        run.save_table(&table).expect("table");
+        assert_eq!(nothing_told(run, &rest), Ok(None));
+        let own = whole.host.step_dir("rest").join(FILE);
+        assert!(fs::read_to_string(&own).expect("the text").contains(SECRET));
+        let kept = lasting::of(run).expect("a place").join("steps");
+        fs::remove_dir_all(kept).expect("what the steps kept");
+        for file in [own, whole.host.step_dir(&first.name).join(FILE)] {
+            fs::remove_file(file).expect("the text");
+        }
+        let why = nothing_told(run, &rest).expect("told").expect("it is gone");
+        assert!(why.contains("C1-R1-F1 stays open"), "{why}");
     }
 
     /// Nobody has the text any more: no owner starts, and the finding stays open by name.

@@ -1012,7 +1012,8 @@ name alone.
 What is said of such a repair tells of the finding in any words, so the
 repairing step's own review stays on that machine too, in a private project as
 well. `review.json` beside that file has it whole, as it has any review of which a
-PR shows names alone. The forge gets the names of the records, the conversations without words,
+PR shows names alone. Of any step's agreement, `demands-met.json` there has the owner's lists of
+checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. The forge gets the names of the records, the conversations without words,
 the commits, the digests and the counts. What the review left names each item
 with its grade and commits alone, and no path. An older defect that the review
 found is not filed. `round-post` refuses the step's files. The findings of a red

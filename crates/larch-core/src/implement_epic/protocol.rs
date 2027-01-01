@@ -175,6 +175,13 @@ pub const fn names_reviewers(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether a brief's commands run with its paths as they are filled in, quoted where a
+/// shell needs it (#10670). Else the templates have quotes of their own.
+#[must_use]
+pub const fn quotes_paths(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether the `session` command reconciles, dispatches and waits, and gives
 /// the session agent one action at a time.
 #[must_use]

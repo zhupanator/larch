@@ -4,9 +4,9 @@
 #[cfg(test)]
 pub(super) mod phases_tests {
     use super::super::{
-        block_on,
+        ODD_FOLDER, block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
-        names,
+        names, words,
     };
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StartRunArgs,
@@ -21,7 +21,7 @@ pub(super) mod phases_tests {
     use clap::Parser as _;
     use larch_core::implement_epic::{
         blocks::{self, parts},
-        forge::{Branch, Comment, ForgeKind},
+        forge::{Branch, Comment, ForgeKind, RunForge as _},
         phases::{Phase, Position, Progress},
         settings::protocol_setting,
         table::{StateTable, Step, StepKind, StepState},
@@ -50,7 +50,12 @@ pub(super) mod phases_tests {
 
     /// A loop of larch 99.1.0, on an epic with one child.
     pub(in crate::implement_epic_commands::tests) fn looped(kind: ForgeKind) -> Loop {
-        let looped = Loop::new(kind);
+        begun(Loop::new(kind))
+    }
+
+    /// `looped`, whose epic has a child.
+    fn begun(looped: Loop) -> Loop {
+        let kind = looped.world.forge.kind();
         let root = looped.root();
         fs::create_dir_all(root.join(".claude-plugin")).expect("plugin");
         let plugin = r#"{"name":"larch","version":"99.1.0"}"#;
@@ -180,7 +185,7 @@ pub(super) mod phases_tests {
     fn a_session_begins_its_run_by_the_command_of_its_brief() {
         for kind in KINDS {
             for limit in [None, Some("2")] {
-                let mut looped = looped(kind);
+                let mut looped = begun(Loop::in_folder(kind, ODD_FOLDER));
                 larch_runs(3);
                 let start =
                     |it: &Loop| it.start_limited(&it.scratch(), Some("2"), &[], None, limit);
@@ -193,21 +198,30 @@ pub(super) mod phases_tests {
                 looped.transcript = transcript;
                 let given = value(&start(&looped).expect("loop-start"), "limit").to_owned();
                 assert_eq!(given == "none", limit.is_none(), "{given}");
-                let brief = super::super::expanded(&fs::read_to_string(brief).expect("brief"));
+                let brief = fs::read_to_string(brief).expect("brief");
+                for (name, path) in [
+                    ("scratch", looped.scratch()),
+                    ("loop", looped.dir()),
+                    ("transcript", looped.transcript.clone()),
+                ] {
+                    let plain = format!("`<{name}>` is `{}`", path.display());
+                    assert!(brief.contains(&plain), "{plain}: {brief}");
+                }
+                let brief = super::super::expanded(&brief);
                 let call = |it: &&str| it.contains(" implement-epic start-run ");
                 let call = brief.lines().find(call).expect("the command");
-                let (_, call) = call.split_once(' ').expect("larch and its words");
                 // The parser takes protocol 3 only once new epics begin on it (#9577).
-                let call = call
-                    .replace('"', "")
-                    .replace("--protocol 3", "--protocol 2");
-                let verb = Line::try_parse_from(call.split(' ')).expect("a call").verb;
+                let call = call.replace("--protocol 3", "--protocol 2");
+                let call = words(&call).expect("larch and its words");
+                let verb = Line::try_parse_from(&call[1..]).expect("a call").verb;
                 let ImplementEpicCommand::StartRun(mut args) = verb else {
-                    panic!("{call}");
+                    panic!("{call:?}");
                 };
                 args.protocol = 3;
                 assert_eq!(args.transcript.as_ref(), Some(&looped.transcript));
-                let printed = start_run(&args).expect(&call).lines;
+                assert_eq!(args.scratch, looped.scratch());
+                assert_eq!(args.loop_dir.as_ref(), Some(&looped.dir()));
+                let printed = start_run(&args).expect("start-run").lines;
                 assert!(printed[0].starts_with("run "), "{printed:?}");
             }
         }

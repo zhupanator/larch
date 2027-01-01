@@ -11,7 +11,7 @@
 use super::clean::{self, Stop};
 use super::{Context, Now, TEMPLATE, moved, read_now, stale};
 use crate::implement_epic_commands::{
-    Outcome, Run, land_check, named_step,
+    Outcome, Run, argument, land_check, named_step,
     posting::UNCONFIRMED_EXIT,
     read_optional_file,
     review_cli::panel::{Took, left, standing},
@@ -130,7 +130,7 @@ impl Finish<'_> {
     fn step_words(&self) -> String {
         format!(
             "--run {} --step {}",
-            self.run.dir.display(),
+            argument(&self.run.dir),
             self.context.step
         )
     }
@@ -144,7 +144,7 @@ impl Finish<'_> {
             self.took.ran.join(" "),
             self.step_words(),
             self.prs[0],
-            self.context.dir.display()
+            argument(&self.context.dir)
         )
     }
 

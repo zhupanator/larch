@@ -184,7 +184,7 @@ impl Driver<'_> {
         lines.extend(kept.lines.iter().map(|line| format!("line {line}")));
         lines.push(format!(
             "then session --run {} --done {name}",
-            self.run_dir()
+            self.run_argument()
         ));
         view.acts
             .push(Act::new(Kind::Judge, name, &kept.lines.join(" "), lines));

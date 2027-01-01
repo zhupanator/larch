@@ -2,7 +2,10 @@
 //! shown. Nothing here knows what a missing one would have said: it is refused.
 #[cfg(test)]
 pub(in super::super) mod shown_tests {
-    use super::super::whole_epic_tests::{Plot, Whole};
+    use super::super::{
+        super::{named_paths, words},
+        whole_epic_tests::{Plot, Whole},
+    };
     use larch_core::implement_epic::{
         brief::prompted_brief, forge::ForgeKind, grand_driver::ASSIGNED,
     };
@@ -54,6 +57,14 @@ pub(in super::super) mod shown_tests {
         Ok((one(lines, "description ")?, brief))
     }
 
+    /// What `call` gives `session` for the run `run`.
+    fn to_session(run: &str, call: &str) -> Result<Vec<String>, String> {
+        let words = words(call)?;
+        let rest = words.strip_prefix(&["session", "--run", run].map(str::to_owned));
+        rest.map(<[String]>::to_vec)
+            .ok_or_else(|| format!("`{call}` is no session's of {run}"))
+    }
+
     /// What the `then` line of an action has the session answer, with `given` for what
     /// it leaves open.
     pub fn then(
@@ -69,50 +80,53 @@ pub(in super::super) mod shown_tests {
             }
             call = call.replace(open, word);
         }
-        let rest = call.strip_prefix(&format!("session --run {run}"));
-        let rest = rest.filter(|it| !it.contains('<') && (it.is_empty() || it.starts_with(' ')));
-        let rest = rest.ok_or_else(|| format!("`{line}` can't be run"))?;
-        Ok(rest.split_whitespace().map(str::to_owned).collect())
+        if call.contains('<') {
+            return Err(format!("`{line}` can't be run"));
+        }
+        to_session(run, &call)
     }
 
     /// `text` with the paths typed out that a brief gives once, in its first lines.
     pub fn typed_out(text: &str) -> String {
-        let given = text.lines().find(|it| it.starts_with("**Paths**"));
-        let named = Regex::new(r"`(<[a-z ]+>)` is `([^`]+)`").expect("a pattern");
         let mut whole = text.to_owned();
         // A path can begin with one that was given before it.
-        let all: Vec<_> = named.captures_iter(given.unwrap_or_default()).collect();
-        for one in all.iter().rev() {
-            whole = whole.replace(&one[1], &one[2]);
+        let (_, names) = named_paths(text).unwrap_or_default();
+        for (name, path) in names.iter().rev() {
+            whole = whole.replace(name, path);
         }
         whole
     }
 
     /// What the `or` line of an action has the session answer when the call failed. The
     /// host's words are one argument.
-    pub fn failed<'a>(
+    pub fn failed(
         run: &str,
-        lines: &'a [String],
-        given: &[(&str, &'a str)],
-    ) -> Result<Vec<&'a str>, String> {
+        lines: &[String],
+        given: &[(&str, &str)],
+    ) -> Result<Vec<String>, String> {
         let line = one(lines, "or ")?;
-        let rest = line.strip_prefix(&format!("session --run {run} "));
-        let (rest, why) = rest.and_then(|it| it.split_once(" --why ")).ok_or(line)?;
+        let (call, why) = line.split_once(" --why ").ok_or(line)?;
         let why = given.iter().find(|it| it.0 == why).ok_or(line)?.1;
-        Ok(rest.split(' ').chain(["--why", why]).collect())
+        let why = ["--why", why].map(str::to_owned);
+        Ok([&to_session(run, call)?[..], &why].concat())
     }
 
     /// The owner's one command in `told` that ends a line with `rest`, as words.
     fn command(root: &str, told: &str, rest: &str) -> Result<Vec<String>, String> {
         let launcher = format!("\"{root}/scripts/larch.sh\" implement-epic ");
-        let form = format!(r"^owner-turn --run [^\s<]+ --step [^\s<]+{rest}$");
-        let form = Regex::new(&form).expect("a pattern");
         let calls = told.lines().filter_map(|it| it.split_once(&launcher));
         // It is a line of its own in a brief, and what a wake says to do.
         let calls = calls.filter(|(before, _)| before.is_empty() || before.ends_with("prints: "));
-        let mut calls = calls.map(|it| it.1).filter(|it| form.is_match(it));
+        let read = |call: &str| {
+            let mut read = words(call.strip_suffix(rest)?).ok()?;
+            let is_turn = matches!(&read[..], [verb, run, _, step, _]
+                if verb == "owner-turn" && run == "--run" && step == "--step");
+            read.extend(rest.split_whitespace().map(str::to_owned));
+            is_turn.then_some(read)
+        };
+        let mut calls = calls.filter_map(|it| read(it.1));
         match (calls.next(), calls.next()) {
-            (Some(call), None) => Ok(call.split(' ').map(str::to_owned).collect()),
+            (Some(call), None) => Ok(call),
             _ => Err("not one command of its turn".to_owned()),
         }
     }

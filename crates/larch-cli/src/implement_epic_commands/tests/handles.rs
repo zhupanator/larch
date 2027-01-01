@@ -3,15 +3,16 @@
 //! changed, and what a call by handle prints names the run by it.
 #[cfg(test)]
 mod handle_tests {
-    use super::super::{World, names, without_digest};
+    use super::super::{ODD_FOLDER, World, names, without_digest, words as of_shell};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Run, allowance,
+        ImplementEpicCommand, Run, allowance, argument,
         bindings::set_test_var,
         dispatch,
         handles::{Holder, expand, make, shown},
         ledger::{LEDGER, RUN_TSV, render_pairs},
         locks::{lock_dir, older_locks},
         round_files::CARRIED,
+        round_names::in_text,
         steps,
     };
     use clap::Parser;
@@ -596,12 +597,64 @@ mod handle_tests {
         ] {
             assert_eq!(shown(&same), same);
         }
+        for (file, comes_back) in [
+            ("PR it's.md", false),
+            ("users' guide.md", false),
+            ("it's-a$.md", true),
+        ] {
+            let path = world.run.dir.join("steps/s1").join(file);
+            let line = shown(&format!(
+                "log --handle {handle} --file {} --phase note",
+                argument(&path)
+            ));
+            assert_eq!(line.contains(&run), !comes_back, "{line}");
+            let given = of_shell(&line).expect("a command");
+            let given: Vec<&str> = given.iter().map(String::as_str).collect();
+            let back = put(&given).expect("log");
+            assert!(back.contains(&path.display().to_string()), "{back:?}");
+        }
         assert_eq!(
             shown(&format!(
                 "then `settle --dir {run}/steps/s1 --round 1` and `log --run {run} --step s1`"
             )),
             format!("then `settle --handle {handle} --round 1` and `log --handle {handle}`")
         );
+    }
+
+    /// #10670: a quoted command is shortened as a plain one is, and the name of a folder
+    /// is no round.
+    #[test]
+    fn a_line_with_quoted_paths_is_read_as_a_plain_one() {
+        for folder in ["round 3 here", ODD_FOLDER] {
+            let mut world = world();
+            let to = world.scratch().join(folder);
+            fs::rename(&world.run.dir, &to).expect("the run's folder");
+            world.run.dir = to;
+            let (run, step) = (&world.run, world.run.dir.join("steps/s1"));
+            let other = argument(&run.dir.join("steps/s2"));
+            let (dir, own) = (argument(&run.dir), argument(&step));
+
+            let line = format!(
+                "round 3 waits: log --run {dir} --step s1, settle --dir {own}, settle --dir {other}"
+            );
+            let named = in_text(run, "s1", &line);
+            let round = "round 3 (its kind is unknown)";
+            assert_eq!(named, line.replacen("round 3", round, 1));
+            let raw = format!("{}/a.md: round 3", run.dir.display());
+            assert_eq!(
+                in_text(run, "s1", &raw),
+                format!("{raw} (its kind is unknown)")
+            );
+
+            let handle = owner(run, "s1");
+            put(&["log", "--handle", &handle]).expect("log");
+            assert_eq!(
+                shown(&line),
+                format!(
+                    "round 3 waits: log --handle {handle}, settle --handle {handle}, settle --dir {other}"
+                )
+            );
+        }
     }
 
     /// What no verb takes back, the caller opens itself: it stays absolute.

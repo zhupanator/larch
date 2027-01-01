@@ -110,6 +110,7 @@ mod settling_merged;
 mod shared_note;
 mod splitting;
 mod step_log;
+pub mod step_places;
 mod steps;
 mod unfinished;
 pub mod urgent;

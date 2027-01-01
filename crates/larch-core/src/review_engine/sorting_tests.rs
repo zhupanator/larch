@@ -319,6 +319,7 @@ mod review_engine_sorting_tests {
             "- B001 | KEEP | harm | x",
             "B003 matters after all: KEEP.",
             "B001: FILE",
+            "B001, discard, minor, x",
             "DISCARD B9 too.",
             "B001 is the SAME as B003.",
         ] {

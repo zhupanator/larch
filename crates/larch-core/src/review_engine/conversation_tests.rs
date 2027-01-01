@@ -272,7 +272,7 @@ mod review_engine_conversation_tests {
     fn a_refused_answer_is_corrected_in_its_own_session() {
         let refused = || End::Refused {
             why: "no heads".to_owned(),
-            evidence: false,
+            of: None,
         };
         let second = call(2, Duty::Check, 2);
         for (end, on, why) in [
@@ -299,7 +299,7 @@ mod review_engine_conversation_tests {
         let check = |attempt| call(2, Duty::Check, attempt);
         let refused = |why: &str| End::Refused {
             why: why.to_owned(),
-            evidence: false,
+            of: None,
         };
         let used = spent("s1", 100, true);
         made(
@@ -653,10 +653,7 @@ mod review_engine_conversation_tests {
         launch(&mut conversation, &check, &on("a", "m"));
         conversation.start(&check, TERMS).expect("started");
         let why = "`same as private text` is neither yes nor no".to_owned();
-        let refused = End::Refused {
-            why,
-            evidence: false,
-        };
+        let refused = End::Refused { why, of: None };
         conversation.end(&check, refused, None).expect("refused");
         conversation
             .miss(&check, (Silence::Out, "private text"))

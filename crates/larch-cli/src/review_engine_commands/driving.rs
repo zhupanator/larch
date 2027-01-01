@@ -16,8 +16,8 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
-            Ran, Reply, RunsOn, Silence, Spent, State, Terms,
+            Call, Conversation, ConversationId, End, Execution, Lack, Launch, Launched, Missed,
+            Next, Ran, Reply, RunsOn, Silence, Spent, State, Terms,
         },
         ledger::bounded,
         material::{correction, earlier_file},
@@ -526,7 +526,11 @@ impl<'a> Kept<'a> {
                 Ok(_) => End::Answered,
                 Err(fault) => End::Refused {
                     why: fault.correction(),
-                    evidence: fault.is_of_evidence(),
+                    of: Some(if fault.is_of_content() {
+                        Lack::Content
+                    } else {
+                        Lack::Form
+                    }),
                 },
             },
             Ran::SessionLost { why } => End::SessionLost { why: why.clone() },

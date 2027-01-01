@@ -1530,6 +1530,10 @@ pub mod whole_epic_tests {
             .collect();
         // The second call of a judge has its fault alone.
         let corrects = brief.starts_with("# Your last answer\n");
+        assert!(
+            !corrects || plot.unsorted.contains(&place.as_str()),
+            "{place}"
+        );
         if corrects || !claims.is_empty() {
             says("sort");
             if plot.unsorted.contains(&place.as_str()) {

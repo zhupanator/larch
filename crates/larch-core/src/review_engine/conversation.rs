@@ -325,14 +325,23 @@ pub enum End {
     /// It answered in a form that can't be read. The next attempt is told why.
     Refused {
         why: String,
-        /// Its form was right, and its evidence does not hold.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        evidence: bool,
+        /// What of it was refused. An older record doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<Lack>,
     },
     /// Its session is gone or can't be used.
     SessionLost { why: String },
     /// Another attempt began first. An answer of it is never taken.
     Superseded,
+}
+
+/// What of an answer was refused.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lack {
+    Form,
+    /// Its form was right, and what it says does not hold.
+    Content,
 }
 
 /// What a call used.
@@ -978,13 +987,35 @@ impl Conversation {
     /// call goes on in the session that gave it, and so has only to correct it.
     #[must_use]
     pub fn corrects(&self, id: &CallId) -> Option<&str> {
-        let at = |attempt: u32| {
-            let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
-            (self.calls.iter().filter(own)).find(|it| it.id.attempt == attempt)
-        };
-        let (now, before) = (at(id.attempt)?, at(id.attempt.checked_sub(1)?)?);
+        let now = self.calls.iter().find(|it| it.id == *id)?;
+        let before = self.before(id)?;
         let goes_on = now.resumes.is_some() && now.generation == before.generation;
         before.refusal().filter(|_| goes_on)
+    }
+
+    /// Whether the call `id` is made again since the answer before it was refused for
+    /// its form.
+    #[must_use]
+    pub fn repeats_for_form(&self, id: &CallId) -> bool {
+        self.before(id).is_some_and(|it| {
+            matches!(
+                it.state,
+                State::Ended {
+                    end: End::Refused {
+                        of: Some(Lack::Form),
+                        ..
+                    }
+                }
+            )
+        })
+    }
+
+    /// The attempt of the same reviewer before `id`.
+    fn before(&self, id: &CallId) -> Option<&Call> {
+        let attempt = id.attempt.checked_sub(1)?;
+        self.calls.iter().find(|it| {
+            it.id.reviewer == id.reviewer && it.id.attempt == attempt && same_work(&it.id, id)
+        })
     }
 
     /// The different reasons for which answers to the work of `id` were refused, whoever

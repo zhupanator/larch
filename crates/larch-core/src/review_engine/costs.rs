@@ -32,8 +32,11 @@ use std::{
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
-/// How a launch ended whose answer was refused for its form, in its description.
-const MISFORMED: &str = "refused for its form";
+/// What the description of a launch has that was made again for the form of the
+/// answer before it.
+const FOR_FORM: &str = ", again for the form,";
+/// How a launch is described that brought no answer, and whose attempt goes on.
+const STOPPED: &str = "stopped";
 /// How a launch is described whose end nobody recorded yet.
 const OUTSTANDING: &str = "outstanding";
 
@@ -127,8 +130,11 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
                 Charge::Unknown => (PanelUsage::default(), false),
             };
             let last = one.ended.as_ref().unwrap_or(&one.began);
+            let ended = ended(call, launch, one);
+            // A launch that was stopped or refused is made again, as the same attempt.
+            let for_form = ended != STOPPED && conversation.repeats_for_form(&call.id);
             Some(AgentRow {
-                description: described(&key, ended(call, launch, one), whole),
+                description: described(&key, for_form, ended, whole),
                 item: unit_name(&key.unit),
                 role: format!("{}-{}", key.duty(), key.of.reviewer),
                 cli_key: Some(key.to_string()),
@@ -227,27 +233,27 @@ fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
         State::Ended { end } if is_last => match end {
             End::Answered => "answered",
             End::Failed { .. } => "failed",
-            End::Refused { evidence: true, .. } => "refused for its evidence",
-            End::Refused { .. } => MISFORMED,
+            End::Refused { .. } => "refused",
             End::SessionLost { .. } => "session lost",
             End::Superseded if one.is_open() => "lost",
             End::Superseded => "late",
         },
         State::Started if is_last => OUTSTANDING,
-        State::Ended { .. } | State::Started | State::Planned => "stopped",
+        State::Ended { .. } | State::Started | State::Planned => STOPPED,
     }
 }
 
-fn described(key: &ExecutionKey, ended: &str, whole: bool) -> String {
+fn described(key: &ExecutionKey, for_form: bool, ended: &str, whole: bool) -> String {
     let of = &key.of;
     let stands_for =
         (of.stands_for.as_ref()).map_or_else(String::new, |role| format!(" for {role}"));
     format!(
-        "{} {} {} {}{stands_for} {ended}{}",
+        "{} {} {} {}{stands_for}{} {ended}{}",
         unit_name(&key.unit),
         key.duty(),
         of.round,
         of.reviewer,
+        if for_form { FOR_FORM } else { "" },
         if whole { "" } else { INCOMPLETE }
     )
 }
@@ -286,15 +292,6 @@ struct Figures {
 /// without a launch under protocol 3.
 #[must_use]
 pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>> {
-    let rows: Vec<&CostRow> = rows.into_iter().collect();
-    let misformed: BTreeSet<(String, u32)> = (rows.iter())
-        .filter(|row| {
-            let told = row.description.strip_suffix(INCOMPLETE);
-            told.unwrap_or(&row.description).ends_with(MISFORMED)
-        })
-        .filter_map(|row| ExecutionKey::parse(&row.key))
-        .map(|key| (answer(&key.unit, &key.of), key.attempt))
-        .collect();
     let mut by: BTreeMap<(usize, Duty), Figures> = BTreeMap::new();
     for row in rows {
         let Some(key) = ExecutionKey::parse(&row.key) else {
@@ -309,9 +306,7 @@ pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>
         let figures = by.entry((role, key.of.duty)).or_default();
         figures.launches += 1;
         figures.retries += usize::from(key.attempt > 1);
-        let repeats =
-            key.launch == 1 && misformed.contains(&(answer(&key.unit, &key.of), key.attempt - 1));
-        figures.misformed += usize::from(repeats);
+        figures.misformed += usize::from(row.description.contains(FOR_FORM));
         figures.incomplete += usize::from(row.description.ends_with(INCOMPLETE));
         let tokens = if row.column("billing") == Billing::Subscription.as_str() {
             figures.subscribed += 1;

@@ -8,6 +8,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         recovering::recovering_tests::{Says, agent, first},
+        red_epic::red_epic_tests::DefaultBranch,
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
@@ -20,7 +21,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         session_requests::{dir_of, operation_of, reported, requests_of, save},
         steps,
     };
-    use crate::red_main_commands::TEST_ENTER;
+    use crate::red_main_commands::TEST_REPAIRS;
     use clap::Parser;
     use larch_core::implement_epic::{
         advance::{HEADINGS, TRANSFER_FILE, Transfer},
@@ -34,10 +35,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
-    use larch_core::{
-        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
-        red_main::enter::{Entered, Entry},
-    };
+    use larch_core::{ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID};
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
         cell::{Cell, RefCell},
@@ -45,6 +43,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs,
         path::{Path, PathBuf},
         rc::Rc,
+        sync::Arc,
         time::{Duration, SystemTime},
     };
 
@@ -192,17 +191,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
             // As Claude Code does for each command. No default branch has a run.
             set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
-            let none = |_: &str, _: &str| Entered {
-                entry: Entry::NoRuns,
-                run: None,
-                commit: None,
-                red_commits: Vec::new(),
-                reds: Vec::new(),
-                unread: None,
-                claim: None,
-                problem: None,
-            };
-            TEST_ENTER.set(Some(Rc::new(none)));
+            TEST_REPAIRS.set(Some(Arc::new(DefaultBranch::default())));
         }
 
         /// The host of `run`, a session of `looped`.

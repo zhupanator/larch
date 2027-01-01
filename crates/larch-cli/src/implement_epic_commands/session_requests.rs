@@ -26,7 +26,7 @@ use larch_core::{
     read_optional_text,
 };
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -64,6 +64,17 @@ pub(super) fn dir_of(run: &Run, step: &str) -> PathBuf {
 pub(super) fn red_project(request: &Request) -> String {
     let evidence = request.due.first().and_then(|due| due.evidence.first());
     evidence.map_or_else(String::new, |project| project.to_ascii_lowercase())
+}
+
+/// Stands for every project, where nobody knows which an agent repairs.
+pub(super) const ANY_PROJECT: &str = "*";
+
+/// The project, in small letters, whose red default branch `agent` repairs, by its
+/// description. That of a step's agent may begin alike, but names no project.
+pub(super) fn project_repaired(agent: &SessionAgent) -> Option<String> {
+    let named = agent.chain.first()?.strip_prefix("red-main ")?;
+    let project = named.split(' ').next()?;
+    project.contains('/').then(|| project.to_ascii_lowercase())
 }
 
 /// The projects whose default branch was red at the first look of a run that a
@@ -173,8 +184,7 @@ pub(super) fn save_operation(dir: &Path, operation: &Operation) -> Result<(), St
 pub(super) struct Evidence {
     key: String,
     own: Result<Vec<SessionAgent>, String>,
-    /// The steps on which something of an earlier session may still act.
-    held: BTreeSet<String>,
+    earlier: recovering::Earlier,
 }
 
 impl Evidence {
@@ -184,7 +194,7 @@ impl Evidence {
         Ok(Self {
             key: run.session().1,
             own: recovering::own_agents(run),
-            held: recovering::held(run)?.0,
+            earlier: recovering::of_earlier(run)?,
         })
     }
 
@@ -194,7 +204,7 @@ impl Evidence {
     }
 
     pub(super) fn holds(&self, step: &str) -> bool {
-        self.held.contains(step)
+        self.earlier.steps.contains(step)
     }
 
     /// What is known of the agent of `request`: by its id, or without one by
@@ -233,12 +243,14 @@ impl Evidence {
     pub(super) fn red_agents(&self) -> Vec<(String, String)> {
         let agents = self.own.iter().flatten();
         let live = agents.filter(|agent| !matches!(agent.end, AgentEnd::Ended));
-        live.filter_map(|agent| {
-            let named = agent.chain.first()?.strip_prefix("red-main ")?;
-            let project = named.split(' ').next()?.to_ascii_lowercase();
-            Some((project, agent.id().to_owned()))
-        })
-        .collect()
+        live.filter_map(|agent| Some((project_repaired(agent)?, agent.id().to_owned())))
+            .collect()
+    }
+
+    /// The projects, or [`ANY_PROJECT`], that an agent of an earlier session may still
+    /// repair, each with whether it is surely at work.
+    pub(super) const fn repaired_before(&self) -> &BTreeMap<String, bool> {
+        &self.earlier.repairs
     }
 
     fn agent(&self, request: &Request) -> Result<Option<&SessionAgent>, &String> {

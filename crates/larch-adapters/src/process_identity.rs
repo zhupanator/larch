@@ -27,6 +27,7 @@ use std::{
     path::{Path, PathBuf},
     process,
     sync::Arc,
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -117,9 +118,12 @@ fn ps_identity_arguments(process_id: i32) -> [String; 6] {
 }
 
 /// Production host for process-identity capture and validated termination.
+///
+/// It can be made, asked and dropped anywhere, also while the caller's thread
+/// drives a runtime: each probe runs in a runtime of its own, on a thread of its
+/// own (#10666).
 pub struct SystemProcessIdentityHost {
-    runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Box<dyn ExternalProcessRunner>,
     started: Instant,
     /// When every probe ends, on the clock of `started`.
     probes_until: Cell<Option<Duration>>,
@@ -127,15 +131,16 @@ pub struct SystemProcessIdentityHost {
 
 impl SystemProcessIdentityHost {
     /// Build a host. Its probes don't depend on the current directory.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the Tokio runtime cannot be created.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_runner(TokioProcessRunner::new(Arc::new(NoopProcessObserver)))
+    }
+
+    /// [`Self::new`], where `runner` runs `ps` and `pgrep`.
+    #[must_use]
+    pub fn with_runner(runner: impl ExternalProcessRunner + 'static) -> Self {
         Self {
-            runtime: LarchRuntime::new().expect("tokio runtime"),
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: Box::new(runner),
             started: Instant::now(),
             probes_until: Cell::new(None),
         }
@@ -248,10 +253,19 @@ impl SystemProcessIdentityHost {
     }
 
     fn answer(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessErrorKind> {
-        let cancellation = Cancellation::new();
-        self.runtime
-            .block_on(self.runner.run(request, &cancellation))
-            .map_err(|error| error.kind())
+        let runner = &self.runner;
+        let run = move || {
+            let runtime = LarchRuntime::current_thread().map_err(|_| ProcessErrorKind::Spawn)?;
+            runtime
+                .block_on(runner.run(request, &Cancellation::new()))
+                .map_err(|error| error.kind())
+        };
+        // The caller's thread may drive a runtime, and allows no second one.
+        thread::scope(|scope| {
+            let probe = thread::Builder::new().spawn_scoped(scope, run);
+            let probe = probe.map_err(|_| ProcessErrorKind::Spawn)?;
+            probe.join().map_err(|_| ProcessErrorKind::Wait)?
+        })
     }
 }
 
@@ -1516,6 +1530,7 @@ mod tests {
         Reading, SystemProcessIdentityHost, exit_code_and_stdout, process_utility_request,
         ps_probe_output,
     };
+    use crate::runtime::LarchRuntime;
     use larch_core::{
         ChildEnvironment, HostUtilityProgram, IdentityProbeOutput, ProcessBirthIdentity,
         ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput,
@@ -1937,6 +1952,20 @@ mod tests {
         assert_eq!(host.pgrep_group_checked(own), None);
         assert_eq!(host.bound_probes(None), Some(Duration::ZERO));
         assert!(host.process_table().is_some());
+    }
+
+    #[test]
+    fn a_host_is_made_asked_and_dropped_within_a_runtime() {
+        let own = || {
+            let host = SystemProcessIdentityHost::new();
+            host.probe_ps_identity(host.current_pid())
+        };
+        let apart = own();
+        assert!(matches!(apart, IdentityProbeOutput::Stdout(_)));
+        for runtime in [LarchRuntime::new(), LarchRuntime::current_thread()] {
+            let runtime = runtime.expect("a runtime");
+            assert_eq!(runtime.block_on(async { own() }), apart);
+        }
     }
 
     #[test]

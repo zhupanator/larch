@@ -24,17 +24,6 @@ const PROCESS: &str = "process-";
 const KILL_LOG: &str = "account-login-kill.log.jsonl";
 const DELETION: Duration = Duration::from_secs(2);
 
-/// Ask or signal processes from a thread of its own: the host runs its probes
-/// in a runtime, which the caller's runtime allows on none of its threads.
-fn apart<T: Send>(run: impl FnOnce(&SystemProcessIdentityHost) -> T + Send) -> io::Result<T> {
-    thread::scope(|scope| {
-        scope
-            .spawn(|| run(&SystemProcessIdentityHost::new()))
-            .join()
-            .map_err(|_| io::Error::other("the process probe failed"))
-    })
-}
-
 /// The private directory of the login under way. The caller holds the lock
 /// that lets one login run at a time.
 #[derive(Clone, Debug)]
@@ -62,7 +51,8 @@ impl LoginRecord {
     /// has ended already leaves nothing to record.
     pub(crate) fn started(&self, pid: u32) -> io::Result<()> {
         let pid = i32::try_from(pid).map_err(io::Error::other)?;
-        let identity = apart(|host| read_stable_process_identity(host, pid, "", true))?;
+        let identity =
+            read_stable_process_identity(&SystemProcessIdentityHost::new(), pid, "", true);
         let Some(identity) = identity else {
             return Ok(());
         };
@@ -110,18 +100,15 @@ impl LoginRecord {
 
     fn stop(&self, recorded: &RecordedProcessIdentity) -> Result<(), String> {
         let log = self.0.with_file_name(KILL_LOG);
-        let stopped = apart(|host| {
-            terminate_validated_process_group_and_confirm(
-                host,
-                recorded,
-                // The command may have become another program by `exec`.
-                ProcessIdentityValidationPolicy::AllowCommandTransition,
-                Some(&log),
-                "larch accounts",
-                "a sign-in ended without stopping it",
-            )
-        })
-        .map_err(|error| error.to_string())?;
+        let stopped = terminate_validated_process_group_and_confirm(
+            &SystemProcessIdentityHost::new(),
+            recorded,
+            // The command may have become another program by `exec`.
+            ProcessIdentityValidationPolicy::AllowCommandTransition,
+            Some(&log),
+            "larch accounts",
+            "a sign-in ended without stopping it",
+        );
         if stopped.terminated || stopped.validation.proves_gone(recorded) {
             Ok(())
         } else {

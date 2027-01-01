@@ -1342,6 +1342,40 @@ pub mod whole_epic_tests {
         format!("{own}\n{LISTS}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
+    /// A checker's answer to `form`: every repair as the plot has it, and what it finds
+    /// beside them in the check `place` of the epic.
+    fn checked(plot: &mut Plot, (place, stage): (&str, &Path), heads: &str, form: &str) -> String {
+        let mut text = format!("heads: {heads}\n");
+        let is_done = !plot.fails.contains(&place);
+        let done = if is_done { "done" } else { "not done" };
+        let names = form
+            .lines()
+            .filter_map(|it| it.strip_prefix("## ")?.split_once(". "));
+        for (name, _) in names.filter(|it| !it.0.starts_with("new")) {
+            let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
+        }
+        let is_epics = place.starts_with('@');
+        let parts = ["note.md", "settled.md", "own-1.patch", "own-2.patch"];
+        let read = parts.map(|it| format!("# {it}\n{}", file(stage, it)));
+        plot.read.insert(place.to_owned(), read.concat());
+        let revisions = file(stage, "revisions.md");
+        let tree = revisions.lines().next().and_then(|it| it.split_once(". "));
+        let tree = tree.map_or("", |it| it.1);
+        let found: Vec<&Find> = plot
+            .finds
+            .iter()
+            .filter(|it| is_epics && it.at == place)
+            .collect();
+        for (number, one) in (1..).zip(&found) {
+            let _ = write!(
+                text,
+                "## new {number}. {}\nat: {tree}/{}\n{}\nSituation: two orders\nExpected: both are kept\nActual: one is lost\nAssumption: none\nRepair: keep both\n",
+                one.title, one.file, one.reach
+            );
+        }
+        format!("{text}new: {}", found.len())
+    }
+
     fn answer(plot: &mut Plot, (program, stage): (&str, &Path), brief: &str) -> String {
         let place = place_of(stage);
         let request = file(stage, "request.md");
@@ -1393,30 +1427,7 @@ pub mod whole_epic_tests {
                 has_messages(&stage.join("review/epic/changes"));
             }
             println!("---- {program} {place}\n{brief}\n----");
-            let mut text = format!("heads: {heads}\n");
-            let is_done = !plot.fails.contains(&place.as_str());
-            let done = if is_done { "done" } else { "not done" };
-            let names = form
-                .lines()
-                .filter_map(|it| it.strip_prefix("## ")?.split_once(". "));
-            for (name, _) in names.filter(|it| !it.0.starts_with("new")) {
-                let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
-            }
-            let parts = ["note.md", "settled.md", "own-1.patch", "own-2.patch"];
-            let read = parts.map(|it| format!("# {it}\n{}", file(stage, it)));
-            plot.read.insert(place.clone(), read.concat());
-            let revisions = file(stage, "revisions.md");
-            let tree = revisions.lines().next().and_then(|it| it.split_once(". "));
-            let tree = tree.map_or("", |it| it.1);
-            let found: Vec<&Find> = plot.finds.iter().filter(|it| it.at == place).collect();
-            for (number, one) in (1..).zip(&found) {
-                let _ = write!(
-                    text,
-                    "## new {number}. {}\nat: {tree}/{}\n{}\nSituation: two orders\nExpected: both are kept\nActual: one is lost\nAssumption: none\nRepair: keep both\n",
-                    one.title, one.file, one.reach
-                );
-            }
-            return marked(&format!("{text}new: {}", found.len()));
+            return marked(&checked(plot, (&place, stage), heads, form));
         }
         says("search");
         println!("---- {program} searches {place}: {}", stage.display());
@@ -1623,7 +1634,7 @@ pub mod whole_epic_tests {
         let plot = Plot {
             finds: vec![
                 found("1-1", "Every order is lost", "lib/s1.ex:1"),
-                found("1-1", "Every orderly page is lost", "lib/s1.ex:2"),
+                found("1-1", "Every orderly page is lost", "lib/shop.ex:2"),
                 found("1-1", "Every ordered list is lost", "lib/s1.ex:3"),
                 found("2-1", "The order of the library is lost", "lib/s1.ex:2"),
                 beside(
@@ -1665,7 +1676,7 @@ pub mod whole_epic_tests {
             ("check @repairs-1 ", 2),
             ("check @repairs-2 ", 2),
             ("check @repairs-3 ", 2),
-            ("land ", 10),
+            ("land ", 12),
         ] {
             assert_eq!(did(&calls, what), times, "{what}: {calls:#?}");
         }
@@ -1700,6 +1711,12 @@ pub mod whole_epic_tests {
             .map(|it| &*it.body)
             .collect::<String>();
         drop(state);
+        let end = |it: &str| it.contains(" C2-V-F") && it.contains("; checked: ");
+        let both = "Every order is lost on both sides";
+        assert!(
+            summary.lines().any(|it| it.contains(both) && end(it)),
+            "{summary}"
+        );
         for one in SMALLER {
             assert_eq!(summary.matches(one).count(), 1, "{summary}");
             assert!(!public.contains(one), "{one}: {public}");

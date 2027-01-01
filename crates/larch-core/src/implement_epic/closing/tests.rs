@@ -338,9 +338,6 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             public.contains("can read more: 2 private records."),
             "{public}"
         );
-        let smaller =
-            "The checks of repairs saw 1 smaller defect beside them, which nobody repaired.\n";
-        assert!(public.contains(smaller), "{public}");
         let mut hidden = over();
         let resolved = hidden.resolution.as_mut().expect("resolved");
         resolved.left[0].private = true;

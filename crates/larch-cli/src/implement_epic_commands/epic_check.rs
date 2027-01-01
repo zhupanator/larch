@@ -522,12 +522,13 @@ impl Known {
     /// Each target branch as it was last read before the check of `place`: by the search
     /// before it, or by the check of the last cycle when nothing was searched since.
     fn read_before(&self, place: &Place, last: &Snapshot) -> Vec<Revision> {
-        let checks = self.read.verified.iter().filter(|it| match it.place.unit {
+        let mut checks = self.read.verified.iter().rev();
+        let before = checks.find(|it| match it.place.unit {
             Unit::Repairs { cycle, .. } => last.cycle() <= cycle && cycle < self.cycle(),
             _ => false,
         });
         let is_late = matches!(place.unit, Unit::Closing { .. });
-        checks.last().filter(|_| !is_late).map_or_else(
+        before.filter(|_| !is_late).map_or_else(
             || last.revisions.iter().map(Pinned::revision).collect(),
             |it| it.revisions.clone(),
         )

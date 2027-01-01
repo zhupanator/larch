@@ -537,13 +537,13 @@ pub fn already_named(noted: &[String]) -> String {
     if noted.is_empty() {
         return String::new();
     }
-    let lines: String = noted
-        .iter()
-        .map(|it| format!("- {}\n", inset(it)))
-        .collect();
-    format!(
-        "\n## What is named already\n\nThe operator is told of these. Don't name them again.\n\n{lines}"
-    )
+    let mut text =
+        "\n## What is named already\n\nThe operator is told of these. Don't name them again.\n\n"
+            .to_owned();
+    for one in noted {
+        let _ = writeln!(text, "- {}", inset(one));
+    }
+    text
 }
 
 /// The new defects among `confirmed`.

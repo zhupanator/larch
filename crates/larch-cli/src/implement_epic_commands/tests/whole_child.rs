@@ -110,7 +110,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     impl Whole {
         pub fn new(kind: ForgeKind) -> Self {
             let host = Host::new(kind, &[("s1", "")]);
-            let child = Child::changed(kind, host.looped.clone(), host.run.clone());
+            let child = Child::changed(kind, (host.looped.clone(), host.run.clone()), &[]);
             set_test_pace(Some(Pace::fake(1_000_000)));
             Self {
                 host: host.begun(),

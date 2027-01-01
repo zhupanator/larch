@@ -12,6 +12,7 @@ use super::driving::{
     save, text,
 };
 use super::{
+    grand::{DESCRIPTIONS, make},
     keeping::{restored, untaken},
     sorting::Begin,
 };
@@ -24,13 +25,17 @@ use larch_core::review_engine::{
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
-    settled::{Choices, Settlement},
+    searching::staged,
+    settled::{Broken, Choices, Settlement},
     subject::{Assignment, Digest, Party},
 };
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const DISCUSSION: &str = "discussion.json";
 const CHOICES: &str = "choices.json";
+/// The folder beside the lead's requests with the texts of the review's material that it
+/// has nowhere else: see [`keep_evidence`].
+pub const EVIDENCE: &str = "evidence";
 const CHOICE_REQUEST: &str = "request-choice-lead.md";
 pub const SETTLEMENT: &str = "settlement.json";
 
@@ -231,6 +236,7 @@ impl<'a> Held<'a> {
             let place = &self.discussion.place;
             let choices = load::<Choices>(self.dir, CHOICES, place)?;
             let table = if let Some(choices) = &choices {
+                self.grounded(choices)?;
                 table.with_choices(RecordRef::of(choices, &write(choices)?), choices)?
             } else if let Some(request) = table.choice_request()? {
                 return self.requested(CHOICE_REQUEST, &request).map(Step::Choose);
@@ -302,12 +308,19 @@ impl<'a> Held<'a> {
         Ok(choices)
     }
 
+    /// Refuse `choices` that rule a repair out by an entry that isn't there.
+    fn grounded(&self, choices: &Choices) -> Result<(), String> {
+        let evidence = self.dir.join(EVIDENCE);
+        (choices.broken()).try_for_each(|one| is_there(&evidence, one))
+    }
+
     /// Keep the lead's `choices`, also those that came back from a comment.
     ///
     /// # Errors
     /// They don't answer the positions here, or others are kept.
     pub fn keep_choices(&self, choices: &Choices) -> Result<(), String> {
         let _held = held_in_turn(self.dir)?;
+        self.grounded(choices)?;
         let given = self.given()?;
         let record = RecordRef::of(choices, &write(choices)?);
         Table::new(&self.discussion, self.inventory, &given)?.with_choices(record, choices)?;
@@ -607,6 +620,54 @@ fn stood_in(given: &[Given], role: &Party) -> bool {
 
 fn request_file(exchange: u8) -> String {
     format!("request-{exchange}-lead.md")
+}
+
+/// Keep below `dir` what the lead reads of `material` beside its requests: the
+/// architecture files and what each PR says of itself.
+///
+/// # Errors
+/// One that can't be written.
+pub fn keep_evidence(dir: &Path, material: &[(String, String)]) -> Result<(), String> {
+    let is_for_lead = |name: &str| name.starts_with(&staged("")) || name.starts_with(DESCRIPTIONS);
+    for (name, own) in material.iter().filter(|(name, _)| is_for_lead(name)) {
+        let path = dir.join(EVIDENCE).join(name);
+        if text(&path)?.as_ref() == Some(own) {
+            continue;
+        }
+        let (folder, name) = (path.parent().unwrap_or(dir), path.file_name());
+        make(folder)?;
+        keep(
+            folder,
+            &name.unwrap_or_default().to_string_lossy(),
+            own.as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuse `broken` where the architecture files in `evidence` have no such line.
+fn is_there(evidence: &Path, broken: &Broken) -> Result<(), String> {
+    let file = Path::new(&broken.file);
+    let is_below = file
+        .components()
+        .all(|it| matches!(it, Component::Normal(_)));
+    let found = if is_below {
+        text(&evidence.join(staged(&broken.file)))?
+    } else {
+        None
+    };
+    let line = found
+        .as_ref()
+        .and_then(|it| it.lines().nth(broken.line - 1));
+    if line.is_some_and(|it| !it.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}:{} is no entry of an architecture file below `{EVIDENCE}/{}`",
+        broken.file,
+        broken.line,
+        staged("")
+    ))
 }
 
 /// The one request to the lead in `exchange`.

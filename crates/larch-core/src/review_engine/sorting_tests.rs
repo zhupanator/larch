@@ -158,6 +158,38 @@ mod review_engine_sorting_tests {
         assert!(!first[0].1.contains("Your last answer"));
     }
 
+    const INVARIANTS: &str = "rules/change-1/ARCHITECTURAL_INVARIANTS.md";
+
+    /// Acceptance 3 and 4 of #10626: the brief has the paths of the architecture files
+    /// alone, and without one it says nothing of them.
+    #[test]
+    fn the_architecture_rules_are_told_where_there_are_some() {
+        let inventory = collect(vec![proposal("child-generic", 1, "src/a.rs:3", "x")]);
+        let told = |names: &[&str]| {
+            let file = |name: &&str| ((*name).to_owned(), "### I-1: Lose nothing".to_owned());
+            let files: Vec<_> = names.iter().map(file).collect();
+            let material = Material {
+                files: &files,
+                ..MATERIAL
+            };
+            let mut files = part_files(&inventory, &[id(1)], &material, None);
+            assert_eq!(files.len(), names.len() + 1, "each is beside the brief");
+            files.swap_remove(0).1
+        };
+        let guidelines = "rules/ARCHITECTURAL_GUIDELINES.md";
+        let brief = told(&["rules/AGENTS.md", INVARIANTS, guidelines]);
+        for part in [
+            "An invariant has no exception.",
+            &format!("\n- `{INVARIANTS}`\n- `{guidelines}`\n\n# Subject"),
+        ] {
+            assert!(brief.contains(part), "{part}\n{brief}");
+        }
+        assert!(!brief.contains("Lose nothing") && !brief.contains("rules/AGENTS.md"));
+        // A change's own file of that name is no rule.
+        let without = told(&["rules/AGENTS.md", "ARCHITECTURAL_INVARIANTS.md"]);
+        assert!(!without.contains("ARCHITECTURAL"), "{without}");
+    }
+
     /// A path is taken whole or not at all: its end can be another tree's file.
     #[test]
     fn a_place_is_the_whole_path() {
@@ -211,9 +243,11 @@ mod review_engine_sorting_tests {
                 _ => 0,
             })
         };
+        let rules = (INVARIANTS.to_owned(), "one\ntwo\n".to_owned());
         let ground = Ground {
             lines: &lines,
             spec: vec![SPEC],
+            architecture: vec![&rules],
         };
         let part: Vec<ClaimId> = (1..=count).map(id).collect();
         read_part(&part, &ground, answer).map_err(|fault| fault.correction())
@@ -258,6 +292,8 @@ mod review_engine_sorting_tests {
             "the issue says \"Save one checked result before routing.\"",
             "\u{201c}accept KEEP with requirement, harm ... FILE with older\u{201d}",
             "\"Accept KEEP with \u{2026} DISCARD with false\"",
+            "`rules/change-1/ARCHITECTURAL_INVARIANTS.md:2` allows it",
+            "/stage/rules/change-1/ARCHITECTURAL_INVARIANTS.md:1 allows it",
         ] {
             assert!(false_by(there).is_ok(), "{there}");
         }
@@ -267,6 +303,8 @@ mod review_engine_sorting_tests {
             "src/gone.rs:1 stops it",
             "src/a.rs:10 stops it",
             "src/a.rs:0 stops it",
+            "rules/change-1/ARCHITECTURAL_INVARIANTS.md:3 allows it",
+            "other-rules/change-1/ARCHITECTURAL_INVARIANTS.md:1 allows it",
             "src/a.rs stops it",
             "\"There is an appeal for every claim\"",
             "\"There is no appeal ... Accept KEEP with requirement\"",
@@ -280,6 +318,7 @@ mod review_engine_sorting_tests {
         let ground = Ground {
             lines: &|_| Err("the clone is gone".to_owned()),
             spec: Vec::new(),
+            architecture: Vec::new(),
         };
         let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1");
         assert!(read.is_err_and(|why| why.to_string().contains("the clone is gone")));
@@ -334,6 +373,7 @@ mod review_engine_sorting_tests {
                 let ground = Ground {
                     lines: &|_| Ok(1),
                     spec: Vec::new(),
+                    architecture: Vec::new(),
                 };
                 let answer = format!("{} | {line}", part[0]);
                 (line != "-").then(|| read_part(part, &ground, &answer).expect("lines"))

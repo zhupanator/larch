@@ -14,7 +14,7 @@ Each child's change was reviewed alone, if at all. `epic/carried.json` says what
 
 A bug counts when the epic's landed work introduces it, makes it reachable or makes it worse in the final trees, or leaves a requirement unmet. Later work of others is context. Read the code and the tests themselves: the map only says where to begin, and can be wrong. Follow at least one complete scenario through the final code, from its start to its end.
 
-The patches of the landed changes are in `epic/changes/`. They show what changed. A `later-` patch is somebody else's, for context. What holds is what the trees have now.
+The patches of the landed changes are in `epic/changes/`. They show what changed. A `later-` patch is somebody else's, for context. The `.md` beside a patch is the title and description of its pull request. What holds is what the trees have now. The architecture files below `rules/` stand as the epic found them.
 
 ## Your areas
 

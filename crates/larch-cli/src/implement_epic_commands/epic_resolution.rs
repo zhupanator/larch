@@ -24,6 +24,8 @@ use super::{
     write_atomic,
 };
 use crate::review_engine_commands::{
+    discovering::add_architecture,
+    discussing::{EVIDENCE, keep_evidence},
     driving::{Work, drive, save, written},
     grand::{Calls, GENERIC, Held, PEER, Question as ToDriver, Stand, material, take_judgment},
     keeping::{Keeper, REVIEWS},
@@ -70,6 +72,7 @@ use larch_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -847,8 +850,18 @@ impl Job<'_> {
             landed: &asking.inputs.landed,
             criteria: &criteria,
         };
+        let mut material = material(&self.snapshot, &self.map)?;
+        let frozen = &asking.frozen;
+        add_architecture(
+            &mut material,
+            (&self.snapshot, &frozen.trees),
+            &frozen.changes,
+        )?;
+        let place = place(&self.epic, &asking.name);
+        let dir = self.dir(&place);
+        keep_evidence(&dir, &material)?;
         let request = question.request(&Party::new(DRIVER)?)?;
-        let text = with_code(&request.text, &asking.frozen.trees);
+        let text = with_evidence(&request.text, &frozen.trees, &dir.join(EVIDENCE));
         let own = self.driver(&asking.name, &text, |answer| {
             let taken = question.take(&request, answer);
             taken.map_err(|fault| fault.to_string())
@@ -856,7 +869,6 @@ impl Job<'_> {
         if let Err(asked) = &own {
             self.tell(&asking.name, vec![asked.clone()])?;
         }
-        let place = place(&self.epic, &asking.name);
         let keeper = Keeper {
             root: &self.root,
             subject: &self.epic,
@@ -869,7 +881,6 @@ impl Job<'_> {
             panel: &self.panel,
             calls,
         };
-        let material = material(&self.snapshot, &self.map)?;
         let roles = [Party::new(GENERIC)?, Party::new(PEER)?];
         let others = several.answers(&roles, &|dir, call, runs_on, lost| {
             let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
@@ -984,6 +995,7 @@ impl Job<'_> {
         };
         let beside = beside.into_iter().map(commits).collect();
         let owing = Owing {
+            described: epic_check::described(self.run, &prs)?,
             place,
             revisions: frozen.revisions.clone(),
             prs,
@@ -1049,6 +1061,7 @@ impl Job<'_> {
             map: &map,
             changes: &frozen.changes,
             trees: &frozen.trees,
+            described: &owing.described,
         };
         let (repairs, note) = (owing.repairs()?, owing.note());
         let of = Check {
@@ -1064,7 +1077,11 @@ impl Job<'_> {
             for one in all {
                 let first = format!("{}-1", name(&one.name));
                 if !driver.join(answer_file(WORK, &first)).exists() {
-                    let text = with_code(&super::read_file(&one.file)?, &frozen.trees);
+                    let text = with_evidence(
+                        &super::read_file(&one.file)?,
+                        &frozen.trees,
+                        &beside(&one.file),
+                    );
                     let asked = self.driver(&name(&one.name), &text, |_| Ok(()))?;
                     open.extend(asked.err());
                 }
@@ -1077,7 +1094,11 @@ impl Job<'_> {
                 Err(Stand::Asked(all)) => {
                     let mut open = Vec::new();
                     for one in &all {
-                        let text = with_code(&super::read_file(&one.file)?, &frozen.trees);
+                        let text = with_evidence(
+                            &super::read_file(&one.file)?,
+                            &frozen.trees,
+                            &beside(&one.file),
+                        );
                         let taken = self.driver(&name(&one.name), &text, |answer| {
                             take_judgment(&records, &owing.place, &one.name, answer)
                         })?;
@@ -1476,6 +1497,24 @@ impl Job<'_> {
 fn with_code(request: &str, trees: &Path) -> String {
     let trees = trees.display();
     format!("{request}\n# The code\n\nRead the code for this question in `{trees}`.\n")
+}
+
+/// The same with the folder of [`keep_evidence`], where there is any.
+fn with_evidence(request: &str, trees: &Path, evidence: &Path) -> String {
+    let mut text = with_code(request, trees);
+    if evidence.is_dir() {
+        let _ = writeln!(
+            text,
+            "The architecture files that bind it and the PRs' descriptions are in `{}`.",
+            evidence.display()
+        );
+    }
+    text
+}
+
+/// The evidence beside the request `file` of a discussion.
+fn beside(file: &Path) -> PathBuf {
+    file.with_file_name(EVIDENCE)
 }
 
 fn outstanding(what: &str, why: &Failure) -> String {

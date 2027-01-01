@@ -8,9 +8,9 @@ use super::{
     sorting::{Begin, Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
-use larch_adapters::{EntryKind, GixRepository};
+use larch_adapters::{CommitFiles, EntryKind};
 use larch_core::{
-    GitPath, ObjectId, RepositoryError, RepositoryRead as _, Revision as GitRevision,
+    GitPath, RepositoryError, RepositoryRead as _, Revision as GitRevision,
     balanced_fence_line_indices,
     implement_epic::table::one_line,
     review_engine::{
@@ -20,7 +20,7 @@ use larch_core::{
         evidence::{AnswerFile, Findings},
         left::Gap,
         panel::{Panel, Reviewer, Right},
-        searching::{Material, Texts, read_answer},
+        searching::{ARCHITECTURE, Material, Texts, is_architecture, read_answer},
         subject::{Assignment, Party, Place, Revision},
     },
 };
@@ -296,8 +296,8 @@ const RULE_FILES: [&str; 5] = [
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
-    "ARCHITECTURAL_INVARIANTS.md",
-    "ARCHITECTURAL_GUIDELINES.md",
+    ARCHITECTURE[0],
+    ARCHITECTURE[1],
 ];
 
 /// The rule files that bind a change of the files `changed`, whole, as they
@@ -315,12 +315,40 @@ pub fn rule_files(
     revision: &Revision,
     changed: &BTreeSet<String>,
 ) -> Result<Vec<(String, String)>, String> {
+    bound_by(clone, revision, changed, |_| false)
+}
+
+/// The architecture files among [`rule_files`]. Another of them that is no UTF-8 is
+/// left out.
+///
+/// # Errors
+/// A commit or a file that can't be read, and an architecture file that is no UTF-8.
+pub fn architecture_files(
+    clone: &ReviewClone<'_>,
+    revision: &Revision,
+    changed: &BTreeSet<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut found = bound_by(clone, revision, changed, |path| !is_architecture(path))?;
+    found.retain(|(name, _)| is_architecture(name));
+    Ok(found)
+}
+
+/// As [`rule_files`], without the files that are no UTF-8 and `can_lack`.
+fn bound_by(
+    clone: &ReviewClone<'_>,
+    revision: &Revision,
+    changed: &BTreeSet<String>,
+    can_lack: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, String)>, String> {
     let base = revision.base.as_str();
     let failed =
         |error: &dyn std::fmt::Display| format!("cannot read the rules at {base}: {error}");
     let repository = clone.repository()?;
     let commit = repository
         .resolve_revision(&GitRevision::new(base))
+        .map_err(|error| failed(&error))?;
+    let files = repository
+        .files_of(&commit)
         .map_err(|error| failed(&error))?;
     let mut directories = BTreeSet::from([""]);
     for path in changed {
@@ -338,7 +366,7 @@ pub fn rule_files(
         if !seen.insert(named.clone()) {
             continue;
         }
-        let path = match leads(&repository, &commit, &named).map_err(|error| failed(&error))? {
+        let path = match leads(&files, &named).map_err(|error| failed(&error))? {
             Led::File(path) => path,
             Led::Nowhere => continue,
             Led::Lost => {
@@ -350,10 +378,14 @@ pub fn rule_files(
             due.push(path);
             continue;
         }
-        let text = (repository.blob_at_commit(&commit, &GitPath::new(path.as_bytes())))
+        let text = (files.blob(&GitPath::new(path.as_bytes())))
             .map_err(|error| failed(&error))?
             .ok_or_else(|| failed(&format!("{path} is gone")))?;
-        let text = String::from_utf8(text).map_err(|_| failed(&format!("{path} is no UTF-8")))?;
+        let text = match String::from_utf8(text) {
+            Ok(text) => text,
+            Err(_) if can_lack(&path) => continue,
+            Err(_) => return Err(failed(&format!("{path} is no UTF-8"))),
+        };
         let directory = path.rfind('/').map_or("", |at| &path[..=at]);
         due.extend(imports(&text).map(|import| format!("{directory}{import}")));
         found.insert(path, text);
@@ -381,13 +413,9 @@ enum Led {
     Lost,
 }
 
-/// Where `path` leads at `commit`, part by part as an operating system goes: a
+/// Where `path` leads among the `files` of a commit, part by part as an operating system goes: a
 /// `..` behind a symlink is the directory above the one it leads to.
-fn leads(
-    repository: &GixRepository,
-    commit: &ObjectId,
-    path: &str,
-) -> Result<Led, RepositoryError> {
+fn leads(files: &CommitFiles, path: &str) -> Result<Led, RepositoryError> {
     let mut due: Vec<String> = path.split('/').rev().map(str::to_owned).collect();
     let mut at: Vec<String> = Vec::new();
     let mut links = 0;
@@ -404,12 +432,12 @@ fn leads(
         at.push(part);
         let path = at.join("/");
         let name = GitPath::new(path.as_bytes());
-        match repository.entry_kind_at_commit(commit, &name)? {
+        match files.kind(&name)? {
             Some(EntryKind::Directory) => {}
             Some(EntryKind::File) if due.is_empty() => return Ok(Led::File(path)),
             Some(EntryKind::Symlink) if links < LINKS => {
                 links += 1;
-                let to = repository.blob_at_commit(commit, &name)?;
+                let to = files.blob(&name)?;
                 let to = to.and_then(|to| String::from_utf8(to).ok());
                 let Some(to) = to.filter(|to| !to.starts_with('/')) else {
                     break;

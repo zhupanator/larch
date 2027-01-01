@@ -366,7 +366,7 @@ impl<'a> Table<'a> {
         for (one, item) in choices.items.iter().zip(&due) {
             if !Choice::leaves(&self.named_for(&item.id)?, &one.chosen) {
                 return Err(format!(
-                    "{}: a repair that somebody calls adequate is chosen where there is one, and only then",
+                    "{}: a repair that somebody calls adequate is chosen where there is one, unless a line `breaks: <number> <architecture file>:<line>: <why>` rules out each, in their order",
                     one.item
                 ));
             }
@@ -994,7 +994,7 @@ impl<'a> Table<'a> {
                 Settled::Repair {
                     severity,
                     condition,
-                    choice: self.choice(joint, &sides),
+                    choice: self.choice(joint, &sides).map(Box::new),
                 }
             }
             (Scope::File, severity @ Some(_)) => Settled::File { severity },

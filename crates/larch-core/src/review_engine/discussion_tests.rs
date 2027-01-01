@@ -1715,6 +1715,37 @@ mod review_engine_discussion_tests {
             let refused = talk.chosen(&format!("{DEFECT}. {verdict}")).expect_err(why);
             assert!(refused.contains(why), "{refused}");
         }
+        // Behavior 6 of #10626: the driver may turn all of them down, each for the
+        // architecture entry that it breaks.
+        let rule = |number| {
+            format!("breaks: {number} db:old/ARCHITECTURAL_INVARIANTS.md:3: it loses one: b\n")
+        };
+        let each = rule(1) + &rule(2) + &rule(3);
+        for (lines, why) in [
+            (rule(1) + &rule(2), "rules out each, in their order"),
+            (
+                rule(1) + &rule(3) + &rule(2),
+                "rules out each, in their order",
+            ),
+            (each.replace("INVARIANTS", "NOTES"), "<architecture file>"),
+            (each.replace(":3:", ":0:"), "<architecture file>"),
+            (each.replace(" it loses one: b", ""), "<architecture file>"),
+        ] {
+            let refused = talk.chosen(&format!("{DEFECT}. written\nrepair: way d\n{lines}"));
+            let refused = refused.expect_err("not each is ruled out");
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert!(talk.chosen(&format!("{DEFECT}. as 1\n{each}")).is_err());
+        let own = talk.chosen(&format!("{DEFECT}. written\nrepair: way d\n{each}"));
+        assert_eq!(choice(&own.expect("written")).repair(), Some("way d"));
+        let none = talk.chosen(&format!("{DEFECT}. infeasible: no way\n{each}"));
+        assert_eq!(choice(&none.expect("open")).repair(), None);
+        let asks = talk.table().choice_request().expect("a request");
+        let text = asks.expect("a choice").text;
+        assert!(
+            text.contains("Whichever you choose or write breaks no entry"),
+            "{text}"
+        );
         let other = talk.chosen("C1-R1-B002. as 1").expect_err("not asked");
         assert!(other.contains("needs one heading"), "{other}");
         let settled = talk.chosen(&format!("{DEFECT}. as 2")).expect("chosen");
@@ -1742,7 +1773,8 @@ mod review_engine_discussion_tests {
         let open = open.expect("open");
         assert_eq!(severity(&open.items[0].outcome), Some(Blocking));
         let why = "the format is fixed".to_owned();
-        assert_eq!(choice(&open).chosen, Chosen::Infeasible { why });
+        let breaks = Vec::new();
+        assert_eq!(choice(&open).chosen, Chosen::Infeasible { why, breaks });
     }
 
     /// Acceptance 5 of #9565: whether an item is an earlier defect takes two.

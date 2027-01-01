@@ -13,7 +13,7 @@ use super::{
     blocks::DurableState,
     capped, closing,
     cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
-    deciding, elsewhere, is_token,
+    deciding, elsewhere, ended_by_word, is_token,
     landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
     records::parse_anomalies,
@@ -242,7 +242,11 @@ impl Marks {
     /// alone stays, so a session finds that it was asked.
     #[must_use]
     pub fn why(&self, why: &str) -> String {
-        if why == "-" || elsewhere::is_question(why) || sync::is_any_closed_early_question(why) {
+        if why == "-"
+            || elsewhere::is_question(why)
+            || sync::is_any_closed_early_question(why)
+            || ended_by_word::asks_of(why).is_some()
+        {
             return why.to_owned();
         }
         // A read that is made again by itself stays one, whatever its words say.

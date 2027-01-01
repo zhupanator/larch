@@ -23,7 +23,7 @@ use super::{
 use crate::review_engine_commands::outages;
 use larch_adapters::account_health;
 use larch_core::implement_epic::{
-    authority, deciding, elsewhere,
+    authority, deciding, elsewhere, ended_by_word,
     lift::with_note,
     operator_answers, parse_utc, protocol, skill_step,
     sync::{is_any_closed_early_question, is_closed_early_question},
@@ -87,6 +87,7 @@ fn way(row: &WaitingRow) -> Way {
     } else if operator_answers::asks_lift(why)
         || rule_change::is_question(why)
         || authority::is_question(why)
+        || ended_by_word::asked(row).is_some()
     {
         Way::Wall
     } else if posting::asks(why) {

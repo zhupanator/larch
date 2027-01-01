@@ -33,6 +33,7 @@ pub mod whole_epic_tests {
         epic_snapshot::of_cycle,
         evidence_gate::TEST_DEMANDS,
         handles::expand,
+        looping::record_answer_from,
         one_owner::owner_turn_at,
         programs::set_test_programs,
         review_first::{
@@ -52,6 +53,7 @@ pub mod whole_epic_tests {
             },
             forge::{Branch, DefaultCi, ForgeKind, RunForge as _},
             grand_driver::{cycle_of, description},
+            origins::Input,
             requests::Request,
             table::{StateTable, Step, StepKind},
         },
@@ -813,12 +815,27 @@ pub mod whole_epic_tests {
                 let title = state.issues[&issue.expect("an issue")].title.clone();
                 drop(state);
                 if title.contains(OF_WORDS) {
+                    let plot = self.plot.lock().expect("the plot");
+                    let is_stuck = plot.stuck && did(&plot.calls, "rewrite ") > 0;
+                    drop(plot);
+                    if is_stuck {
+                        return self.asks(step, (turn, asked));
+                    }
                     return self.rewrites(step, (turn, asked));
                 }
                 return self.opens(step, (id, described), (turn, asked));
             };
             change.owner.replace((id.to_owned(), described.to_owned()));
             self.answers(step, &change, (turn, asked));
+        }
+
+        /// The owner asks whether its step may end, and hands back without a PR.
+        fn asks(&self, step: &str, (turn, asked): (&[&str], &[String])) {
+            let request = one(asked, "request ").expect("its request");
+            let text = format!(
+                "handback: 3\nrequest: {request}\nstep: {step}\nverdict: escalate\nmr: -\nhead: -\ndone_by: -\nescalate: question Is it done?\nend: handback\n"
+            );
+            self.ends_turn(step, (turn, asked), &text);
         }
 
         /// The owner replaces what a landed PR says of itself, by the command that its
@@ -1177,6 +1194,8 @@ pub mod whole_epic_tests {
         pub unseen: Option<&'static str>,
         /// What was handed on is about what a landed PR says of itself: these words.
         pub told: &'static [&'static str],
+        /// The owner of a PR's words that are repaired again asks whether that may end.
+        pub stuck: bool,
         /// The last repair of a child may stay unchecked: its rounds were used up.
         pub unchecked: bool,
         /// What was done so far, and where: the reviewers' calls, the owners' answers
@@ -1692,20 +1711,26 @@ pub mod whole_epic_tests {
         a_clean_epic(ForgeKind::GitLab);
     }
 
+    /// A finding about what the first landed PR says of itself, whose first repair the
+    /// check finds insufficient.
+    fn of_a_text(kind: ForgeKind) -> Plot {
+        let title = match kind {
+            ForgeKind::GitHub => "The description in epic/changes/a~app+50.md tells it",
+            ForgeKind::GitLab => "The description in epic/changes/g~app+50.md tells it",
+        };
+        Plot {
+            finds: vec![found("1-1", title, "lib/s1.ex:1")],
+            fails: vec!["@repairs-1"],
+            ..Plot::default()
+        }
+    }
+
     /// A finding about what the landed PR says of itself, which is no code (#10685). Its
     /// owner replaces that text on the forge, opens no PR and asks nobody. The first
     /// check isn't content, so another child does it once more.
     fn a_text_of_a_landed_pr(kind: ForgeKind) {
         let n = names(kind);
-        let title = match kind {
-            ForgeKind::GitHub => "The description in epic/changes/a~app+50.md tells it",
-            ForgeKind::GitLab => "The description in epic/changes/g~app+50.md tells it",
-        };
-        let plot = Plot {
-            finds: vec![found("1-1", title, "lib/s1.ex:1")],
-            fails: vec!["@repairs-1"],
-            ..Plot::default()
-        };
+        let plot = of_a_text(kind);
         let (whole, calls) = at_its_end(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
         assert_eq!(did(&calls, "rewrite "), 2, "{calls:?}");
         assert_eq!(did(&calls, "land "), 2, "{calls:?}");
@@ -1730,6 +1755,93 @@ pub mod whole_epic_tests {
     #[test]
     fn a_text_of_a_landed_pr_is_repaired_on_gitlab() {
         a_text_of_a_landed_pr(ForgeKind::GitLab);
+    }
+
+    /// The owner of a repair that a check found insufficient has nothing to change and
+    /// asks. The operator ends the step (#10700). That closes no finding: the next check
+    /// looks at it again.
+    fn the_operator_ends_a_repair(kind: ForgeKind) {
+        let plot = Plot {
+            stuck: true,
+            ..of_a_text(kind)
+        };
+        let n = names(kind);
+        let whole = Whole::new(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
+        let dir = whole.host.run.dir.clone();
+        *whole.halts.borrow_mut() = Box::new(move |it| {
+            let of = it.strip_prefix("action judge ");
+            let step = of.and_then(|it| it.split_once('.')).map_or("", |it| it.0);
+            let text = fs::read_to_string(dir.join("steps").join(step).join("handback.md"));
+            text.is_ok_and(|it| it.contains("Is it done?"))
+        });
+        let lines = whole.goes();
+        *whole.halts.borrow_mut() = Box::new(|_| false);
+        let (_, step) = lines[0].rsplit_once(' ').expect("a name");
+        let step = step.split('.').next().expect("a step");
+
+        // As the session's text has it.
+        let end = |answer: &str| {
+            let form = "step --handle <handle> done <step> --answer <q>";
+            whole.by_the_text(form, &[("<step>", step), ("<q>", answer)])
+        };
+        let asked = end("-");
+        let question = asked[0].split(' ').nth(1).expect("its ref").to_owned();
+        let rows = whole.host.run.waiting().expect("waiting");
+        let row = rows.iter().find(|it| it.reference == question);
+        let input = Input {
+            id: "one".to_owned(),
+            asked: Some(format!("{question}: {}", row.expect("its row").why)),
+            text: "end step".to_owned(),
+        };
+        let at = whole.host.looped.dir();
+        record_answer_from(
+            &at,
+            &question,
+            "end step",
+            None,
+            &[input],
+            &Pace::fake(Host::now()),
+        )
+        .expect("an answer");
+        assert_eq!(end(&question)[0], format!("step {step} done"));
+        let checks = || {
+            did(
+                &whole.plot.lock().expect("the plot").calls,
+                "check @repairs-2 ",
+            )
+        };
+        assert_eq!(checks(), 0);
+
+        let words = then(&whole.host.dir(), &lines, &[]).expect("what comes then");
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let lines = whole.goes_on(whole.host.call(&words));
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        assert_eq!(checks(), 2);
+        whole.finishes();
+        let table = whole.host.run.table().expect("table");
+        let ended = table.get(step).expect("the step");
+        assert!(ended.mr.is_empty(), "{ended:?}");
+        let issue = ended.issue.clone().expect("its issue");
+        let state = whole.host.looped.world.forge.state();
+        let said = &state.issues[&issue].comments;
+        let said: Vec<&str> = said.iter().map(|it| it.body.as_str()).collect();
+        let said = said.join("\n");
+        drop(state);
+        assert!(
+            said.contains(&format!("The operator ended step {step}")),
+            "{said}"
+        );
+        assert!(!said.contains("with no change to make"), "{said}");
+    }
+
+    #[test]
+    fn the_operator_ends_a_repair_on_github() {
+        the_operator_ends_a_repair(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_operator_ends_a_repair_on_gitlab() {
+        the_operator_ends_a_repair(ForgeKind::GitLab);
     }
 
     /// A finding in the child's review, and one in the epic's own. The run is in a folder

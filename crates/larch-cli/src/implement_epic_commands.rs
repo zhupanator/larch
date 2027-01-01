@@ -30,6 +30,7 @@ mod cost_table;
 mod debugging;
 mod deciding;
 mod deciding_alone;
+mod ending_by_word;
 mod epic_check;
 mod epic_driver;
 mod epic_resolution;
@@ -1115,6 +1116,10 @@ pub struct StepArgs {
     step: String,
     /// The PR of `already-done`, or the one-line why of `done`.
     argument: Option<String>,
+    /// Protocol 3, for `done` in place of a why: the question whose recorded answer ends
+    /// the step, or `-` to ask it.
+    #[arg(long, conflicts_with = "argument", allow_hyphen_values = true)]
+    answer: Option<String>,
 }
 
 #[derive(Args)]

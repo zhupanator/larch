@@ -268,6 +268,7 @@ mod settling_merged_tests {
                 operation: operation.to_owned(),
                 step: "s1".to_owned(),
                 argument: argument.map(str::to_owned),
+                answer: None,
             })
         }
     }
@@ -902,6 +903,7 @@ mod settling_merged_tests {
             operation: "close".to_owned(),
             step: "s2".to_owned(),
             argument: None,
+            answer: None,
         }));
         assert!(!fixture.all().2, "the last step closes the issue");
         forge

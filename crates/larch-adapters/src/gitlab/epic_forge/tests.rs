@@ -52,13 +52,15 @@ mod gitlab_epic_forge_tests {
         related: Vec<(u64, u64)>,
         /// Items GitLab hides from the token in linked items.
         hidden: Vec<u64>,
+        /// Items whose links come without the page info.
+        unread_links: Vec<u64>,
         personal: bool,
         /// Accept every write but change nothing, so read-backs fail.
         drop_writes: bool,
         no_epic_type: bool,
         /// The status by item, for an item that has the status widget.
         statuses: BTreeMap<u64, Option<&'static str>>,
-        /// Fields to answer in place of an item's own.
+        /// Fields to answer in place of an item's own, and its REST state as `rest_state`.
         answers: BTreeMap<u64, Value>,
         /// Answer like GitLab 18.1, whose schema lacks `availableFeatures`.
         old_version: bool,
@@ -196,11 +198,16 @@ mod gitlab_epic_forge_tests {
                 return response(404, &json!({ "message": "404 Not found" }));
             };
             let item = &self.items[&id];
+            let state = if item.open { "opened" } else { "closed" };
+            let answer = self.answers.get(&id);
+            let state = answer.map_or(state, |answer| {
+                answer["rest_state"].as_str().unwrap_or(state)
+            });
             response(
                 200,
                 &json!({
                     "id": 1000 + iid, "iid": iid, "project_id": 42, "title": item.title,
-                    "description": null, "state": if item.open { "opened" } else { "closed" },
+                    "description": null, "state": state,
                     "labels": [], "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
                 }),
             )
@@ -350,8 +357,12 @@ mod gitlab_epic_forge_tests {
                     json!({ "linkType": link_type, "workItem": item })
                 })
                 .collect();
+            let mut links = Self::connection(&nodes);
+            if self.unread_links.contains(&id) {
+                links["pageInfo"] = Value::Null;
+            }
             json!({ "workItem": { "widgets": [
-            { "type": "LINKED_ITEMS", "linkedItems": Self::connection(&nodes) },
+            { "type": "LINKED_ITEMS", "linkedItems": links },
         ] } })
         }
     }
@@ -773,6 +784,78 @@ mod gitlab_epic_forge_tests {
         stub.finish().expect("stub");
     }
 
+    /// #10689: the link by which an issue blocks the epic goes, and no other does.
+    #[tokio::test]
+    async fn an_epic_loses_the_link_of_one_blocker() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let lifecycle = larch_core::gitlab::GitLabLifecycleConfig::default();
+        let forge = GitLabRunForge::new(&client, lifecycle, &cancellation);
+        model.lock().expect("model").blocked_by = vec![(101, 202), (202, 203), (101, 203)];
+        for _ in 0..2 {
+            assert_eq!(forge.unblock_epic("g&1", "G/p#3").await, Ok(()));
+            let kept = model.lock().expect("model").blocked_by.clone();
+            assert_eq!(kept, [(101, 202), (202, 203)]);
+        }
+        model.lock().expect("model").drop_writes = true;
+        assert!(forge.unblock_epic("g&1", "g/p#2").await.is_err());
+        stub.finish().expect("stub");
+    }
+
+    /// #10690: what GitLab answers that larch doesn't know is unread, neither the end of
+    /// a list nor a closed item.
+    #[tokio::test]
+    async fn an_answer_that_larch_does_not_know_is_unread() {
+        let (model, stub, client) = start(Model::seeded()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let lifecycle = larch_core::gitlab::GitLabLifecycleConfig::default();
+        let forge = GitLabRunForge::new(&client, lifecycle, &cancellation);
+        let set = |change: &dyn Fn(&mut Model)| change(&mut model.lock().expect("model"));
+
+        set(&|model| model.unread_links = vec![203]);
+        let why = forge.epic_links("g&1").await.expect_err("unread links");
+        assert!(why.detail.contains("g/p#3"), "{why}");
+        assert!(why.detail.contains("no page info"), "{why}");
+        assert!(forge.outside_blockers("g&1", "g/p#3").await.is_err());
+        set(&|model| model.unread_links.clear());
+        assert_eq!(forge.epic_links("g&1").await, Ok(vec![]));
+
+        let odd = || json!({ "state": "LOCKED", "rest_state": "odd" });
+        set(&|model| {
+            for child in [202, 203] {
+                model.items.get_mut(&child).expect("child").open = false;
+            }
+            model.answers.insert(203, odd());
+        });
+        let named = |why: larch_core::implement_epic::forge::Failure, state: &str| {
+            assert!(why.detail.contains("unknown state"), "{why}");
+            assert!(why.detail.contains(state), "{why}");
+        };
+        named(
+            forge.close_epic("g&1").await.expect_err("a child"),
+            "LOCKED",
+        );
+        named(
+            forge.epic_links("g&1").await.expect_err("a child"),
+            "LOCKED",
+        );
+        named(
+            forge.read_issue("g/p#3").await.expect_err("an issue"),
+            "odd",
+        );
+        set(&|model| {
+            model.answers.clear();
+            model.answers.insert(101, odd());
+        });
+        named(
+            forge.close_epic("g&1").await.expect_err("the epic"),
+            "LOCKED",
+        );
+        set(&|model| model.answers.clear());
+        assert_eq!(forge.close_epic("g&1").await, Ok(()));
+        stub.finish().expect("stub");
+    }
+
     #[test]
     fn gitlab_references_and_states_convert() {
         assert_eq!(
@@ -793,11 +876,12 @@ mod gitlab_epic_forge_tests {
                 .kind(),
             EpicForgeErrorKind::MalformedResponse
         );
-        assert_eq!(item_state(&GitLabWorkItemState::Open), ItemState::Open);
         assert_eq!(
-            item_state(&GitLabWorkItemState::Other("ARCHIVED".to_owned())),
-            ItemState::Closed
+            item_state(&GitLabWorkItemState::Open, &"x"),
+            Ok(ItemState::Open)
         );
+        let odd = item_state(&GitLabWorkItemState::Other("ARCHIVED".to_owned()), &"x");
+        assert_eq!(kind(odd), EpicForgeErrorKind::MalformedResponse);
         assert_ne!(
             ItemCloser::Other,
             ItemCloser::Commit {

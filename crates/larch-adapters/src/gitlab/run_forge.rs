@@ -35,7 +35,7 @@ use larch_core::{
             self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule,
             Protection, RuleKind, branch_matches,
         },
-        blockers::{Blocker, Link},
+        blockers::{Blocker, Link, links_unread},
         blocks::parts::comment_number,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
@@ -219,6 +219,30 @@ pub fn work_item_resolution(
     }
 }
 
+fn unknown_state(what: &str, state: &str) -> Failure {
+    let why = format!("{what} is in the unknown state {state:?}");
+    Failure::new(FailureKind::Other, why)
+}
+
+/// Whether the work item `what` is open. A state that larch doesn't know is a failed
+/// read, never a closed item (#10690).
+fn is_open(state: &GitLabWorkItemState, what: &str) -> Result<bool, Failure> {
+    match state {
+        GitLabWorkItemState::Open => Ok(true),
+        GitLabWorkItemState::Closed => Ok(false),
+        GitLabWorkItemState::Other(state) => Err(unknown_state(what, state)),
+    }
+}
+
+/// [`is_open`] of an issue as REST gives it.
+fn is_open_issue(state: &GitLabState, what: &str) -> Result<bool, Failure> {
+    match state {
+        GitLabState::Opened | GitLabState::Reopened => Ok(true),
+        GitLabState::Closed => Ok(false),
+        state => Err(unknown_state(what, state.as_wire())),
+    }
+}
+
 /// Whether a GitLab issue is open, and how it was closed, from its work item.
 /// Only the status widget says how, by GitLab's own status names, whatever
 /// this checkout calls its Done status: an item without one, or with no status
@@ -227,16 +251,7 @@ pub fn work_item_resolution(
 /// # Errors
 /// An item in a state that is neither open nor closed.
 pub fn work_item_closure(item: &GitLabWorkItem) -> Result<IssueClosure, Failure> {
-    let open = match &item.state {
-        GitLabWorkItemState::Open => true,
-        GitLabWorkItemState::Closed => false,
-        GitLabWorkItemState::Other(state) => {
-            return Err(Failure::new(
-                FailureKind::Rejected,
-                format!("a GitLab work item is in the unknown state {state:?}"),
-            ));
-        }
-    };
+    let open = is_open(&item.state, "a GitLab work item")?;
     let status = item
         .status
         .as_ref()
@@ -347,7 +362,20 @@ pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
 
 /// One epic of `group` as an audit item; `None` for a row with no iid or of
 /// another group.
-fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
+///
+/// # Errors
+/// An epic in no state that larch knows.
+fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Result<Option<AuditItem>, Failure> {
+    let Some(mut item) = audit_row(group, row) else {
+        return Ok(None);
+    };
+    let state = row.get("state").and_then(Value::as_str).unwrap_or_default();
+    item.open = is_open(&GitLabWorkItemState::from_wire(state), &item.reference)?;
+    Ok(Some(item))
+}
+
+/// [`audit_item`] before its state is judged.
+fn audit_row(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
     let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     let reference = format!("{}&{}", group.as_str(), text("iid")?);
     if !text("reference")?.eq_ignore_ascii_case(&reference) {
@@ -356,7 +384,7 @@ fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
     Some(AuditItem {
         reference,
         title: text("title")?,
-        open: text("state")? == "OPEN",
+        open: true,
         url: text("webUrl").unwrap_or_default(),
         body: row
             .get("widgets")
@@ -889,7 +917,7 @@ impl<'a> GitLabRunForge<'a> {
             .issue(&project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let open = item.state != GitLabState::Closed;
+        let open = is_open_issue(&item.state, reference)?;
         let status = if open {
             let lifecycle = self
                 .owner()
@@ -1138,7 +1166,8 @@ impl<'a> GitLabRunForge<'a> {
                     reference: item_reference(&item)?,
                     title: link.title,
                 };
-                Ok((blocker, item.state != GitLabWorkItemState::Closed))
+                let open = is_open(&item.state, &blocker.reference)?;
+                Ok((blocker, open))
             })
             .collect()
     }
@@ -2542,10 +2571,11 @@ impl GitLabRunForge<'_> {
     async fn epic_links(&self, epic: &str) -> Result<Vec<Link>, Failure> {
         let mut links = Vec::new();
         for (leaf, issue) in self.members(epic).await?.0 {
-            if leaf.state != GitLabWorkItemState::Open {
+            if !is_open(&leaf.state, &issue)? {
                 continue;
             }
-            for (blocker, open) in self.blockers(leaf.id).await? {
+            let blockers = self.blockers(leaf.id).await;
+            for (blocker, open) in blockers.map_err(|why| links_unread(&issue, why))? {
                 links.push(Link {
                     issue: issue.clone(),
                     blocker: blocker.reference,
@@ -2644,6 +2674,39 @@ impl GitLabRunForge<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The write's own answer decides nothing: one that got lost may have landed.
+    async fn unblock_epic(&self, epic: &str, issue: &str) -> Result<(), Failure> {
+        let id = self.epic_id(epic).await?;
+        let link = async || {
+            let links = self
+                .client
+                .linked_items(id, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            let found = links
+                .into_iter()
+                .filter(|link| link.link_type == GitLabIssueLinkType::IsBlockedBy)
+                .filter_map(|link| link.work_item)
+                .find(|item| item.reference.eq_ignore_ascii_case(issue));
+            Ok::<_, Failure>(found.map(|item| item.id))
+        };
+        let Some(blocker) = link().await? else {
+            return Ok(());
+        };
+        let written = self
+            .client
+            .remove_linked_items(id, &[blocker], self.cancellation)
+            .await;
+        if link().await?.is_none() {
+            return Ok(());
+        }
+        written.map_err(|error| failure(&error))?;
+        Err(Failure::new(
+            FailureKind::Other,
+            format!("{issue} still blocks {epic}"),
+        ))
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {
@@ -2758,22 +2821,25 @@ impl GitLabRunForge<'_> {
         }
         // An issue filed during the walk moves the rows, so one can come twice.
         let mut seen = BTreeSet::new();
-        Ok(issues
+        issues
             .into_iter()
             .filter(|issue| seen.insert(issue.iid))
-            .map(|issue| Issue {
-                reference: format!("{project_path}#{}", issue.iid),
-                title: issue.title,
-                body: issue.description.unwrap_or_default(),
-                open: issue.state != GitLabState::Closed,
-                status: None,
-                labels: issue.labels,
-                url: issue.web_url,
-                author: issue.author.as_ref().map(account),
-                resolution: None,
-                members_only: issue.confidential != Some(false),
+            .map(|issue| {
+                let reference = format!("{project_path}#{}", issue.iid);
+                Ok(Issue {
+                    open: is_open_issue(&issue.state, &reference)?,
+                    reference,
+                    title: issue.title,
+                    body: issue.description.unwrap_or_default(),
+                    status: None,
+                    labels: issue.labels,
+                    url: issue.web_url,
+                    author: issue.author.as_ref().map(account),
+                    resolution: None,
+                    members_only: issue.confidential != Some(false),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn parent_of(&self, issue: &str, epic: &str) -> Result<Parent, Failure> {
@@ -3698,9 +3764,12 @@ impl GitLabRunForge<'_> {
         Ok(AuditPage {
             items: rows
                 .iter()
-                .filter_map(|row| audit_item(&group, row))
-                .filter(|item| item.title.starts_with(title_prefix))
-                .collect(),
+                .filter_map(|row| audit_item(&group, row).transpose())
+                .filter(|item| {
+                    item.as_ref()
+                        .map_or(true, |item| item.title.starts_with(title_prefix))
+                })
+                .collect::<Result<_, _>>()?,
             next,
         })
     }

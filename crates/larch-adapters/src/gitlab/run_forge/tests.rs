@@ -17,6 +17,26 @@ pub(super) mod gitlab_run_forge_tests {
         .expect("job")
     }
 
+    /// #10690
+    #[test]
+    fn an_epic_in_an_unknown_state_is_no_closed_audit_item() {
+        let group = GitLabNamespacePath::parse("g").expect("group");
+        let item = |state: Value| {
+            let row =
+                serde_json::json!({"iid": "9", "reference": "g&9", "title": "T", "state": state});
+            audit_item(&group, &row).map(|item| item.expect("an item").open)
+        };
+        assert_eq!(item("OPEN".into()), Ok(true));
+        assert_eq!(item("CLOSED".into()), Ok(false));
+        for odd in [Value::from("LOCKED"), Value::Null] {
+            let why = item(odd).expect_err("unread");
+            assert!(
+                why.detail.starts_with("g&9 is in the unknown state"),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn default_branch_jobs_and_bridges_follow_the_stricter_rule() {
         let section = |kind: &str, name: &str| format!("section_{kind}:1700000000:{name}\r\x1b[0K");

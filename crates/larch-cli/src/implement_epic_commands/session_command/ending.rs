@@ -8,7 +8,7 @@ use super::{
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, debugging, instructions, outcomes, progress,
+    Run, debugging, instructions, outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -390,6 +390,7 @@ impl Driver<'_> {
         );
         let mut report = vec![steps_line(&self.run.table()?)];
         report.extend(super::super::assignments::differences(self.run)?);
+        report.extend(outside::links_left(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;
         if report.len() > most {

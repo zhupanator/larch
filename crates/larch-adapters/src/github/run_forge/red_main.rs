@@ -212,7 +212,7 @@ impl<'a> GitHubRepair<'a> {
     async fn list(&self, filter: &str, limit: usize) -> Result<Vec<KnownIssue>, Failure> {
         let list = route(&repository(self.project)?, &format!("issues?{filter}"));
         let mut issues = Vec::new();
-        for row in self.forge.paged(&list, None, true, limit).await?.0 {
+        for row in self.forge.paged(&list, None, limit).await?.0 {
             issues.extend(self.known(&row).await?);
         }
         Ok(issues)

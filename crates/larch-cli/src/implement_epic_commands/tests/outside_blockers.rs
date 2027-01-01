@@ -7,6 +7,7 @@ mod outside_blockers_tests {
         phases::phases_tests::{larch_runs, looped},
         whole_epic::whole_epic_tests::{Plot, Whole},
     };
+    use crate::implement_epic_commands::{MoveArgs, steps};
     use larch_core::implement_epic::forge::{FailureKind, ForgeKind};
     use std::{fs, path::Path};
 
@@ -73,16 +74,31 @@ mod outside_blockers_tests {
     }
 
     /// Acceptance 3 and 5: `s2` waits for an issue of the epic's own project and for
-    /// one of another, while `s1` lands.
+    /// one of another, while `s1` lands. `s3` is moved out of the epic, which each of
+    /// its children blocks, and stays open (#10689).
     fn a_step_waits_outside(kind: ForgeKind) {
         let n = names(kind);
-        let steps = [("s1", n.app, ""), ("s2", n.app, "")];
+        let steps = [("s1", n.app, ""), ("s2", n.app, ""), ("s3", n.app, "")];
         let mut whole = Whole::answered("broken_epic", kind, &steps, Plot::default());
         let (near, far) = (format!("{}#90", n.app), format!("{}#91", n.lib));
         let looped = whole.host.looped.clone();
         looped.world.forge.add_issue(&near, "The near one", "");
         looped.world.forge.add_issue(&far, "The far one", "");
         block(&looped, &format!("{}#3", n.app), &[&near, &far]);
+        let [first, second, moved] = [2, 3, 4].map(|number| format!("{}#{number}", n.app));
+        block(&looped, n.epic, &[&first, &second, &moved]);
+        // GitLab refuses to take the link away.
+        let is_refused = kind == ForgeKind::GitLab;
+        if is_refused {
+            let forge = &looped.world.forge;
+            forge.script_refusal("unblock_epic", FailureKind::Denied, "no right to");
+        }
+        steps::move_out(&MoveArgs {
+            run: whole.host.run.dir.clone(),
+            step: "s3".to_owned(),
+            to: None,
+        })
+        .expect("moved");
 
         let lines = whole.goes();
         assert_eq!(lines[0], "action end operator", "{lines:?}");
@@ -101,6 +117,9 @@ mod outside_blockers_tests {
         let file = fs::read_to_string(Path::new(file.expect("a file"))).expect("the hand-back");
         let named = format!("blocked by {near} \"The near one\", {far} \"The far one\"");
         assert!(file.contains(&named), "{file}");
+        let left = format!("link-left {moved} may still block {}", n.epic);
+        assert_eq!(file.contains(&left), is_refused, "{file}");
+        assert_eq!(file.contains("no right to"), is_refused, "{file}");
         assert_eq!(whole.host.run.read("log.md").matches(&told).count(), 1);
         let state = looped.world.forge.state();
         let epic = &state.issues[n.epic];
@@ -114,10 +133,15 @@ mod outside_blockers_tests {
         assert!(ended[0].starts_with("stop\tblocked\t"), "{ended:?}");
         close(&looped, &near);
         close(&looped, &far);
+        if is_refused {
+            // The operator does what the hand-back says.
+            block(&looped, n.epic, &[&first, &second]);
+        }
         whole.follows();
         let lines = whole.goes();
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         whole.closes();
+        assert!(looped.world.forge.state().issues[&moved].open);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::{
     epic_check::{FROZEN, had_landed},
     epic_resolution::ledger,
     epic_snapshot::{folder, with_records},
-    read_optional_file,
+    own_text, read_optional_file,
     recovering::earlier_dirs,
 };
 use larch_core::{
@@ -91,6 +91,8 @@ pub(super) async fn refusal(
             }
             format!("{CHECK_WRONG}: {} has no evidence", file.display())
         }
+        // It was about a text on the forge, which the next check reads there (#10685).
+        By::Words(_) if own_text::is_over(run, &step.name)? => return Ok(None),
         By::Words(_) => "no PR is named".to_owned(),
         By::Change(change) => {
             let place = check_place(&run.epic(), cycle);

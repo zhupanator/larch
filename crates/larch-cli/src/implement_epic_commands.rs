@@ -68,6 +68,7 @@ mod outage;
 mod outcomes;
 mod outstanding;
 mod owed_checks;
+mod own_text;
 mod pacing;
 mod panel_briefs;
 mod posting;
@@ -185,6 +186,9 @@ pub enum ImplementEpicCommand {
     /// as one call may, and says when to call again. The first line is
     /// `request <name>`, `wait: …` or `end: …`.
     OwnerTurn(OwnerTurnArgs),
+    /// Replace what a landed PR of the epic says of itself, where a settled finding of
+    /// the step is about it (#10685). Without `--pr` it gives each such text.
+    OwnText(OwnTextArgs),
     /// Take or answer the questions of the epic's review (#9563). For the driver
     /// alone, by its handle.
     ///
@@ -804,6 +808,20 @@ pub struct OwnerTurnArgs {
     /// know. It replaces the account of the turn before.
     #[arg(long)]
     account: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct OwnTextArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The PR whose title and description are replaced.
+    #[arg(long, requires = "text")]
+    pr: Option<String>,
+    /// The file with the new text: the title, a blank line, the description.
+    #[arg(long, requires = "pr")]
+    text: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2425,6 +2443,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
+        | C::OwnText(OwnTextArgs { run, .. })
         | C::GrandTurn(GrandTurnArgs { run, .. })
         | C::GrandReview(GrandReviewArgs { run, .. })
         | C::GrandCheck(GrandReviewArgs { run, .. })
@@ -2556,6 +2575,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
+        C::OwnText(args) => own_text::own_text(&args),
         C::GrandTurn(args) => epic_driver::turn(&args),
         C::GrandReview(args) => epic_driver::review(&args),
         C::GrandCheck(args) => epic_check::check(&args),

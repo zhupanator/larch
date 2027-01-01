@@ -2204,6 +2204,81 @@ mod gitlab_tests {
         );
     }
 
+    /// A merge request's text is its author's while nobody else edited it, and is written
+    /// over the one that the caller read alone (#10685).
+    #[test]
+    fn the_run_forge_replaces_a_text_that_one_account_wrote() {
+        use larch_core::implement_epic::forge::{Account, ChangeText, FailureKind, RunForge};
+        let path = format!("{P}/merge_requests/7");
+        let request = merge_request_json("abc", "mergeable", None);
+        let by_ann = request.replacen('{', r#"{"author":{"id":1,"username":"ann"},"#, 1);
+        let notes = |body: &str, id: u64| {
+            format!(
+                r#"[{{"id":5,"body":"changed the description","system":false,"author":{{"id":3,"username":"eve"}}}},
+                {{"id":6,"body":"{body}","system":true,"author":{{"id":{id},"username":"x"}}}}]"#
+            )
+        };
+        let cases = [
+            (&request, notes("added ~bug label", 2), false),
+            (&by_ann, notes("added ~bug label", 2), true),
+            (&by_ann, notes("changed the description", 1), true),
+            (&by_ann, notes("changed the description", 2), false),
+            (
+                &by_ann,
+                notes("changed title from **a** to **b**", 2),
+                false,
+            ),
+            (
+                &by_ann,
+                notes("marked the checklist item **a** as completed", 2),
+                false,
+            ),
+        ];
+        let mut exchanges = Vec::new();
+        for (request, notes, _) in &cases {
+            exchanges.push(Exchange::new("GET", &path, 200, request));
+            exchanges.push(Exchange::new(
+                "GET",
+                &format!("{path}/notes?sort=asc&per_page=100"),
+                200,
+                notes,
+            ));
+        }
+        exchanges.push(Exchange::new("GET", &path, 200, &request));
+        exchanges.push(Exchange::new("PUT", &path, 200, &request));
+        exchanges.push(Exchange::new("GET", &path, 200, &request));
+        let harness = Harness::new(exchanges, &["glpat-one"]);
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let mr = "group/sub/project!7";
+        let ann = Account {
+            id: "1".to_owned(),
+            login: "ann".to_owned(),
+        };
+        for (_, notes, is_own) in &cases {
+            let read = harness.run(RunForge::is_text_of(&forge, mr, &ann));
+            assert_eq!(read.expect("read"), *is_own, "{notes}");
+        }
+        let text = |description: &str| ChangeText {
+            title: "Change".to_owned(),
+            description: description.to_owned(),
+        };
+        let write = |before: &str, after: &str| {
+            let (before, after) = (text(before), text(after));
+            harness.run(RunForge::write_change_text(&forge, mr, &before, &after))
+        };
+        write("Body", "New").expect("written");
+        let stale = write("Older", "New").expect_err("changed meanwhile");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        let recorded = harness.finish();
+        let sent = recorded.iter().filter(|request| request.method == "PUT");
+        let sent: Vec<&str> = sent.map(|request| request.body.as_str()).collect();
+        assert_eq!(sent, [r#"{"description":"New","title":"Change"}"#]);
+    }
+
     #[test]
     fn the_run_forge_fails_closed_on_editor_lookups() {
         use larch_core::implement_epic::forge::{Account, LastEditor, RunForge};

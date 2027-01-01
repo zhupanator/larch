@@ -528,6 +528,8 @@ pub struct GitLabMergeRequest {
     pub id: u64,
     pub iid: u64,
     pub project_id: u64,
+    #[serde(default)]
+    pub author: Option<GitLabUser>,
     /// The project the source branch lives in; another one for a fork.
     #[serde(default)]
     pub source_project_id: Option<u64>,

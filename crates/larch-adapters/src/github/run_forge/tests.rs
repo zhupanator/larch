@@ -51,6 +51,59 @@ pub(super) mod github_run_forge_tests {
         assert_eq!(bare.reference, "");
     }
 
+    /// An edit by anyone else, one without a name, and one that isn't shown each make
+    /// the text not the account's own (#10685).
+    #[test]
+    fn a_prs_text_is_of_its_only_writer() {
+        let (ann, eve) = (
+            json!({"login": "ann", "databaseId": 1}),
+            json!({"login": "eve", "databaseId": 2}),
+        );
+        let list =
+            |more: bool, nodes: Value| json!({"pageInfo": {"hasNextPage": more}, "nodes": nodes});
+        let none = || list(false, json!([]));
+        let is_own = |author: &Value, edits: Value, titles: Value| {
+            let pull =
+                json!({"author": author, "userContentEdits": edits, "timelineItems": titles});
+            let data = json!({"repository": {"pullRequest": pull}});
+            pull_text_is_of(&data, &account(&ann).expect("ann")).expect("an answer")
+        };
+        let edit = |who: &Value| list(false, json!([{"editor": ann}, {"editor": who}]));
+        let title = |who: &Value| list(false, json!([{"actor": who}]));
+        assert!(is_own(&ann, none(), none()));
+        assert!(is_own(&ann, edit(&ann), title(&ann)));
+        for who in [&eve, &Value::Null] {
+            assert!(!is_own(who, none(), none()));
+            assert!(!is_own(&ann, edit(who), none()));
+            assert!(!is_own(&ann, none(), title(who)));
+        }
+        assert!(!is_own(&ann, list(true, json!([])), none()));
+        let untold = json!({"repository": {"pullRequest": {"author": ann}}});
+        assert!(pull_text_is_of(&untold, &account(&ann).expect("ann")).is_err());
+    }
+
+    /// A PR's text is written over the one that the caller read, and over no other.
+    #[test]
+    fn a_prs_text_is_written_over_what_was_read() {
+        let text = |title: &str, description: &str| ChangeText {
+            title: title.to_owned(),
+            description: description.to_owned(),
+        };
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let service = routed(PR_STATE);
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let (now, new) = (text("Fix it", "Why."), text("Fix it", "So."));
+                let written = forge.write_change_text("o/r#7", &now, &new).await;
+                assert!(written.is_ok(), "{written:?}");
+                let stale = forge.write_change_text("o/r#7", &new, &now).await;
+                let stale = stale.expect_err("changed meanwhile");
+                assert_eq!(stale.kind, FailureKind::Conflict);
+            });
+    }
+
     #[test]
     fn an_issues_text_names_its_author_and_last_editor() {
         let (ann, eve) = (
@@ -672,6 +725,7 @@ pub(super) mod github_run_forge_tests {
                         "state": "open", "merged": false, "head": {"sha": "abc12340abc12340abc12340abc12340abc12340", "ref": "b", "repo": null},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
+                    ("PATCH", "/repos/o/r/pulls/7") => (200, "{}".to_owned()),
                     ("GET", "/repos/o/r/pulls/8") => (200, json!({
                         "state": "open", "merged": false,
                         "head": {"sha": "abc12340abc12340abc12340abc12340abc12340", "ref": "b", "repo": {"full_name": "o/r",

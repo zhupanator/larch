@@ -1,0 +1,323 @@
+//! `own-text`: the owner of a repair step replaces what a landed PR of the epic says of
+//! itself, where a settled finding is about it (#10685). The rules are in
+//! [`larch_core::implement_epic::own_text`].
+//!
+//! Each text before and after is in one private file of the epic, beside the records of
+//! its review. A write is kept there before it goes to the forge, and the next call
+//! finds out by the forge whether it came there.
+
+use super::{
+    Outcome, OwnTextArgs, Run, Verb,
+    binding::with_forge,
+    epic_resolution::ledger,
+    epic_snapshot::{folder, with_records},
+    landed, named_step, read_file,
+    recording::RecordLock,
+    relocating,
+    repair_children::has_private,
+    round_files::write_durable,
+};
+use larch_core::{
+    implement_epic::{
+        epic_snapshot::file_name,
+        forge::{Account, ChangeText, RunForge},
+        grand_review::{Finding, Reference, named},
+        own_text::{Entry, State, Texts, Why, check, names, parse, same, whole},
+        protocol,
+        repair_children::repaired_by,
+        table::Step,
+    },
+    read_optional_text,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The epic's record of the texts.
+const RECORD: &str = "own-texts.json";
+/// The folder in a step's directory with each text that it may replace.
+const SHOWN: &str = "own-text";
+
+/// The folder of the record: that of the records of the epic's review.
+fn place(run: &Run) -> Result<PathBuf, String> {
+    let folder = folder(run);
+    let place = folder
+        .parent()
+        .ok_or("the review's records have no place")?;
+    Ok(place.to_path_buf())
+}
+
+fn texts(run: &Run) -> Result<Texts, String> {
+    let path = place(run)?.join(RECORD);
+    let Some(text) = read_optional_text(&path)? else {
+        return Ok(Texts::default());
+    };
+    let texts: Texts =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(texts.renamed(&relocating::moves(run)?))
+}
+
+/// Whether `step` had texts to repair here, and is over with each of them.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn is_over(run: &Run, step: &str) -> Result<bool, String> {
+    Ok(texts(run)?.is_over(step))
+}
+
+/// The conditions of the settled findings that `step` repairs, whole.
+fn conditions(run: &Run, step: &Step) -> Result<Vec<String>, String> {
+    let (remedied, found): (Vec<Reference>, Vec<Reference>) =
+        (repaired_by(step).into_iter()).partition(Reference::is_remedied);
+    let text = |it: &Finding| it.told.as_ref().map(|it| serde_json::to_string(&it.due));
+    let mut all = Vec::new();
+    if !found.is_empty() {
+        all.extend(with_records(run, |records| {
+            let read = records.read()?;
+            let found = found.iter().filter_map(|it| named(&read.findings, it));
+            Ok(found.filter_map(text).collect::<Vec<_>>())
+        })?);
+    }
+    if !remedied.is_empty() {
+        let state = ledger(run)?.state()?;
+        for one in state.series.iter().flatten().flat_map(|it| &it.operations) {
+            let own = remedied.iter().filter(|it| it.round == one.number);
+            let targets = own.flat_map(|own| {
+                let targets = one.targets.iter();
+                targets.filter(|it| it.project == own.project)
+            });
+            all.extend(targets.filter_map(|it| text(&it.finding)));
+        }
+    }
+    let all: Result<Vec<String>, _> = all.into_iter().collect();
+    all.map_err(|error| error.to_string())
+}
+
+/// One call of the verb for its step.
+struct Repair<'a> {
+    forge: &'a dyn RunForge,
+    me: Account,
+    step: &'a str,
+    place: &'a Path,
+    texts: Texts,
+}
+
+impl Repair<'_> {
+    fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&self.texts).map_err(|error| error.to_string())?;
+        write_durable(self.place, RECORD, text.as_bytes(), None)
+    }
+
+    fn put(&mut self, pr: &str, before: &ChangeText, state: State) -> Result<(), String> {
+        self.texts.put(Entry {
+            step: self.step.to_owned(),
+            pr: pr.to_owned(),
+            before: before.clone(),
+            state,
+        });
+        self.save()
+    }
+
+    async fn read(&self, pr: &str) -> Result<ChangeText, String> {
+        let change = self.forge.read_change(pr).await;
+        let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        Ok(ChangeText {
+            title: change.title,
+            description: change.description,
+        })
+    }
+
+    fn is_replaced(&self, pr: &str) -> bool {
+        let last = self.texts.last(self.step, pr);
+        last.is_some_and(|it| matches!(it.state, State::Replaced(_)))
+    }
+
+    /// What `pr` says now, once it is known what came of a write that was cut off. None
+    /// where it has to stay, which is kept.
+    async fn now(
+        &mut self,
+        pr: &str,
+        recorded: Option<&str>,
+    ) -> Result<Option<ChangeText>, String> {
+        let now = self.read(pr).await?;
+        self.texts.settle(pr, &now);
+        self.save()?;
+        let mut why = self.texts.differs(pr, &now, recorded);
+        if why.is_none() {
+            let is_own = self.forge.is_text_of(pr, &self.me).await;
+            let is_own = is_own.map_err(|error| format!("cannot read who wrote {pr}: {error}"))?;
+            why = (!is_own).then_some(Why::Foreign);
+        }
+        let Some(why) = why else {
+            return Ok(Some(now));
+        };
+        self.put(pr, &now, State::Left(why))?;
+        Ok(None)
+    }
+
+    /// Put `after` in the place of what `pr` says, which is `now`.
+    async fn replace(
+        &mut self,
+        pr: &str,
+        now: &ChangeText,
+        after: &ChangeText,
+    ) -> Result<(), String> {
+        let after = after.public().map_err(|error| error.to_string())?;
+        check(now, &after, self.forge.kind())?;
+        let last = self.texts.last(self.step, pr);
+        let shown = last.and_then(|it| match &it.state {
+            State::Shown => Some(&it.before),
+            State::Replaced(after) => Some(after),
+            _ => None,
+        });
+        if shown.is_none_or(|shown| !same(shown, now)) {
+            return Err(format!(
+                "this step hasn't read what {pr} says now: run `own-text` without --pr, and begin with the text that it gives"
+            ));
+        }
+        if same(now, &after) {
+            // Made again after the write, it has nothing more to do.
+            return if self.is_replaced(pr) {
+                Ok(())
+            } else {
+                Err(format!("that is what {pr} says already"))
+            };
+        }
+        self.put(pr, now, State::Writing(after.clone()))?;
+        let written = self.forge.write_change_text(pr, now, &after).await;
+        // The answer alone proves nothing.
+        let now = self.read(pr).await?;
+        if written.is_ok() && !same(&now, &after) && self.is_still(pr, &now) {
+            return Err(format!(
+                "{pr} doesn't show its new text yet: run this again"
+            ));
+        }
+        self.texts.settle(pr, &now);
+        self.save()?;
+        match written {
+            Err(error) if !self.texts.is_settled(self.step, pr) => {
+                Err(format!("{pr} says what it said: {error}. Run this again"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `now` is what `pr` said before this step's write.
+    fn is_still(&self, pr: &str, now: &ChangeText) -> bool {
+        let last = self.texts.last(self.step, pr);
+        last.is_some_and(|it| same(&it.before, now))
+    }
+}
+
+/// `own-text`.
+///
+/// # Errors
+/// Refuses a step that is over, a PR that none of its findings names, and a new text
+/// that larch wouldn't post. Names what can't be read or written.
+pub fn own_text(args: &OwnTextArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if !protocol::keeps_landings(run.protocol()?) {
+        return Err("`own-text` is a command of protocol 3".to_owned());
+    }
+    let table = run.table()?;
+    let step = named_step(&table, &args.step)?;
+    if step.state.is_finished() {
+        return Err(format!("step {} is over", step.name));
+    }
+    let moves = relocating::moves(&run)?;
+    let conditions = conditions(&run, step)?;
+    let landed = landed::of_run(&run)?.unwrap_or_default();
+    let named = landed.landings.iter().filter(|landing| {
+        let mut all = conditions.iter();
+        all.any(|it| names(it, &landing.pr, &moves))
+    });
+    let named: Vec<(&str, Option<&str>)> = named
+        .map(|it| (it.pr.as_str(), it.text.as_deref()))
+        .collect();
+    let wanted = match (&args.pr, &args.text) {
+        (Some(pr), Some(file)) => {
+            if !named.iter().any(|it| it.0 == pr) {
+                return Err(format!(
+                    "no settled finding of {} is about what {pr} says",
+                    step.name
+                ));
+            }
+            let text = parse(&read_file(file)?);
+            Some((
+                pr,
+                text.map_err(|why| format!("{}: {why}", file.display()))?,
+            ))
+        }
+        _ => None,
+    };
+    if named.is_empty() {
+        return Ok(Outcome::ok(vec![
+            "none: no settled finding of this step is about what a landed pull request says"
+                .to_owned(),
+        ]));
+    }
+    let (place, dir) = (place(&run)?, run.step_dir(&step.name)?);
+    let _lock = RecordLock::take(place.join("own-texts.lock"), "own-text", &step.name)?;
+    let texts = texts(&run)?;
+    let mut lines = with_forge(&run.epic(), async |forge, _| {
+        let me = forge.current_user().await;
+        let mut repair = Repair {
+            forge,
+            me: me.map_err(|error| error.to_string())?,
+            step: &step.name,
+            place: &place,
+            texts: texts.clone(),
+        };
+        let mut lines = Vec::new();
+        for (pr, recorded) in &named {
+            let now = repair.now(pr, *recorded).await?;
+            match (&wanted, now) {
+                (Some((one, after)), Some(now)) if one == pr => {
+                    repair.replace(pr, &now, after).await?;
+                }
+                (None, Some(now)) if !repair.is_replaced(pr) => {
+                    repair.put(pr, &now, State::Shown)?;
+                }
+                _ => {}
+            }
+        }
+        for one in repair.texts.of(&step.name) {
+            let pr = &one.pr;
+            lines.push(match &one.state {
+                State::Left(why) => format!("left {pr}: {}", why.as_str()),
+                State::Replaced(_) => format!("replaced {pr}"),
+                State::Shown | State::Writing(_) => {
+                    let file = shown(&dir, pr, &one.before, wanted.is_none())?;
+                    format!("text {pr} {}", file.display())
+                }
+            });
+        }
+        if let Some(done) = repair
+            .texts
+            .done(&step.name, has_private(&run, &step.name)?)
+        {
+            lines.push(format!("done_by: {done}"));
+        }
+        Ok(lines)
+    })?;
+    if lines.iter().any(|it| it.starts_with("replaced ")) {
+        lines.push(
+            "history: the forge may still show its readers the text before. Say so in your account"
+                .to_owned(),
+        );
+    }
+    Ok(Outcome::ok(lines))
+}
+
+/// The file in `dir` with what `pr` says, written anew if `is_new`.
+fn shown(dir: &Path, pr: &str, text: &ChangeText, is_new: bool) -> Result<PathBuf, String> {
+    let name = format!("{}.md", file_name(pr));
+    let dir = dir.join(SHOWN);
+    if is_new {
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let text = whole(text).replace("\r\n", "\n");
+        write_durable(&dir, &name, text.as_bytes(), None)?;
+    }
+    Ok(dir.join(name))
+}

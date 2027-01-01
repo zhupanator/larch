@@ -2005,6 +2005,20 @@ Under protocol 2, a checkpoint whose epic body would pass the forge's limit move
 
 Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. Write access is GitHub's permission answer for the author on the epic's repository, as for a scripted block, never the comment's `author_association` (#9819). When it can't be read, nothing is deleted. The per-session comments count by the same answer. A failed read never counts the comment, and it refuses the command that reads them, except in two cases: a checkpoint that is writing a session comment leaves that comment as it is, prints the refusal and goes on, and `start-run`'s carry prints it and marks the carried costs partial. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
 
+## Replacing what a landed pull request says
+
+Under protocol 3 the owner of a repair step may have larch replace the title and the description of a PR that the epic landed (#10685). That is the only text on a forge that an agent can have rewritten outside its own open PRs, and only `implement-epic own-text` does it. All of this has to hold, read anew in each call:
+
+- A settled finding that the step repairs names the PR by the file that the review read its words in. The step's note names the finding, and its condition comes from the review's own records on this machine, never from the issue.
+- The text is the one that larch last knew as the run's: its digest in the PR's landing record, or the text of an earlier replacement. It is also the one that this step was shown.
+- The forge names the run's account as the PR's author and as the only editor of its title and description. GitHub answers with the edits and the renames, GitLab with the system notes. An editor that the forge doesn't name, or more edits than one page shows, counts as somebody else.
+
+Otherwise nothing is written, and the command names the PR as left. It deletes nothing and touches no commit or branch. The new text has larch's own comments and blocks unchanged, and passes the redaction, the private key check and the size limits of any text that larch posts. Right before the write the adapter reads the text again and refuses one that changed. Neither forge can make the write depend on the text, so an edit in the moment between is lost there; GitHub's edit history and GitLab's notes may still show it.
+
+The texts before and after are in `own-texts.json`, with mode `0600`, in the folder of the review's records. They can hold what a private finding is about. Neither the command's `done_by:` line nor the note on the child's issue has any of it. A replacement takes nothing back: both forges may show readers the earlier text, and the command tells the owner so.
+
+The rules are in `crates/larch-core/src/implement_epic/own_text.rs`, the command in `crates/larch-cli/src/implement_epic_commands/own_text.rs`.
+
 ## Implement-epic scripted blocks
 
 A `reformat` or `chore` block of an issue runs commands and forge writes with the operator's rights (#9778). So the issue's author and its last editor each need effective write access to the issue's project and to every project the block acts on: a chore's targets, which may be in other projects, and the project a reformat runs in. On GitHub that is a write, maintain or admin role in the repository's permission answer for the account, whose id must match, because a login can change hands. On GitLab it is Developer or above. An organization membership, a collaborator association, an issue marker and an operator's quoted answer prove nothing. The body, the author and the last editor come from one forge answer, and the text of that answer is what runs.

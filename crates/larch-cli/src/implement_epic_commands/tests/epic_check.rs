@@ -47,7 +47,7 @@ pub(super) mod epic_check_tests {
             forge::{ForgeKind, RunForge as _},
             going_on::{Action, check_place},
             grand_driver::{Standing, asked_in},
-            grand_review::Finding,
+            grand_review::{Finding, Told},
             landed::Landed as Landings,
             ops::Op,
             phases::{Phase, Position},
@@ -606,7 +606,7 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.launched(), Vec::<String>::new());
 
         // What the resolution did about it since is told behind that.
-        repaired_again(run);
+        repaired_again(run, APP, None);
         let told = reviewed(run, BTreeSet::new()).expect("records");
         let then = format!(
             "{what}; then `repair` in the resolution: x9, a/app#99, dropped; it changed nothing"
@@ -747,10 +747,10 @@ pub(super) mod epic_check_tests {
     }
 
     /// Put on record that the resolution was to repair the finding `C1-R1-B001` once
-    /// more, and that nothing of it landed.
-    fn repaired_again(run: &Run) {
+    /// more in `project`, as it was `told`, and that nothing of it landed.
+    pub(in super::super) fn repaired_again(run: &Run, project: &str, told: Option<Box<Told>>) {
         let open = Open {
-            project: APP.to_owned(),
+            project: project.to_owned(),
             unworded: false,
             finding: Finding {
                 number: 1,
@@ -758,7 +758,7 @@ pub(super) mod epic_check_tests {
                 first: None,
                 severity: Severity::Critical,
                 private: false,
-                told: None,
+                told,
             },
         };
         let weighed = |by: &str| Weighed {
@@ -776,7 +776,7 @@ pub(super) mod epic_check_tests {
                     stands: Vec::new(),
                     plans: if choice == Choice::Repair {
                         vec![Plan {
-                            project: APP.to_owned(),
+                            project: project.to_owned(),
                             title: "change it".to_owned(),
                             what: "change it".to_owned(),
                             changes: Vec::new(),
@@ -792,7 +792,7 @@ pub(super) mod epic_check_tests {
                 remains: "as it is".to_owned(),
                 unmet: Vec::new(),
                 notes: vec![Note {
-                    project: APP.to_owned(),
+                    project: project.to_owned(),
                     title: "left".to_owned(),
                     effect: "it is cut".to_owned(),
                     mitigation: "none".to_owned(),
@@ -826,7 +826,7 @@ pub(super) mod epic_check_tests {
         let own = epic_resolution::folder(run);
         fs::create_dir_all(&own).expect("folder");
         fs::write(own.join("ledger.json"), write(&ledger).expect("text")).expect("ledger");
-        let mut step = Step::new("x9", StepKind::Issue, Some("a/app#99"));
+        let mut step = Step::new("x9", StepKind::Issue, Some(&format!("{project}#99")));
         (step.state, step.note) = (StepState::Dropped, "repairs X1-F1".to_owned());
         let mut table = run.table().expect("table");
         table.steps.push(step);
@@ -948,6 +948,23 @@ pub(super) mod epic_check_tests {
         refused(&inner, "a/app#20 had landed before that check");
         refused("nothing to change", "no PR is named");
         refused("check wrong", "has no evidence");
+        // One that was about a text on the forge is over with it (#10685).
+        let texts = folder(&run).with_file_name("own-texts.json");
+        for (state, is_over) in [
+            (r#""shown""#, false),
+            (r#"{"left":"foreign"}"#, true),
+            (r#"{"replaced":{"title":"a","description":"c"}}"#, true),
+        ] {
+            let one = format!(
+                r#"{{"entries":[{{"step":"{}","pr":"a/app#11","before":{{"title":"a","description":"b"}},"state":{state}}}]}}"#,
+                again.name
+            );
+            fs::write(&texts, one).expect("the record");
+            let forge = epic.epic.looped.world.forge.as_ref();
+            let why = block_on(refusal(forge, &run, &again, By::Words("it is over")));
+            assert_eq!(why.expect("read").is_none(), is_over, "{state}");
+        }
+        fs::remove_file(&texts).expect("removed");
         for op in [Op::AlreadyDone(old), Op::Done("nothing".to_owned())] {
             let forge = &epic.epic.looped.world.forge;
             let done = block_on(step_op(forge.as_ref(), &run, &again.name, &op));

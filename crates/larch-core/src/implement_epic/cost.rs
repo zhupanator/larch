@@ -2030,6 +2030,8 @@ pub struct StepInputs {
     pub carried: Vec<CarriedRow>,
     /// Whether `start-run` carried them only in part.
     pub partial: bool,
+    /// The oldest session whose costs it carried so, when it is known.
+    pub since: Option<String>,
 }
 
 impl StepInputs {
@@ -2133,7 +2135,14 @@ pub fn step_tripwire(
         }
     }
     if steps.partial {
-        missing.push(missing_line(CARRIED, PARTIAL));
+        match &steps.since {
+            // First, since a verdict names only the first ones.
+            Some(key) => missing.insert(
+                0,
+                missing_line(CARRIED, &format!("{PARTIAL} from session {key} on")),
+            ),
+            None => missing.push(missing_line(CARRIED, PARTIAL)),
+        }
     }
     if !inputs.missing.is_empty() || steps.partial {
         costliest = costliest.map(|(step, cost)| (step, cost.lacking()));

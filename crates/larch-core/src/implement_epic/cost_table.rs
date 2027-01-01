@@ -599,6 +599,8 @@ pub struct Spent {
     pub shared: Amount,
     /// The issue of each step that is done, with what the step came to.
     pub issues: Vec<(String, Amount)>,
+    /// The oldest session whose costs lack what no step or phase is known for.
+    pub since: Option<String>,
 }
 
 impl Spent {
@@ -616,7 +618,16 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
         ..inputs.clone()
     };
     let (names, layout) = (names(inputs), &Layout::of(inputs));
-    let mut spent = Spent::default();
+    let lacks = |one: &&Charged| one.is_short();
+    let since = inputs
+        .sessions
+        .iter()
+        .filter(lacks)
+        .map(|one| one.key.clone());
+    let mut spent = Spent {
+        since: since.min(),
+        ..Spent::default()
+    };
     if lacks_some(inputs) || inputs.own_unpriced {
         // What is lacking can be of any phase, also of one with no row.
         spent.phases = spent.phases.map(Amount::lacking);

@@ -161,9 +161,9 @@ mod record_once_tests {
         )
     }
 
-    /// Write `text` as `step`'s hand-back, timed by the clock a record line
-    /// is, not the file system's coarser one, so that a file written after a
-    /// record is never seen as written before it.
+    /// Write `text` as `step`'s hand-back. Its time is a second behind the clock a
+    /// record line has: a file system's can lag, so a file written after a record
+    /// can seem written before it (#10710). Each writing still has its own time.
     fn write(world: &World, step: &str, text: &str) {
         let path = dir(world, step).join("handback.md");
         fs::write(&path, text).expect("handback");
@@ -171,7 +171,7 @@ mod record_once_tests {
         fs::File::options()
             .write(true)
             .open(&path)
-            .and_then(|file| file.set_modified(SystemTime::now()))
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(1)))
             .expect("mtime");
     }
 

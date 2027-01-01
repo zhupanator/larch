@@ -261,6 +261,7 @@ mod recording_tests {
             path: "/run/steps/7b/handback.md".to_owned(),
             verdict: "agreed".to_owned(),
             when,
+            written: None,
         };
         let text = format!("garbage\n{}", line.render());
         assert_eq!(last_record(&text), Some(line.clone()));
@@ -272,5 +273,34 @@ mod recording_tests {
         assert!(!line.replays(&digest, later));
         assert!(!line.replays(&super::super::digest(b"step: 7c\n"), when));
         assert_eq!(last_record("garbage\n"), None);
+    }
+
+    /// A line that has the file's time goes by it alone (#10710).
+    #[test]
+    fn a_record_line_goes_by_the_files_own_time() {
+        let at = |text: &str| -> jiff::Timestamp { text.parse().expect("time") };
+        let written = at("2026-12-15T09:17:48.1Z");
+        let line = RecordLine {
+            digest: digest(b"step: 7b\n"),
+            path: "/run/steps/7b/handback.md".to_owned(),
+            verdict: "more".to_owned(),
+            when: at("2026-12-15T09:17:48.2Z"),
+            written: Some(written),
+        };
+        assert_eq!(last_record(&line.render()), Some(line.clone()));
+        assert!(line.replays(&line.digest, written));
+        // Written again after the record, by a clock some milliseconds behind.
+        assert!(!line.replays(&line.digest, at("2026-12-15T09:17:48.197Z")));
+        assert!(!line.replays(&line.digest, at("2026-12-15T09:17:48.3Z")));
+        // A file time ahead of the clock changes nothing.
+        let ahead = RecordLine {
+            when: at("2026-12-15T09:17:48Z"),
+            ..line
+        };
+        assert!(ahead.replays(&ahead.digest, written));
+        assert_eq!(
+            RecordLine::parse("d\tp\tmore\t2026-12-15T09:17:48Z\tx"),
+            None
+        );
     }
 }

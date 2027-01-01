@@ -389,40 +389,61 @@ pub struct RecordLine {
     pub verdict: String,
     /// When it was recorded, to the nanosecond.
     pub when: jiff::Timestamp,
+    /// The file's own time as it was when larch read what it recorded. `None` in
+    /// another receipt than a hand-back's, and in one of a larch before #10710.
+    pub written: Option<jiff::Timestamp>,
 }
 
 impl RecordLine {
     /// The line, tab-separated, with its newline.
     #[must_use]
     pub fn render(&self) -> String {
+        let written = self.written.map(|time| format!("\t{}", utc_nanos(time)));
         format!(
-            "{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}{}\n",
             self.digest,
             self.path,
             self.verdict,
-            utc_nanos(self.when)
+            utc_nanos(self.when),
+            written.unwrap_or_default()
         )
     }
 
     /// Read one line; `None` for any other text.
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
-        let [digest, path, verdict, when] = line.split('\t').collect::<Vec<_>>()[..] else {
-            return None;
+        let cells: Vec<_> = line.split('\t').collect();
+        let (digest, path, verdict, when, written) = match cells[..] {
+            [digest, path, verdict, when] => (digest, path, verdict, when, None),
+            [digest, path, verdict, when, written] => (
+                digest,
+                path,
+                verdict,
+                when,
+                Some(written.trim().parse().ok()?),
+            ),
+            _ => return None,
         };
         Some(Self {
             digest: digest.to_owned(),
             path: path.to_owned(),
             verdict: verdict.to_owned(),
             when: when.trim().parse().ok()?,
+            written,
         })
     }
 
     /// Whether a hand-back of `digest`, last written at `modified`, is the
-    /// one this line recorded and not written since.
+    /// one this line recorded and not written since. The file's time is held to the
+    /// one recorded of it, never to the clock: on Linux a file's time lags behind the
+    /// clock, so one written right after its recording can seem older (#10710).
+    /// Only a line without that time goes by when it was recorded.
     #[must_use]
     pub fn replays(&self, digest: &str, modified: jiff::Timestamp) -> bool {
-        self.digest == digest && modified <= self.when
+        let unchanged = self
+            .written
+            .map_or_else(|| modified <= self.when, |written| modified == written);
+        self.digest == digest && unchanged
     }
 }
 

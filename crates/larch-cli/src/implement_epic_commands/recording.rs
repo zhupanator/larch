@@ -216,7 +216,7 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
 /// As [`record`].
 pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<String>) -> Verb {
     let _lock = RecordLock::take(dir.join(RECORD_LOCK), "record", step)?;
-    let (file, bytes) = read_handback(dir)?;
+    let (file, bytes, written) = read_handback(dir)?;
     let resolved =
         fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let digest = recording::digest(&bytes);
@@ -240,7 +240,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
             .filter_map(RecordLine::parse)
             .rfind(|line| line.digest == digest)
     } else {
-        last_receipt(dir, &digest, modified(&file)?)?
+        last_receipt(dir, &digest, written)?
     };
     if let Some(last) = receipt
         // Refused when another hand-back's recording is unfinished.
@@ -281,7 +281,15 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         beside.extend(fixers);
         Err(why)
     } else {
-        let anew = record_anew(run, step, dir, bytes.clone(), &resolved, &digest, &fixers);
+        let anew = record_anew(
+            run,
+            step,
+            dir,
+            bytes.clone(),
+            (&resolved, written),
+            &digest,
+            &fixers,
+        );
         anew.map_err(|why| {
             beside.extend(fixers);
             // One that became unreadable meanwhile refuses no hand-back.
@@ -481,7 +489,7 @@ fn record_anew(
     step: &str,
     dir: &Path,
     bytes: Vec<u8>,
-    resolved: &Path,
+    (resolved, written): (&Path, jiff::Timestamp),
     digest: &str,
     fixers: &[String],
 ) -> Verb {
@@ -549,6 +557,7 @@ fn record_anew(
         path: resolved.display().to_string(),
         verdict: verdict.as_str().to_owned(),
         when: jiff::Timestamp::now(),
+        written: Some(written),
     };
     if saved {
         return walk.finish(receipt);
@@ -793,11 +802,14 @@ pub(super) fn replay_left(
     Ok(vec![line])
 }
 
-/// The `handback.md` in a step directory: its path and its bytes.
-pub(super) fn read_handback(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+/// The `handback.md` in a step directory: its path, its bytes and when it was last
+/// written. The time is read first, so that bytes written meanwhile are never taken
+/// for those of a time that larch recorded.
+pub(super) fn read_handback(dir: &Path) -> Result<(PathBuf, Vec<u8>, jiff::Timestamp), String> {
     let file = dir.join("handback.md");
+    let written = modified(&file)?;
     let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok((file, bytes))
+    Ok((file, bytes, written))
 }
 
 /// The last receipt in the step directory `dir`, when it is that of the
@@ -821,8 +833,8 @@ fn last_receipt(
 /// # Errors
 /// Names a file that can't be read.
 pub(super) fn is_recorded(dir: &Path, receipts: &[PathBuf]) -> Result<bool, String> {
-    let (file, bytes) = read_handback(dir)?;
-    let (digest, written) = (recording::digest(&bytes), modified(&file)?);
+    let (_, bytes, written) = read_handback(dir)?;
+    let digest = recording::digest(&bytes);
     let begun = unfinished::read(dir)?.is_some_and(|kept| kept.digest == digest);
     let mut recorded = false;
     for dir in receipts {

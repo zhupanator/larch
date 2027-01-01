@@ -156,6 +156,24 @@ mod land_tests {
                 "{case}: {landing:?}"
             );
             assert_eq!(is_gone, [1, 2].contains(&case), "{landing:?}");
+            if is_gone {
+                // And says so again when its answer was lost.
+                let (own, head) = (
+                    Own {
+                        token: &a.token,
+                        now: a.at(1).now,
+                        waited: 0,
+                    },
+                    &commit(70),
+                );
+                let agreed = Agreed {
+                    number: 7,
+                    head,
+                    generation: 1,
+                };
+                let again = block_on(land(&fake, &pull, own, agreed, MAY, false));
+                assert!(matches!(again, Ok(Landing::Gone(_))), "{again:?}");
+            }
             let next = fake.enter(&a.at(2));
             assert_eq!(next.entry, Entry::Mine);
             assert_eq!(next.branch() != branch, is_gone, "{case}");

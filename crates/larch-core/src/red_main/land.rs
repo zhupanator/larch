@@ -262,8 +262,7 @@ pub async fn land(
         });
     }
     if claim.generation != agreed.generation {
-        let why = "nobody has reviewed it since this session has the claim";
-        return Ok(Landing::Unfit(why.to_owned()));
+        return outdated(changes, own, agreed.number).await;
     }
     let Agreed { number, head, .. } = agreed;
     let look = changes.look(number, Some(own.waited)).await?;
@@ -350,6 +349,17 @@ pub async fn land(
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
         Merge::Refused(why) => hand_over(forge, own, change, why, agreed.generation).await,
     }
+}
+
+/// The answer to an agreement of a generation before: of a change that isn't open, as after
+/// [`gone`] whose answer was lost, and of any other.
+async fn outdated(changes: &dyn LandForge, own: Own<'_>, number: u64) -> Result<Landing, Failure> {
+    let look = changes.look(number, Some(own.waited)).await?;
+    if !matches!(look.now, ChangeNow::Open { .. }) {
+        return Ok(Landing::Gone("it was closed or merged before"));
+    }
+    let why = "nobody has reviewed it since this session has the claim";
+    Ok(Landing::Unfit(why.to_owned()))
 }
 
 /// What the change was is over for `why`, so the next one needs a branch of its own. That

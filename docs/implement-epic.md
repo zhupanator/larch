@@ -370,7 +370,7 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | Setting | Default | Meaning |
 |---|---|---|
 | `AGENTS` | 12 | steps with an agent at once |
-| `TOTAL` | 10 | protocol 3: child issues that all runs of this user on this machine work on at once ([the machine's total](#pacing-the-machines-total)); a whole number above 0 |
+| `TOTAL` | 10 | protocol 3, inactive until #9577: child issues that all runs of this user on this machine work on at once ([the machine's total](#pacing-the-machines-total)); a whole number above 0 |
 | `TRIPWIRE` | 100 | USD per step: each child issue's and each work's own cost |
 | `TRIPWIRE_STEPS` | 3 | minimum count for each average |
 | `DRIVER_CONTEXT` | 200000 | tokens before the session drains |
@@ -1195,6 +1195,8 @@ A step the walk reaches in a capped project that is under way uses the lender's 
 A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 #### Pacing: the machine's total
+
+Inactive until #9577, like protocol 3 itself.
 
 `AGENTS` and a `Parallel:` line limit one run. Under protocol 3, all runs of one user on one machine together also work on at most `TOTAL` child issues at once, 10 by default (#10674). The rules are in `crates/larch-core/src/issue_places.rs`, the file and the proofs in `crates/larch-cli/src/issue_places.rs`.
 

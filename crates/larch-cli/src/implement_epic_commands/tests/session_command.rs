@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands) mod session_command_tests {
     use super::super::{
-        left_jobs::left_jobs_tests::{Left, leave, processes},
+        left_jobs::left_jobs_tests::{Left, leave},
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         recovering::recovering_tests::{Says, agent, first},
@@ -200,8 +200,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             // As Claude Code does for each command. No default branch has a run.
             set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
             TEST_REPAIRS.set(Some(Arc::new(DefaultBranch::default())));
-            // That process is among the thread's own.
-            processes();
         }
 
         /// The thread's next calls are this host's, whose session runs in `pid`, where a
@@ -390,6 +388,29 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub fn refused(&self, words: &[&str]) -> String {
             let pace = Pace::fake(Self::now());
             self.call_at(&pace, words).expect_err("refused")
+        }
+
+        /// The owner of `step` ends with a PR whose CI runs: `advance` watches it.
+        pub fn leaves_its_check(&self, kind: ForgeKind, step: &str) {
+            let own = format!("{step} own");
+            let n = names(kind);
+            let pr = format!("{}{}7", n.app, n.change);
+            let head = "a".repeat(40);
+            self.looped.world.forge.add_change(&pr, "leaf", &head);
+            let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            let run_name = self.run.dir.file_name().expect("run").to_string_lossy();
+            let made = Transfer::new(
+                (&run_name, step, &own),
+                vec![(pr.clone(), head.clone(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings.concat(),
+            )
+            .expect("transfer");
+            let text = serde_json::to_string(&made).expect("text");
+            fs::write(self.step_dir(step).join(TRANSFER_FILE), text).expect("transfer");
+            self.hand_back(step, "more", "first review", Some((&pr, &head)));
+            self.agent(&format!("id-{step}"), &own, Says::Ended);
         }
 
         /// The agent `id`, described `description`, as the host's records say.
@@ -647,24 +668,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
         // b's owner finishes before its CI: a job of the session goes on, and
         // no owner starts for it.
-        let n = names(kind);
-        let pr = format!("{}{}7", n.app, n.change);
-        let head = "a".repeat(40);
-        host.looped.world.forge.add_change(&pr, "leaf", &head);
-        let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
-        let run_name = host.run.dir.file_name().expect("run").to_string_lossy();
-        let made = Transfer::new(
-            (&run_name, "b", "b own"),
-            vec![(pr.clone(), head.clone(), "main".to_owned())],
-            Vec::new(),
-            "",
-            &headings.concat(),
-        )
-        .expect("transfer");
-        let text = serde_json::to_string(&made).expect("text");
-        fs::write(host.step_dir("b").join(TRANSFER_FILE), text).expect("transfer");
-        host.hand_back("b", "more", "first review", Some((&pr, &head)));
-        host.agent("id-b", "b own", Says::Ended);
+        host.leaves_its_check(kind, "b");
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
         assert_eq!(host.jobs.borrow().started[0].0, "b:advance-1");

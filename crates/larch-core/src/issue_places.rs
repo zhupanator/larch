@@ -24,6 +24,8 @@ pub struct Work {
     pub run: Option<PathBuf>,
     /// Whether work on it began earlier.
     pub begun: bool,
+    /// Whether an earlier session of its run may still work on it.
+    pub left: bool,
 }
 
 /// Who asks: a run, by a name that its later sessions have too, and the process
@@ -38,6 +40,8 @@ pub struct Asker {
 pub struct Entry {
     pub asker: Asker,
     pub work: Work,
+    /// The processes of the earlier sessions whose work may go on.
+    pub earlier: Vec<RecordedProcessIdentity>,
     /// Whether it has a place. Else it waits for one.
     pub has: bool,
     /// Since when it has the place, or waits for it since the last turn of its run.
@@ -84,10 +88,14 @@ impl Places {
         for (work, works) in all.chain(wants.map(|work| (work, false))) {
             let had = own.iter().find(|entry| entry.work.name == work.name);
             let has = works || had.is_some_and(|had| had.has);
+            let known = had.filter(|_| work.left).into_iter();
+            let known = known.flat_map(|had| had.earlier.iter().chain(&had.asker.process));
+            let known = known.filter(|process| asker.process.as_ref() != Some(process));
             let kept = had.filter(|had| had.has == has);
             self.entries.push(Entry {
                 asker: asker.clone(),
                 work: work.clone(),
+                earlier: known.cloned().collect(),
                 has,
                 since: kept.map_or(now, |had| had.since),
                 seen: now,
@@ -153,6 +161,7 @@ mod tests {
             jobs: vec![PathBuf::from("/run").join(name)],
             run: None,
             begun,
+            left: false,
         }
     }
 

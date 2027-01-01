@@ -26,7 +26,7 @@ use larch_core::{
     read_optional_text,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -208,7 +208,7 @@ impl Evidence {
     }
 
     /// The steps that an agent or a job of an earlier session may still work on.
-    pub(super) const fn left_at_work(&self) -> &BTreeMap<String, Vec<PathBuf>> {
+    pub(super) const fn left_at_work(&self) -> &BTreeSet<String> {
         &self.earlier.at_work
     }
 

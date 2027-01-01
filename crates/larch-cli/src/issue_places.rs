@@ -38,13 +38,14 @@ pub fn is_idle(job: &str) -> bool {
     IDLE_JOBS.iter().any(|name| job.starts_with(name))
 }
 
-/// What may still work on an issue in a job registered by `dir`.
+/// What may still work on an issue in a job registered by `dir`, and whether that
+/// was seen: else the jobs could not be read.
 #[must_use]
-pub fn jobs_at_work(dir: &Path) -> Option<String> {
+pub fn jobs_at_work(dir: &Path) -> Option<(bool, String)> {
     let (jobs, unread) = entries_left_under(dir, &bgjob_registry_root());
     let job = jobs.iter().find(|job| !is_idle(&job.step));
-    job.map(|job| format!("its job {} may still run", job.step))
-        .or_else(|| unread.map(|why| format!("its jobs can't be read: {why}")))
+    job.map(|job| (true, format!("its job {} may still run", job.step)))
+        .or_else(|| unread.map(|why| (false, format!("its jobs can't be read: {why}"))))
 }
 
 /// What one call of [`Register::renew`] gave.
@@ -144,14 +145,14 @@ enum Over {
 
 /// Whether the work that has the place of `entry`, another run's, is over.
 fn is_over(entry: &Entry, now: i64) -> Over {
-    let process = entry.asker.process.as_ref();
-    let is_gone = process.is_some_and(|process| {
-        validate_process_identity(&*process_host(), process).proves_gone(process)
-    });
+    let host = process_host();
+    let mut processes = entry.asker.process.iter().chain(&entry.earlier);
+    let is_gone = entry.asker.process.is_some()
+        && processes.all(|process| validate_process_identity(&*host, process).proves_gone(process));
     if !is_gone && now - entry.seen < TRUSTED_SECONDS {
         return Over::No;
     }
-    if let Some(why) = entry.work.jobs.iter().find_map(|dir| jobs_at_work(dir)) {
+    if let Some((_, why)) = entry.work.jobs.iter().find_map(|dir| jobs_at_work(dir)) {
         return Over::Untold(why);
     }
     // Agents end with the process that they run in.
@@ -177,6 +178,7 @@ mod tests {
             jobs: vec![dir.join(name)],
             run: None,
             begun: false,
+            left: false,
         }
     }
 

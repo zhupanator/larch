@@ -61,8 +61,9 @@ impl Driver<'_> {
             let Some(step) = begins_work(line).and_then(|name| table.get(name)) else {
                 continue;
             };
-            // As `prepared` and `begin` refuse them: none of these begins.
-            let begins = match line.split(' ').next() {
+            let kind = line.split(' ').next();
+            // As the pass, `prepared` and `begin` refuse them: none of these begins.
+            let begins = match kind {
                 Some("advance" | "chore" | "reformat") => !halted(self.run),
                 Some("close") if !self.goes_on_with_skill(&table, &step.name)? => false,
                 _ => {
@@ -71,7 +72,9 @@ impl Driver<'_> {
                         && !view.broken.contains_key(&step.name)
                 }
             };
-            if begins && !of_any(step, held) {
+            // The checks of one under way go on beside the repair.
+            let is_held = !matches!(kind, Some("advance" | "close")) && of_any(step, held);
+            if begins && !is_held {
                 wants.push(work_of(self.run, step));
             }
         }
@@ -85,7 +88,7 @@ impl Driver<'_> {
     }
 
     fn ask_places(&self, wants: &[Work], view: &View) -> Result<Turn, String> {
-        let at_work = at_work(self.run, &self.run.table()?, &view.left_at_work, &view.red);
+        let at_work = at_work(self.run, &self.run.table()?, &view.left_at_work, &view.red)?;
         let register = Register::new(places_dir(self.run)?, self.settings.total);
         register.renew(
             self.asker.get_or_init(|| asker(self.run)),

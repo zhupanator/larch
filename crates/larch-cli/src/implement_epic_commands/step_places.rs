@@ -4,8 +4,8 @@
 use super::{
     Run,
     bindings::larch_state_dir,
-    recovering::{loop_of, may_act},
-    session_requests::{Evidence, RED, red_dir, red_project, requests_of},
+    recovering::{earlier_dirs, loop_of, may_act},
+    session_requests::{ANY_PROJECT, Evidence, RED, red_dir, red_project, requests_of},
 };
 use crate::{issue_places::jobs_at_work, red_main_commands::session_process};
 use larch_core::{
@@ -16,7 +16,7 @@ use larch_core::{
     issue_places::{Asker, Work},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
@@ -65,51 +65,57 @@ pub(super) fn work_of(run: &Run, step: &Step) -> Work {
         jobs: vec![run.dir.join("steps").join(&step.name)],
         run: Some(run.dir.clone()),
         begun: step.state != StepState::Todo,
+        left: false,
     }
 }
 
 /// The work that a request to an agent, or a job, shows in `run`: on its steps, on
 /// those of `left`, which an earlier session may still work on, and on the red
-/// default branches of `repaired`. What can't be read counts.
+/// default branches of `repaired`. What can't be read counts for a step whose work
+/// began, and not for one that only waits for its start.
+///
+/// # Errors
+/// The runs of the loop can't be read.
 pub(super) fn at_work(
     run: &Run,
     table: &StateTable,
-    left: &BTreeMap<String, Vec<PathBuf>>,
+    left: &BTreeSet<String>,
     repaired: &[String],
-) -> Vec<Work> {
-    let has_ended = |dir: &Path| {
-        requests_of(dir).is_ok_and(|requests| requests.iter().all(|request| !request.is_open()))
-    };
+) -> Result<Vec<Work>, String> {
     let mut all = Vec::new();
     for step in &table.steps {
         let mut work = work_of(run, step);
-        let dir = run.dir.join("steps").join(&step.name);
-        // No job of a step runs before its first request. Where the jobs can't be
-        // read, that keeps them all from counting.
-        let may_have_jobs = work.begun && step.state != StepState::Done;
-        let of_earlier = left.get(&step.name);
-        let works = of_earlier.is_some()
-            || !has_ended(&dir)
-            || may_have_jobs && jobs_at_work(&dir).is_some();
+        let requests = requests_of(&work.jobs[0]);
+        let is_open = requests.map(|requests| requests.iter().any(Request::is_open));
+        let mut works = is_open.unwrap_or(work.begun);
+        work.left = left.contains(&step.name);
+        if !step.state.is_finished() {
+            // Jobs outlive the run that started them.
+            work.jobs.extend(earlier_dirs(run, &step.name)?);
+            let mut jobs = work.jobs.iter().filter_map(|dir| jobs_at_work(dir));
+            works |= work.left && work.begun || jobs.any(|(is_seen, _)| is_seen || work.begun);
+        }
         if works {
-            work.jobs.extend(of_earlier.into_iter().flatten().cloned());
             all.push(work);
         }
     }
     let dir = red_dir(run);
-    let requests = requests_of(&dir).unwrap_or_default();
-    let open = requests.iter().filter(|request| request.is_open());
-    let projects: BTreeSet<String> = open
-        .map(red_project)
-        .chain(repaired.iter().cloned())
-        .collect();
+    let open = requests_of(&dir).map_or_else(
+        |_| vec![ANY_PROJECT.to_owned()],
+        |requests| {
+            let open = requests.iter().filter(|request| request.is_open());
+            open.map(red_project).collect()
+        },
+    );
+    let projects: BTreeSet<String> = open.into_iter().chain(repaired.iter().cloned()).collect();
     all.extend(projects.into_iter().map(|project| Work {
+        left: repaired.contains(&project),
         name: format!("{RED}:{project}"),
         jobs: vec![dir.clone()],
         run: Some(run.dir.clone()),
         begun: true,
     }));
-    all
+    Ok(all)
 }
 
 /// The proof that no agent works on `name` of the run in `dir` any more.

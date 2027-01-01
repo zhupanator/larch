@@ -10,16 +10,25 @@ mod machine_places_tests {
         whole_epic::whole_epic_tests::{Plot, Whole},
     };
     use crate::implement_epic_commands::{
-        bindings::set_test_processes, programs::set_test_programs, step_places::set_test_places,
+        binding::Pace,
+        bindings::set_test_processes,
+        programs::set_test_programs,
+        step_places::{at_work, set_test_places},
     };
     use crate::issue_places::Register;
     use larch_core::{
-        implement_epic::forge::ForgeKind,
+        implement_epic::{
+            forge::ForgeKind,
+            table::{StepKind, StepState},
+        },
         issue_places::{Asker, Work},
     };
     use larch_test_support::{FakeProcesses, OnTerm};
     use std::{
+        cell::Cell,
+        fs,
         path::{Path, PathBuf},
+        rc::Rc,
         sync::Arc,
     };
 
@@ -27,6 +36,7 @@ mod machine_places_tests {
     struct Machine {
         root: tempfile::TempDir,
         processes: Arc<FakeProcesses>,
+        clock: Rc<Cell<i64>>,
     }
 
     impl Machine {
@@ -36,6 +46,7 @@ mod machine_places_tests {
             Self {
                 root,
                 processes: processes(),
+                clock: Rc::new(Cell::new(Host::now())),
             }
         }
 
@@ -62,6 +73,7 @@ mod machine_places_tests {
             Run {
                 host: host.begun(),
                 pid,
+                clock: self.clock.clone(),
             }
         }
     }
@@ -75,13 +87,22 @@ mod machine_places_tests {
     struct Run {
         host: Host,
         pid: i32,
+        clock: Rc<Cell<i64>>,
     }
 
     impl Run {
         /// The lines of its next action.
         fn lines(&self) -> Vec<String> {
             self.host.here(self.pid);
-            let lines = self.host.call(&[]);
+            self.call(&[])
+        }
+
+        /// Each call comes after the waits of all calls before it, whatever the machine's
+        /// clock says.
+        fn call(&self, words: &[&str]) -> Vec<String> {
+            self.clock.set(self.clock.get() + 11);
+            let done = self.host.call_at(&Pace::fake(self.clock.get()), words);
+            let lines = done.expect("session").lines;
             println!("{}", lines.join("\n"));
             lines
         }
@@ -93,7 +114,7 @@ mod machine_places_tests {
                 let (name, step) = (name.to_owned(), name.trim_end_matches(".1").to_owned());
                 let id = format!("id-{step}");
                 self.host.agent(&id, &format!("{step} own"), Says::Working);
-                lines = self.host.call(&["--started", &name, "--agent", &id]);
+                lines = self.call(&["--started", &name, "--agent", &id]);
                 started.push(step);
             }
             (started, lines)
@@ -222,6 +243,77 @@ mod machine_places_tests {
         assert_eq!(second.lines()[0], "action start b.1");
     }
 
+    /// The agent of a broken session goes on in the process of that one, and the session
+    /// after it breaks off too.
+    #[test]
+    fn an_agent_of_an_earlier_session_keeps_the_place_of_its_step() {
+        let machine = Machine::new();
+        let mut first = machine.run(ForgeKind::GitHub, &["a"], 1);
+        let second = machine.run(ForgeKind::GitHub, &["b"], 1);
+        assert_eq!(first.starts().0, ["a"]);
+        first.host.broken_off_quietly(2);
+        let before = first.pid;
+        first.pid = machine.processes.start(Path::new("/"), OnTerm::Ends);
+        first.host.here(first.pid);
+        first.host.read_on();
+        first.lines();
+        machine.processes.end(first.pid);
+        assert_eq!(second.lines()[0], "action wait -");
+        machine.processes.end(before);
+        assert_eq!(second.lines()[0], "action start b.1");
+    }
+
+    /// Starts alone wait for the repair of their project.
+    #[test]
+    fn the_checks_of_a_step_go_on_beside_a_repair_of_its_project() {
+        let kind = ForgeKind::GitHub;
+        let machine = Machine::new();
+        let run = machine.run(kind, &["a"], 1);
+        let app = names(kind).app;
+        assert_eq!(run.starts().0, ["a"]);
+        run.host.leaves_its_check(kind, "a");
+        *run.host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
+        assert_eq!(run.lines()[0], "action start @red-main.1");
+        assert_eq!(run.host.jobs(), ["a:advance-1"]);
+    }
+
+    /// A chore has no request, and stays to do until its job is over.
+    #[test]
+    fn a_chore_at_work_has_a_place() {
+        let machine = Machine::new();
+        let run = machine.run(ForgeKind::GitHub, &["a", "b"], 1);
+        run.host.row("a", |step| step.kind = StepKind::Chore);
+        for _ in 0..3 {
+            assert_eq!(run.lines()[0], "action wait -");
+        }
+        assert_eq!(run.host.jobs(), ["a:chore-1"]);
+        run.host.end_job("a:chore-1", 0);
+        run.host.finish("a");
+        assert_eq!(run.lines()[0], "action start b.1");
+    }
+
+    /// What nobody can tell counts for the step that was under way alone, and for a
+    /// repair of some project.
+    #[test]
+    fn unread_work_counts_where_work_began() {
+        let machine = Machine::new();
+        let run = machine.run(ForgeKind::GitHub, &["a", "b"], 1);
+        run.host.row("a", |step| step.state = StepState::Doing);
+        let counted = || {
+            let left = ["a", "b"].map(str::to_owned).into();
+            let table = run.host.run.table().expect("table");
+            let all = at_work(&run.host.run, &table, &left, &[]).expect("the work");
+            all.into_iter().map(|work| work.name).collect::<Vec<_>>()
+        };
+        assert_eq!(counted(), ["a"]);
+        let red = run.host.run.dir.join("red-main");
+        fs::create_dir_all(&red).expect("folder");
+        fs::write(red.join("request-1.json"), "{").expect("a damaged request");
+        assert_eq!(counted(), ["a", "@red-main:*"]);
+        fs::write(machine.registry(), "no directory").expect("the registry");
+        assert_eq!(counted(), ["a", "@red-main:*"]);
+    }
+
     /// The process of its session lives, and nothing was heard of the run for long: the
     /// agents' own records tell it, here to an asker that is no epic's run.
     #[test]
@@ -239,6 +331,7 @@ mod machine_places_tests {
             jobs: vec![machine.root.path().to_owned()],
             run: None,
             begun: false,
+            left: false,
         };
         let asks = |after: i64| {
             let wants = std::slice::from_ref(&work);
@@ -282,9 +375,9 @@ mod machine_places_tests {
         second.host.here(second.pid);
         second.host.first.borrow_mut().clear();
         second.host.agent("id-r", &repair, Says::Ended);
-        assert_eq!(second.lines()[0], "action start b.1");
-        // One of the two has the place now.
-        assert_eq!(third.lines()[0], "action wait -");
+        // The third one waited longer, so the place is its own.
+        assert_eq!(second.lines()[0], "action wait -");
+        assert_eq!(third.lines()[0], "action start c.1");
     }
 
     /// Two epics that close with one place for both.

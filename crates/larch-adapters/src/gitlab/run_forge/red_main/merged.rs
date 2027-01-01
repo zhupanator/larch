@@ -3,13 +3,13 @@
 //! other providers report for them.
 
 use super::{
-    super::{Traces, ci_state},
+    super::{Traces, end_state},
     GitLabRepair, failure, project,
 };
 use larch_core::{
     gitlab::{GitLabCiStatus, GitLabPipeline, GitLabProjectPath},
     implement_epic::{
-        ci::{Check, Producer, missing_check},
+        ci::{Check, CheckState, Producer, missing_check},
         forge::{DefaultCi, Failure, FailureKind},
     },
     red_main::{
@@ -53,10 +53,13 @@ impl Status {
     fn check(self) -> Check {
         let time = |text: Option<String>| text?.parse::<jiff::Timestamp>().ok();
         let time = |text| time(text).map(jiff::Timestamp::as_second);
+        let has_ended = self.finished_at.is_some();
+        let (state, cause) = end_state(&self.name, &self.state, has_ended, self.allow_failure);
         Check {
             job: format!("status-{}", self.name),
             workflow: "status".to_owned(),
-            state: ci_state(&self.state, self.allow_failure),
+            state,
+            cause,
             required: !self.allow_failure,
             started: time(self.started_at).or_else(|| time(self.created_at)),
             completed: time(self.finished_at),
@@ -258,6 +261,17 @@ impl GitLabRepair<'_> {
                 let own = |text: &str| self.shown(&pipe.home, text);
                 check.workflow = format!("{}{}", pipe.name, own(&check.workflow));
                 check.name = own(&check.name);
+                if check.state == CheckState::Missing
+                    && let Some(why) = &check.cause
+                {
+                    found.unread.get_or_insert_with(|| {
+                        if pipe.home == self.project {
+                            return why.clone();
+                        }
+                        let name = &check.name;
+                        format!("the job `{name}` ended in a status that larch doesn't know")
+                    });
+                }
                 if pipe.home != self.project {
                     // Its log is not in this project.
                     check.job = format!("of-{}", check.job);

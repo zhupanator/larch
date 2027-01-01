@@ -102,6 +102,7 @@ pub mod cost_table;
 pub mod deciding;
 pub mod draft;
 pub mod elsewhere;
+pub mod ended_by_word;
 pub mod epic_check;
 pub mod epic_snapshot;
 pub mod evidence;

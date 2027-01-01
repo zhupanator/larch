@@ -168,6 +168,7 @@ impl<'a> Play<'a> {
             Event::GrantLifts => self.grant(),
             Event::HoldLifts => {
                 self.operator("loop-hold", "hold every lift", &[]);
+                self.reads_the_hold();
             }
             Event::ForgeRefuses => {
                 let refused = MergeResult::Refused("Base branch was modified.".to_owned());
@@ -509,6 +510,17 @@ impl<'a> Play<'a> {
             "--grant",
             word,
         ]);
+    }
+
+    /// The session reads the operator's hold. Until then it stops each merge.
+    fn reads_the_hold(&self) {
+        let told = self.session.verb("inbox", &[]);
+        let word = told.iter().find_map(|line| {
+            let (word, rest) = line.strip_prefix("word\t")?.split_once('\t')?;
+            rest.starts_with("hold\t").then_some(word)
+        });
+        let word = word.unwrap_or_else(|| panic!("no hold: {told:?}"));
+        self.session.verb("inbox", &["--done", word]);
     }
 
     /// The operator types `words`, which the loop's driver records by `verb`.

@@ -184,6 +184,7 @@ fn land_with_hold(acts: &mut Acts, session: &Session) -> String {
                 "hold every lift",
             ]);
             assert_eq!(ended, ["ended g1"]);
+            session.verb("inbox", &["--done", "w2"]);
             rule(session, "\"hold every lift\"");
         }
         acts.act(session, &line);

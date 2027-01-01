@@ -145,8 +145,8 @@ mod held_tests {
         let words = ["--done", "s1:land-1"];
         let lines = whole.goes_on(whole.host.call(&words));
         assert_eq!(lines[0], "action judge inbox", "{lines:?}");
-        let word = if by == By::Grant { "w2" } else { "w1" };
-        stops_until_read(&whole, 2, word);
+        let hold = if by == By::Grant { "w2" } else { "w1" };
+        stops_until_read(&whole, 2, hold);
         let calls = world.forge.state().calls.clone();
         assert!(calls.contains(&format!("lift {pr}")), "{calls:?}");
         whole.closes();

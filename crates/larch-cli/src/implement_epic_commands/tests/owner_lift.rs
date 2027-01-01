@@ -20,6 +20,7 @@ mod owner_lift_tests {
         landing::{land, land_verb, record_landing},
         locks::set_test_locks,
         looping::record_answer,
+        origins::read_inbox,
         steps::{self, waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -303,6 +304,10 @@ mod owner_lift_tests {
             Ok(vec!["ended g1".to_owned()]),
             "{kind:?}"
         );
+        let held = land_s1(&looped, &run);
+        let held = held.last().expect("an end");
+        assert!(held.starts_with("blocked it is held: "), "{held}");
+        read_inbox(&run, &["w2".to_owned()], &Pace::fake(0)).expect("read");
         let landed = land_s1(&looped, &run);
         assert_eq!(
             landed.last(),

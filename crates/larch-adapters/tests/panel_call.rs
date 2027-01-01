@@ -426,7 +426,7 @@ fn a_call_whose_output_stays_open_counts_its_reported_turns() {
         let limits = limits("30", "0.05");
         let runner = TokioProcessRunner::default();
         let cancellation = Cancellation::new();
-        let (stopper, pid) = (cancellation.clone(), apart.clone());
+        let (stopper, pid) = (cancellation.clone(), apart);
         let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
             run_to_limit(
                 Duration::from_secs(30),

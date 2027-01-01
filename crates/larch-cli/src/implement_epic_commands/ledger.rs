@@ -344,16 +344,27 @@ pub fn now_millis() -> String {
 
 /// `spend`, from the trusted costs comments: the sum of each session's own
 /// row's `total`, to two places, then what a finished and a started step of
-/// `table` cost on average in those same sessions: `-` where that can't be known.
+/// `table` cost on average in those same sessions: `-` where that can't be known. `open`
+/// are the keys of the sessions whose last costs are not on record, and none under a
+/// protocol that keeps none. With one of them, or a session whose total isn't known, the
+/// line says from which session on it is incomplete (#10696).
 #[must_use]
-pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
+pub fn spend_line(
+    comments: &[Comment],
+    table: Option<&StateTable>,
+    open: Option<&[String]>,
+) -> String {
     let gathered = gather(comments);
     // A session whose total can't be read leaves the sum at least the rest.
     let mut total = Amount::ZERO;
     if gathered.faults.iter().any(|fault| fault.unreadable) {
         total = total.lacking();
     }
-    let mut is_any = false;
+    let mut since = open.and_then(|open| open.iter().min()).cloned();
+    if since.is_some() {
+        total = total.lacking();
+    }
+    let mut is_any = since.is_some();
     let mut sessions = Vec::new();
     let mut short = BTreeSet::new();
     for (key, named) in &gathered.sessions {
@@ -365,6 +376,9 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
             .and_then(|row| Amount::parse(row.get("total")?, parse_dollars4))
             .unwrap_or(Amount::Unknown);
         total = total.plus(cost);
+        if open.is_some() && !cost.is_known() {
+            since = Some(since.map_or_else(|| key.clone(), |it| it.min(key.clone())));
+        }
         is_any |= row.is_some();
         if let Some((costs, bad)) = costs {
             let gap = |(_, what): &(String, String)| what.clone();
@@ -382,7 +396,8 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
         return "spend\tnone".to_owned();
     }
     // A row that is missing and names no step may be of any, so nobody can count them.
-    let is_whole = sessions.len() == gathered.sessions.len()
+    let is_whole = open.is_none_or(<[String]>::is_empty)
+        && sessions.len() == gathered.sessions.len()
         && sessions.iter().all(|one| one.missing.is_empty())
         && !gathered.faults.iter().any(|fault| fault.unreadable);
     let steps = table.filter(|_| is_whole).map_or_default(|table| {
@@ -410,8 +425,11 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
             shown
         }
     };
+    let since = since.map_or_else(String::new, |key| {
+        format!("\t{}", super::open_costs::from_session(&key))
+    });
     format!(
-        "spend\t{}\t{}\t{}",
+        "spend\t{}\t{}\t{}{since}",
         total.show(shown_dollars),
         average(&|state| matches!(state, StepState::Merged | StepState::Done)),
         average(&|_| true)
@@ -874,7 +892,8 @@ pub fn start_session(
         .as_ref()
         .map(|state| tabbed(&blocks::steps_line(&state.table)));
     let given = delivery(dir, state.as_ref(), &body)?;
-    let spend = spend_line(start.comments, state.as_ref().map(|state| &state.table));
+    let open = super::open_costs::keys(dir, start.protocol)?;
+    let table = state.as_ref().map(|state| &state.table);
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
     let skill = skill_tabbed(&(start.skill)(start.new_loop)?);
@@ -893,6 +912,7 @@ pub fn start_session(
         if !given.is_empty() {
             write_atomic(Path::new(&answers), &given)?;
         }
+        super::open_costs::begin(dir, &issued.id, session)?;
         write_binding(&Binding {
             epic: start.epic.to_owned(),
             loop_dir: dir.display().to_string(),
@@ -949,7 +969,7 @@ pub fn start_session(
         format!("continuation\t{continuation}"),
         format!("answers\t{answers}"),
         steps.unwrap_or_else(|| "steps\tnone".to_owned()),
-        spend,
+        spend_line(start.comments, table, open.as_deref()),
         format!("limit\t{limit}"),
         format!("tripwire\t{tripwire}"),
         skill,
@@ -1178,6 +1198,7 @@ fn unstart(
         let _ = fs::remove_file(bindings.join(&issued.id));
     }
     let _ = fs::remove_file(brief);
+    let _ = super::open_costs::end(dir, &issued.id);
     let _ = remove_file(&allowance::issued_path(dir, issued.session));
     // Failing here, the next start does it.
     let _ = issued.kept.put_back(dir);

@@ -6,8 +6,8 @@ mod declined_tests {
         session_command::session_command_tests::{Host, KINDS, agreed, red, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, declined::of_owner, looping::record_answer, session_requests::requests_of,
-        waitlist::add_row,
+        binding::Pace, declined::of_owner, looping::record_answer, open_costs,
+        session_requests::requests_of, waitlist::add_row,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -543,6 +543,10 @@ mod declined_tests {
         let text = hands_back(&host, &end);
         assert!(text.contains("the last checkpoint isn't made"), "{text}");
         assert!(text.contains("declined `Bash` for `ending`"), "{text}");
+        // An earlier checkpoint published its costs, and the last ones are still to come.
+        let (_, key) = host.run.session();
+        let open = open_costs::all(&host.looped.dir()).expect("read");
+        assert!(open.iter().any(|one| one.key == key));
         let ended = host.looped.end();
         assert!(!ended[0].contains("broken"), "{ended:?}");
     }

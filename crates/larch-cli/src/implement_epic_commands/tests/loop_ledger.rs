@@ -1208,13 +1208,19 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let second = [("b", "1.0000"), ("c", "0.3000"), ("-", "0.2000")];
         let second = charged_comment(2, "2.0000", &second, "");
         let all = [first.clone(), second];
-        let spend = |comments: &[Comment], done| ledger::spend_line(comments, Some(&steps(done)));
+        let spend = |comments: &[Comment], done| {
+            ledger::spend_line(comments, Some(&steps(done)), Some(&[]))
+        };
         assert_eq!(spend(&all, 2), "spend\t9.00\t3.00\t2.10");
         // `d` cost nothing that larch knows of: it counts in neither.
         assert_eq!(spend(&all, 4), "spend\t9.00\t2.10\t2.10");
         assert_eq!(spend(&all, 0), "spend\t9.00\t-\t2.10");
         let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "\nmissing - lost");
         let short = [first.clone(), short];
+        // With a session whose last costs are not on record, all is at least so (#10696).
+        let open = ["k9".to_owned(), "k0".to_owned()];
+        let told = ledger::spend_line(&all, Some(&steps(2)), Some(&open));
+        assert_eq!(told, "spend\t≥ 9.00\t-\t-\tincomplete from session k0 on");
         // The lost row may be of a step that no other names.
         assert_eq!(spend(&short, 2), "spend\t9.00\t-\t-");
         // What a step's own row lacks, or the loop's driver, hides no other step.
@@ -1233,7 +1239,13 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
         let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");
         unread.body = unread.body.replace("table agents", "table other");
-        assert_eq!(spend(&[first, unread], 2), "spend\t≥ 7.00\t-\t-");
+        let since = "incomplete from session 20260102T000000Z-00aa on";
+        let line = format!("spend\t≥ 7.00\t-\t-\t{since}");
+        let all = [first, unread];
+        assert_eq!(spend(&all, 2), line);
+        // Protocol 2 names none.
+        let told = ledger::spend_line(&all, Some(&steps(2)), None);
+        assert_eq!(told, "spend\t≥ 7.00\t-\t-");
     }
 
     // ---- Questions and answers ledger (#9159) ------------------------------

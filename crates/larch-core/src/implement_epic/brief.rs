@@ -472,7 +472,7 @@ pub fn owner_brief_number(name: &str) -> Option<u32> {
 }
 
 /// Whether a step's `log.md` holds a line other than the operator's
-/// questions and answers (`ask` and `answer`).
+/// questions and answers (`ask` and `answer`) and the questions that were taken back.
 #[must_use]
 pub fn logged_work(log: &str) -> bool {
     log.lines()
@@ -493,9 +493,9 @@ pub fn undecided(log: &str) -> String {
     let decided = |line: &str| match phase_of(line) {
         Some(("escalate", text)) => text.starts_with("held for "),
         Some(("note", text)) => {
-            let withdrawn = text.split_once(" withdrawn: ");
+            let withdrawn = super::waiting::withdrawn_in(text);
             super::deciding::entry_head(text).is_some()
-                || withdrawn.is_some_and(|(of, _)| of.starts_with('q') && !of.contains(' '))
+                || withdrawn.is_some_and(|of| super::waiting::question_number(of).is_some())
         }
         _ => false,
     };
@@ -1823,7 +1823,7 @@ pub fn note_text(note: &str) -> String {
 /// its own after a list of notes; nothing with no note and no context.
 #[must_use]
 pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
-    let note = super::table::one_line(note);
+    let note = super::withheld_words::told_note(&super::table::one_line(note));
     let context = context.map_or_else(String::new, super::table::one_line);
     let (note, context) = (note.trim(), context.trim());
     if note.is_empty() && context.is_empty() {
@@ -2218,6 +2218,8 @@ mod tests {
         assert!(!logged_work(
             "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
         ));
+        let other = "- t note: lift withdrawn: the grant ended\n";
+        assert!(logged_work(&undecided(other)));
         assert!(logged_work(
             "- t ask: q1 holds s4: why?\n- t start: s4 own\n"
         ));

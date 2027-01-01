@@ -9,10 +9,12 @@ use super::forge::{Issue, Parent};
 use super::handback::recording::digest;
 use super::is_token;
 use super::lift::{NOTE_SEPARATOR, note_without};
+use super::repair_children::repaired_by;
 use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
 use crate::{DONE_PREFIX, IMPLEMENTING_PREFIX};
+use std::borrow::Cow;
 
 /// The header of a step directory's `split.tsv`.
 pub const ROWS_HEADER: &str = "part\tissue\tstep";
@@ -386,11 +388,32 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     }
     let parts = parts.join(",");
     let added = format!("{mark}; parts {parts}; left: parts {parts}");
-    let note = note_without(note, |part| part.starts_with("size: "));
+    let note = without_size(note);
     if note.is_empty() || note == "-" {
         added
     } else {
         format!("{note}{NOTE_SEPARATOR}{added}")
+    }
+}
+
+fn without_size(note: &str) -> String {
+    note_without(note, |part| part.starts_with("size: "))
+}
+
+/// Whether a step of `issue` repairs what the epic's review found. Its size was settled
+/// when the findings were grouped, so no step of the issue is split.
+fn is_whole(table: &StateTable, issue: &str) -> bool {
+    (table.sharing(issue).into_iter()).any(|it| !repaired_by(it).is_empty())
+}
+
+/// `note`, that of `step` in `table`, as the step's owner is told it: without the `size:`
+/// to split at where the step is done whole.
+#[must_use]
+pub fn told<'a>(table: &StateTable, step: &Step, note: &'a str) -> Cow<'a, str> {
+    if (step.issue.as_deref()).is_some_and(|issue| is_whole(table, issue)) {
+        Cow::Owned(without_size(note))
+    } else {
+        Cow::Borrowed(note)
     }
 }
 
@@ -528,6 +551,11 @@ pub fn plan(
     }
     let (_, number) =
         reference_parts(&issue, '#').ok_or_else(|| format!("`{issue}` is no issue"))?;
+    if is_whole(table, &issue) {
+        return Err(format!(
+            "step {name} repairs what the epic's review found: do it whole, in one PR"
+        ));
+    }
     for part in parts.iter().skip(1) {
         let body = bodies
             .get(part.number as usize - 2)

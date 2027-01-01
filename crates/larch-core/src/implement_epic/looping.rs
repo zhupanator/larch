@@ -5,6 +5,7 @@
 
 use super::protocol;
 use super::table::{WaitingKind, WaitingRow};
+use super::withheld_words::told_why;
 use crate::review_engine::costs::is_apart;
 
 /// A session's verdict.
@@ -210,18 +211,19 @@ pub fn question_line(row: &WaitingRow) -> String {
     } else {
         row.holds.join(",")
     };
-    format!("question {} {holds} {}", row.reference, row.why)
+    format!("question {} {holds} {}", row.reference, told_why(row))
 }
 
 /// Protocol 2's `question\t<ref>\t<holds>\t<question>` line, the question
-/// whole and unchanged, with any choices it names.
+/// whole, with any choices it names, and unchanged but for words that are only on
+/// another machine.
 #[must_use]
 pub fn tab_question_line(row: &WaitingRow) -> String {
     format!(
         "question\t{}\t{}\t{}",
         row.reference,
         super::operator_answers::holds_text(&row.holds),
-        row.why
+        told_why(row)
     )
 }
 

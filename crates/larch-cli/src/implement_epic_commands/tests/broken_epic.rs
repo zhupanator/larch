@@ -3,7 +3,7 @@
 //! limit of children, a person's doings and a target branch that moves. They run by
 //! the harness of [`super::whole_epic`].
 #[cfg(test)]
-mod broken_epic_tests {
+pub(super) mod broken_epic_tests {
     use super::super::{
         names,
         recovering::recovering_tests::Says,
@@ -17,6 +17,7 @@ mod broken_epic_tests {
             binding::{Pace, set_test_pace},
             epic_snapshot::{self, of_cycle},
             handles::expand,
+            lasting,
             ledger::LEDGER,
             progress,
         },
@@ -75,7 +76,7 @@ mod broken_epic_tests {
     impl Whole {
         /// Go on until `place`: `action <kind> <name>`, or a job, before it runs or
         /// `after` it, as [`is_like`] knows it.
-        fn stops_at(&self, place: &'static str) -> Vec<String> {
+        pub fn stops_at(&self, place: &'static str) -> Vec<String> {
             let is_there = Rc::new(Cell::new(false));
             let seen = is_there.clone();
             *self.halts.borrow_mut() = Box::new(move |at| {
@@ -120,14 +121,14 @@ mod broken_epic_tests {
         }
 
         /// The epic goes to its closing.
-        fn goes_to_its_end(&self) {
+        pub fn goes_to_its_end(&self) {
             let lines = self.goes();
             assert_eq!(lines[0], "action end phase-done", "{lines:?}");
             self.finishes();
         }
 
         /// Each of `what` was done so many times.
-        fn did(&self, what: &[(&str, usize)]) {
+        pub fn did(&self, what: &[(&str, usize)]) {
             let calls = self.plot.lock().expect("the plot").calls.clone();
             for (what, times) in what {
                 let of = calls.iter().filter(|it| it.starts_with(what));
@@ -337,6 +338,7 @@ mod broken_epic_tests {
     /// Whether a reviewer of the epic began a conversation, and `why` by its record.
     fn is_begun(whole: &Whole, why: &str) -> bool {
         let mut dirs = vec![whole.host.looped.scratch()];
+        dirs.extend(lasting::of(&whole.host.run));
         let mut is_begun = false;
         while let Some(dir) = dirs.pop() {
             for one in fs::read_dir(&dir).expect("a folder") {

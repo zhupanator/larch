@@ -30,6 +30,20 @@ pub fn question_number(reference: &str) -> Option<u32> {
     reference.strip_prefix('q')?.parse().ok()
 }
 
+const WITHDRAWN: &str = " withdrawn: ";
+
+/// What the log says of the question `reference`, which was taken back because of `why`.
+#[must_use]
+pub fn withdrawn(reference: &str, why: &str) -> String {
+    format!("{reference}{WITHDRAWN}{why}")
+}
+
+/// The question that `said`, a note of the log, says was taken back.
+#[must_use]
+pub fn withdrawn_in(said: &str) -> Option<&str> {
+    said.split_once(WITHDRAWN).map(|(reference, _)| reference)
+}
+
 /// What a person step's note begins the steps it holds with.
 pub(super) const NOTE_HOLDS: &str = "holds: ";
 

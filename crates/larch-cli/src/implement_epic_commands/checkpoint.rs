@@ -152,7 +152,11 @@ fn start_run_with(
         }
         let body = parts::unfold(forge, &epic, &view.body).await?;
         // What this session reads; what it may write over is judged as it is.
-        let read = readers::whole(Some(&args.scratch.join("implement-epic")), &body);
+        let read = readers::whole(
+            Some(&args.scratch.join("implement-epic")),
+            args.loop_dir.as_deref(),
+            &body,
+        );
         let mut loaded = blocks::read_state(&read, &super::bindings::runs())?;
         progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
@@ -479,12 +483,7 @@ fn part_questions(
     gathered: &larch_core::implement_epic::records::Gathered,
     loop_dir: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let asks: Vec<super::issuing::Ask> = gathered
-        .sessions
-        .iter()
-        .filter_map(|(session, blocks)| Some((session, blocks.get("timeline")?)))
-        .flat_map(|(session, joined)| super::issuing::asks(session, &joined.text))
-        .collect();
+    let asks = asks_in(gathered);
     let mut open = Vec::new();
     for row in run.waiting()? {
         let sessions = match loop_dir.filter(|dir| dir.is_dir()) {
@@ -828,7 +827,7 @@ pub(super) async fn composed(
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
-    let mut whole = readers::whole(run.dir.parent(), body);
+    let mut whole = readers::whole(run.dir.parent(), loop_dir(run).as_deref(), body);
     let before =
         blocks::read_state(&whole, &super::bindings::runs())?.map_or_default(|state| state.table);
     changes.extend(larch_core::implement_epic::shared_notes::changes(
@@ -1400,6 +1399,49 @@ fn protocol_two_costs(
         .map(|why| format!("binding refused {why}"))
 }
 
+/// The keys of the sessions that the trusted comments of `epic` are of.
+async fn keys_of(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>, String> {
+    let comments = session_comments(forge, epic).await?;
+    let trusted = comments.iter().filter(|comment| comment.trusted);
+    let keys = trusted.filter_map(|comment| {
+        let first = comment.body.lines().next()?;
+        let mut names = blocks::COMMENT_NAMES.iter();
+        let (key, _) = names.find_map(|name| blocks::parse_marker(name, first))?;
+        Some(key)
+    });
+    Ok(keys.collect())
+}
+
+/// The questions that the sessions' timelines say were asked.
+fn asks_in(gathered: &larch_core::implement_epic::records::Gathered) -> Vec<super::issuing::Ask> {
+    gathered
+        .sessions
+        .iter()
+        .filter_map(|(session, blocks)| Some((session, blocks.get("timeline")?)))
+        .flat_map(|(session, joined)| super::issuing::asks(session, &joined.text))
+        .collect()
+}
+
+/// The session whose timeline says that it asked the question `row`; else the last one
+/// known to have begun by then, and `false`.
+pub(super) fn asker_of(
+    epic: &str,
+    row: &larch_core::implement_epic::table::WaitingRow,
+) -> Result<Option<(String, bool)>, String> {
+    let (asks, keys) = with_forge(epic, async |forge, _| {
+        let comments = session_comments(forge, epic).await?;
+        let asks = asks_in(&larch_core::implement_epic::records::gather(&comments));
+        Ok((asks, keys_of(forge, epic).await?))
+    })?;
+    let number = larch_core::implement_epic::waiting::question_number(&row.reference);
+    let own = |ask: &super::issuing::Ask| Some(ask.number) == number && ask.time == row.since;
+    let asked = asks.into_iter().find(own).map(|ask| (ask.session, true));
+    Ok(asked.or_else(|| {
+        let began = blocks::session_at(&keys, &row.since)?;
+        Some((began.to_owned(), false))
+    }))
+}
+
 /// Refuse a checkpoint behind a later session (protocol 2, rule 6): the
 /// state block's writer line, or a trusted per-session comment, names a
 /// session other than this one that started later.
@@ -1412,18 +1454,7 @@ async fn guard(
 ) -> Result<Result<(), String>, String> {
     let writer =
         blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
-    let keys: Vec<String> = session_comments(forge, epic)
-        .await?
-        .iter()
-        .filter(|comment| comment.trusted)
-        .filter_map(|comment| {
-            let first = comment.body.lines().next()?;
-            blocks::COMMENT_NAMES
-                .iter()
-                .find_map(|name| blocks::parse_marker(name, first))
-                .map(|(key, _)| key)
-        })
-        .collect();
+    let keys = keys_of(forge, epic).await?;
     Ok(match blocks::later_session(key, started, writer, &keys) {
         Some((later, time)) => Err(format!(
             "later session {later} started {time}: this session's state is behind it, so the epic is left as it is; end this session"

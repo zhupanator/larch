@@ -358,6 +358,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_inst
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::lasting::lasting_tests::a_review_outlives_the_folder_of_its_loop_on_github	github	a whole epic that loses its folder
+larch-cli/larch_cli	implement_epic_commands::tests::lasting::lasting_tests::a_review_outlives_the_folder_of_its_loop_on_gitlab	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	github	0.26 s of processor time
@@ -465,6 +467,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_session_ends_after_the_repair_of_an_earlier_one	github	a whole epic over three sessions, with a repair of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_silent_repair_is_made_anew_on_github	github	a whole epic from its first child to its closing, with two repairs of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_silent_repair_is_made_anew_on_gitlab	github	a whole epic from its first child to its closing, with two repairs of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time

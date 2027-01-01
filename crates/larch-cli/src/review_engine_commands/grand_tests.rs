@@ -158,8 +158,10 @@ pub mod review_engine_grand_tests {
 
         pub(in super::super) fn with<T>(&self, act: impl FnOnce(&Review<'_>) -> T) -> T {
             let root = self.folder.path().join("reviews");
+            let cycle = format!("cycle-{}", self.snapshot.cycle());
             act(&Review {
                 folder: self.folder.path(),
+                trees: &self.folder.path().join(cycle).join("trees"),
                 snapshot: &self.snapshot,
                 id: &self.id,
                 round: 1,

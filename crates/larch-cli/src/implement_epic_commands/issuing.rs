@@ -5,7 +5,7 @@
 use super::{
     Run,
     granting::read_ledger,
-    ledger::{RUN_TSV, read_pairs, run_root_dirs, run_slug},
+    ledger::{self, RUN_TSV, list_of_epic, read_pairs, run_root_dirs, run_slug},
     lifting::loop_dir,
     operator_answers::{lift_marked, pending, reconcile},
     recording::RecordLock,
@@ -77,10 +77,13 @@ pub(super) fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(runs)
 }
 
-/// The waiting rows `run` was left with. A list out of form shows nothing.
+/// The waiting rows `run` was left with. In place of a list out of form, which
+/// [`unpublished`] names, those that the epic last had.
 fn listed(run: &Path) -> Result<Vec<WaitingRow>, String> {
     let text = read_ledger(&run.join("waiting.tsv"))?;
-    Ok(parse_waiting_for(&text, 2).unwrap_or_default())
+    Ok(parse_waiting_for(&text, 2)
+        .or_else(|_| list_of_epic(run))
+        .unwrap_or_default())
 }
 
 /// The loop directory's copy of the `asked.tsv` of the last end that asked
@@ -347,6 +350,11 @@ pub(super) fn unpublished(
     for run in runs {
         if own.is_some_and(|own| own.file_name() == run.file_name()) {
             continue;
+        }
+        // No refusal: nobody can mend the list of a session that has ended, and it would keep
+        // every later one from its start.
+        if let (Err(why), Err(gone)) = (ledger::questions(&run), list_of_epic(&run)) {
+            eprintln!("{why}; a question that it alone had isn't asked again: {gone}");
         }
         last = listed(&run)?;
         rows.extend(last.iter().cloned());

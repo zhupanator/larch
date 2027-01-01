@@ -1513,10 +1513,7 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
     let Some(run) = run else {
         return Ok((Vec::new(), false));
     };
-    if questions(run).is_err() {
-        let _ = list_from_epic(run);
-    }
-    let Ok(mut asked) = questions(run) else {
+    let Ok(mut asked) = mend_list(run).and_then(|()| questions(run)) else {
         return Ok((Vec::new(), false));
     };
     if !asked.is_empty() {
@@ -1805,32 +1802,58 @@ fn list_of(file: &Path) -> Result<Vec<WaitingRow>, String> {
 /// The waiting list of a run as it was when `loop-end` couldn't read it.
 const DAMAGED_LIST: &str = "waiting-damaged.tsv";
 
-/// Put the list that the epic last had, as the ended `run` read or wrote it, in the place
-/// of `run`'s own, which can't be read and is kept beside it.
-fn list_from_epic(run: &Path) -> Result<(), String> {
+/// The waiting list that the epic last had, as `run` read or wrote it, with the words that
+/// this machine has of it.
+///
+/// # Errors
+/// Names what of the run can't be read, or has no state.
+pub(super) fn list_of_epic(run: &Path) -> Result<Vec<WaitingRow>, String> {
     let epic = super::granting::read_ledger(&run.join("epic.md"))?;
-    let state = blocks::read_state(&epic, &super::bindings::runs())?
-        .ok_or_else(|| "the run has no state of its epic".to_owned())?;
-    let file = run.join("waiting.tsv");
-    // The copy comes first: cut short here, the next end finds the damaged list again.
-    fs::copy(&file, run.join(DAMAGED_LIST)).map_err(|why| format!("{}: {why}", file.display()))?;
-    write_atomic(&file, &render_waiting(&state.waiting))
+    let of = Run {
+        dir: run.to_path_buf(),
+    };
+    let looped = super::lifting::loop_dir(&of);
+    let whole = super::readers::whole(run.parent(), looped.as_deref(), &epic);
+    let state = blocks::read_state(&whole, &super::bindings::runs())?;
+    state.map_or_else(
+        || Err("its epic.md has no state".to_owned()),
+        |state| Ok(state.waiting),
+    )
+}
+
+/// Put the list that the epic last had in the place of that of the ended `run`, which can't
+/// be read and is moved aside. Cut short between the two, the next end goes on.
+fn mend_list(run: &Path) -> Result<(), String> {
+    let (file, damaged) = (run.join("waiting.tsv"), run.join(DAMAGED_LIST));
+    let moved = damaged.exists() && !file.exists();
+    if !moved && list_of(&file).is_ok() {
+        return Ok(());
+    }
+    let rows = list_of_epic(run)?;
+    if !moved {
+        fs::rename(&file, &damaged).map_err(|why| format!("{}: {why}", damaged.display()))?;
+    }
+    write_atomic(&file, &render_waiting(&rows))
 }
 
 /// The line of an end whose `run` has, or had, a waiting list that can't be read.
 fn unread_line(run: &Path) -> Option<String> {
-    if let Err(why) = questions(run) {
-        return Some(format!(
-            "unread\t{}; what it asks is not known here",
-            one_line(&why)
-        ));
-    }
-    let damaged = run.join(DAMAGED_LIST);
-    let why = list_of(&damaged).err()?;
-    Some(format!(
-        "unread\t{}; the questions are those that the epic had last",
-        one_line(&why)
-    ))
+    let (why, then) = if let Err(why) = list_of(&run.join("waiting.tsv")) {
+        let gone = mend_list(run).err().unwrap_or_default();
+        let then = format!("what it asks is not known here, nor by the epic: {gone}");
+        (why, then)
+    } else {
+        let why = list_of(&run.join(DAMAGED_LIST)).err()?;
+        let then = "the questions are those that the epic had last";
+        (why, then.to_owned())
+    };
+    Some(format!("unread\t{}", one_line(&format!("{why}; {then}"))))
+}
+
+/// Whether a `blocked` end with these `lines` may have questions in `run`'s list that
+/// nobody can read.
+fn may_ask(lines: &[String], run: Option<&Path>) -> bool {
+    lines[0].starts_with("stop\tblocked") && run.is_some_and(|run| questions(run).is_err())
 }
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
@@ -2084,7 +2107,7 @@ fn conclude_as(
     };
     let mut stop = None;
     if let Some(resume) = cancelled
-        && (goes_on(&lines) || verdict == BROKEN)
+        && (goes_on(&lines) || verdict == BROKEN || may_ask(&lines, run.as_deref()))
     {
         stop = Some(CANCELLED);
         lines = cancelled_lines(lines, verdict != BROKEN, resume, (dir, &epic, &rows))?;
@@ -2100,7 +2123,6 @@ fn conclude_as(
         moved: now.line(dir),
     };
     let (waits, held) = ended.tell(&mut lines);
-    let unread = ended.run.as_deref().and_then(unread_line);
     let moved = ended.moved.is_some();
     let ended = ended.run;
     if held {
@@ -2118,7 +2140,6 @@ fn conclude_as(
         rows[at].continuation = file;
     }
     close_row(dir, &rows[at], (ended, &mut lines), stop)?;
-    lines.splice(1..1, unread);
     if let Some((_, keep_lines)) = relocated {
         keep_lines(&lines)?;
     }
@@ -2160,12 +2181,14 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
 /// questions of `run`, which are held back for the resumed loop. An end whose `lines`
 /// ask put them to the operator, and after any other the next session tells of them. Where
 /// one of them was answered too late for this session, the end asks none: the loop goes on.
+/// [`unread_line`] comes right after the first line.
 fn close_row(
     dir: &Path,
     row: &LedgerRow,
     (run, lines): (Option<PathBuf>, &mut Vec<String>),
     stop: Option<&str>,
 ) -> Result<(), String> {
+    let unread = run.as_deref().and_then(unread_line);
     let asking = run.as_ref().filter(|_| lines[0].starts_with("ask\t"));
     let asking = asking.map(|run| Run { dir: run.clone() });
     if let Some(run) = &asking
@@ -2176,6 +2199,7 @@ fn close_row(
     } else {
         super::telling::ended(dir, asking.as_ref())?;
     }
+    lines.splice(1..1, unread);
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
     };
@@ -2336,7 +2360,8 @@ impl Ended<'_> {
             let run = Run {
                 dir: run.to_path_buf(),
             };
-            run.waiting().is_ok_and(|rows| !rows.is_empty())
+            // One that can't be read is none without a row.
+            run.waiting().map_or(true, |rows| !rows.is_empty())
         };
         let waits = said.is_empty() && !self.why.starts_with(FAILED) && run.is_some_and(open);
         lines.splice(1..1, said);

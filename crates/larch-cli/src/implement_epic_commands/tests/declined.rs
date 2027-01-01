@@ -328,10 +328,12 @@ mod declined_tests {
                 host.run = Host::session(&host.looped, n, None);
             }
             let whole = fs::read_to_string(&host_file).expect("the entries");
-            assert!(
-                whole.contains(&all) && whole.contains("Be brief."),
-                "{whole}"
-            );
+            let held = |text: &str| larch_core::implement_epic::continuation::entries(text);
+            assert_eq!(held(&whole), held(&given), "{whole}");
+            // The instructions outlive the actions.
+            let last = host.run.read("continuation-epic.md");
+            let (_, rules) = last.split_once(rest).expect("a heading");
+            assert!(rules.contains("continue-whole.md"), "{last}");
         }
     }
 

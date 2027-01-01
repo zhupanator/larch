@@ -145,6 +145,15 @@ fn render(parts: [Vec<String>; 3]) -> String {
     text
 }
 
+/// What of a continuation stays in it when its entries don't fit.
+struct Apart {
+    /// Where the run stood, by the continuation that wasn't read.
+    unread: Vec<String>,
+    first: Vec<String>,
+    /// The entry that stands for the instructions.
+    rest: Vec<String>,
+}
+
 impl Driver<'_> {
     /// The act that ends the session for `ending`, once all of it is on record,
     /// or what keeps it from being complete.
@@ -442,30 +451,47 @@ impl Driver<'_> {
                 }
             }
         }
-        // What doesn't fit stays here, and the continuation names it. What it says of where
-        // the run stood names directories that the next session takes files from.
-        let whole = self.run.dir.join(WHOLE);
-        let all = [first, rest].concat();
-        let count = all.len();
-        let parts = [unread.clone(), all, Vec::new()];
-        self.run.write(WHOLE, &render(parts))?;
-        let unread = match unread.as_slice() {
-            [] => unread,
-            _ => vec![unread.join("; ")],
-        };
+        let apart = self.set_apart([unread, first, rest], &joined)?;
         for why in [&ending.why, &short] {
-            let mut first = vec![format!(
-                "- Read `{}` whole: its {count} entries don't fit here and hold as if they stood \
-                 here. This one is done when all of them are.",
-                whole.display()
-            )];
-            first.extend(joined.iter().cloned());
-            text = render([stands(why, &unread)?, first, Vec::new()]);
+            let stands = stands(why, &apart.unread)?;
+            text = render([stands, apart.first.clone(), apart.rest.clone()]);
             if holds(&text) {
                 break;
             }
         }
         Ok(text)
+    }
+
+    /// Keep what a continuation has no room for in [`WHOLE`], under its own headings: the
+    /// lines of where the run stood, the entries of `First` and the instructions. The lines
+    /// name directories that the next session takes files from, so they stay in the
+    /// continuation too, on one line.
+    fn set_apart(&self, parts: [Vec<String>; 3], joined: &[String]) -> Result<Apart, String> {
+        let file = self.run.dir.join(WHOLE);
+        let named = |entries: &[String], heading: &str, then: &str| {
+            (!entries.is_empty()).then(|| {
+                format!(
+                    "- Read `{}`: the {} under `{heading}` there don't fit here and hold as if \
+                     they stood here.{then}",
+                    file.display(),
+                    entries.len()
+                )
+            })
+        };
+        let [stood, first, rest] = &parts;
+        let one = stood.join("; ");
+        let done = " This one is done when all of them are.";
+        let apart = Apart {
+            unread: (!one.is_empty()).then_some(one).into_iter().collect(),
+            first: (named(first, "First", done).into_iter())
+                .chain(joined.iter().cloned())
+                .collect(),
+            rest: named(rest, "Instructions", "").into_iter().collect(),
+        };
+        // An empty line between them keeps each paragraph an entry of its own.
+        let parts = parts.map(|part| part.into_iter().map(|entry| entry + "\n").collect());
+        self.run.write(WHOLE, &render(parts))?;
+        Ok(apart)
     }
 
     /// What the session was asked and didn't settle, one line for each. A result's

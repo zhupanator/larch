@@ -209,6 +209,7 @@ pub fn work_item_resolution(
         match lifecycle.lifecycle_of(item) {
             Ok(GitLabLifecycle::Done) => Some(Resolution::Completed),
             Ok(GitLabLifecycle::Open) => None,
+            // Labels not read in full show no issue as done.
             Ok(GitLabLifecycle::Implementing) | Err(_) => Some(Resolution::Other),
         }
     };

@@ -14,6 +14,7 @@ pub mod filing_tests {
         implement_epic::{
             forge::{Account, ForgeKind},
             sorting::record::Words,
+            table::epic_for,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -645,6 +646,89 @@ pub mod filing_tests {
             words.same = Some(like.clone());
             let told = send(&epic, &child(&epic, "s1", &three), None, &[words]);
             assert_eq!(told, Ok(vec![format!("same 1 B003 {like}")]));
+        }
+    }
+
+    /// An issue names the change of its own project, in whatever order the PRs are, and
+    /// none where its project has none.
+    #[test]
+    fn an_issue_names_the_change_of_its_own_project() {
+        for kind in KINDS {
+            let epic = Epic::new(kind);
+            let n = epic.names();
+            let [app, lib] = [n.app, n.lib].map(|it| format!("{it}#9"));
+            let at = format!("{}@main/src/a.rs:2", n.lib.replace('/', "~"));
+            let claims = [(at.as_str(), "an old stop", FILE)];
+            for (step, of) in [("s1", [&app, &lib]), ("s2", [&lib, &app])] {
+                let unit = Unit::Child {
+                    step: step.to_owned(),
+                };
+                let of = of.map(Clone::clone);
+                let one = round(&epic.world.run.epic(), unit, &of, &claims);
+                let title = format!("a stop in {step}");
+                let mut words = worded("B001", &title, &at);
+                let told = send(&epic, &one, None, &[words.clone()]).expect("told");
+                words.at = (told.iter())
+                    .filter_map(|it| it.strip_prefix("maybe 1 B001 "))
+                    .map(|it| it.split(' ').next().expect("an issue").to_owned())
+                    .collect();
+                let told = if words.at.is_empty() {
+                    told
+                } else {
+                    send(&epic, &one, None, &[words]).expect("filed")
+                };
+                let body = epic.world.forge.state().issues[&filed(&told[0])]
+                    .body
+                    .clone();
+                assert!(body.contains(&format!("Found while {lib} was")), "{body}");
+                assert!(!body.contains(&app), "{body}");
+            }
+        }
+    }
+
+    /// An epic that is tracked in a project of its own counts among the projects, and an
+    /// issue of another one doesn't name it.
+    #[test]
+    fn an_issue_of_another_project_names_no_epic() {
+        let epic = in_one_project(ForgeKind::GitHub);
+        let mut table = epic.world.run.table().expect("table");
+        let own = format!("{}#", epic.names().app);
+        for step in &mut table.steps {
+            for of in step.issue.iter_mut().chain(&mut step.mr) {
+                *of = of.replace(&own, "a/elsewhere#");
+            }
+        }
+        epic.world.run.save_table(&table).expect("table");
+        epic.world.forge.add_project("a/elsewhere");
+        let unit = Unit::Child {
+            step: "s1".to_owned(),
+        };
+        let claims = [("src/a.rs:2", "an old stop", FILE)];
+        let of = ["a/elsewhere#9".to_owned()];
+        let one = round(&epic.world.run.epic(), unit, &of, &claims);
+        let told = send(&epic, &one, None, &[]).expect("told");
+        assert!(told[0].starts_with("word 1 B001: "), "{told:?}");
+        for (project, named) in [("a/elsewhere", false), (epic.names().app, true)] {
+            assert_eq!(
+                epic_for(&epic.world.run.epic(), project).contains('#'),
+                named
+            );
+        }
+    }
+
+    /// A long title is redacted whole, and then cut.
+    #[test]
+    fn a_title_is_redacted_before_it_is_cut() {
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        for before in [150, 185, 192] {
+            let epic = in_one_project(ForgeKind::GitHub);
+            let title = format!("{} {secret} waits", "x".repeat(before));
+            let mut one = child(&epic, "s1", &[("src/a.rs:1", title.as_str(), FILE)]);
+            one.claims[0].texts = vec!["Situation: it waits".to_owned()];
+            let told = send(&epic, &one, None, &[]).expect("filed");
+            let issue = epic.world.forge.state().issues[&filed(&told[0])].clone();
+            assert!(!issue.title.contains("ghp_"), "{}", issue.title);
+            assert!(issue.title.starts_with("xxx") && issue.title.chars().count() <= 200);
         }
     }
 

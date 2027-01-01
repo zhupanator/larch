@@ -1024,9 +1024,13 @@ pub(super) mod gitlab_run_forge_tests {
             (&["larch::implementing"][..], Some(Resolution::Other), None),
             (&["bug"][..], Some(Resolution::Completed), None),
         ] {
-            let item = work_item(false, None, labels);
+            let mut item = work_item(false, None, labels);
             assert_eq!(read(&item, false), closed, "{labels:?}");
             assert_eq!(read(&item, true), open, "{labels:?}");
+            // More labels than GitLab gave show no issue as done.
+            item.evidence_gap = Some("more labels than one page");
+            assert_eq!(read(&item, false), Some(Resolution::Other), "{labels:?}");
+            assert_eq!(read(&item, true), None, "{labels:?}");
         }
     }
 

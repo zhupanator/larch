@@ -1188,6 +1188,26 @@ mod grand_resolution_tests {
         }
     }
 
+    /// People of another project read which criteria stay unmet, and not of which epic.
+    #[test]
+    fn a_harm_left_in_another_project_names_no_epic() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            assert!(!n.epic.starts_with(n.lib), "{}", n.epic);
+            let play = play.harm("late-1-R1-B001", &[n.lib], LOST);
+            play.play();
+            let issue = play.told("h1")[0].there.clone().expect("an issue");
+            let all = play.issues();
+            let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
+            assert!(body.contains("\n- `exit:1`\n"), "{body}");
+            let mut text = body.lines().filter(|it| !it.starts_with("<!--"));
+            assert!(!text.any(|it| it.contains(n.epic)), "{body}");
+        }
+    }
+
     /// The text of a private harm stays on this machine, whatever is done about it.
     #[test]
     fn a_private_harm_reaches_no_public_place() {

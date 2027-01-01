@@ -90,6 +90,24 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     type Plays = Box<dyn Fn(&[String]) -> Option<i32>>;
 
+    /// The operator answers the only question of `run`, and the session settles it.
+    pub(in super::super) fn operator_answers(run: &Run, looped: &Loop) {
+        let rows = run.waiting().expect("rows");
+        assert_eq!(rows.len(), 1);
+        let of = &rows[0].reference;
+        let words = format!("answer {of}: ask them again");
+        crate::implement_epic_commands::looping::record_answer(
+            &looped.dir(),
+            of,
+            &words,
+            None,
+            &Pace::fake(0),
+        )
+        .expect("the answer");
+        let run = run.dir.display().to_string();
+        verb(&["waiting-settle", "--run", &run, "--reference", of]).expect("settled");
+    }
+
     /// The host of a session: it makes the calls that the command asks for.
     pub(in crate::implement_epic_commands) struct Host {
         pub looped: Rc<Loop>,

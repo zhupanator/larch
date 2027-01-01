@@ -4,14 +4,15 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
         keeping_tests::review_engine_keeping_tests::ledger,
-        outages::Waits,
+        outages::{GivenUp, Waits, given_up, question},
     };
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                ATTEMPTS, Began, Conversation, ConversationId, Launch, Ran, RunsOn, Spent, State,
+                ATTEMPTS, Began, Conversation, ConversationId, Launch, Ran, RunsOn, Silence, Spent,
+                State,
             },
             panel::{Panel, Reviewer, SHIPPED},
             record::{read, write},
@@ -22,6 +23,7 @@ mod review_engine_covering_tests {
     use std::{
         cell::{Cell, RefCell},
         fs,
+        os::unix::fs::PermissionsExt as _,
         path::Path,
     };
 
@@ -81,6 +83,8 @@ mod review_engine_covering_tests {
         panel: Panel,
         out: RefCell<Vec<(&'static str, Out)>>,
         launched: RefCell<Vec<Launching>>,
+        /// The run whose jobs wait.
+        run: Cell<&'static str>,
     }
 
     impl Child {
@@ -94,6 +98,7 @@ mod review_engine_covering_tests {
                 panel: Panel::parse(panel).expect("a panel"),
                 out: RefCell::default(),
                 launched: RefCell::default(),
+                run: Cell::new("run-1"),
             }
         }
 
@@ -558,6 +563,7 @@ mod review_engine_covering_tests {
             let at = RefCell::new(Vec::new());
             let told = RefCell::new(Vec::new());
             let waits = Waits {
+                run: self.run.get(),
                 conversations: &|| {
                     let dir = self.dir.path().to_owned();
                     let is_there = dir.join(CONVERSATION).exists();
@@ -584,7 +590,7 @@ mod review_engine_covering_tests {
             let looks = at.windows(2).map(|it| it[1] - it[0]).collect();
             let told = told.into_inner();
             let ended = ended.map(|(covered, waits)| {
-                assert_eq!(waits, is_outage(&covered));
+                assert!(!waits || is_outage(&covered));
                 covered
             });
             (ended, Waited { looks, told })
@@ -646,12 +652,148 @@ mod review_engine_covering_tests {
         assert!(waited.told[0].ends_with(" 1970-01-01T00:00:00Z"));
     }
 
+    /// #10657: all answers are refused, and time repairs none. Each of the two has one
+    /// more set of attempts at once, in a new session that is told of every reason. Then
+    /// nobody asks by itself, and the next job gives one more.
+    #[test]
+    fn refused_answers_are_not_asked_for_again_and_again() {
+        use Does::{Answers, Mumbles};
+        const REFUSED: &[Does] = &[Mumbles; 4];
+        for duty in [Duty::Search, Duty::Position, Duty::Check] {
+            let (child, work) = (Child::new(), call(ROLE, 2, duty));
+            // The first job ends before the new attempts, and the next one makes them.
+            let (_, waited) = child.waits(&work, 0, &[REFUSED]);
+            assert_eq!((waited.looks.len(), waited.told.len()), (0, 0));
+            let third = CallId {
+                attempt: 3,
+                ..work.clone()
+            };
+            let told = child.conversation_of(&work).refused_before(&third);
+            assert_eq!(told.as_deref(), Some("it is empty"));
+            let (ended, waited) = child.waits(&work, 9, &[REFUSED, &[], &[]]);
+            assert_eq!(missing(&ended).len(), 2);
+            assert_eq!((waited.looks.len(), waited.told.len()), (0, 0));
+            let began = |at: usize| child.launched.borrow()[at].2;
+            assert_eq!([began(4), began(5), began(6)], [Began::Lost; 3]);
+            let conversation = child.conversation_of(&work);
+            assert_eq!(conversation.given_up().len(), 2);
+            assert_eq!(conversation.outages(), Vec::<&_>::new());
+            // No job of the same run asks, also where another work waits for an outage.
+            let (ended, _) = child.waits(&work, 20, &[&[], &[]]);
+            assert_eq!(missing(&ended).len(), 2);
+            let other = call(ROLE, 3, duty);
+            let (ended, waited) = child.waits(&other, 30, &[&[Does::Fails; 4], &[]]);
+            assert_eq!(missing(&ended).len(), 2);
+            assert_eq!((waited.looks.len(), waited.told.len()), (0, 0));
+            child.run.set("run-2");
+            let (ended, _) = child.waits(&work, 99, &[&[Mumbles, Mumbles, Mumbles, Answers]]);
+            assert_eq!(by(&ended).0, STAND_IN);
+            assert_eq!(child.conversation_of(&work).given_up(), Vec::<&_>::new());
+        }
+    }
+
+    /// A record that can't be read could hide work that was given up, so the job ends and
+    /// names it.
+    #[test]
+    fn a_damaged_conversation_is_no_end_of_a_question() {
+        let (child, work) = (Child::new(), call(ROLE, 1, Duty::Check));
+        let (ended, _) = child.waits(&work, 0, &[&[Does::Mumbles; 4]]);
+        assert_eq!(missing(&ended).len(), 2);
+        let all = || vec![child.dir.path().to_owned()];
+        assert_eq!(given_up(all(), "run-1", &|_| true), Ok(Vec::new()));
+        fs::write(child.dir.path().join(CONVERSATION), "{").expect("damaged");
+        for failed in [
+            given_up(all(), "run-1", &|_| true).map(drop),
+            child.waits(&work, 9, &[&[]]).0.map(drop),
+        ] {
+            assert!(failed.is_err_and(|why| why.contains(CONVERSATION)));
+        }
+    }
+
+    /// The epic shows the question, so it has no word that the reviewer wrote, and no folder
+    /// above that of the reviews.
+    #[test]
+    fn the_question_has_no_private_word() {
+        let (child, work) = (Child::new(), call(ROLE, 1, Duty::Check));
+        let refused: &[Does] = &[Does::Mumbles; 4];
+        child
+            .waits(&work, 0, &[refused, refused, &[]])
+            .0
+            .expect("gone on");
+        let path = child.dir.path().join(CONVERSATION);
+        let text = fs::read_to_string(&path).expect("kept");
+        let own = "D1: no earlier defect private-name was shown";
+        assert!(text.contains("it is empty"));
+        fs::write(&path, text.replace("it is empty", own)).expect("changed");
+        let all = given_up(vec![child.dir.path().to_owned()], "run-1", &|_| true);
+        let all: Vec<GivenUp> = (all.expect("read").into_iter())
+            .map(|one| GivenUp {
+                dir: "/home/reviews/customer/run/reviews/s1/generic".into(),
+                ..one
+            })
+            .collect();
+        let reviews = Path::new("/home/reviews/customer/run/reviews");
+        let ask = question("the review", (reviews, 8), &all);
+        assert!(ask.starts_with("the review can't go on after 8 calls: "));
+        assert!(ask.contains("an entry that is missing or refused"));
+        assert!(ask.contains("in reviews/s1/generic."), "{ask}");
+        for private in ["private-name", "customer"] {
+            assert!(!ask.contains(private), "{ask}");
+        }
+    }
+
+    /// A new set of attempts that can't be recorded isn't given: the job ends instead.
+    #[test]
+    fn new_attempts_that_cannot_be_kept_are_not_given() {
+        let (child, work) = (Child::new(), call(ROLE, 1, Duty::Check));
+        let refused: &[Does] = &[Does::Mumbles; 4];
+        let (ended, _) = child.waits(&work, 0, &[refused, refused, &[]]);
+        assert_eq!(missing(&ended).len(), 2);
+        let (dir, launched) = (child.dir.path(), child.launched.borrow().len());
+        assert_eq!(child.conversation_of(&work).given_up().len(), 2);
+        let mode = |mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode));
+        mode(0o500).expect("closed");
+        child.run.set("run-2");
+        let (ended, _) = child.waits(&work, 9, &[&[Does::Answers]]);
+        mode(0o700).expect("open");
+        assert!(ended.is_err());
+        assert_eq!(child.launched.borrow().len(), launched);
+    }
+
+    /// #10657: one is out and the other's answers are refused. The review waits for the
+    /// one that is out, and asks the other no more meanwhile.
+    #[test]
+    fn a_mixture_waits_for_the_one_that_is_out() {
+        use Does::{Answers, Fails, Mumbles};
+        let out: &[Does] = &[Fails; 2];
+        let work = call(ROLE, 1, Duty::Check);
+        for (first, who) in [
+            ([Fails, Fails, Mumbles, Mumbles], ROLE),
+            ([Mumbles, Mumbles, Fails, Fails], STAND_IN),
+            ([Mumbles, Fails, Mumbles, Mumbles], ROLE),
+        ] {
+            let child = Child::new();
+            let (ended, waited) = child.waits(&work, 0, &[&first, out, out, &[Answers]]);
+            assert_eq!(by(&ended).0, who);
+            assert_eq!(waited.looks, [60, 60, 120]);
+            assert_eq!(waited.told, [format!("{who} 1970-01-01T00:00:00Z")]);
+            // It is back, and its answers are refused too.
+            let child = Child::new();
+            let looks: [&[Does]; 4] = [&first, &[Mumbles; 2], &[Mumbles; 4], &[]];
+            let (ended, waited) = child.waits(&work, 0, &looks);
+            assert_eq!(missing(&ended).len(), 2);
+            assert_eq!(waited.looks, [60, 0]);
+            assert_eq!(child.conversation_of(&work).given_up().len(), 2);
+        }
+    }
+
     /// A judge that is out is never waited for (contract 7).
     #[test]
     fn a_judge_is_not_waited_for() {
         let work = call("child-judge", 1, Duty::Sort);
         let mut conversation = Conversation::new(&work);
-        conversation.miss(&work, "gone").expect("missed");
+        let missed = conversation.miss(&work, (Silence::Out, "gone"));
+        assert_eq!(missed.as_ref(), Ok(&conversation.missed[0]));
         assert_eq!(conversation.outages(), Vec::<&_>::new());
     }
 }

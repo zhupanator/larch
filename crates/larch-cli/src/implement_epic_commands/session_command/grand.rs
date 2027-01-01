@@ -324,7 +324,11 @@ impl Driver<'_> {
             let held = held.or_else(|| lacks.then_some(&whole));
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
-            if held.is_some() || !ended {
+            if let Some((why, ask)) = held.zip(stand.ask.as_ref()) {
+                if epic_driver::waits_for_answer(self.run, ask)? {
+                    return Ok(Some(why.clone()));
+                }
+            } else if held.is_some() || !ended {
                 let why = held.map_or("its job broke off", String::as_str);
                 view.acts
                     .push(self.held_act(cycle, (dir, &operation), why, &stand.uncertain));
@@ -335,6 +339,7 @@ impl Driver<'_> {
         if !epic_driver::open(self.run, dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
+        epic_driver::begins_anew(self.run, dir, of, stand)?;
         // Each work of a cycle reads its snapshot, so that is made first.
         let frozen = epic_snapshot::of_cycle(self.run, cycle)?.is_some();
         let verb = if frozen { verb } else { SNAPSHOT };
@@ -357,6 +362,29 @@ impl Driver<'_> {
         view.hold(&format!("{key}:{job}"), "running, 0 question(s) open");
         pass.began = true;
         Ok(None)
+    }
+
+    /// Whether `operation`, a job of the cycle `key`, ended with a question that the operator
+    /// has not answered. It is asked here if it wasn't yet.
+    pub(super) fn waits_for_operator(
+        &self,
+        key: &str,
+        dir: &Path,
+        operation: &Operation,
+    ) -> Result<bool, String> {
+        if cycle_of(key).is_none() {
+            return Ok(false);
+        }
+        for of in epic_driver::works(dir)? {
+            let stand = standing(self.run, dir, &of)?.unwrap_or_default();
+            let own = mtime(&dir.join(epic_driver::stand_file(&of))) >= Some(operation.started);
+            if let Some(ask) = stand.ask.as_ref().filter(|_| own)
+                && epic_driver::waits_for_answer(self.run, ask)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Tell the session what keeps the round. Its `--done` has the job made again.

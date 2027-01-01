@@ -24,6 +24,7 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
+        epic_driver,
         evidence_gate::{demands_at, put_on_record},
         ledger::not_cancelled,
         named_step,
@@ -41,6 +42,7 @@ use crate::{
         child_rounds::Child,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
+        outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
         sorting::Launcher,
     },
@@ -164,6 +166,27 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
     Ok(inputs.is_some_and(|it| it.is_whole()))
 }
 
+/// What waits for the reviewers of `step`.
+fn what(step: &str) -> String {
+    format!("the review of step {step}")
+}
+
+/// Record, where the kept `handback` of `step` asks the operator about what its review gave
+/// up, that it does: what goes on after that has the answer.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub fn asked_operator(run: &Run, step: &str, handback: &str) -> Result<(), String> {
+    let begins = format!("escalate: infra {}", begins(&what(step)));
+    if !handback.lines().any(|line| line.starts_with(&begins)) {
+        return Ok(());
+    }
+    let round = Round::of(run, step)?;
+    let all = round.given_up()?;
+    let asks = !all.is_empty() && handback.contains(&one_line(&round.question(&all)?));
+    if asks { told(&all) } else { Ok(()) }
+}
+
 fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
     if !args.add.is_empty() || args.context_file.is_some() {
         return Err(
@@ -225,7 +248,9 @@ pub fn look(
             &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
         );
     }
-    let stood = round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
+    let mut stood =
+        round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
+    stood.stand = round.or_refused(stood.stand)?;
     lines.extend(said);
     if let Some(request) = &stood.request {
         lines.extend(request.lines(args, &inputs));
@@ -250,7 +275,7 @@ pub fn look(
             }));
             UNCERTAIN_EXIT
         }
-        Stand::Unread(why) => {
+        Stand::Refused(why) | Stand::Unread(why) => {
             lines.push(format!("no review: {}", one_line(why)));
             UNANSWERED_EXIT
         }
@@ -307,6 +332,49 @@ impl<'a> Round<'a> {
             },
             panel,
             finders,
+        })
+    }
+
+    /// The review in words, for the operator.
+    fn what(&self) -> String {
+        what(self.step)
+    }
+
+    /// The operator's question about what was given up, `all`.
+    fn question(&self, all: &[GivenUp]) -> Result<String, String> {
+        let root = self.root();
+        let calls = calls_in(&self.keeper(&root).conversations()?)?;
+        Ok(question(&self.what(), (&root, calls), all))
+    }
+
+    /// Whether the work of `call` holds the review. It goes on without a proposer.
+    fn holds(&self, call: &CallId) -> bool {
+        call.stands_for.is_some() || self.panel.substitute(&call.reviewer).is_some()
+    }
+
+    /// `stand`, or the question for the operator where nobody reviews since every answer
+    /// was refused and nobody has answered yet.
+    fn or_refused(&self, stand: Stand) -> Result<Stand, String> {
+        if !matches!(stand, Stand::NoReviewer(_)) {
+            return Ok(stand);
+        }
+        let all = self.given_up()?;
+        Ok(if all.iter().any(|it| !it.goes_on) {
+            Stand::Refused(self.question(&all)?)
+        } else {
+            stand
+        })
+    }
+
+    /// The work that was given up, since every answer to it was refused.
+    ///
+    /// # Errors
+    /// The review's folder can't be read.
+    fn given_up(&self) -> Result<Vec<GivenUp>, String> {
+        let root = self.root();
+        let all = self.keeper(&root).conversations()?;
+        given_up(all, &epic_driver::name_of(self.run), &|call| {
+            self.holds(call)
         })
     }
 
@@ -773,14 +841,10 @@ impl<'a> Round<'a> {
         let waiting = Waiting {
             run: self.run,
             key: self.step,
-            what: &format!("the review of step {}", self.step),
+            what: &self.what(),
             pace: &job_pace(),
             conversations: &|| keeper.conversations(),
-            // The round goes on without a proposer.
-            holds: &|call| {
-                let stands_in = call.stands_for.is_some();
-                stands_in || self.panel.substitute(&call.reviewer).is_some()
-            },
+            holds: &|call| self.holds(call),
             stirs: &|| Ok(false),
         };
         let is_out = |stood: &Stood| matches!(stood.stand, Stand::NoReviewer(_));
@@ -819,7 +883,12 @@ impl<'a> Round<'a> {
                 said.push(format!("waits {}", one_line(&why)));
                 0
             }
-            Stand::Due(why) | Stand::NoReviewer(why) | Stand::Unread(why) => {
+            // It did its part. The next look asks the operator.
+            Stand::NoReviewer(why) if !self.given_up()?.is_empty() => {
+                said.push(format!("refused {}", one_line(&why)));
+                0
+            }
+            Stand::Due(why) | Stand::NoReviewer(why) | Stand::Refused(why) | Stand::Unread(why) => {
                 said.push(format!("uncalled {}", one_line(&why)));
                 UNANSWERED_EXIT
             }

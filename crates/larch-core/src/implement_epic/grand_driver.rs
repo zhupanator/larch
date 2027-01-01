@@ -102,6 +102,9 @@ pub struct Standing {
     /// for them. Nobody else has to act.
     #[serde(skip)]
     pub outage: bool,
+    /// The question for the operator, where only they can have it go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
 }
 
 impl Standing {

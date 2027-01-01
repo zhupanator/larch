@@ -965,6 +965,7 @@ mod review_engine_discussing_tests {
         let now = RefCell::new(0);
         let conversation = round.folder.path().join(CONVERSED);
         let waits = Waits {
+            run: "run-1",
             conversations: &|| {
                 let is_there = conversation.join("conversation.json").exists();
                 Ok(is_there.then(|| conversation.clone()).into_iter().collect())
@@ -1007,6 +1008,57 @@ mod review_engine_discussing_tests {
         let ended = round.negotiate(&|_, _, request| Ok(all_repairs(request)));
         assert_eq!(ended, Ok(Negotiated::Answered));
         round.settled();
+    }
+
+    /// #10657: a negotiator and its stand-in give only answers that are refused, also
+    /// where the stand-in had the role's part before. Each has one more set of attempts,
+    /// without a wait, and then nobody asks. Another job goes on.
+    #[test]
+    fn refused_positions_are_not_asked_for_again_and_again() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let conversation = round.folder.path().join(CONVERSED);
+        let waits = Waits {
+            run: "run-1",
+            conversations: &|| {
+                let is_there = conversation.join("conversation.json").exists();
+                Ok(is_there.then(|| conversation.clone()).into_iter().collect())
+            },
+            holds: &|_| true,
+            now: &|| 0,
+            sleep: &|_| panic!("nobody is out"),
+            stops: &|| false,
+            stirs: &|| Ok(false),
+            tell: &|_, _| panic!("nobody is out"),
+        };
+        let is_out = |it: &Negotiated| matches!(it, Negotiated::Nobody(_));
+        // The stand-in answers the first part, and nobody the second one.
+        let ended = waits.through(is_out, || {
+            round.negotiate(&|call, _, request| {
+                Ok(if (call.reviewer.as_str(), call.part) == (STAND_IN, 1) {
+                    all_repairs(request)
+                } else {
+                    brought("no position".to_owned())
+                })
+            })
+        });
+        assert!(matches!(ended, Ok((Negotiated::Nobody(_), false))));
+        // The role at the first part, both parts of the stand-in, and the new attempts.
+        assert_eq!(round.calls().len(), 2 + 3 + 4);
+        let again = |waits: &Waits<'_>| {
+            waits.through(is_out, || {
+                round.negotiate(&|_, _, request| Ok(all_repairs(request)))
+            })
+        };
+        assert!(matches!(again(&waits), Ok((Negotiated::Nobody(_), false))));
+        assert_eq!(round.calls().len(), 0);
+        let waits = Waits {
+            run: "run-2",
+            ..waits
+        };
+        assert_eq!(again(&waits), Ok((Negotiated::Answered, false)));
+        assert_eq!(round.calls().len(), 1);
     }
 
     /// Without a stand-in an outage is told, and leaves nothing behind (#9563).

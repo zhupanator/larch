@@ -13,6 +13,7 @@ mod repair_children_tests {
         epic_snapshot::folder,
         progress::begin,
         repair_children::{Next, Reviewed, answered, is_kept_private, next},
+        room,
     };
     use larch_core::implement_epic::{
         forge::{AccessTier, Account, FailureKind, ForgeKind, RunForge},
@@ -27,7 +28,9 @@ mod repair_children_tests {
     };
     use larch_core::review_engine::subject::Severity;
     use larch_test_support::{CallHook, LostWrite};
-    use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration};
+    use std::{
+        collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration,
+    };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     type Done = Result<(Next, Vec<String>), String>;
@@ -232,7 +235,7 @@ mod repair_children_tests {
         fn composed(&self) -> String {
             let run = &self.epic.world.run;
             let state = state_to_write(run, "").expect("state");
-            let known = std::collections::BTreeMap::new();
+            let known = BTreeMap::new();
             let forge = &*self.epic.world.forge;
             let written = block_on(composed(forge, run, state, "", (false, None), &known));
             written.expect("body").body
@@ -1160,6 +1163,8 @@ mod repair_children_tests {
         if !is_private && !unreadable_step(&rounds.epic.world.run) {
             return;
         }
+        // Its number is as long as the one that the checks before the filing take.
+        rounds.epic.world.forge.state().next_number = 9_999_900;
         let of = [1, 2, 3, 4, 5, 6, 7, 8];
         let one = [group(
             &format!("1 in {}", n.app),
@@ -1187,7 +1192,10 @@ mod repair_children_tests {
         assert_eq!(rounds.created().len(), 1);
         let body = rounds.composed();
         assert!(body.contains(WHAT_PRIVATE), "{body}");
-        assert!(body.len() <= limit, "{} {limit}", body.len());
+        // What is written now fits as well, to the last character.
+        let (forge, run) = (&*rounds.epic.world.forge, &rounds.epic.world.run);
+        let table = rounds.table();
+        block_on(room::check(forge, run, &table, &BTreeMap::new())).expect("room");
     }
 
     /// #10683: the check for room knows from its caller what isn't filed yet.

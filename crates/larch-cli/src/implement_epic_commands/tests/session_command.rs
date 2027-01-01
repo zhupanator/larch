@@ -486,6 +486,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                     modified(&file).expect("file") + Duration::from_secs(1),
                 )
                 .expect("time"),
+                written: None,
             };
             let dir = self.step_dir(step);
             fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");

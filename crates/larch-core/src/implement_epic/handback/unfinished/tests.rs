@@ -148,6 +148,7 @@ mod unfinished_tests {
             path: "/h".to_owned(),
             verdict: "agreed".to_owned(),
             when: when.parse().expect("time"),
+            written: None,
         };
         assert!(!kept.finished_by(None));
         assert!(!kept.finished_by(Some(&receipt("2026-12-25T12:00:00Z"))));

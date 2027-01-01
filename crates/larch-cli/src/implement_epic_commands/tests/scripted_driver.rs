@@ -1014,6 +1014,8 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "A call that returns at once, saying that the agent was started, is no end",
             "- `working <why>`: the agent still works, or larch can't tell, and nothing ended.",
             "The session agent's own is its end (Step 3), whatever it carries.",
+            // #10628
+            "Where it is `session <n>`, send that agent `inbox` by its id",
         ] {
             assert!(step.contains(rule), "{rule}");
         }

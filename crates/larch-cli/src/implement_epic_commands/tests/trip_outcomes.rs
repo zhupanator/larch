@@ -735,7 +735,12 @@ mod trip_outcomes_tests {
             looped.start();
             let printed = end(&looped, true);
             assert!(printed[0].starts_with("stop\tcancelled\t"), "{printed:?}");
-            assert!(printed[1].starts_with("resume\t"), "{printed:?}");
+            // It began no run, and no record shows its agent.
+            assert!(
+                printed[1].starts_with("still\t`session 1`: "),
+                "{printed:?}"
+            );
+            assert!(printed[2].starts_with("resume\t"), "{printed:?}");
             assert_eq!(terminals(&printed), ["lifecycle-cancel"]);
 
             // A run limit used up.

@@ -2220,8 +2220,49 @@ pub fn emit(result: Verb) -> ExitCode {
     }
 }
 
+/// Refuse a verb of a cancelled session's agent (#10628), by its handle or `--run`. What
+/// ends its work goes on: a job, which stops by itself where it may, and the verbs that
+/// stop jobs, clean, count costs or set the limit.
+fn refuse_cancelled(command: &ImplementEpicCommand) -> Result<(), String> {
+    use ImplementEpicCommand as C;
+    if matches!(
+        command,
+        C::Land(_)
+            | C::Advance(AdvanceArgs { drop: None, .. })
+            | C::ReviewFirst(ReviewFirstArgs { in_job: true, .. })
+            | C::Chore(_)
+            | C::ReformatDo(_)
+            | C::ReformatCheck(_)
+            | C::EpicSnapshot(_)
+            | C::GrandReview(_)
+            | C::GrandCheck(_)
+            | C::GrandResolve(_)
+            | C::PostMerge(PostMergeArgs { reported: None, .. })
+            | C::CheckWorker(_)
+            | C::StopJobs(_)
+            | C::Clean(_)
+            | C::Price(_)
+            | C::RecordSession(_)
+            | C::Tripwire(_)
+    ) {
+        return Ok(());
+    }
+    let Some(Ok(run)) = named_run(command).map(Run::open) else {
+        return Ok(());
+    };
+    if !ledger::is_cancelled(&run)? {
+        return Ok(());
+    }
+    Err(format!(
+        "session {} has ended, since {}: end your turn, and start, send, push and write nothing more",
+        run.session().0,
+        ledger::CANCELLATION
+    ))
+}
+
 fn dispatch(command: ImplementEpicCommand) -> Verb {
     refuse_protocol(&command)?;
+    refuse_cancelled(&command)?;
     if let Some(root) = installation::admit_verb(&command)? {
         return Err(installation::hand_over(&root));
     }
@@ -2597,6 +2638,10 @@ pub struct Run {
     pub dir: PathBuf,
 }
 
+/// The run's record that its session winds down: the first drain's time and context,
+/// where one began it.
+const DRAINING: &str = "draining";
+
 impl Run {
     /// Open an existing run directory.
     ///
@@ -2648,6 +2693,20 @@ impl Run {
 
     pub fn exists(&self, name: &str) -> bool {
         self.path(name).exists()
+    }
+
+    /// Whether the session winds down: it begins nothing more.
+    #[must_use]
+    pub fn drains(&self) -> bool {
+        self.exists(DRAINING)
+    }
+
+    /// Have the session wind down, by the first `record` of it, which stays.
+    ///
+    /// # Errors
+    /// Fails on a file error other than the record existing.
+    fn drain(&self, record: &str) -> Result<(), String> {
+        watching::keep_first(&self.path(DRAINING), record)
     }
 
     /// The epic reference.

@@ -791,7 +791,7 @@ pub fn next(run: &Run) -> Verb {
         waiting: &waiting,
         running: &running,
         agents: settings.agents,
-        draining: run.exists("draining"),
+        draining: run.drains(),
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,

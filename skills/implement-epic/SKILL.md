@@ -87,7 +87,7 @@ What stopped the session may stand after the first line, in this order. Relay ea
 - `tripped <limit> <which> <figure>` and `explained <text>`: the child, the work item or the skills average that passed the limit, or why that can't be said.
 - `raise <command>`, only where a higher limit helps: a new session keeps a child's or work item's earlier charges, so the operator runs it, with dollars above the `tripped` figure in place of `<dollars>`, before resuming. With no `raise` line, offer no limit.
 
-When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands.
+When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands. The session then starts and lands nothing more, but finishes a merge already sent. Relay each `still <what>` line: that agent or job may work until its next safe point. Where it is `session <n>`, send that agent `inbox` by its id, the part after `agent-`: its next command tells it to end. If you can't, say that only the operator can stop it.
 
 A `resume` line with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 

@@ -150,6 +150,8 @@ pub mod whole_epic_tests {
         /// it runs, and with `after <job>` once it ran and nobody has heard of it: `true`
         /// ends [`Self::goes`] there.
         pub halts: RefCell<Halts>,
+        /// The next merge has the operator cancel while the forge makes it.
+        pub cancels: Cell<bool>,
     }
 
     /// The words after the launcher of the installation, which a job's command begins with.
@@ -303,6 +305,7 @@ pub mod whole_epic_tests {
                 jobs: RefCell::default(),
                 waits: Cell::default(),
                 halts: RefCell::new(Box::new(|_| false)),
+                cancels: Cell::new(false),
             }
         }
 
@@ -526,8 +529,13 @@ pub mod whole_epic_tests {
             state.default_ci.insert(of_main, [Some(after)].into());
             state.merge_commits.insert(self.pr(&change), merged.clone());
             let pushed = own.clone();
+            let cancelled = self.cancels.take().then(|| self.host.run.path("cancelled"));
             let hook = move || {
                 git(&pushed, &["push", "-q", "origin", "merged:main"]);
+                // The operator's cancellation comes while the forge merges.
+                if let Some(file) = cancelled {
+                    fs::write(file, "").expect("the mark");
+                }
             };
             state
                 .before

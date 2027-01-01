@@ -217,7 +217,8 @@ pub struct Request {
     pub made: i64,
     pub given: Option<i64>,
     pub acknowledged: Option<Acknowledged>,
-    /// When the agent was asked to end its turn.
+    /// When the agent was asked to end its turn. Of the repair of a default branch, which
+    /// has no time of its own: since when its agent is silent.
     pub asked: Option<i64>,
     /// What may still act, once the agent has no more time.
     pub over: Option<String>,

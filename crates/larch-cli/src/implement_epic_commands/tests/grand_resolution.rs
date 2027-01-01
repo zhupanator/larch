@@ -1032,6 +1032,27 @@ mod grand_resolution_tests {
         }
     }
 
+    /// A note for the docs isn't written by other words of a landed PR (#10685).
+    #[test]
+    fn a_note_isnt_written_by_a_landed_prs_words() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            script.lands = Box::new(|_| Lands::Reworded);
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            first_child(&play);
+            assert!(play.land());
+            play.job().expect("grand-resolve");
+            let told = play.told("h1");
+            assert!(
+                told.iter()
+                    .all(|it| it.means != Means::Docs || it.there.is_err())
+            );
+        }
+    }
+
     /// A remedy that merged before it could be taken back counts.
     #[test]
     fn a_remedy_that_merged_meanwhile_is_checked() {

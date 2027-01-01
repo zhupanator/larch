@@ -66,14 +66,16 @@ pub(super) fn is_over(run: &Run, step: &Step) -> Result<bool, String> {
     Ok(!texts.of(&step.name).is_empty() && texts.is_over(&step.name, &named(run, step)?))
 }
 
-/// The PRs of which `step` replaced what they say.
+/// The PRs of which `step` replaced what they say, or may have: a write that was cut off
+/// can have come there.
 ///
 /// # Errors
 /// The record can't be read.
 pub(super) fn replaced(run: &Run, step: &str) -> Result<Vec<String>, String> {
     let texts = texts(run)?;
     let all = texts.entries.iter();
-    let own = all.filter(|it| it.step == step && matches!(it.state, State::Replaced(_)));
+    let own = all
+        .filter(|it| it.step == step && matches!(it.state, State::Writing(_) | State::Replaced(_)));
     Ok(own.map(|it| it.pr.clone()).collect())
 }
 

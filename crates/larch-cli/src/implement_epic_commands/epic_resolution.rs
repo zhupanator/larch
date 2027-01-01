@@ -1256,6 +1256,10 @@ impl Job<'_> {
             return Ok(());
         }
         let mut prs = self.prs_of(&steps)?;
+        for step in &steps {
+            // What a landed one says was repaired there, with no PR (#10685).
+            prs.extend(own_text::replaced(self.run, &step.name)?);
+        }
         prs.extend(merged);
         let mut seen = BTreeSet::new();
         prs.retain(|it| seen.insert(it.clone()));
@@ -1275,7 +1279,7 @@ impl Job<'_> {
         Ok(())
     }
 
-    /// The PRs that `steps` landed, and those of which they replaced the words.
+    /// The PRs that `steps` landed.
     fn prs_of(&self, steps: &[Step]) -> Result<Vec<String>, String> {
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let mut all = Vec::new();
@@ -1287,8 +1291,6 @@ impl Job<'_> {
                 own.extend(already_done::of(&step.note).map(str::to_owned));
             }
             all.extend(own);
-            // What a landed one says was repaired there, with no PR (#10685).
-            all.extend(own_text::replaced(self.run, &step.name)?);
         }
         Ok(all)
     }

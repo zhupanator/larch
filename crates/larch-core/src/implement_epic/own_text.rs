@@ -13,7 +13,10 @@ use super::{
     landed::digest,
     relocation::rename_project,
 };
-use crate::{private_key_line, review_engine::examined::DESCRIPTIONS};
+use crate::{
+    private_key_line,
+    review_engine::examined::{DESCRIPTIONS, SOURCES},
+};
 use serde::{Deserialize, Serialize};
 
 /// The longest title that both forges take, in characters.
@@ -116,9 +119,6 @@ pub fn same(one: &ChangeText, other: &ChangeText) -> bool {
     plain(one) == plain(other)
 }
 
-/// The folder in which the review reads the epic's issues.
-const SOURCES: &str = "epic/sources/";
-
 /// Each name that the PR or the issue `one` had before the `moves` of projects, and today's.
 fn names_of(one: &str, moves: &[(String, String)]) -> Vec<String> {
     let mut all = vec![one.to_owned()];
@@ -140,18 +140,26 @@ pub fn names(finding: &str, pr: &str, moves: &[(String, String)]) -> bool {
     all.any(|it| finding.contains(&format!("{DESCRIPTIONS}{}.md", file_name(&it))))
 }
 
+/// The file with the text of the issue `it`.
+fn source(it: &str) -> String {
+    format!("{SOURCES}{}.md", file_name(it))
+}
+
 /// Whether `finding` names the PR or the issue `one`, by its file or its reference, so that
 /// it can be about the text of the issue or a comment.
 #[must_use]
 pub fn mentions(finding: &str, one: &str, moves: &[(String, String)]) -> bool {
     let whole = |it: &str| {
-        let mut rest = finding
-            .match_indices(it)
-            .map(|(at, _)| &finding[at + it.len()..]);
-        rest.any(|rest| !rest.starts_with(|next: char| next.is_ascii_digit()))
+        finding.match_indices(it).any(|(at, _)| {
+            let (before, after) = (&finding[..at], &finding[at + it.len()..]);
+            let longer = |one: char| one.is_alphanumeric() || "/.-_".contains(one);
+            !before.ends_with(longer) && !after.starts_with(|one: char| one.is_ascii_digit())
+        })
     };
+    // An MR has no such file, and that of the issue with its number has the same name.
+    let read = |it: &str| !it.contains('!') && finding.contains(&source(it));
     let mut all = names_of(one, moves).into_iter();
-    all.any(|it| whole(&it) || finding.contains(&format!("{SOURCES}{}.md", file_name(&it))))
+    all.any(|it| whole(&it) || read(&it))
 }
 
 /// What of `text` is larch's own record: each of its comments, and all between one that
@@ -456,6 +464,7 @@ mod tests {
             ("a comment on acme/app#12, the second", true),
             ("old/app#12", true),
             ("acme/app#123", false),
+            ("other/acme/app#12", false),
             ("epic/changes/acme~app+12.md", false),
         ] {
             assert_eq!(

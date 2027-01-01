@@ -114,7 +114,9 @@ mod debugged_tests {
                     let file = rest.split(' ').next_back().expect("its file");
                     assert!(fs::read_to_string(file).expect("it").contains(ISSUE));
                     let form = "anomaly --handle <handle> --entry <entry> --filed <issue>";
-                    let given = [("<entry>", "A1"), ("<issue>", ISSUE)];
+                    // As the text has it: the report names the session.
+                    assert!(rules.contains("`1.A2` for `A2 of session 1`"));
+                    let given = [("<entry>", "1.A1"), ("<issue>", ISSUE)];
                     by_the_rules(&whole, &rules, form, &given);
                     whole.by_the_text("inbox --handle <handle> --done <ids>", &[("<ids>", id)]);
                     reports += 1;

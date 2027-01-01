@@ -21,11 +21,10 @@ const PANEL: &str = "skills/implement-epic/panel.tsv";
 const PRICES: &str = "skills/implement-epic/panel-prices.tsv";
 
 /// The briefs of every role, the judge's and the shared review texts included.
-const BRIEFS: [Text; 24] = shipped![
+const BRIEFS: [Text; 23] = shipped![
     "agents/epic-child-owner.md",
     "agents/epic-driver.md",
     "agents/epic-session.md",
-    "skills/implement-epic/references/v3/debugged.md",
     "skills/implement-epic/references/v3/grand-driver.md",
     "skills/implement-epic/references/v3/owner.md",
     "skills/implement-epic/references/v3/scope-child.md",
@@ -53,9 +52,14 @@ const TABLES: [Text; 2] = shipped![
     "skills/implement-epic/panel-prices.tsv",
 ];
 
+/// What the session of a debugged run reads besides.
+const DEBUGGED: [Text; 1] = shipped!["skills/implement-epic/references/v3/debugged.md"];
+/// Its path below the installation's root.
+pub const DEBUGGED_RULES: &str = DEBUGGED[0].0;
+
 /// Every file with what the executable was built with.
 pub fn shipped() -> impl Iterator<Item = Text> {
-    BRIEFS.into_iter().chain(TABLES)
+    BRIEFS.into_iter().chain(DEBUGGED).chain(TABLES)
 }
 
 /// Everything that the installation read by `read`, which takes a path below its

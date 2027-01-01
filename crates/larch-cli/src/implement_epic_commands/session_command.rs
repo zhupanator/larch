@@ -371,16 +371,12 @@ impl Driver<'_> {
             return one_owner::keep_mode(self.run, mode);
         }
         if let Some(name) = &args.done {
-            if let Some(entry) = name.strip_prefix(NOTICE) {
+            if let Some(entry) = notice_of(name) {
                 return debugging::pass_on(self.run, &[entry.to_owned()]).map(drop);
             }
             return self.recorded(name);
         }
-        if args
-            .failed
-            .as_ref()
-            .is_some_and(|it| it.starts_with(NOTICE))
-        {
+        if args.failed.as_deref().and_then(notice_of).is_some() {
             // It stays unsent, so the hand-back tells of it.
             return Ok(());
         }
@@ -953,7 +949,7 @@ impl Driver<'_> {
         };
         let run = self.run_dir();
         let output = file("stdout.log");
-        let then = format!("then session --run {run} --done {name}");
+        let then = self.done_line(&name);
         if !Path::new(&output).exists() {
             let why = "why its job left no output: once `--done`, it is made again".to_owned();
             view.acts
@@ -1170,8 +1166,19 @@ impl Driver<'_> {
         let (run, name) = (self.run_dir(), request.name());
         [
             format!("then session --run {run} --started {name} --agent <its id>"),
-            format!("or session --run {run} --failed {name} --why <what the host answered>"),
+            self.failed_line(&name),
         ]
+    }
+
+    /// What the session answers once it has done what `name` asks for.
+    fn done_line(&self, name: &str) -> String {
+        format!("then session --run {} --done {name}", self.run_dir())
+    }
+
+    /// What it answers when the host's call for `name` failed.
+    fn failed_line(&self, name: &str) -> String {
+        let run = self.run_dir();
+        format!("or session --run {run} --failed {name} --why <what the host answered>")
     }
 
     fn confirm_act(&self, request: &Request) -> Act {
@@ -1229,14 +1236,13 @@ impl Driver<'_> {
             Ok(due) => due,
             Err(why) => return vec![Act::judge("debugger", &why)],
         };
-        let run = self.run_dir();
         let act = |[entry, mark, text]: [String; 3]| {
             let name = format!("{NOTICE}{entry}");
             let lines = vec![
                 "agent main".to_owned(),
                 format!("say {}", one_line(&text)),
-                format!("then session --run {run} --done {name}"),
-                format!("or session --run {run} --failed {name} --why <what the host answered>"),
+                self.done_line(&name),
+                self.failed_line(&name),
             ];
             Act::new(Kind::Send, &name, &mark, lines)
         };
@@ -2164,8 +2170,7 @@ impl Driver<'_> {
         let act = loop {
             view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
                 (Kind::Confirm, _) => 0,
-                (_, "state" | "inbox" | "continuation" | "red-main") => 1,
-                (Kind::Send, _) => 1,
+                (_, "state" | "inbox" | "continuation" | "red-main") | (Kind::Send, _) => 1,
                 (Kind::Start, name) if name.starts_with(RED) => 1,
                 (Kind::Start | Kind::Wake, _) => 2,
                 (Kind::Stop, _) => 3,
@@ -2208,7 +2213,7 @@ impl Driver<'_> {
             self.reply_asked(&act.name)?;
         }
         if act.kind == Kind::Send
-            && let Some(entry) = act.name.strip_prefix(NOTICE)
+            && let Some(entry) = notice_of(&act.name)
         {
             debugging::handed_over(self.run, entry)?;
         }
@@ -2316,6 +2321,13 @@ impl Driver<'_> {
             left: view.left(pass),
         })
     }
+}
+
+/// The entry of the bug that the action `name` hands over. A step can be called
+/// as such an action begins, and its jobs follow in the same way.
+fn notice_of(name: &str) -> Option<&str> {
+    name.strip_prefix(NOTICE)
+        .filter(|entry| debugging::is_entry(entry))
 }
 
 /// What became of a landed commit's owed check in one pass.

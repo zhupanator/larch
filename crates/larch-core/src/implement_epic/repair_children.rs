@@ -6,10 +6,12 @@
 //! names: it tells an issue that was filed and that no step records yet.
 
 use super::{
+    already_done,
     fell_short::FellShort,
     forge::Issue,
     going_on::Verified,
-    grand_review::{Finding, Findings, Reference, Repair, repaired_in},
+    grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
+    landed::merged_prs,
     lift::{note_parts, with_note},
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
@@ -204,12 +206,55 @@ impl Waits {
     }
 }
 
+/// The PRs in the code that the epic's review searched, each with the first cycle
+/// whose snapshot has it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Searched(BTreeMap<String, u8>);
+
+impl FromIterator<(u8, String)> for Searched {
+    fn from_iter<T: IntoIterator<Item = (u8, String)>>(all: T) -> Self {
+        let mut first = BTreeMap::new();
+        for (cycle, pr) in all {
+            let held = first.entry(pr).or_insert(cycle);
+            *held = cycle.min(*held);
+        }
+        Self(first)
+    }
+}
+
+impl Searched {
+    /// Whether any cycle's code has `pr`.
+    #[must_use]
+    pub fn has(&self, pr: &str) -> bool {
+        self.0.contains_key(pr)
+    }
+
+    /// Whether the code that `cycle` searched lacks a repair that `step` of `table`, or
+    /// another step for the same issue, still brings or has brought since.
+    fn lacks_work_of(&self, step: &Step, table: &StateTable, cycle: u8) -> bool {
+        let lacks = |pr: &String| self.0.get(pr).is_none_or(|first| *first > cycle);
+        let issue = step.issue.as_deref();
+        let all = issue.map_or_else(|| vec![step], |it| table.sharing(it));
+        all.into_iter().any(|it| {
+            // A PR from outside the epic is in no snapshot, and so tells nothing.
+            let other = already_done::of(&it.note).filter(|pr| {
+                let mut landed = table.steps.iter().flat_map(merged_prs);
+                landed.any(|one| one.eq_ignore_ascii_case(pr) && lacks(one))
+            });
+            !(it.state.is_finished() || it.state.is_landed())
+                || merged_prs(it).any(lacks)
+                || other.is_some()
+        })
+    }
+}
+
 /// A finding of the round that has no child yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Left<'a> {
     /// To be grouped.
     Group(Reference, &'a Finding),
-    /// The same defect was found before, and this step of the same cycle repairs it.
+    /// The same defect was found before, and this step of the same cycle repairs it: the
+    /// code that was read lacks that repair.
     Again(Reference, &'a Finding, String),
     /// No repair is possible: it stays open.
     Open(Reference),
@@ -238,34 +283,37 @@ pub(super) fn moved_defects<'a>(
 
 /// What of the findings at `place` no step of `table` repairs yet. `all` are the
 /// findings of every round, whole, and `moved` those of children that left the epic.
+/// A repair that is in the code which `place` read, by `searched`, didn't hold, so it
+/// repairs nothing that was found there.
 #[must_use]
 pub fn left<'a>(
     all: &'a [Findings],
     place: &Place,
     table: &StateTable,
     moved: &BTreeSet<Reference>,
+    searched: &Searched,
 ) -> Vec<Left<'a>> {
-    let mut held: BTreeMap<Reference, &str> = BTreeMap::new();
+    let mut held: BTreeMap<Reference, &Step> = BTreeMap::new();
     for step in &table.steps {
-        held.extend(
-            repaired_by(step)
-                .into_iter()
-                .map(|it| (it, step.name.as_str())),
-        );
+        held.extend(repaired_by(step).into_iter().map(|it| (it, step)));
     }
-    // A cycle's rounds read the same frozen code, which lacks the repairs of what
-    // the check before it left.
+    // Only the repairs of the same cycle are checked after this.
     // An operation of the resolution never counts on the repair of another.
     let cycle = |it: &&Findings| {
         let one = matches!(place.unit, Unit::Resolution { .. });
         repaired_in(&it.place) == repaired_in(place) && (!one || it.place == *place)
     };
+    let cycle_read = match place.unit {
+        Unit::Epic { cycle } | Unit::Repairs { cycle, .. } => cycle,
+        _ => u8::MAX,
+    };
     let mut before: BTreeMap<(&str, &ItemId), &str> = BTreeMap::new();
     for record in all.iter().filter(cycle) {
         for finding in &record.findings {
-            if let Some(step) = held.get(&record.reference(finding.number)) {
-                let defect = finding.first.as_ref().unwrap_or(&finding.defect);
-                before.insert((&record.project, defect), step);
+            if let Some(step) = held.get(&record.reference(finding.number))
+                && searched.lacks_work_of(step, table, cycle_read)
+            {
+                before.insert((&record.project, finding.known_as()), &step.name);
             }
         }
     }
@@ -296,6 +344,37 @@ pub fn left<'a>(
         }
     }
     found
+}
+
+/// The issues and PRs in its own project of each step of `table` that landed a repair of
+/// the same defect as `reference` and before it. That repair didn't hold.
+#[must_use]
+pub fn outlived(all: &[Findings], reference: &Reference, table: &StateTable) -> Vec<String> {
+    let Some(defect) = named(all, reference).map(Finding::known_as) else {
+        return Vec::new();
+    };
+    let is_earlier = |it: &Reference| {
+        it.project == reference.project
+            && it.order() < reference.order()
+            && named(all, it).is_some_and(|it| it.known_as() == defect)
+    };
+    let mut told = Vec::new();
+    // A new step is the first of the table.
+    for step in table.steps.iter().rev() {
+        let Some(issue) = (step.issue.as_deref())
+            .filter(|_| step.state.is_landed() && repaired_by(step).iter().any(is_earlier))
+        else {
+            continue;
+        };
+        let prs = merged_prs(step).map(String::as_str);
+        let prs = prs.chain(already_done::of(&step.note));
+        let mut prs = prs.filter(|it| project_of(it) == Some(&reference.project));
+        if let Some(first) = prs.next() {
+            let more: String = prs.map(|it| format!(", {it}")).collect();
+            told.push(format!("{issue}, by {first}{more}"));
+        }
+    }
+    told
 }
 
 /// The repairs in `table` that aren't merged, `issues` being their issues, each
@@ -358,6 +437,8 @@ pub struct Repaired<'a> {
     pub epic: &'a str,
     pub group: &'a Group,
     pub findings: Vec<(Reference, &'a Finding)>,
+    /// What [`outlived`] tells of each finding.
+    pub outlived: BTreeMap<Reference, Vec<String>>,
     pub waits: Waits,
 }
 
@@ -368,6 +449,10 @@ impl Repaired<'_> {
     pub fn is_private(&self) -> bool {
         let texts: Vec<&str> = self.group.texts().collect();
         self.findings.iter().any(|(_, it)| it.private) || is_private(&texts.join("\n"), [])
+    }
+
+    fn outlived(&self, reference: &Reference) -> &[String] {
+        self.outlived.get(reference).map_or(&[], Vec::as_slice)
     }
 
     /// The line by which its issue is known.
@@ -402,7 +487,7 @@ impl Repaired<'_> {
             );
         }
         let each = self.findings.iter().filter_map(|(reference, finding)| {
-            let (name, text) = private_text(reference, finding)?;
+            let (name, text) = private_text(reference, finding, self.outlived(reference))?;
             Some((name, text + &group))
         });
         each.collect()
@@ -493,7 +578,12 @@ impl Repaired<'_> {
         let mut blocks = Vec::new();
         let mut proofs = Vec::new();
         for (reference, finding) in &self.findings {
-            blocks.push(redacted(&block(reference, finding, finding.private))?);
+            blocks.push(redacted(&block(
+                reference,
+                finding,
+                self.outlived(reference),
+                finding.private,
+            ))?);
             let told = finding.told.as_ref().filter(|_| !finding.private);
             let proof = told.map_or("as its private text says.", |told| told.due.proof.as_str());
             proofs.push(redacted(&format!(
@@ -541,7 +631,7 @@ pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference])
 }
 
 /// One finding, without its text when it is `withheld`.
-fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
+fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld: bool) -> String {
     let heading = format!("### {}, {}", reference.name(), severity(finding.severity));
     let Some(told) = finding.told.as_ref().filter(|_| !withheld) else {
         return format!("{heading}\n\n{TEXT_KEPT}\n");
@@ -553,6 +643,12 @@ fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
         cited(&due.failure),
         cited(&due.required)
     );
+    for one in outlived {
+        let _ = write!(
+            text,
+            "\nAn earlier repair didn't hold, {one}. The defect was found again after it. Find out why before you repair it anew.\n"
+        );
+    }
     for FellShort { cycle, why } in &told.fell_short {
         let _ = write!(
             text,
@@ -578,16 +674,24 @@ fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
 /// The private file of one finding whose group isn't known here, `None` when its
 /// text isn't either.
 #[must_use]
-pub fn kept_alone(reference: &Reference, finding: &Finding) -> Option<(String, String)> {
-    let (name, text) = private_text(reference, finding)?;
+pub fn kept_alone(
+    reference: &Reference,
+    finding: &Finding,
+    outlived: &[String],
+) -> Option<(String, String)> {
+    let (name, text) = private_text(reference, finding, outlived)?;
     Some((name, format!("{text}\nWhere:\n\n{UNGROUPED}")))
 }
 
-fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, String)> {
+fn private_text(
+    reference: &Reference,
+    finding: &Finding,
+    outlived: &[String],
+) -> Option<(String, String)> {
     let told = finding.told.as_ref()?;
     let text = format!(
         "# Private: this goes into no issue, PR, commit or comment\n\n{}\nWhat shows a real repair:\n\n{}",
-        block(reference, finding, false),
+        block(reference, finding, outlived, false),
         cited(&told.due.proof)
     );
     Some((private_file(&reference.name()), text))

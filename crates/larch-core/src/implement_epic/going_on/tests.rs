@@ -12,7 +12,7 @@ mod going_on_tests {
             },
             grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open, operation},
             phases::{Phase, Position},
-            repair_children::noted,
+            repair_children::{Searched, noted},
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
@@ -58,6 +58,7 @@ mod going_on_tests {
         verified: Vec<Verified>,
         steps: Vec<Step>,
         moved: BTreeSet<Reference>,
+        searched: Vec<(u8, String)>,
         late: Vec<Late>,
         late_checked: Vec<LateChecked>,
         ended: Option<Position>,
@@ -187,19 +188,25 @@ mod going_on_tests {
             self
         }
 
-        fn try_course(&self) -> Result<Course, String> {
+        fn review<'a>(&'a self, table: &'a StateTable, searched: &'a Searched) -> Review<'a> {
             Review {
                 cycle: self.cycle,
                 rounds: &self.rounds,
                 findings: &self.findings,
                 verified: &self.verified,
-                table: &StateTable::new(self.steps.clone()),
+                table,
                 moved: &self.moved,
+                searched,
                 late: &self.late,
                 late_checked: &self.late_checked,
                 ended: self.ended,
             }
-            .course()
+        }
+
+        fn try_course(&self) -> Result<Course, String> {
+            let table = StateTable::new(self.steps.clone());
+            let searched = self.searched.iter().cloned().collect();
+            self.review(&table, &searched).course()
         }
 
         fn course(&self) -> Course {
@@ -212,6 +219,13 @@ mod going_on_tests {
 
         fn last(&self) -> String {
             self.course().decided.pop().expect("a decision").1
+        }
+
+        /// What is left, whatever is due.
+        fn harms_left(&self) -> Vec<Harm> {
+            let table = StateTable::new(self.steps.clone());
+            let searched = self.searched.iter().cloned().collect();
+            self.review(&table, &searched).harms()
         }
 
         fn harms(&self) -> Vec<Harm> {
@@ -443,6 +457,43 @@ mod going_on_tests {
         );
         played.child("b2", &["C2-R1-F1"], StepState::Done);
         assert_eq!(played.due(), [Action::Verify { cycle: 2 }]);
+    }
+
+    /// #10687: the check of cycle 1 left a defect, and cycle 2 finds it again in code that
+    /// has its repair.
+    #[test]
+    fn a_cycle_holds_until_a_repair_that_did_not_hold_has_a_new_one() {
+        let mut played = Played::new();
+        played.round(0, 1);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        played.verify(&["C1-R1-F1"], |_| ());
+        played.child("b2", &["C1-V-F1"], StepState::Done);
+        played.steps[1].mr = vec![format!("{APP}!b2")];
+        played.freeze().round(0, 0);
+        let was = played.findings[0].findings[0].clone();
+        let mut again = finding(&place(2, 1), 1, Severity::Blocking);
+        again.first = Some(was.defect);
+        played.findings[2].findings = vec![again];
+
+        // It landed after the freeze: the check of the cycle judges this very finding.
+        let mut late = played.clone();
+        assert_eq!(late.due(), [Action::Repair(place(2, 1))]);
+        late.steps[1].note = noted("", &["C1-V-F1", "C2-R1-F1"].map(name));
+        assert_eq!(late.due(), [Action::Verify { cycle: 2 }]);
+        late.verify(&["C2-R1-F1"], |_| ());
+        assert!(!late.harms_left().is_empty());
+
+        // The code of the round has it.
+        played.searched.push((2, format!("{APP}!b2")));
+        assert_eq!(played.due(), [Action::Repair(place(2, 1))]);
+        // As `add_step` does it: before the older ones.
+        played.child("b3", &["C2-R1-F1"], StepState::Doing);
+        let newest = played.steps.pop().expect("b3");
+        played.steps.insert(0, newest);
+        assert_eq!(played.due(), [wait(&["b3"])]);
+        played.finish();
+        played.verify(&[], |_| ());
+        assert_eq!(played.harms(), [], "the newest repair holds");
     }
 
     #[test]

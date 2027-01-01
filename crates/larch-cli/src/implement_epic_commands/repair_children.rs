@@ -33,8 +33,9 @@ use larch_core::{
         protocol,
         relocation::rename_project,
         repair_children::{
-            Beside, Left, PRIVATE_FILE, Repaired, Waits, keeps_back, kept_alone, left, marked,
-            marker as repair_marker, markers, noted, private_file, repaired_by, unmerged, waited,
+            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, keeps_back, kept_alone, left,
+            marked, marker as repair_marker, markers, noted, outlived, private_file, repaired_by,
+            unmerged, waited,
         },
         table::{StateTable, Step, StepState, project_of},
     },
@@ -68,6 +69,8 @@ pub struct Reviewed<'a> {
     pub all: &'a [Findings],
     /// Every project that the epic lands in.
     pub projects: &'a [String],
+    /// What the code had that each cycle searched.
+    pub searched: &'a Searched,
 }
 
 /// What the findings of a round need next.
@@ -508,7 +511,12 @@ impl<'a> Work<'a> {
     }
 
     fn left(&self, table: &StateTable) -> Vec<Left<'a>> {
-        left(self.reviewed.all, self.reviewed.place, table, &self.moved)
+        self.left_at(self.reviewed.place, table)
+    }
+
+    fn left_at(&self, place: &Place, table: &StateTable) -> Vec<Left<'a>> {
+        let Reviewed { all, searched, .. } = self.reviewed;
+        left(all, place, table, &self.moved, searched)
     }
 
     fn finding(&self, reference: &Reference) -> Option<&'a Finding> {
@@ -598,7 +606,8 @@ impl<'a> Work<'a> {
                 else {
                     continue;
                 };
-                match kept_alone(&reference, finding) {
+                let before = outlived(self.reviewed.all, &reference, table);
+                match kept_alone(&reference, finding, &before) {
                     Some(file) => self.keep_back(&step.name, &[file])?,
                     None => (self.lines).push(format!("untold\t{reference}\t{}", step.name)),
                 }
@@ -631,10 +640,13 @@ impl<'a> Work<'a> {
             Ok((it.clone(), finding))
         };
         let findings = group.findings.iter().map(told);
+        let table = self.run.table()?;
+        let before = |it: &Reference| (it.clone(), outlived(self.reviewed.all, it, &table));
         Ok(Repaired {
             epic,
             group,
             findings: findings.collect::<Result<_, String>>()?,
+            outlived: group.findings.iter().map(before).collect(),
             waits,
         })
     }
@@ -1067,7 +1079,9 @@ impl<'a> Work<'a> {
             let title = finding.told.as_ref().map_or("", |told| told.title.as_str());
             let why = "The review found the same defect again.";
             let group = alone(title, vec![reference], why);
-            let repaired = self.repaired(&epic, &group, Waits::default())?;
+            let mut repaired = self.repaired(&epic, &group, Waits::default())?;
+            // Nothing tells yet that the repair in this very step doesn't hold.
+            repaired.outlived.clear();
             if self
                 .join(&step, &repaired, &NewStep::default(), false)
                 .await?
@@ -1113,7 +1127,7 @@ impl<'a> Work<'a> {
         // The state may lack what an earlier round filed too.
         let places: BTreeSet<&Place> = self.reviewed.all.iter().map(|it| &it.place).collect();
         for place in places {
-            for one in left(self.reviewed.all, place, &table, &self.moved) {
+            for one in self.left_at(place, &table) {
                 if let Left::Group(it, _) | Left::Again(it, ..) | Left::Untold(it) = one {
                     unheld.insert(it);
                 }

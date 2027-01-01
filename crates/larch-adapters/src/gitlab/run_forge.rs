@@ -66,7 +66,7 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
-    redact_issue_text_outbound,
+    redact_issue_text_outbound, unknown_result,
 };
 use serde_json::Value;
 use std::{
@@ -623,10 +623,48 @@ const fn ci_state(status: &GitLabCiStatus, allow_failure: bool) -> CheckState {
     }
 }
 
+/// [`ci_state`] of a job or status that has ended or not. An end in a status that larch
+/// doesn't know is no result, which nobody waits for (#10724); one that may fail decides
+/// nothing. With what to say of it.
+pub fn end_state(
+    name: &str,
+    status: &GitLabCiStatus,
+    has_ended: bool,
+    allow_failure: bool,
+) -> (CheckState, Option<String>) {
+    match status {
+        GitLabCiStatus::Other(_) if has_ended && allow_failure => {
+            (CheckState::Done(Conclusion::Neutral), None)
+        }
+        GitLabCiStatus::Other(word) if has_ended => {
+            let why = unknown_result("job", name, "status", word);
+            (CheckState::Missing, Some(why))
+        }
+        status => (ci_state(status, allow_failure), None),
+    }
+}
+
+/// Refuse a read in which a job ended in a status that larch doesn't know, unless a
+/// failure of the code's own decides without it.
+fn known_ends(checks: &[Check]) -> Result<(), Failure> {
+    let decides = |check: &Check| check.required && check.failed() && check.infra.is_none();
+    let unknown = |check: &Check| {
+        let why = check.cause.as_ref()?;
+        (check.state == CheckState::Missing).then(|| why.clone())
+    };
+    match checks.iter().find_map(unknown) {
+        Some(why) if !checks.iter().any(decides) => {
+            Err(Failure::new(FailureKind::Contradicted, why))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Map one CI job to a check.
 #[must_use]
 pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
-    let state = ci_state(&job.status, job.allow_failure);
+    let has_ended = job.finished_at.is_some();
+    let (state, cause) = end_state(&job.name, &job.status, has_ended, job.allow_failure);
     let failed = matches!(state, CheckState::Done(Conclusion::Failure));
     let infra = if !failed {
         None
@@ -654,7 +692,7 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", job.id)),
         infra,
-        cause: None,
+        cause,
         producer: Producer::Unknown,
         optional: Optional::No,
     }
@@ -1351,6 +1389,7 @@ impl<'a> GitLabRunForge<'a> {
                 .iter()
                 .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
         );
+        known_ends(&checks)?;
         Ok((checks, retries))
     }
 
@@ -1634,6 +1673,7 @@ impl<'a> GitLabRunForge<'a> {
             }
             checks.push(check);
         }
+        known_ends(&checks)?;
         for check in &mut checks {
             check.state = gating_state(check.state, check.required);
         }

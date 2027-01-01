@@ -39,6 +39,18 @@ pub struct FailedJob {
     pub is_infra: bool,
 }
 
+/// What failed in one attempt of a run.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FailedJobs {
+    pub jobs: Vec<FailedJob>,
+    /// Another job shows no end, and its failure may be seen later.
+    pub is_partial: bool,
+}
+
+/// The attempts whose failures this machine has reported: `None` for a whole one, and the
+/// jobs dealt with for one of which another job may still fail.
+pub type Reported = BTreeMap<Seen, Option<BTreeSet<String>>>;
+
 /// What GitHub says about a repair's pull request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangeNow {
@@ -99,7 +111,7 @@ pub trait RepairForge: Send + Sync {
     /// The log of one check, `None` when it has none that can be read.
     fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>>;
     /// The jobs that failed in one attempt of a run.
-    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>>;
+    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, FailedJobs>;
     /// The log of `jobs` as [`failure_keys`] reads it, `None` when it is gone.
     fn log<'a>(&'a self, seen: Seen, jobs: &'a [String]) -> RunFuture<'a, Option<String>>;
     /// Run the failed jobs of a run again if `seen` is still its newest attempt.
@@ -307,7 +319,7 @@ pub async fn enter(
     forge: &dyn RepairForge,
     me: &Me<'_>,
     is_gone: IsGone<'_>,
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
 ) -> Result<Entered, Failure> {
     for _ in 0..TRIES {
         // The record comes first, so that it isn't newer than the runs.
@@ -362,7 +374,7 @@ async fn enter_once(
     forge: &dyn RepairForge,
     me: &Me<'_>,
     is_gone: IsGone<'_>,
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
     stored: Option<StoredClaim>,
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
@@ -568,11 +580,11 @@ async fn report(
     forge: &dyn RepairForge,
     read: &Read,
     runs: &[PushRun],
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
 ) -> Option<String> {
     // What GitHub doesn't list any more needs no memory.
     let listed: BTreeSet<_> = runs.iter().map(|own| own.run.database_id).collect();
-    reported.retain(|seen| listed.contains(&seen.run));
+    reported.retain(|seen, _| listed.contains(&seen.run));
     let Read::Green(green) = read else {
         return None;
     };
@@ -631,7 +643,7 @@ async fn failed_before(
             run: run.database_id,
             attempt,
         };
-        let jobs = forge.failed_jobs(seen).await?;
+        let jobs = forge.failed_jobs(seen).await?.jobs;
         if !jobs.is_empty() {
             return Ok(Some((seen, jobs)));
         }
@@ -913,7 +925,7 @@ async fn settled(forge: &dyn RepairForge, mut runs: Vec<WorkflowRun>) -> Result<
         };
         if red.is_final() {
             let seen = Seen::from(&red);
-            let jobs = forge.failed_jobs(seen).await?;
+            let jobs = forge.failed_jobs(seen).await?.jobs;
             return Ok(Settled::Red(red, seen, jobs));
         }
         if let Some((seen, jobs)) = failed_before(forge, &red.run, red.run.attempt).await? {

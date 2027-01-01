@@ -70,6 +70,9 @@ pub(super) const COSTS: &str = "costs";
 /// the second since which they are known to be silent.
 const SILENT: &str = "silent.tsv";
 
+/// How the line begins that says why a silent agent keeps its repair of a red default branch.
+pub(super) const KEPT_REPAIR: &str = "kept the repair of ";
+
 /// The step's folder of the clones of such agents.
 pub(super) const CLONES_LEFT: &str = "clones-left";
 
@@ -1550,7 +1553,8 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
             if replaced != Ok(true) {
                 let why = replaced.err();
                 let why = why.unwrap_or_else(|| "the merge it asked for hasn't ended".to_owned());
-                lines.push(format!("kept {}: {}", hold.who, one_line(&why)));
+                let why = one_line(&why);
+                lines.push(format!("{KEPT_REPAIR}{project} {}: {why}", hold.who));
                 let _ = writeln!(kept, "{key}{since}");
                 continue;
             }

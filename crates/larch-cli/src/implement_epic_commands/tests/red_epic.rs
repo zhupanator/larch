@@ -34,8 +34,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             checks::{judge, of_pipeline},
             claim::{Change, Claim, ClaimWrite, Repair, Seen, StoredClaim},
             enter::{
-                ChangeNow, Checked, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
-                Retry,
+                ChangeNow, Checked, Entry, FailedJob, FailedJobs, KnownIssue, PushRun, Reach,
+                RepairForge, Retry,
             },
             land::{Checks, LandForge, Look, Merge, Own, give_up},
         },
@@ -217,11 +217,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             done(None)
         }
 
-        fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
-            done(vec![FailedJob {
+        fn failed_jobs(&self, _: Seen) -> RunFuture<'_, FailedJobs> {
+            let job = FailedJob {
                 name: "proof".to_owned(),
                 is_infra: false,
-            }])
+            };
+            done(FailedJobs {
+                jobs: vec![job],
+                is_partial: false,
+            })
         }
 
         fn log<'a>(&'a self, _: Seen, _: &'a [String]) -> RunFuture<'a, Option<String>> {
@@ -637,7 +641,9 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             (own.change, own.is_queued) = (Some(commit(900)), true);
         });
         fs::write(&silent, &past).expect("an hour");
-        whole.goes();
+        let lines = whole.goes();
+        let why = "agent-id-red: the merge it asked for hasn't ended";
+        assert!(lines.iter().any(|line| line.ends_with(why)), "{lines:?}");
         assert_eq!(generation(), before);
         assert_eq!(since(), past);
         branch.state(|own| own.is_queued = false);

@@ -21,8 +21,9 @@ use super::{
     one_owner::{self, OWNER},
     outcomes, outside, progress, read_optional_file,
     recording::{RecordLock, StateLock},
-    recovering::{self, loop_of, may_act},
+    recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{forget_try, loop_file, next_waits, note_try},
+    repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -786,7 +787,8 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    line.starts_with("unanswered ") || line.starts_with("uncarried ")
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR];
+                    told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }
@@ -2387,6 +2389,10 @@ impl Driver<'_> {
                 made
             }
         };
+        if let Some(why) = repair_children::nothing_told(self.run, row)? {
+            deciding_alone::give_up_steps(self.run, std::slice::from_ref(&row.name), "", &why)?;
+            return Ok(true);
+        }
         save(&dir, &request)?;
         for name in unused_briefs(&dir, &request)? {
             larch_adapters::remove_file_if_present(&dir.join(name))?;

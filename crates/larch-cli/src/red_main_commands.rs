@@ -31,13 +31,12 @@ use larch_core::{
     machine_room, private_atomic_write, read_live_process_identity,
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
-        enter::{Entered, Entry, RepairForge, enter, is_green},
+        enter::{Entered, Entry, RepairForge, Reported, enter, is_green},
         land::{LandForge, Own, replace_agent},
     },
     validate_process_identity,
 };
 use std::{
-    collections::BTreeSet,
     fmt::Write as _,
     fs,
     os::unix::fs::DirBuilderExt as _,
@@ -573,15 +572,19 @@ impl Sessions {
         }
     }
 
-    fn reported(&self) -> BTreeSet<Seen> {
-        fs::read_to_string(self.directory.join(REPORTED_FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    fn reported(&self) -> Reported {
+        let text = fs::read_to_string(self.directory.join(REPORTED_FILE)).unwrap_or_default();
+        let whole = |seen: Vec<Seen>| seen.into_iter().map(|own| (own, None)).collect();
+        serde_json::from_str::<Vec<_>>(&text).map_or_else(
+            // An earlier larch kept the attempts alone.
+            |_| serde_json::from_str(&text).map_or_else(|_| Reported::new(), whole),
+            Reported::from_iter,
+        )
     }
 
-    fn keep_reported(&self, reported: &BTreeSet<Seen>) -> Result<(), String> {
-        let text = serde_json::to_string(reported).map_err(|error| error.to_string())?;
+    fn keep_reported(&self, reported: &Reported) -> Result<(), String> {
+        let all: Vec<_> = reported.iter().collect();
+        let text = serde_json::to_string(&all).map_err(|error| error.to_string())?;
         self.write(REPORTED_FILE, &text)
     }
 
@@ -701,10 +704,10 @@ fn make_private(directory: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOBODY, Sessions, answer, live, wait};
+    use super::{NOBODY, REPORTED_FILE, Sessions, answer, live, wait};
     use larch_core::red_main::{
         claim::{Seen, short_hash},
-        enter::{Entered, Entry},
+        enter::{Entered, Entry, Reported},
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
     use std::{
@@ -788,10 +791,15 @@ mod tests {
         let sessions = Sessions {
             directory: root.path().join("r"),
         };
-        assert_eq!(sessions.reported(), BTreeSet::new());
-        let all = BTreeSet::from([Seen { run: 7, attempt: 2 }, Seen { run: 9, attempt: 1 }]);
+        assert_eq!(sessions.reported(), Reported::new());
+        let (one, two) = (Seen { run: 7, attempt: 2 }, Seen { run: 9, attempt: 1 });
+        let jobs = BTreeSet::from(["tests".to_owned()]);
+        let all = Reported::from([(one, None), (two, Some(jobs))]);
         sessions.keep_reported(&all).expect("a file");
         assert_eq!(sessions.reported(), all);
+        let earlier = r#"[{"run":7,"attempt":2}]"#;
+        sessions.write(REPORTED_FILE, earlier).expect("a file");
+        assert_eq!(sessions.reported(), Reported::from([(one, None)]));
     }
 
     #[test]

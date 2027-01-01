@@ -264,8 +264,7 @@ pub async fn land(
         });
     }
     if claim.generation != agreed.generation {
-        let why = "nobody has reviewed it since this session has the claim";
-        return Ok(Landing::Unfit(why.to_owned()));
+        return outdated(changes, own, agreed.number).await;
     }
     let Agreed { number, head, .. } = agreed;
     let look = changes.look(number, Some(own.waited)).await?;
@@ -288,8 +287,18 @@ pub async fn land(
         ChangeNow::Open { head: at } => {
             return Ok(Landing::Unfit(format!("nobody has reviewed {at}")));
         }
-        ChangeNow::Merged { .. } => return Ok(Landing::Gone("it was merged at another head")),
-        ChangeNow::Closed => return Ok(Landing::Gone("somebody closed it")),
+        ChangeNow::Merged { .. } => {
+            return gone(
+                forge,
+                own,
+                agreed.generation,
+                "it was merged at another head",
+            )
+            .await;
+        }
+        ChangeNow::Closed => {
+            return gone(forge, own, agreed.generation, "somebody closed it").await;
+        }
     }
     let stopped = may.stopped()?;
     if is_submitted && look.is_queued {
@@ -342,6 +351,34 @@ pub async fn land(
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
         Merge::Refused(why) => hand_over(forge, own, change, why, agreed.generation).await,
     }
+}
+
+/// The answer to an agreement of a generation before: of a change that isn't open, as after
+/// [`gone`] whose answer was lost, and of any other.
+async fn outdated(changes: &dyn LandForge, own: Own<'_>, number: u64) -> Result<Landing, Failure> {
+    let look = changes.look(number, Some(own.waited)).await?;
+    if !matches!(look.now, ChangeNow::Open { .. }) {
+        return Ok(Landing::Gone("it was closed or merged before"));
+    }
+    let why = "nobody has reviewed it since this session has the claim";
+    Ok(Landing::Unfit(why.to_owned()))
+}
+
+/// What the change was is over for `why`, so the next one needs a branch of its own. That
+/// of a change which the claim names is renewed where the claim is read next.
+async fn gone(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    generation: u32,
+    why: &'static str,
+) -> Result<Landing, Failure> {
+    change_own(forge, own, &|claim| {
+        if claim.generation == generation && claim.repair == Repair::Working {
+            claim.start_over();
+        }
+    })
+    .await?;
+    Ok(Landing::Gone(why))
 }
 
 /// Leave a ready change to a session that may merge it, or to a person.

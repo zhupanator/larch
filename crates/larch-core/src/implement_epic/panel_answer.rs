@@ -175,27 +175,44 @@ pub(crate) fn quoted(text: &str) -> String {
 /// Why an answer was refused: the checker's words, and the answer's text
 /// they quote.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Fault(String);
+pub struct Fault {
+    marked: String,
+    /// Told to a retry in full.
+    whole: bool,
+}
 
 impl std::fmt::Display for Fault {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&shown(&self.0))
+        formatter.write_str(&shown(&self.marked))
     }
 }
 
 impl Fault {
     #[must_use]
     pub const fn new(marked: String) -> Self {
-        Self(marked)
+        Self {
+            marked,
+            whole: false,
+        }
     }
 
-    /// The checker's own words, on one line and bounded, `…` where they
-    /// quote the answer: what a retry may be told (#9783).
+    /// A list that a retry needs to the end, however long: the checker's words
+    /// and names whose form it has checked, and no other text of the answer.
+    #[must_use]
+    pub const fn whole(list: String) -> Self {
+        Self {
+            marked: list,
+            whole: true,
+        }
+    }
+
+    /// The checker's own words, on one line and bounded, unless it is a
+    /// [`Self::whole`] list, `…` where they quote the answer: what a retry may be told (#9783).
     #[must_use]
     pub fn correction(&self) -> String {
         let mut text = String::new();
         let mut within = false;
-        for character in self.0.chars() {
+        for character in self.marked.chars() {
             if character == QUOTE[0] {
                 within = true;
                 text.push('…');
@@ -209,7 +226,7 @@ impl Fault {
                 });
             }
         }
-        if text.chars().count() > CORRECTION_CHARS {
+        if !self.whole && text.chars().count() > CORRECTION_CHARS {
             text = text.chars().take(CORRECTION_CHARS).collect();
             text.push('…');
         }

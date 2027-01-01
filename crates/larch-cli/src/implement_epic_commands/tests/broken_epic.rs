@@ -90,7 +90,7 @@ mod broken_epic_tests {
         }
 
         /// The session has ended, and what it started with it: the lines of the loop.
-        fn ends(&self) -> Vec<String> {
+        pub fn ends(&self) -> Vec<String> {
             let n = self.host.run.session().0;
             for (name, _) in self.host.live_jobs() {
                 self.host.lose_job(&name);
@@ -101,7 +101,7 @@ mod broken_epic_tests {
 
         /// The next session of the loop has the epic, with nothing but what the epic and
         /// the machine's files say.
-        fn follows(&mut self) {
+        pub fn follows(&mut self) {
             let n = self.host.run.session().0;
             (self.host.run, self.handle) = Host::handed(&self.host.looped, n + 1, None);
         }

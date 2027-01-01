@@ -21,7 +21,7 @@ use larch_core::{
         approvals::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
-        blockers::Link,
+        blockers::{Blocker, Link},
         ci::{
             ChangedFile, Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer,
             RequiredCheck, github_action_build, github_cancelled_needs, github_checkout_error,
@@ -3021,6 +3021,64 @@ impl GitHubRunForge<'_> {
             }
         }
         Ok(links)
+    }
+
+    /// The issue itself counts the open ones, so most items need one call. The
+    /// count has those too that the list keeps from this account.
+    async fn outside_blockers(&self, epic: &str, item: &str) -> Result<Vec<Blocker>, Failure> {
+        let (repository, number) = parts(item)?;
+        let issue = self.issue_answer(&repository, number).await?;
+        let count = |key: &str| {
+            let counts = issue.get("issue_dependencies_summary")?;
+            counts.get(key)?.as_u64()
+        };
+        if count("blocked_by") == Some(0) {
+            return Ok(Vec::new());
+        }
+        let path = route(
+            &repository,
+            &format!("issues/{number}/dependencies/blocked_by"),
+        );
+        let listed = match self.pages_complete(&path, None).await {
+            Ok(listed) => listed,
+            // The issue is there and counts none: this forge has no such links.
+            Err(why) if why.kind == FailureKind::NotFound && count("blocked_by").is_none() => {
+                return Ok(Vec::new());
+            }
+            Err(why) => return Err(why),
+        };
+        let open: Vec<Issue> = listed
+            .iter()
+            .map(issue_view)
+            .filter(|blocker| blocker.open)
+            .collect();
+        // Both counts, since one may have been closed between the two calls.
+        let more = |key: &str, shown: usize| {
+            count(key).is_some_and(|all| all > u64::try_from(shown).unwrap_or(u64::MAX))
+        };
+        let is_hidden = more("total_blocked_by", listed.len()) && more("blocked_by", open.len());
+        let children = if open.is_empty() {
+            Vec::new()
+        } else {
+            self.epic_children(epic).await?
+        };
+        let outside = open.into_iter().filter(|blocker| {
+            !children
+                .iter()
+                .any(|child| child.reference.eq_ignore_ascii_case(&blocker.reference))
+        });
+        Ok(outside
+            .map(|blocker| {
+                if parts(&blocker.reference).is_err() {
+                    return Blocker::hidden();
+                }
+                Blocker {
+                    reference: blocker.reference,
+                    title: blocker.title,
+                }
+            })
+            .chain(is_hidden.then(Blocker::hidden))
+            .collect())
     }
 
     /// An epic in an epic is an issue here.

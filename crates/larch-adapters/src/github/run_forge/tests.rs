@@ -2676,6 +2676,81 @@ pub(super) mod github_run_forge_tests {
         assert_eq!(other_parent(denied.clone(), &message), denied);
     }
 
+    /// What blocks `o/r#7`, a child of `o/r#1` beside `o/r#8`, by these `answers`, and
+    /// how many calls that took (#10673).
+    fn blockers_by(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+    ) -> (Result<Vec<Blocker>, FailureKind>, usize) {
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        runtime.block_on(async {
+            let (service, log) = scripted(answers);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let found = forge.outside_blockers("o/r#1", "o/r#7").await;
+            let calls = log.lock().expect("log").len();
+            (found.map_err(|why| why.kind), calls)
+        })
+    }
+
+    #[test]
+    fn an_items_open_blockers_outside_its_epic_are_read_in_few_calls() {
+        const LIST: &str = "/repos/o/r/issues/7/dependencies/blocked_by";
+        let counted = |open: u64, all: u64| {
+            let mut issue = epic_issue();
+            issue["issue_dependencies_summary"] =
+                json!({"blocked_by": open, "total_blocked_by": all});
+            ("GET", "/repos/o/r/issues/7", 200, issue)
+        };
+        let item = |repository: &str, number: u64, state: &str| {
+            json!({
+                "number": number, "state": state, "title": format!("No. {number}"),
+                "repository_url": format!("https://api.github.com/repos/{repository}"),
+            })
+        };
+        let children = || {
+            let children = json!([item("o/r", 7, "open"), item("o/r", 8, "open")]);
+            ("GET", "/repos/o/r/issues/1/sub_issues", 200, children)
+        };
+        let far = Blocker {
+            reference: "p/q#5".to_owned(),
+            title: "No. 5".to_owned(),
+        };
+
+        assert_eq!(blockers_by(vec![counted(0, 3)]), (Ok(vec![]), 1));
+        let listed = json!([
+            item("O/R", 8, "open"),
+            item("p/q", 5, "open"),
+            item("p/q", 6, "closed")
+        ]);
+        let list = |shown: &Value| ("GET", LIST, 200, shown.clone());
+        // Another repository's counts; a child and a closed one don't.
+        let answers = vec![counted(2, 3), list(&listed), children()];
+        assert_eq!(blockers_by(answers), (Ok(vec![far.clone()]), 3));
+        // One more than the list shows.
+        let answers = vec![counted(3, 4), list(&listed), children()];
+        assert_eq!(blockers_by(answers).0, Ok(vec![far, Blocker::hidden()]));
+        // One was closed after the count, and hidden ones are closed.
+        let closed = json!([item("p/q", 6, "closed")]);
+        for (open, all) in [(1, 1), (0, 2)] {
+            let answers = vec![counted(open, all), list(&closed)];
+            assert_eq!(blockers_by(answers).0, Ok(vec![]));
+        }
+
+        // A forge without such links, and a list that can't be read.
+        let plain = || ("GET", "/repos/o/r/issues/7", 200, epic_issue());
+        assert_eq!(blockers_by(vec![plain()]).0, Ok(vec![]));
+        assert_eq!(
+            blockers_by(vec![counted(1, 1)]).0,
+            Err(FailureKind::NotFound)
+        );
+        let refused = ("GET", LIST, 403, json!({"message": "Forbidden"}));
+        assert_eq!(
+            blockers_by(vec![plain(), refused]).0,
+            Err(FailureKind::Denied)
+        );
+        assert_eq!(blockers_by(vec![]).0, Err(FailureKind::NotFound));
+    }
+
     #[test]
     fn a_person_close_names_the_last_closer() {
         let events = [

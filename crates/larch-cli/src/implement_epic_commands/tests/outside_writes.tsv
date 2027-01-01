@@ -74,6 +74,7 @@ op	mr_state	read
 op	newest_issues	read
 op	open_changes	read
 op	open_issues	read
+op	outside_blockers	read
 op	parent_of	read
 op	post_comment	write
 op	post_note	write

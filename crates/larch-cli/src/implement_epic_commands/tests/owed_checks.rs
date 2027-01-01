@@ -459,6 +459,19 @@ mod owed_checks_tests {
                 outcome.lines[0],
                 "pipeline unknown the forge does not show it"
             );
+
+            // #10716: no hour for answers that contradict each other.
+            let other = Fixture::new(kind);
+            other.lands();
+            other.lib_is_green();
+            for _ in 0..limits::CI_READ_TRIES {
+                let forge = &other.looped.world.forge;
+                forge.script_refusal("default_ci", FailureKind::Contradicted, "`a` goes on");
+            }
+            let told = other.wait('a').lines;
+            assert_eq!(told[0], "pipeline unknown contradicted: `a` goes on");
+            assert!(other.pace.now() < 1_000_000 + 300, "{}", other.pace.now());
+            assert_eq!(other.anomalies(), 1);
             assert_eq!(fixture.anomalies(), 1);
             let finished = fixture.finishes();
             assert_eq!(finished.code, 0);

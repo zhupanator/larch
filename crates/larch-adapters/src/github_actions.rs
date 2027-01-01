@@ -9,10 +9,11 @@ use http_body::Body;
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use larch_core::{
-    CheckBucket, CheckRun, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsFuture,
-    GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef, GitHubService,
-    ProcessCancellation, PullRequestCiState, PullRequestMergeState, WorkflowDispatchRequest,
-    WorkflowJob, WorkflowLogArchive, WorkflowRun, WorkflowRunFilters,
+    COMPLETED, CheckBucket, CheckRun, GitHubActionsError, GitHubActionsErrorKind,
+    GitHubActionsFuture, GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef,
+    GitHubService, ProcessCancellation, PullRequestCiState, PullRequestMergeState,
+    WorkflowDispatchRequest, WorkflowJob, WorkflowLogArchive, WorkflowRun, WorkflowRunFilters,
+    settled_status,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -75,6 +76,8 @@ struct JobDto {
     status: String,
     conclusion: Option<String>,
     #[serde(default, deserialize_with = "optional_timestamp")]
+    created_at: Option<Timestamp>,
+    #[serde(default, deserialize_with = "optional_timestamp")]
     started_at: Option<Timestamp>,
     #[serde(default, deserialize_with = "optional_timestamp")]
     completed_at: Option<Timestamp>,
@@ -125,6 +128,13 @@ fn elapsed(started: Timestamp, completed: Timestamp) -> Option<Duration> {
 
 impl JobDto {
     fn into_core(self) -> WorkflowJob {
+        let status = settled_status(
+            &self.status,
+            self.conclusion.as_deref(),
+            self.completed_at.as_ref(),
+            [self.created_at.as_ref(), self.started_at.as_ref()],
+        )
+        .to_owned();
         let wall_clock_seconds =
             self.started_at
                 .zip(self.completed_at)
@@ -135,7 +145,7 @@ impl JobDto {
                 });
         WorkflowJob {
             name: self.name,
-            status: self.status,
+            status,
             conclusion: self.conclusion,
             wall_clock_seconds,
         }
@@ -192,7 +202,14 @@ struct CheckDto {
 
 impl CheckDto {
     fn into_core(self) -> CheckRun {
-        let bucket = check_bucket(&self.status, self.conclusion.as_deref());
+        let status = settled_status(
+            &self.status,
+            self.conclusion.as_deref(),
+            self.completed_at.as_ref(),
+            [self.started_at.as_ref(), None],
+        )
+        .to_owned();
+        let bucket = check_bucket(&status, self.conclusion.as_deref());
         let wall_clock_seconds = self
             .started_at
             .zip(self.completed_at)
@@ -200,7 +217,7 @@ impl CheckDto {
             .map(|duration| duration.as_secs());
         CheckRun {
             name: self.name,
-            status: self.status,
+            status,
             conclusion: self.conclusion,
             details_url: self.details_url,
             description: None,
@@ -211,7 +228,7 @@ impl CheckDto {
 }
 
 fn check_bucket(status: &str, conclusion: Option<&str>) -> CheckBucket {
-    if status != "completed" {
+    if status != COMPLETED {
         return CheckBucket::Pending;
     }
     match conclusion {
@@ -1435,6 +1452,41 @@ mod tests {
             .filter(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim())
             .collect()
+    }
+
+    /// The reader of `/implement` (#10716).
+    #[test]
+    fn a_job_or_check_with_an_end_has_ended_whatever_its_status_says() {
+        let entry = |start: &str| {
+            format!(
+                r#"{{"name":"a","status":"in_progress","conclusion":"failure","started_at":"{start}","completed_at":"2026-01-01T00:01:00Z"}}"#
+            )
+        };
+        let (over, again) = (entry("2026-01-01T00:00:00Z"), entry("2026-01-01T00:02:00Z"));
+        let json = "application/json";
+        let none = r#"{"state":"pending","total_count":0,"statuses":[]}"#;
+        let jobs = format!(r#"{{"jobs":[{over},{again}]}}"#);
+        let checks = format!(r#"{{"check_runs":[{over},{again}]}}"#);
+        let (jobs, checks): (&'static str, &'static str) = (jobs.leak(), checks.leak());
+        let responses = vec![
+            response(200, json, jobs),
+            response(200, json, none),
+            response(200, json, checks),
+        ];
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        runtime.block_on(async move {
+            let service = queued_service(responses);
+            let (repository, cancellation) = (repository(), crate::runtime::Cancellation::new());
+            let jobs = service.workflow_jobs(&repository, 1, &cancellation).await;
+            let jobs = jobs.expect("jobs");
+            assert_eq!(jobs[0].status, "completed");
+            assert_eq!(jobs[1].status, "in_progress");
+            let checks = service.check_runs(&repository, "abc", &cancellation).await;
+            let buckets: Vec<CheckBucket> = (checks.expect("checks").iter())
+                .map(|check| check.bucket)
+                .collect();
+            assert_eq!(buckets, [CheckBucket::Fail, CheckBucket::Pending]);
+        });
     }
 
     #[test]

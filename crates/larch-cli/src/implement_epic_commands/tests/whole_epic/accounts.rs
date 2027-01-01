@@ -134,6 +134,7 @@ mod accounts_tests {
             }
         }
         let lines = render(&inputs);
+        assert_eq!(named_as_people(&lines.join("\n")), Vec::<String>::new());
         let cents = |text: &str| {
             let text = text
                 .trim_start_matches(['≥', '?', ' '])
@@ -167,6 +168,37 @@ mod accounts_tests {
             add(&row["k there in/cached/out"], -1);
         }
         assert_eq!(tokens, [0; 3], "{lines:#?}");
+    }
+
+    /// The lines of `text` in which a forge reads the name of a review, such as `@cycle-1`, as
+    /// somebody's: those that have it outside code and comments.
+    fn named_as_people(text: &str) -> Vec<String> {
+        let mut shown = String::new();
+        for (at, part) in text.split("<!--").enumerate() {
+            let part = if at == 0 {
+                part
+            } else {
+                part.split_once("-->").map_or("", |it| it.1)
+            };
+            shown += part;
+        }
+        let mut is_code = false;
+        let mut lines = Vec::new();
+        for line in shown.lines() {
+            let fence = line.trim_start().starts_with("```");
+            is_code ^= fence;
+            if is_code || fence {
+                continue;
+            }
+            let prose: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+            if ["@cycle-", "@repairs-"]
+                .iter()
+                .any(|name| prose.contains(name))
+            {
+                lines.push(line.to_owned());
+            }
+        }
+        lines
     }
 
     impl Whole {
@@ -300,8 +332,22 @@ mod accounts_tests {
                 let number = |it: &str| it.parse::<usize>().expect("a number");
                 assert_eq!(number(critical) + number(blocking), count, "{summary}");
             }
+            let mut texts = self.public_texts();
+            texts.push(summary);
+            let people: Vec<String> = texts.iter().flat_map(|it| named_as_people(it)).collect();
+            assert_eq!(people, Vec::<String>::new());
+            // The records of a review hold all of it: a later session goes on from them.
+            texts.retain(|it| !it.contains("-->\nRecords of the review: "));
+            for one in gone {
+                let told = texts.iter().find(|it| it.contains(one.title));
+                assert_eq!(told, None, "{} was discarded", one.title);
+            }
+        }
+
+        /// The titles, bodies and comments of every issue and change.
+        fn public_texts(&self) -> Vec<String> {
             let state = self.host.looped.world.forge.state();
-            let mut texts = vec![summary];
+            let mut texts = Vec::new();
             for issue in state.issues.values() {
                 texts.extend([issue.title.clone(), issue.body.clone()]);
                 texts.extend(issue.comments.iter().map(body));
@@ -311,12 +357,7 @@ mod accounts_tests {
                 texts.extend(change.comments.iter().map(body));
             }
             drop(state);
-            // The records of a review hold all of it: a later session goes on from them.
-            texts.retain(|it| !it.contains("-->\nRecords of the review: "));
-            for one in gone {
-                let told = texts.iter().find(|it| it.contains(one.title));
-                assert_eq!(told, None, "{} was discarded", one.title);
-            }
+            texts
         }
 
         /// No reviewer that has answered is asked the same again, by whichever session: each

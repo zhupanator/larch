@@ -4,7 +4,7 @@
 
 use super::{
     super::{JudgedRuns, encode_path_segment, other_checks, run_file, status_check},
-    GitHubRepair, failure, repository, route, text,
+    GitHubRepair, failure, repository, route, settled, text,
 };
 use larch_core::{
     GitHubRepositoryRef,
@@ -605,12 +605,14 @@ impl GitHubRepair<'_> {
                         continue;
                     }
                     known.has_own |= is_actions;
-                    runs.push(json!({"id": row.get("databaseId"), "name": row.get("name"),
+                    runs.push(settled(
+                        &json!({"id": row.get("databaseId"), "name": row.get("name"),
                         "status": text(row, "status").to_lowercase(),
                         "conclusion": text(row, "conclusion").to_lowercase(),
                         "started_at": row.get("startedAt"),
                         "completed_at": row.get("completedAt"),
-                        "html_url": page, "app": app}));
+                        "html_url": page, "app": app}),
+                    ));
                 }
             }
         }

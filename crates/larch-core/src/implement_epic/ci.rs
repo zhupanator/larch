@@ -1564,9 +1564,11 @@ pub fn post_merge_look(
     elapsed: u64,
     base_requires_checks: bool,
 ) -> Look {
+    // One that is listed as missing was read to the end, and has no result.
+    let ended = |check: &Check| matches!(check.state, CheckState::Done(_) | CheckState::Missing);
     let open = checks
         .iter()
-        .any(|check| new_jobs.contains(&check.job) && !matches!(check.state, CheckState::Done(_)));
+        .any(|check| new_jobs.contains(&check.job) && !ended(check));
     if open
         || new_jobs
             .iter()
@@ -2654,6 +2656,16 @@ mod tests {
         }
         assert_eq!(superseded_line("u/r"), "pipeline superseded cancelled u/r");
         assert_eq!(superseded_line(""), "pipeline superseded cancelled -");
+    }
+
+    #[test]
+    fn a_retried_job_that_shows_no_end_holds_up_no_known_failure() {
+        let mut again = check("fetch", CheckState::Missing);
+        again.job = "77".to_owned();
+        let broken = check("unit", CheckState::Done(Conclusion::Failure));
+        let (none, retried) = (BTreeMap::new(), ["77".to_owned()]);
+        let look = post_merge_look(&[again, broken], &none, &retried, true, true, 0, false);
+        assert_eq!(look, Look::Final(CiVerdict::Red));
     }
 
     #[test]

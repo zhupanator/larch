@@ -7,7 +7,10 @@ use super::{
     enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
 };
-use crate::{WorkflowRun, implement_epic::forge::Failure};
+use crate::{
+    WorkflowRun,
+    implement_epic::forge::{Failure, FailureKind},
+};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// The most attempts that one call reports. The next call goes on.
@@ -260,7 +263,11 @@ pub(super) async fn report(
                 return Ok(());
             }
             looks -= 1;
-            let jobs = forge.failed_jobs(seen).await?;
+            let jobs = match forge.failed_jobs(seen).await {
+                // It may never be known, and the others don't wait for it.
+                Err(failure) if failure.kind == FailureKind::Contradicted => continue,
+                jobs => jobs?,
+            };
             let is_failure = |conclusion: &str| {
                 ["failure", "timed_out", "startup_failure"].contains(&conclusion)
             };

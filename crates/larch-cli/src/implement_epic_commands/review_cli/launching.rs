@@ -200,11 +200,10 @@ impl<'a> Launching<'a> {
 /// brief names them.
 fn told(duty: Duty, stage: &Path, clone: &Path) -> String {
     let (stage, clone) = (stage.to_string_lossy(), clone.to_string_lossy());
-    match duty {
-        Duty::Sort | Duty::Join => lines_prompt(&stage, &clone),
-        Duty::Search | Duty::Position | Duty::Discuss | Duty::Check | Duty::Confirm => {
-            prompt(&stage, &clone)
-        }
+    if duty.has_markers() {
+        prompt(&stage, &clone)
+    } else {
+        lines_prompt(&stage, &clone)
     }
 }
 

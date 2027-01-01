@@ -144,9 +144,12 @@ pub enum Line {
     Same(Twin),
 }
 
+/// The word of a line that names a duplicate.
+const SAME: &str = "SAME";
+
 fn same(line: &str) -> Option<Twin> {
     let [id, word, of, why] = cells(line)?;
-    (word == "SAME" && !why.is_empty()).then(|| Twin {
+    (word == SAME && !why.is_empty()).then(|| Twin {
         id: id.to_owned(),
         of: of.to_owned(),
         why: why.to_owned(),
@@ -190,18 +193,17 @@ fn around<'a>(
         .collect()
 }
 
-/// Whether a line that is no row could be meant as one, or say something of a
-/// claim: it has a cell, a word of a decision or a claim's name.
+/// Whether a line that is no row could be meant as one: it has a cell, or a
+/// claim's name with the word of a decision.
 fn may_decide(line: &str, ids: &[&str]) -> bool {
     let is_name = |word: &str| {
-        word.strip_prefix('B')
-            .is_some_and(|number| number.starts_with(|first: char| first.is_ascii_digit()))
+        let number = word.strip_prefix('B').unwrap_or_default();
+        ids.contains(&word) || !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit())
     };
-    line.contains('|')
-        || ids.iter().any(|id| line.contains(id))
-        || line
-            .split(|it: char| !it.is_alphanumeric())
-            .any(|word| matches!(word, "KEEP" | "FILE" | "DISCARD" | "SAME") || is_name(word))
+    let decides =
+        |word: &str| word == SAME || Decision::ALL.iter().any(|known| known.words().0 == word);
+    let words = || line.split(|it: char| !it.is_alphanumeric());
+    line.contains('|') || words().any(is_name) && words().any(decides)
 }
 
 /// Read an answer about the new claims of a change that may name duplicates: one

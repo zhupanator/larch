@@ -367,6 +367,7 @@ mod review_engine_costs_tests {
         let mut all = Conversation::new(&first);
         let refused = || End::Refused {
             why: "no answer in form".to_owned(),
+            evidence: false,
         };
         make(
             &mut all,
@@ -415,10 +416,39 @@ mod review_engine_costs_tests {
         assert_eq!(
             shown,
             [
-                ["epic-judge", "-", "sort", "2", "1", "2"],
-                ["epic-judge-substitute", "-", "sort", "1", "0", "1"],
+                ["epic-judge", "-", "sort", "2", "1", "1"],
+                ["epic-judge-substitute", "-", "sort", "1", "0", "0"],
             ]
         );
+    }
+
+    /// #10722: only an attempt after an answer that was refused for its form counts as
+    /// one for the form.
+    #[test]
+    fn the_calls_repeated_for_their_form_are_counted() {
+        let refused = |evidence| End::Refused {
+            why: "no".to_owned(),
+            evidence,
+        };
+        let lost = End::SessionLost {
+            why: "no".to_owned(),
+        };
+        for (first, count) in [
+            (refused(false), "1"),
+            (refused(true), "0"),
+            (timed_out(), "0"),
+            (lost, "0"),
+        ] {
+            let judge = |attempt| call("child-judge", "whole", Duty::Sort, 1, attempt);
+            let mut all = Conversation::new(&judge(1));
+            for (attempt, end) in [(1, first), (2, End::Answered)] {
+                let spent = Some(whole(u64::from(attempt)));
+                make(&mut all, &judge(attempt), terms("run-1", 1), end, spent);
+            }
+            let table = table(&recorded(&rows(&all, "run-1")).rows);
+            assert_eq!(table[0][4..6], ["Retries", "For the form"]);
+            assert_eq!(table[1][3..6], ["2", "1", count]);
+        }
     }
 
     /// What a subscription pays, what is metered and what is unknown stay apart.

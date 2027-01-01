@@ -263,7 +263,7 @@ impl Call {
     fn refusal(&self) -> Option<&str> {
         match &self.state {
             State::Ended {
-                end: End::Refused { why },
+                end: End::Refused { why, .. },
             } => Some(why),
             _ => None,
         }
@@ -323,7 +323,12 @@ pub enum End {
     /// It gave no answer.
     Failed { why: String },
     /// It answered in a form that can't be read. The next attempt is told why.
-    Refused { why: String },
+    Refused {
+        why: String,
+        /// Its form was right, and its evidence does not hold.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        evidence: bool,
+    },
     /// Its session is gone or can't be used.
     SessionLost { why: String },
     /// Another attempt began first. An answer of it is never taken.
@@ -969,6 +974,19 @@ impl Conversation {
         (!all.is_empty()).then(|| all.join("; and another one: "))
     }
 
+    /// Why the answer before the call `id`, which is chosen, was refused, where that
+    /// call goes on in the session that gave it, and so has only to correct it.
+    #[must_use]
+    pub fn corrects(&self, id: &CallId) -> Option<&str> {
+        let at = |attempt: u32| {
+            let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
+            (self.calls.iter().filter(own)).find(|it| it.id.attempt == attempt)
+        };
+        let (now, before) = (at(id.attempt)?, at(id.attempt.checked_sub(1)?)?);
+        let goes_on = now.resumes.is_some() && now.generation == before.generation;
+        before.refusal().filter(|_| goes_on)
+    }
+
     /// The different reasons for which answers to the work of `id` were refused, whoever
     /// gave them. They hold no text of an answer.
     #[must_use]
@@ -1036,7 +1054,7 @@ impl Conversation {
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
-                end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
+                end: End::Failed { why } | End::Refused { why, .. } | End::SessionLost { why },
             } = &mut call.state
             {
                 LOCAL.clone_into(why);

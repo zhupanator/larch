@@ -9,7 +9,6 @@ use super::{
     call::{CallId, Duty},
     claims::{Claim, Group, Inventory, Outcome, Same, Sorting},
     decision::{Decision, Line, Route, Twin, read_lines, read_twins},
-    material::AGAIN,
     panel::Setup,
     record::{Record, RecordRef},
     searching::{is_architecture, staged},
@@ -354,7 +353,7 @@ fn brief(instruction: &str, subject: &str, claims: &str, refused: Option<&str>) 
     if let Some(why) = refused {
         let _ = write!(
             text,
-            "\n# Your last answer\n\nIt could not be taken: {why}. {AGAIN}\n"
+            "\n# Your last answer\n\nIt could not be taken: {why}. Give the whole answer again.\n"
         );
     }
     text
@@ -475,7 +474,7 @@ pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<
     if unfound.is_empty() {
         return Ok(lines);
     }
-    Err(Fault::new(format!(
+    Err(Fault::of_evidence(format!(
         "{}: `false` names no file and line of the repository that exists, and quotes no sentence of the issue or epic that stands there. Give `path:line`, or quote the sentence in double quotes, where `...` may stand for words left out",
         unfound.join(", ")
     )))
@@ -507,7 +506,7 @@ pub fn read_join(plan: &Plan, open: &[&Group], answer: &str) -> Result<Vec<Twin>
     if together.is_empty() {
         Ok(twins)
     } else {
-        Err(Fault::new(format!(
+        Err(Fault::of_evidence(format!(
             "{}: one defect would hold two claims of one part, and their judge kept them apart",
             together.join(", ")
         )))

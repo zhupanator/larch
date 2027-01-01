@@ -1528,7 +1528,9 @@ pub mod whole_epic_tests {
         let claims: Vec<&str> = claims
             .filter(|it| it.starts_with(|c: char| c.is_ascii_digit()))
             .collect();
-        if !claims.is_empty() {
+        // The second call of a judge has its fault alone.
+        let corrects = brief.starts_with("# Your last answer\n");
+        if corrects || !claims.is_empty() {
             says("sort");
             if plot.unsorted.contains(&place.as_str()) {
                 plot.answers -= 1;

@@ -266,6 +266,30 @@ mod review_engine_conversation_tests {
         }
     }
 
+    /// #10722: a second call only corrects where it goes on in the session that gave
+    /// the refused answer.
+    #[test]
+    fn a_refused_answer_is_corrected_in_its_own_session() {
+        let refused = || End::Refused {
+            why: "no heads".to_owned(),
+            evidence: false,
+        };
+        let second = call(2, Duty::Check, 2);
+        for (end, on, why) in [
+            (refused(), on("a", "m"), Some("no heads")),
+            (refused(), on("b", "m"), None),
+            (failed(), on("a", "m"), None),
+        ] {
+            let mut conversation = searched();
+            let used = spent("s1", 130, true);
+            let first = call(2, Duty::Check, 1);
+            made(&mut conversation, &first, end, "s1", &used);
+            launch(&mut conversation, &second, &on);
+            assert_eq!(conversation.corrects(&second), why);
+            assert_eq!(conversation.corrects(&first), None);
+        }
+    }
+
     /// #10657: one more set of attempts begins in a new session, and is told every reason
     /// for which an answer to that work was refused. A record of an earlier larch says of
     /// a refusal what it says of an outage: its wait goes on.
@@ -275,6 +299,7 @@ mod review_engine_conversation_tests {
         let check = |attempt| call(2, Duty::Check, attempt);
         let refused = |why: &str| End::Refused {
             why: why.to_owned(),
+            evidence: false,
         };
         let used = spent("s1", 100, true);
         made(
@@ -628,9 +653,11 @@ mod review_engine_conversation_tests {
         launch(&mut conversation, &check, &on("a", "m"));
         conversation.start(&check, TERMS).expect("started");
         let why = "`same as private text` is neither yes nor no".to_owned();
-        conversation
-            .end(&check, End::Refused { why }, None)
-            .expect("refused");
+        let refused = End::Refused {
+            why,
+            evidence: false,
+        };
+        conversation.end(&check, refused, None).expect("refused");
         conversation
             .miss(&check, (Silence::Out, "private text"))
             .expect("missed");

@@ -387,10 +387,7 @@ mod sorting_tests {
         let clone = setup.clone();
         setup.prepared_claim();
         // The substitute's own step is missing: it does not start.
-        setup.claude_steps(&[
-            answers(""),
-            answers("B001 is real:\nB001 | KEEP | harm | a"),
-        ]);
+        setup.claude_steps(&[answers(""), answers("KEEP B001:\nB001 | KEEP | harm | a")]);
         let outcome = setup.sort(&clone);
         assert_eq!(
             outcome.lines,

@@ -289,6 +289,10 @@ mod review_engine_sorting_tests {
                 "",
             ),
             (
+                "I read B001 to B003 for the B2B part.\nKEEP, FILE or DISCARD, as the brief says:\n",
+                "\nB002 was the hardest.",
+            ),
+            (
                 "<<<ANSWER\n",
                 "\nANSWER>>>The brief doesn't define any answer markers, so I chose the `<<<ANSWER` and `ANSWER>>>` lines myself. I ran no tests.",
             ),
@@ -313,9 +317,10 @@ mod review_engine_sorting_tests {
         for odd in [
             "B003 | DISCARD | minor",
             "- B001 | KEEP | harm | x",
-            "B003 matters after all.",
-            "B9 was not there.",
-            "The last one: KEEP.",
+            "B003 matters after all: KEEP.",
+            "B001: FILE",
+            "DISCARD B9 too.",
+            "B001 is the SAME as B003.",
         ] {
             for answer in [format!("{odd}\n{good}"), format!("{good}\n{odd}")] {
                 assert!(read(3, &answer).is_err(), "{answer}");
@@ -516,7 +521,7 @@ mod review_engine_sorting_tests {
         assert!(read_join(&plan, &open, none).is_ok_and(|twins| twins.is_empty()));
         for odd in [
             "No two of them are one defect.".to_owned(),
-            "none\nB003 may be B002.".to_owned(),
+            "none\nB003 may be the SAME as B002.".to_owned(),
             format!("none\n{one}"),
             format!("{one}\nB001 | SAME | B003"),
             format!("B001 | SAME | B003 | x\nand\n{one}"),

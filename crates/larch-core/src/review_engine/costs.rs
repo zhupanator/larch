@@ -32,8 +32,8 @@ use std::{
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
-/// How a launch ended whose answer was refused, in its description.
-const REFUSED: &str = "refused";
+/// How a launch ended whose answer was refused for its form, in its description.
+const MISFORMED: &str = "refused for its form";
 /// How a launch is described whose end nobody recorded yet.
 const OUTSTANDING: &str = "outstanding";
 
@@ -227,7 +227,8 @@ fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
         State::Ended { end } if is_last => match end {
             End::Answered => "answered",
             End::Failed { .. } => "failed",
-            End::Refused { .. } => REFUSED,
+            End::Refused { evidence: true, .. } => "refused for its evidence",
+            End::Refused { .. } => MISFORMED,
             End::SessionLost { .. } => "session lost",
             End::Superseded if one.is_open() => "lost",
             End::Superseded => "late",
@@ -258,7 +259,7 @@ const COLUMNS: [&str; 11] = [
     "Duty",
     "Launches",
     "Retries",
-    "Refused",
+    "For the form",
     "Usage incomplete",
     "k in/cached/out",
     "Dollars",
@@ -271,8 +272,8 @@ const COLUMNS: [&str; 11] = [
 struct Figures {
     launches: usize,
     retries: usize,
-    /// Those whose answer was refused.
-    refused: usize,
+    /// Attempts after an answer that was refused for its form.
+    misformed: usize,
     incomplete: usize,
     metered: [u64; 3],
     dollars: Amount,
@@ -285,6 +286,15 @@ struct Figures {
 /// without a launch under protocol 3.
 #[must_use]
 pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>> {
+    let rows: Vec<&CostRow> = rows.into_iter().collect();
+    let misformed: BTreeSet<(String, u32)> = (rows.iter())
+        .filter(|row| {
+            let told = row.description.strip_suffix(INCOMPLETE);
+            told.unwrap_or(&row.description).ends_with(MISFORMED)
+        })
+        .filter_map(|row| ExecutionKey::parse(&row.key))
+        .map(|key| (answer(&key.unit, &key.of), key.attempt))
+        .collect();
     let mut by: BTreeMap<(usize, Duty), Figures> = BTreeMap::new();
     for row in rows {
         let Some(key) = ExecutionKey::parse(&row.key) else {
@@ -299,8 +309,9 @@ pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>
         let figures = by.entry((role, key.of.duty)).or_default();
         figures.launches += 1;
         figures.retries += usize::from(key.attempt > 1);
-        let ended = (row.description.strip_suffix(INCOMPLETE)).unwrap_or(&row.description);
-        figures.refused += usize::from(ended.ends_with(REFUSED));
+        let repeats =
+            key.launch == 1 && misformed.contains(&(answer(&key.unit, &key.of), key.attempt - 1));
+        figures.misformed += usize::from(repeats);
         figures.incomplete += usize::from(row.description.ends_with(INCOMPLETE));
         let tokens = if row.column("billing") == Billing::Subscription.as_str() {
             figures.subscribed += 1;
@@ -334,7 +345,7 @@ fn cells(role: &Role, duty: Duty, figures: &Figures) -> Vec<String> {
         word(duty),
         figures.launches.to_string(),
         figures.retries.to_string(),
-        figures.refused.to_string(),
+        figures.misformed.to_string(),
         figures.incomplete.to_string(),
         tokens(figures.metered),
         figures.dollars.show(dollars),

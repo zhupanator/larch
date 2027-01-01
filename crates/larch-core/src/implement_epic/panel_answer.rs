@@ -179,6 +179,8 @@ pub struct Fault {
     marked: String,
     /// Told to a retry in full.
     whole: bool,
+    /// The form is right, and the evidence does not hold.
+    evidence: bool,
 }
 
 impl std::fmt::Display for Fault {
@@ -193,7 +195,23 @@ impl Fault {
         Self {
             marked,
             whole: false,
+            evidence: false,
         }
+    }
+
+    /// An answer in its form whose evidence does not hold.
+    #[must_use]
+    pub const fn of_evidence(marked: String) -> Self {
+        Self {
+            marked,
+            whole: false,
+            evidence: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_of_evidence(&self) -> bool {
+        self.evidence
     }
 
     /// A list that a retry needs to the end, however long: the checker's words
@@ -203,6 +221,7 @@ impl Fault {
         Self {
             marked: list,
             whole: true,
+            evidence: false,
         }
     }
 

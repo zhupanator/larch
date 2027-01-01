@@ -132,7 +132,7 @@ mod sorting_tests {
                 "line 4 decides a claim it was not given".to_owned(),
             ),
             (
-                &format!("The first one matters: KEEP.\n{good}"),
+                &format!("B001 matters: KEEP.\n{good}"),
                 "line 1 is no `<id> | <decision> | <reason> | <evidence>` with a permitted pair"
                     .to_owned(),
             ),
@@ -179,7 +179,7 @@ mod sorting_tests {
                 "B001 | KEEP | harm | a\nB002 | KEEP | harm | a",
                 "line 2 decides a claim it was not given".to_owned(),
             ),
-            ("B001 is real:\nB001 | KEEP | harm | a", no_line(1)),
+            ("KEEP B001:\nB001 | KEEP | harm | a", no_line(1)),
         ] {
             assert_eq!(
                 read_answer(&one, Subject::Change, answer),

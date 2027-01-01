@@ -622,7 +622,7 @@ mod handback_v2_tests {
                 &[left, ("escalate", "infra ci down")],
             ),
         );
-        assert!(fault.starts_with("left is for merged"), "{fault}");
+        assert!(fault.starts_with("left is for more, merged"), "{fault}");
         assert_eq!(
             refused(&world, "n1", &form(kind, "n1", "agreed", &[left])),
             "`n1` has no issue: give `left: none`"

@@ -21,6 +21,40 @@ pub const LEFT_TSV: &str = "left.tsv";
 /// How the note's entry of a `left` begins.
 pub(in super::super) const ENTRY: &str = "left: ";
 
+/// What the owner of a step under protocol 3 named last as its `left`.
+///
+/// It becomes that of the agreement which larch writes. The account never says it. It
+/// holds [`NOTHING`] once taken back, so that no older copy comes in its place.
+pub const REST: &str = "rest.md";
+
+/// How a hand-back says that nothing is left.
+pub const NOTHING: &str = "none";
+/// The hand-back's field for it.
+pub const LEFT: &str = "left";
+
+/// What a hand-back says of the rest of the step's issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Left {
+    /// Nothing: a short hand-back left the field out, and what an earlier one said
+    /// stands.
+    Unsaid,
+    /// That the pull requests do the whole issue.
+    Nothing,
+    /// This text, of what they don't do.
+    Rest(String),
+}
+
+impl Left {
+    /// What is left, if it names something.
+    #[must_use]
+    pub fn rest(&self) -> Option<&str> {
+        match self {
+            Self::Rest(text) => Some(text),
+            Self::Unsaid | Self::Nothing => None,
+        }
+    }
+}
+
 /// Who holds the rest of a step's issue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Holders {
@@ -122,10 +156,14 @@ fn issue_of<'a>(table: &'a StateTable, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{name}` has no issue"))
 }
 
-/// The note's entry of a hand-back's `text`, up to its steps. A `|`, which no
-/// note may hold, is written as `/`.
+/// `text` as a step's note may hold it: a `|`, which none may, is written as `/`.
+fn in_note(text: &str) -> String {
+    flat(text).replace('|', "/")
+}
+
+/// The note's entry of a hand-back's `text`, up to its steps.
 fn entry_start(text: &str) -> String {
-    format!("{ENTRY}{}, in step ", flat(text).replace('|', "/"))
+    format!("{ENTRY}{}, in step ", in_note(text))
 }
 
 /// The note up to its first entry [`noted`] wrote: one of a text that `tsv`,
@@ -220,13 +258,13 @@ pub fn holders(table: &StateTable, name: &str, text: &str, tsv: &str) -> Result<
 
 /// The line for the session: `remainder linked <steps>`, or
 /// `remainder add <new step> <issue> <step> the rest of <issue> after step
-/// <step>: <text>`.
+/// <step>: <text>`, the text as the state's notes hold it.
 fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
     match holders {
         Holders::Linked(steps) => format!("remainder linked {}", steps.join(",")),
         Holders::Add(new) => format!(
             "remainder add {new} {issue} {name} the rest of {issue} after step {name}: {}",
-            flat(text)
+            in_note(text)
         ),
     }
 }

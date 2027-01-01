@@ -429,13 +429,13 @@ mod handback_v2_tests {
                 &[("left", "the docs part"), (key, value)],
             ));
             assert!(
-                fault.starts_with("left is for merged"),
+                fault.starts_with("left is for more, merged"),
                 "{verdict}: {fault}"
             );
         }
         let parsed =
             parse_owner_v2(&handback("agreed", &[("left", "the docs part")]), "7b").expect("valid");
-        assert_eq!(parsed.left.as_deref(), Some("the docs part"));
+        assert_eq!(parsed.left.rest(), Some("the docs part"));
         let mut table = table(StepState::Doing, None);
         assert_eq!(
             record(&mut table, &mut lists(), &parsed),
@@ -445,6 +445,7 @@ mod handback_v2_tests {
             parse_owner_v2(&handback("agreed", &[("left", "-")]), "7b")
                 .expect("valid")
                 .left
+                .rest()
                 .is_none()
         );
     }

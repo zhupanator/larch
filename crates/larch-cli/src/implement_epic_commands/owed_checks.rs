@@ -520,7 +520,7 @@ fn state(run: &Run, check: &OwedCheck) -> Result<(&'static str, Progress), Strin
         "note"
     } else if place.is_held() {
         "running"
-    } else if judged(&progress, place.at).is_ok() {
+    } else if progress.reported.is_none() && judged(&progress, place.at).is_ok() {
         "red"
     } else {
         "owed"

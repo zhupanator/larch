@@ -1579,7 +1579,7 @@ pub fn post_merge_look(
     match decide(checks, retries, elapsed, base_requires_checks) {
         Decision::Wait => Look::Wait(Unsettled::Running),
         Decision::Retry(jobs) => Look::Retry(jobs),
-        Decision::Final(CiVerdict::Green) if pipeline_failed && after_retry => {
+        Decision::Final(CiVerdict::Green | CiVerdict::None) if pipeline_failed && after_retry => {
             Look::Wait(Unsettled::FailedEmpty)
         }
         Decision::Final(verdict) => Look::Final(verdict),

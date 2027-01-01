@@ -3837,6 +3837,11 @@ async fn post_merge_look(
         let mut say = |note: String| eprintln!("{note}");
         read.checks = patience.judged(pace.now(), &read.checks, &mut say);
         let retries = most_retries(&read.retries, &progress.own);
+        // After a retry a failed state may be the one before it.
+        let is_stale = read.status == "failed" && was_retried(progress, &retries);
+        if let Some(own) = read.own.take().filter(|_| !is_stale) {
+            ci::reconcile(&mut read.checks, own);
+        }
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         let is_probed = elapsed >= limits::CI_NONE_PROBE_SECONDS;
         if requires_checks && !progress.seen && is_probed && !looked_back {
@@ -3933,6 +3938,11 @@ async fn settled_by(
     Ok(Settled { lines, ends })
 }
 
+/// Whether a job was retried, by this check or as the forge lists it.
+fn was_retried(progress: &Progress, retries: &BTreeMap<String, u32>) -> bool {
+    !progress.own.is_empty() || retries.values().any(|count| *count > 0)
+}
+
 /// What one `read` of a default branch's CI says, by what this wait has seen
 /// and retried.
 fn judged_look(
@@ -3942,7 +3952,7 @@ fn judged_look(
     elapsed: u64,
     requires_checks: bool,
 ) -> ci::Look {
-    let after_retry = !progress.own.is_empty() || retries.values().any(|count| *count > 0);
+    let after_retry = was_retried(progress, retries);
     // A retried job has ended once a newer push cancelled it, or a newer
     // run of the same commit replaced its run.
     let ended = |retried: &RetriedJob| {

@@ -2743,7 +2743,10 @@ impl Driver<'_> {
             });
             failures += usize::from(fails);
         }
-        if state == "red" || fails {
+        // A red that another session's job found has no job to read here: one is started
+        // below, which gives the check's result again.
+        let is_red = state == "red" && next > 1;
+        if is_red || fails {
             let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
             if state == "red"
                 && let Some(issues) = known

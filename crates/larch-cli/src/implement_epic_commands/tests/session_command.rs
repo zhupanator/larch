@@ -1702,6 +1702,26 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs().len(), 2);
     }
 
+    /// The red check of an earlier session (#10465): this one has no job to name, so the
+    /// check's result is given again in one of its own before the session judges it.
+    #[test]
+    fn a_red_check_of_an_earlier_session_is_given_again_before_it_is_judged() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
+        let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
+        host.row("a", |step| step.state = StepState::Done);
+        *host.first.borrow_mut() = vec![format!("post-merge a {app} {sha} red")];
+        assert_eq!(host.next(), "wait -");
+        let job = format!("a:post-merge-{}-1", &sha[..12]);
+        assert_eq!(host.jobs(), std::slice::from_ref(&job));
+        host.end_job(&job, 0);
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge a");
+        assert!(
+            lines[1].ends_with(&format!(" red: see {}", &job[2..])),
+            "{lines:?}"
+        );
+    }
+
     /// A red landed commit whose branch somebody repairs has its report: the
     /// emergency issue, and no other is filed.
     #[test]
@@ -1714,6 +1734,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 format!("red-main {app} {answer}"),
                 format!("post-merge a {app} {sha} red"),
             ];
+            assert_eq!(host.next(), "wait -");
+            host.end_job(&format!("a:post-merge-{}-1", &sha[..12]), 0);
             let lines = host.call(&[]);
             assert_eq!(lines[0], "action judge a");
             // Which of them is of this commit's failure, the session reads.

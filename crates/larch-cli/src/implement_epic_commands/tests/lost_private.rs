@@ -4,14 +4,20 @@
 mod lost_private_tests {
     use super::super::{
         names,
-        session_command::session_command_tests::Host,
+        recovering::recovering_tests::Says,
+        session_command::session_command_tests::{Host, verb},
         whole_epic::whole_epic_tests::{Find, Plot, Whole, found},
     };
     use crate::implement_epic_commands::{
-        deciding_alone, lasting,
+        binding::Pace,
+        deciding_alone, lasting, own_merge,
         repair_children::{keep_text, nothing_told, of_lost_review},
     };
-    use larch_core::implement_epic::{forge::ForgeKind, table::Step};
+    use larch_core::implement_epic::{
+        forge::{ChangeState, ForgeKind},
+        table::{Review, Step, StepState},
+        unreviewed,
+    };
     use std::{fs, path::Path};
 
     const SECRET: &str = "The password is printed";
@@ -156,5 +162,118 @@ mod lost_private_tests {
             assert_eq!(fs::read_to_string(old).expect("the old one"), "first");
         }
         assert_ne!(kept, own);
+    }
+
+    /// The folder goes once the repair's PR has merged, and before that is recorded.
+    fn merges_unrecorded(kind: ForgeKind) -> (Whole, String) {
+        let whole = with_a_secret(kind);
+        whole.stops_at("after b*:land-1");
+        let step = repair(&whole);
+        let state = whole.host.run.table().expect("table");
+        let state = state.get(&step).expect("the repair").state;
+        assert_eq!(state, StepState::Agreed);
+        whole.did(&[("land ", 2)]);
+        (whole, step)
+    }
+
+    /// The next run ends the step by the review that it has: no owner, no landing.
+    fn a_merge_is_settled_as_reviewed(kind: ForgeKind) {
+        let (mut whole, step) = merges_unrecorded(kind);
+        let before = searches(&whole, &step);
+        whole.loses_its_folder("second", false);
+        whole.stops_at("action end phase-done");
+        assert_eq!(searches(&whole, &step), before);
+        whole.did(&[("land ", 2)]);
+        let dir = whole.host.step_dir(&step);
+        for none in ["request-1.json", "attempts"] {
+            assert!(!dir.join(none).exists(), "{none}");
+        }
+        let row = whole.host.run.table().expect("table");
+        let row = row.get(&step).expect("the repair");
+        assert_eq!((row.state, row.review), (StepState::Done, Review::Agreed));
+        whole.closes();
+        assert!(!whole.public().contains(SECRET));
+    }
+
+    #[test]
+    fn a_merge_is_settled_as_reviewed_on_github() {
+        a_merge_is_settled_as_reviewed(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_merge_is_settled_as_reviewed_on_gitlab() {
+        a_merge_is_settled_as_reviewed(ForgeKind::GitLab);
+    }
+
+    /// A step that was reviewed, and whose agreement wasn't recorded either.
+    #[test]
+    fn a_merge_ends_a_reviewed_step_from_review() {
+        let (mut whole, step) = merges_unrecorded(ForgeKind::GitHub);
+        whole.loses_its_folder("second", false);
+        whole.host.row(&step, |row| row.state = StepState::Review);
+        let run = &whole.host.run;
+        assert_eq!(own_merge::settled(run, &step, &Pace::fake(0)), Ok(true));
+        let row = run.table().expect("table");
+        let row = row.get(&step).expect("the repair");
+        assert_eq!((row.state, row.review), (StepState::Merged, Review::Agreed));
+        assert_eq!(unreviewed::of(row).count(), 0, "{}", row.note);
+    }
+
+    /// An owner at work on the step `a`, whose PR is `state` on the forge.
+    fn at_work(kind: ForgeKind, state: StepState, merged: ChangeState) -> (Host, String) {
+        let host = Host::new(kind, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        host.started("a.1", "id-a", "a own");
+        let app = names(kind).app;
+        let pr = format!("{app}{}12", names(kind).change);
+        let (head, base) = ("a".repeat(40), "e".repeat(40));
+        let forge = &host.looped.world.forge;
+        forge.add_change(&pr, "a-branch", &head);
+        let mut all = forge.state();
+        let change = all.changes.get_mut(&pr).expect("the PR");
+        change.state = merged;
+        change.merge_commit = Some("b".repeat(40));
+        change.base_commit = Some(base.clone());
+        all.histories
+            .insert(format!("{app}:{base}...{head}"), vec![head.clone()]);
+        drop(all);
+        host.row("a", |row| {
+            row.state = state;
+            row.mr = vec![pr.clone()];
+            row.head = vec![head];
+        });
+        (host, pr)
+    }
+
+    /// `already-done` by the step's own PR is taken once that is merged, and the step is
+    /// settled by the merge. Here no review of it is anywhere.
+    #[test]
+    fn an_own_merge_ends_the_step_from_review_and_agreed() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for state in [StepState::Review, StepState::Agreed] {
+                for merged in [ChangeState::Open, ChangeState::Merged] {
+                    let (host, pr) = at_work(kind, state, merged);
+                    host.hand_back("a", "already-done", "-", None);
+                    let file = host.step_dir("a").join("handback.md");
+                    let text = fs::read_to_string(&file).expect("hand-back");
+                    let text = text.replace("done_by: x", &format!("done_by: {pr}"));
+                    fs::write(&file, text).expect("hand-back");
+                    host.after_given("a", &file);
+                    host.agent("id-a", "a own", Says::Ended);
+                    let taken = verb(&["record", "--run", &host.dir(), "--step", "a"]);
+                    let row = || host.run.table().expect("table").steps[0].clone();
+                    assert_eq!(row().state, state);
+                    if merged == ChangeState::Open {
+                        let why = taken.expect_err("not merged");
+                        assert!(why.contains("already-done"), "{why}");
+                        continue;
+                    }
+                    assert_eq!(taken.expect("taken").lines, ["next already-done"]);
+                    assert_eq!(own_merge::settled(&host.run, "a", &Pace::fake(0)), Ok(true));
+                    assert_eq!(row().state, StepState::Done);
+                    assert_eq!(unreviewed::of(&row()).count(), 1, "{}", row().note);
+                }
+            }
+        }
     }
 }

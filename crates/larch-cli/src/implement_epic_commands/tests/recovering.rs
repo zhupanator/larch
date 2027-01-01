@@ -436,7 +436,13 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             let _review = leave(&review, &registry, "grand-review-1");
 
             let ended = looped.end_as(true).expect("loop-end");
-            for what in ["`s1 own`", "landing-1: process", "grand-review-1"] {
+            let unread = "`s1 own` has a brief, and no agent of it is read";
+            for what in [
+                "`s1 own` still at work",
+                unread,
+                "landing-1: process",
+                "grand-review-1",
+            ] {
                 let named = |it: &&String| it.starts_with("still\t") && it.contains(what);
                 assert!(ended.iter().any(|it| named(&it)), "{what}: {ended:?}");
             }

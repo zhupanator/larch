@@ -2228,7 +2228,7 @@ fn refuse_cancelled(command: &ImplementEpicCommand) -> Result<(), String> {
     if matches!(
         command,
         C::Land(_)
-            | C::Advance(_)
+            | C::Advance(AdvanceArgs { drop: None, .. })
             | C::ReviewFirst(ReviewFirstArgs { in_job: true, .. })
             | C::Chore(_)
             | C::ReformatDo(_)
@@ -2237,7 +2237,7 @@ fn refuse_cancelled(command: &ImplementEpicCommand) -> Result<(), String> {
             | C::GrandReview(_)
             | C::GrandCheck(_)
             | C::GrandResolve(_)
-            | C::PostMerge(_)
+            | C::PostMerge(PostMergeArgs { reported: None, .. })
             | C::CheckWorker(_)
             | C::StopJobs(_)
             | C::Clean(_)

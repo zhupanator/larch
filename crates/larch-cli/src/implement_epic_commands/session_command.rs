@@ -557,8 +557,11 @@ impl Driver<'_> {
                 continue;
             }
             let chosen = self.choose(&mut view, &verdict.held)?;
-            // The operator can have cancelled since the look.
-            self.is_the_newest()?;
+            // The operator can have cancelled since the look. A request that is on
+            // record as given goes out.
+            if !chosen.as_ref().is_some_and(|act| act.kind.begins()) {
+                self.is_the_newest()?;
+            }
             if let Some(act) = chosen {
                 return self.give(&act, &notes);
             }

@@ -107,7 +107,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
-        /// The operator cancels right after the next brief is written.
+        /// The operator cancels right after the next move of a step.
         cancels: Cell<bool>,
         /// What each next checkpoint fails with, if it does.
         no_checkpoints: RefCell<Vec<Option<&'static str>>>,
@@ -291,7 +291,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                     let next = self.no_checkpoints.borrow_mut().pop().flatten();
                     next.map_or_else(|| acted(&self.root, verb), |why| Err(why.to_owned()))
                 }
-                ImplementEpicCommand::Brief(_) if self.cancels.take() => {
+                ImplementEpicCommand::Step(_) if self.cancels.take() => {
                     let done = acted(&self.root, verb);
                     self.looped.end_as(true).expect("loop-end");
                     done
@@ -1355,7 +1355,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 .map(|it| (kind, it.lines))
                 .expect_err("a start is given");
             assert_eq!(refused, "session 1 has ended: nothing was started");
-            assert!(!host.cancels.get(), "no brief was written");
+            assert!(!host.cancels.get(), "no step was started");
+            let made = requests_of(&host.step_dir("a")).expect("requests");
+            assert!(made.len() == 1 && made[0].given.is_none(), "{made:?}");
             assert_eq!(host.jobs(), Vec::<String>::new());
         }
     }

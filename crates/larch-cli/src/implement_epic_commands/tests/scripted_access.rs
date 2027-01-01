@@ -365,7 +365,7 @@ mod scripted_access_tests {
             let issue = format!("{lib}#9");
             let open = || world.forge.state().issues[&issue].open;
             assert!(open());
-            assert!(world.run.waiting().expect("waiting").is_empty());
+            assert_eq!(world.run.waiting().expect("waiting"), Vec::new());
 
             std::fs::remove_file(mark).expect("the next session's run has none");
             let (lines, code) = chore_run(&world);

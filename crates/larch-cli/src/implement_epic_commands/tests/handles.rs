@@ -303,7 +303,12 @@ mod handle_tests {
             let words = [words, &["--run", &run]].concat();
             verb(words.into_iter().map(str::to_owned).collect())
         };
-        for words in [&["inbox"][..], &["owner-turn", "--step", "s1"], &["show"]] {
+        for words in [
+            &["inbox"][..],
+            &["owner-turn", "--step", "s1"],
+            &["show"],
+            &["advance", "--step", "s1", "--job", "a", "--drop", "it"],
+        ] {
             let why = verb(words).map(drop).expect_err("refused");
             assert!(why.starts_with("session 1 has ended"), "{words:?}: {why}");
         }

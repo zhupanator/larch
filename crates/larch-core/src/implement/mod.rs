@@ -64,7 +64,7 @@ pub use dispatch_manifest::{
     warning_bullet,
 };
 pub use helpers::{
-    RecoveryParse, load_digest_map, parse_porcelain_z, rel_under_tmp, replace_file,
+    RecoveryParse, create_file, load_digest_map, parse_porcelain_z, rel_under_tmp, replace_file,
     resolve_tmpdir_path, sha256_file, tmpdir_rel_in_repo, write_bytes_atomic, write_digest_map,
 };
 pub use identity::{

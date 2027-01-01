@@ -1404,16 +1404,9 @@ pub fn keep_trip(run: &Run, line: &str) -> Result<(), String> {
 /// # Errors
 /// Fails on a file error other than the file existing.
 pub(super) fn keep_first(path: &Path, text: &str) -> Result<(), String> {
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes())
-            .map_err(|error| format!("{}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    larch_core::create_file(path, text.as_bytes())
+        .map(drop)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Keep the trip of a priced or unpriced session: the verdict's line when

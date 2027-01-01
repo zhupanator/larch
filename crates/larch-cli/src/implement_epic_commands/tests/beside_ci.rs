@@ -21,7 +21,7 @@ mod beside_ci_tests {
         forge::{Branch, ChangeState, ForgeKind, Mergeability},
         handback::recording::{RecordLine, digest},
     };
-    use larch_test_support::{CallHook, git};
+    use larch_test_support::{CallHook, FakePipeline, git};
     use std::{fs, path::Path};
 
     const ACCOUNT: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
@@ -290,6 +290,15 @@ mod beside_ci_tests {
             let (app, head) = (names(kind).app, child.head());
             let forge = &child.looped.world.forge;
             forge.script_checks(app, &head, vec![vec![running("test")], red]);
+            if kind == ForgeKind::GitLab {
+                let pipeline = FakePipeline {
+                    change: pr.clone(),
+                    project: app.to_owned(),
+                    sha: Some(head),
+                    ..FakePipeline::default()
+                };
+                forge.set_head_pipeline(&pr, "95", pipeline);
+            }
             handed(&child, &pr, "first review");
             let (run, seen) = (child.run.clone(), forge.clone());
             let (tells, before) = std::sync::mpsc::channel();

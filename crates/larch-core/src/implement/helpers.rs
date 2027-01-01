@@ -176,6 +176,19 @@ pub fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// [`replace_file`] where nothing is at `path`: whether it took the place. Of several
+/// writers at once the first succeeds.
+///
+/// # Errors
+/// Returns an I/O error when the write or the rename fails.
+pub fn create_file(path: &Path, data: &[u8]) -> std::io::Result<bool> {
+    match staged_beside(path, data)?.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.error),
+    }
+}
+
 /// [`replace_file`] that first creates the directory and syncs the data.
 ///
 /// # Errors

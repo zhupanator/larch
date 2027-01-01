@@ -385,6 +385,27 @@ mod beside_ci_tests {
         assert!(!record.exists());
     }
 
+    /// A rerun begins between two looks: CI is asked again, and its end counts.
+    #[test]
+    fn a_red_that_is_gone_at_the_next_look_has_ci_asked_again() {
+        let (child, pr) = Child::begun();
+        let head = child.head();
+        finds_nothing(&child);
+        let failing = check("test", Conclusion::Failure);
+        ci(&child, &head, vec![vec![failing.clone()]]);
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
+        let left = "## job ci/test. left: target: main has the same failure\n";
+        child.answers(id, left).expect("taken");
+        let green = check("test", Conclusion::Success);
+        ci(&child, &head, vec![vec![failing], vec![green]]);
+        handed(&child, &pr, "round 1 check");
+        let own = child.step_dir().join("red-2.json");
+        agrees(&child);
+        assert!(!own.exists());
+    }
+
     /// A red that the owner left holds the agreement up, a rerun with another failure is
     /// asked for by itself, and one that is green ends the step without a new review.
     #[test]

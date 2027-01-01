@@ -200,6 +200,15 @@ impl Red<'_> {
         }
     }
 
+    /// Whether the forge shows no failed job here any more, as once a rerun began.
+    ///
+    /// # Errors
+    /// A run that can't be read.
+    pub(super) async fn is_gone(&self, forge: &dyn RunForge, pace: &Pace) -> Result<bool, String> {
+        let now = self.look(forge, pace, pace.now() + READ_SECONDS).await?;
+        Ok(!now.checks.iter().any(Check::failed))
+    }
+
     async fn look(&self, forge: &dyn RunForge, pace: &Pace, end: i64) -> Result<Pipeline, String> {
         let (notes, head) = (&mut Vec::new(), self.head);
         let mut base = None;
@@ -437,7 +446,8 @@ pub(super) fn has_passed(dir: &Path, red: &RedRound) -> Result<bool, String> {
 
 /// The newest round at the head of `red` where it is of the run that the forge shows now.
 /// One before a green run isn't, nor is one that ended and has other failed jobs or one
-/// that runs again.
+/// that runs again. In place of a round, why CI has to be asked again first: the forge
+/// shows no failure any more, or not enough to tell.
 ///
 /// # Errors
 /// Names a record or a run that can't be read.
@@ -445,37 +455,37 @@ async fn round_of(
     (forge, pace): (&dyn RunForge, &Pace),
     dir: &Path,
     red: &Red<'_>,
-) -> Result<Option<u32>, String> {
+) -> Result<Result<Option<u32>, String>, String> {
     let subject = red.subject();
     let known = all(dir)?.into_iter().rev();
     let newest = { known }.find(|it| it.is_of(&subject, red.head).is_ok());
     let Some(round) = newest else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     if has_passed(dir, &round)? {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     if round.end != End::Open {
         let now = red.look(forge, pace, pace.now() + READ_SECONDS).await?;
         if !now.checks.iter().any(Check::failed) {
-            return Err(format!(
+            return Ok(Err(format!(
                 "the forge shows no failed job of {subject} at {} any more, so its CI is to be asked again",
                 red.head
-            ));
+            )));
         }
         let runs = round.end == End::All && now.checks.iter().any(Check::running);
         if runs || !round.is_of_run(&now.checks) {
             // A round that knows less than this one must not take its place.
-            return match now.without_log.get(BELOW) {
+            return Ok(match now.without_log.get(BELOW) {
                 Some(why) => Err(format!(
                     "nobody can tell whether red round {} is of this run: {why}",
                     round.round
                 )),
                 None => Ok(None),
-            };
+            });
         }
     }
-    Ok(Some(round.round))
+    Ok(Ok(Some(round.round)))
 }
 
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it
@@ -599,7 +609,7 @@ pub(super) fn answered(
         .collect())
 }
 
-/// [`round_of`], or a new one.
+/// [`round_of`], or a new one. In place of it, why CI has to be asked again first.
 ///
 /// # Errors
 /// As [`round_of`], and a record that can't be written.
@@ -607,11 +617,12 @@ pub(super) async fn reserved(
     at: (&dyn RunForge, &Pace),
     (run, step): (&Run, &str),
     red: &Red<'_>,
-) -> Result<u32, String> {
-    if let Some(round) = round_of(at, &run.step_dir(step)?, red).await? {
-        return Ok(round);
+) -> Result<Result<u32, String>, String> {
+    match round_of(at, &run.step_dir(step)?, red).await? {
+        Ok(Some(round)) => Ok(Ok(round)),
+        Ok(None) => round_files::reserve_kept(run, step, None, &[], |_| Ok(())).map(Ok),
+        Err(why) => Ok(Err(why)),
     }
-    round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
 }
 
 /// Whether one of `checks` of `pr` at `head` failed, and not for the infrastructure alone
@@ -683,7 +694,7 @@ pub(super) async fn ended(
         replaced,
         ..Red::waited(pr, head, false)
     };
-    let round = reserved((forge, pace), (run, step), &of).await?;
+    let round = reserved((forge, pace), (run, step), &of).await??;
     red(forge, pace, &dir, round, &of).await?;
     let mut now = read(&dir, round)?.ok_or_else(|| format!("red round {round} is gone"))?;
     if replaced {

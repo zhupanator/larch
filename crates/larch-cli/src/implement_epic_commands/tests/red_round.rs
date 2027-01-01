@@ -584,7 +584,8 @@ mod red_round_tests {
             let at = (red.world.dyn_forge(), &red.world.pace);
             let of = red_round::Red::waited(&red.pr, RED, false);
             let why = block_on(red_round::reserved(at, (&red.world.run, "s1"), &of));
-            assert!(why.is_err_and(|why| why.contains("no failed job")));
+            let why = why.expect("read").expect_err("no round");
+            assert!(why.contains("no failed job"), "{why}");
         }
     }
 

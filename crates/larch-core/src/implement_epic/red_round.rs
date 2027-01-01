@@ -9,6 +9,7 @@
 use super::{
     ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional, word},
     forge::{JobStep, StepEnd},
+    landed::digest,
     settings::limits,
     settle,
     table::project_of,
@@ -286,11 +287,20 @@ pub fn wanted<'a>(
     })
 }
 
-/// The id and the page of each of `checks` that failed.
+/// The id and the page of each of `checks` that failed. One that looks like a secret is
+/// kept as its digest, so two of them stay two.
 fn failed_in(checks: &[Check]) -> BTreeSet<(String, String)> {
+    let kept = |text: &str| {
+        let cleaned = clean(text);
+        if cleaned == text {
+            cleaned
+        } else {
+            digest(text)
+        }
+    };
     let failed = checks.iter().filter(|check| check.failed());
     failed
-        .map(|check| (clean(&check.job), clean(&check.url)))
+        .map(|check| (kept(&check.job), kept(&check.url)))
         .collect()
 }
 
@@ -714,24 +724,27 @@ impl RedRound {
                 fault.before = before;
             }
             job.before = missed.then_some(first);
+            // GitHub's logs mostly name no step, and then nobody can tell which part it was.
+            let steps: Vec<String> = job.unread.iter().map(|part| part.step.clone()).collect();
+            let is_one = |step: &String| steps.iter().filter(|own| *own == step).count() == 1;
             for part in &mut job.unread {
-                part.left = last
-                    .left_unread(&job.name, &part.step)
-                    .then_some(last.round);
+                let is_left = is_one(&part.step) && last.left_unread(&job.name, &part.step);
+                part.left = is_left.then_some(last.round);
             }
         }
     }
 
-    /// Whether the answer to this round left the part at `step` of the log of `job`, which
-    /// isn't read in full.
+    /// Whether the answer to this round left the only part at `step` of the log of `job`
+    /// that isn't read in full.
     fn left_unread(&self, job: &str, step: &str) -> bool {
         let Some(repair) = &self.repair else {
             return false;
         };
-        self.groups().iter().any(|group| {
-            let is = |(of, part): (&Job, &Unread)| of.name == job && part.step == step;
-            group.unread.is_some_and(is) && repair.left.contains_key(&group.name)
-        })
+        let groups = self.groups();
+        let is = |(of, part): (&Job, &Unread)| of.name == job && part.step == step;
+        let mut parts = groups.iter().filter(|group| group.unread.is_some_and(is));
+        let only = parts.next().filter(|_| parts.next().is_none());
+        only.is_some_and(|group| repair.left.contains_key(&group.name))
     }
 
     /// What became of the fault `at` of `later` where this round had it too, in the job

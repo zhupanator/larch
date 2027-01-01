@@ -686,6 +686,53 @@ mod red_round_tests {
         }
     }
 
+    /// Nobody can tell which of two parts without a name was left.
+    #[test]
+    fn a_part_without_a_name_of_its_own_is_not_told_as_left() {
+        let part = ci_faults::UnreadStep {
+            step: String::new(),
+            why: "an unknown form".to_owned(),
+            end: Vec::new(),
+            whole: String::new(),
+            cut: false,
+        };
+        let checks = [check("1", FAILED)];
+        let read = |parts: usize| {
+            let mut logs = logs(&[("1", &[])]);
+            let Log::Read(found) = &mut logs.get_mut("1").expect("job").log else {
+                panic!("a log");
+            };
+            found.unread = vec![part.clone(); parts];
+            logs
+        };
+        let left = |old: usize, new: usize| {
+            let mut red = round((1, HEAD), &checks, &read(old), &[]);
+            let answered = fixed(Some("r1-g1 f1: it needs #12"));
+            answer(&mut red, "job-1", &answered).expect("answered");
+            let next = round((2, NEXT), &checks, &read(new), &[red]);
+            let all = next.jobs[0].unread.iter().map(|it| it.left);
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(left(1, 1), [Some(1)]);
+        assert_eq!(left(2, 2), [None, None]);
+        assert_eq!(left(2, 1), [None]);
+        assert_eq!(left(1, 2), [None, None]);
+    }
+
+    /// What looks like a secret in two names makes them one in no comparison.
+    #[test]
+    fn two_failed_jobs_stay_two_where_their_names_are_redacted() {
+        let named = |name: &str| Check {
+            job: format!("status-task-integration-tests-{name}"),
+            ..check("1", FAILED)
+        };
+        let both = [named("linux"), named("windows")];
+        let red = round((1, HEAD), &both[..1], &BTreeMap::new(), &[]);
+        assert!(red.is_of_run(&both[..1]) && !red.is_of_run(&both));
+        let kept = format!("{:?}", red.failed);
+        assert!(!kept.contains("integration-tests"), "{kept}");
+    }
+
     /// Another run at the same head shows nothing of a repair.
     #[test]
     fn a_rerun_at_the_same_head_is_no_failed_repair() {

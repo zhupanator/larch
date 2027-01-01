@@ -193,7 +193,8 @@ pub struct Entered {
 }
 
 impl Entered {
-    fn new(entry: Entry, run: Option<&WorkflowRun>, claim: Option<Claim>) -> Self {
+    #[must_use]
+    pub fn new(entry: Entry, run: Option<&WorkflowRun>, claim: Option<Claim>) -> Self {
         let is_checks = |run: &&WorkflowRun| run.workflow_name == CHECKS;
         let commit = run.filter(is_checks).map(|run| run.head_sha.clone());
         Self {
@@ -989,11 +990,7 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
         }
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {
-            claim.repair = Repair::Working;
-            claim.renew_branch();
-            for incident in &mut claim.incidents {
-                incident.in_repair = false;
-            }
+            claim.start_over();
         }
     }
     Ok(claim)

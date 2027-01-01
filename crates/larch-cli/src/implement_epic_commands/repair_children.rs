@@ -14,6 +14,7 @@ use super::{
     epic_driver,
     epic_snapshot::{folder, kept},
     finding::file_found,
+    progress,
     recording::StateLock,
     recovering::earlier_dirs,
     relocating,
@@ -33,9 +34,9 @@ use larch_core::{
         protocol,
         relocation::rename_project,
         repair_children::{
-            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, keeps_back, kept_alone, left,
-            marked, marker as repair_marker, markers, noted, outlived, private_file, repaired_by,
-            unmerged, waited,
+            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, keeps_back,
+            kept_alone, left, marked, marked_ever, marker as repair_marker, markers, noted,
+            outlived, private_file, repaired_by, unmerged, waited,
         },
         table::{StateTable, Step, StepState, project_of},
     },
@@ -174,10 +175,35 @@ pub(super) async fn moved_out(
     run: &Run,
 ) -> Result<BTreeSet<Reference>, String> {
     let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
+    let epic = progress::epic_in_review(run)?;
     for row in run.moved()? {
         if let Some(project) = project_of(&row.issue) {
             let text = whole(forge, &row.issue).await?.body;
-            all.extend(marked(&by_now(&text, &moves), &run.epic(), project));
+            all.extend(marked(&by_now(&text, &moves), &epic, project));
+        }
+    }
+    Ok(all)
+}
+
+/// The findings of lost reviews whose children the operator moved out of the epic, each
+/// with its review.
+///
+/// # Errors
+/// An issue that can't be read.
+pub(super) async fn moved_out_before(
+    forge: &dyn RunForge,
+    run: &Run,
+) -> Result<BTreeSet<(u32, Reference)>, String> {
+    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
+    let (epic, review) = (run.epic(), progress::review(run)?);
+    if review == 1 {
+        return Ok(all);
+    }
+    for row in run.moved()? {
+        if let Some(project) = project_of(&row.issue) {
+            let text = by_now(&whole(forge, &row.issue).await?.body, &moves);
+            let marked = marked_ever(&text, &epic, project).into_iter();
+            all.extend(marked.filter(|(of, _)| *of < review));
         }
     }
     Ok(all)
@@ -259,7 +285,7 @@ pub(super) async fn is_one_kept_private(
     if names.any(|it| private.contains(it)) {
         return Ok(true);
     }
-    let findings: Vec<Reference> = others.into_iter().flat_map(repaired_by).collect();
+    let findings: Vec<Reference> = others.into_iter().flat_map(ever_repaired_by).collect();
     if findings.is_empty() {
         return Ok(false);
     }
@@ -321,6 +347,8 @@ pub async fn asked_anew(
 struct Work<'a> {
     forge: &'a dyn RunForge,
     run: &'a Run,
+    /// The epic, as the marks of its present review name it.
+    epic: String,
     reviewed: &'a Reviewed<'a>,
     dir: PathBuf,
     lines: Vec<String>,
@@ -377,6 +405,7 @@ impl<'a> Work<'a> {
         Ok(Self {
             forge,
             run,
+            epic: progress::epic_in_review(run)?,
             reviewed,
             dir,
             lines: Vec::new(),
@@ -543,7 +572,7 @@ impl<'a> Work<'a> {
             Left::Group(reference, finding) => Some((reference, finding)),
             _ => None,
         });
-        let children = unmerged(&self.run.epic(), &table, &self.issues_of(&table).await?);
+        let children = unmerged(&self.epic, &table, &self.issues_of(&table).await?);
         Ok(then(&Ungrouped {
             place: self.reviewed.place,
             projects: self.reviewed.projects,
@@ -655,7 +684,7 @@ impl<'a> Work<'a> {
     /// itself made are none that it waits for.
     async fn ordered<'g>(&self, grouping: &'g Grouping) -> Result<Vec<Ordered<'g>>, String> {
         let table = self.run.table()?;
-        let mut children = unmerged(&self.run.epic(), &table, &self.issues_of(&table).await?);
+        let mut children = unmerged(&self.epic, &table, &self.issues_of(&table).await?);
         let own: BTreeSet<&Reference> = (grouping.groups.iter())
             .flat_map(|it| &it.findings)
             .collect();
@@ -666,7 +695,7 @@ impl<'a> Work<'a> {
 
     /// Refuse groups whose steps the epic's description has no room for.
     async fn room(&self, grouping: &Grouping) -> Result<(), String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         let mut table = self.run.table()?;
         let mut names = BTreeMap::new();
         let mut titles = BTreeMap::new();
@@ -723,11 +752,37 @@ impl<'a> Work<'a> {
                     return Ok(true);
                 }
             }
+            if self.stays_out(group).await? {
+                continue;
+            }
             let Some(name) = self.file_one(one, &names).await? else {
                 return Ok(false);
             };
             names.insert(group.number, name);
         }
+        Ok(true)
+    }
+
+    /// Whether the driver names for `group` an issue that a lost review made for the same
+    /// defect and that the operator moved out of the epic. The defect is then out of it too,
+    /// and the issue says so, as it does for the findings of its own review.
+    async fn stays_out(&mut self, group: &Group) -> Result<bool, String> {
+        let Some(same) = &group.same else {
+            return Ok(false);
+        };
+        let issue = format!("{}#{}", group.project, same.number);
+        if !self.run.moved()?.iter().any(|it| it.issue == issue) {
+            return Ok(false);
+        }
+        let text = self.now(&whole(self.forge, &issue).await?.body);
+        if marked_ever(&text, &self.run.epic(), &group.project).is_empty() {
+            return Ok(false);
+        }
+        let comment = (self.repaired(&self.epic, group, Waits::default())?).comment()?;
+        self.may_file()?;
+        let posted = self.forge.post_comment(&issue, &comment).await;
+        posted.map_err(|why| format!("{issue}: {why}"))?;
+        self.moved.extend(group.findings.iter().cloned());
         Ok(true)
     }
 
@@ -738,7 +793,7 @@ impl<'a> Work<'a> {
         one: &Ordered<'_>,
         names: &BTreeMap<u32, String>,
     ) -> Result<Option<String>, String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         let group = one.group;
         let table = self.run.table()?;
         let mut new = NewStep {
@@ -866,6 +921,7 @@ impl<'a> Work<'a> {
     }
 
     async fn usable(&self, project: &str, reference: &str) -> Result<Usable, String> {
+        // The forge knows no name of a review.
         let epic = self.run.epic();
         if reference == epic || self.run.moved()?.iter().any(|row| row.issue == reference) {
             return Ok(Usable::Unread);
@@ -1075,7 +1131,7 @@ impl<'a> Work<'a> {
     /// Note the findings of defects that a step repairs already, and tell its
     /// issue what this round saw of them.
     async fn repeated(&mut self) -> Result<(), String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         for one in self.left(&self.run.table()?) {
             let Left::Again(reference, finding, step) = one else {
                 continue;
@@ -1125,7 +1181,7 @@ impl<'a> Work<'a> {
     /// nowhere: first what it added to a repair, then the issues that it made, each
     /// waiting for what its text names.
     async fn recover(&mut self) -> Result<bool, String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         let table = self.run.table()?;
         let mut unheld: BTreeSet<Reference> = BTreeSet::new();
         // The state may lack what an earlier round filed too.
@@ -1233,7 +1289,7 @@ impl<'a> Work<'a> {
                 && let Usable::Yes(_) = self.usable(project, made).await?
             {
                 let issue = whole(self.forge, made).await?;
-                let mut findings = marked(&self.now(&issue.body), &self.run.epic(), project);
+                let mut findings = marked(&self.now(&issue.body), &self.epic, project);
                 // The stop may have come before its comment.
                 findings.extend(one.findings.iter().cloned());
                 findings.sort();
@@ -1252,7 +1308,7 @@ impl<'a> Work<'a> {
         waits: Vec<Waits>,
         orphans: &mut Vec<(Box<Issue>, Vec<Reference>)>,
     ) -> Result<(), String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         let mut named: Vec<String> = Vec::new();
         for one in waits {
             named.extend(one.blocked_by.into_iter().chain(one.merge_after));
@@ -1305,7 +1361,7 @@ impl<'a> Work<'a> {
     /// moved out of the epic is left out. Any other that has no step may only be
     /// missing from the forge's list yet, so `issue` can't have its own.
     fn waiting(&self, issue: &str, waits: &Waits, table: &StateTable) -> Result<NewStep, String> {
-        let epic = self.run.epic();
+        let epic = self.epic.clone();
         let steps = table.steps.iter().filter_map(|it| it.issue.clone());
         let moved = self.run.moved()?.into_iter().map(|it| it.issue);
         let known: BTreeSet<String> = steps.chain(moved).map(|it| waited(&epic, &it)).collect();

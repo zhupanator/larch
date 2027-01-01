@@ -896,6 +896,18 @@ struct Open<'a> {
     parts: BTreeMap<usize, String>,
 }
 
+/// The reviews of which `comments` by one of `accounts` hold a file.
+#[must_use]
+pub fn units(comments: &[IdComment], accounts: &[&str]) -> Vec<Unit> {
+    let mut all: Vec<Unit> = Vec::new();
+    for one in held(comments, accounts) {
+        if one.text.is_ok() && !all.contains(&one.unit) {
+            all.push(one.unit);
+        }
+    }
+    all
+}
+
 /// Read the answers in the review `unit` of `subject`, and the conversations
 /// they were given in, back from `comments`, those of its pull request or issue.
 ///

@@ -1036,6 +1036,7 @@ mod resolution_tests {
             older: false,
         };
         let told = |project: &str, name: &str| Findings {
+            review: None,
             place: operation("acme/app#7", number),
             project: project.to_owned(),
             revisions: Vec::new(),
@@ -1133,6 +1134,7 @@ mod resolution_tests {
     fn an_operation_names_what_it_has_to_change() {
         let place = operation("acme/app#7", 12);
         let record = Findings {
+            review: None,
             place,
             project: APP.to_owned(),
             revisions: Vec::new(),

@@ -404,7 +404,7 @@ pub(super) async fn marked_issue(
     Ok(bearing.find(own).map(|issue| issue.reference.clone()))
 }
 
-fn filed_by(issue: &Issue, login: &str) -> bool {
+pub(super) fn filed_by(issue: &Issue, login: &str) -> bool {
     (issue.author.as_ref()).is_some_and(|author| author.login == login)
 }
 

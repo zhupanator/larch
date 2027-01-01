@@ -10,7 +10,7 @@ use super::{
     going_on::{Action, Course},
     grand_review::Reference,
     phases::{Phase, Position, SEARCHES},
-    repair_children::repaired_by,
+    repair_children::ever_repaired_by,
     resolution::Account,
     table::Step,
     timeline::Entry,
@@ -144,7 +144,7 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
 /// The phase that `step` was made in.
 #[must_use]
 pub fn phase_of(step: &Step) -> Phase {
-    let findings = repaired_by(step);
+    let findings = ever_repaired_by(step);
     if findings.iter().any(Reference::is_remedied) {
         Phase::Resolution
     } else if findings.is_empty() {

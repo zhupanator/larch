@@ -36,7 +36,7 @@ use larch_core::{
         position::Positions,
         posted::{
             Answer, ConversationFile, Posted, Restored, answer_file, bundle_comments, for_everyone,
-            named_alone, public, read_answer, record_comments, restore, shown,
+            named_alone, public, read_answer, record_comments, restore, shown, units,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -333,20 +333,7 @@ impl Keeper<'_> {
         forge: &dyn RunForge,
         target: &str,
     ) -> Result<Vec<(T, RecordRef)>, String> {
-        let restored = self.read(forge, target).await?;
-        let own = format!("{}-", T::KIND);
-        let named = |name: &&String| {
-            let round = name.strip_prefix(&own);
-            round.is_some_and(|it| it.starts_with(|first: char| first.is_ascii_digit()))
-        };
-        let mut all = Vec::new();
-        for name in restored.records.keys().filter(named) {
-            let text = &restored.records[name];
-            let record: T = take(name, text).map_err(|fault| fault.to_string())?;
-            let named = RecordRef::of(&record, text);
-            all.push((record, named));
-        }
-        Ok(all)
+        records_of(&self.read(forge, target).await?)
     }
 
     fn records(&self) -> Result<PathBuf, String> {
@@ -683,6 +670,45 @@ fn of_round(path: &str) -> Option<(u8, &str)> {
         number.parse::<u8>().ok()
     };
     (OF_ROUND.contains(&name) || push(name).is_some()).then_some((round, name))
+}
+
+/// As [`Keeper::records_on`], of every review of `subject` that has posts there.
+///
+/// # Errors
+/// As there.
+pub async fn records_of_all<T: Record>(
+    forge: &dyn RunForge,
+    subject: &str,
+    target: &str,
+) -> Result<Vec<(T, RecordRef)>, String> {
+    let (comments, account) = posts(forge, target).await?;
+    let mut all: Vec<(T, RecordRef)> = Vec::new();
+    for unit in units(&comments, &[&account]) {
+        for one in records_of(&restore(subject, &unit, &comments, &[&account]))? {
+            // The check of a cycle's repairs reads the records of the cycle too.
+            if !all.iter().any(|(_, name)| *name == one.1) {
+                all.push(one);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Every record of kind `T` that was `restored`, with its name.
+fn records_of<T: Record>(restored: &Restored) -> Result<Vec<(T, RecordRef)>, String> {
+    let own = format!("{}-", T::KIND);
+    let named = |name: &&String| {
+        let round = name.strip_prefix(&own);
+        round.is_some_and(|it| it.starts_with(|first: char| first.is_ascii_digit()))
+    };
+    let mut all = Vec::new();
+    for name in restored.records.keys().filter(named) {
+        let text = &restored.records[name];
+        let record: T = take(name, text).map_err(|fault| fault.to_string())?;
+        let named = RecordRef::of(&record, text);
+        all.push((record, named));
+    }
+    Ok(all)
 }
 
 /// The comments of `target`, and the run's own account.

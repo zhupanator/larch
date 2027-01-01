@@ -397,7 +397,7 @@ mod beside_ci_tests {
             job: "status-integration tests".to_owned(),
             ..check("test", Conclusion::Failure)
         };
-        ci(&child, &head, vec![vec![failing]]);
+        ci(&child, &head, vec![vec![failing.clone()]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
         let id = next.strip_prefix("round 1 fix: ").expect("a repair");
@@ -411,7 +411,15 @@ mod beside_ci_tests {
         );
 
         // Green in between, and red again under the same id and page.
-        red_round::keep_passed(&child.step_dir(), &pr, &head).expect("kept");
+        let prs = [(pr.clone(), head.clone())];
+        let green = Check {
+            state: CheckState::Done(Conclusion::Success),
+            ..failing.clone()
+        };
+        ci(&child, &head, vec![vec![green]]);
+        let lines = beside::asks(&child.run, "s1", &prs, &NO_JOB).expect("the owner's look");
+        assert_eq!(lines, ["review asks nothing: agreed round 1"]);
+        ci(&child, &head, vec![vec![failing]]);
         handed(&child, &pr, "round 1 check");
         let next = came_to(&child, "next");
         let id = next.strip_prefix("round 1 fix: ").expect("a new repair");

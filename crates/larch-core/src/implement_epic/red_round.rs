@@ -85,6 +85,16 @@ pub struct Unread {
     /// Where all of it is. `None` where there is no log, and in an older record.
     #[serde(default)]
     pub whole: Option<Whole>,
+    /// The round before that it was left in.
+    #[serde(default)]
+    pub left: Option<u32>,
+}
+
+impl Unread {
+    /// How it stands to the rounds before, where its job does so as `job` says.
+    fn said(&self, job: Option<Before>) -> String {
+        said(self.left.map(Before::Left).or(job))
+    }
 }
 
 /// The whole output of a part that isn't read in full.
@@ -280,7 +290,7 @@ pub fn wanted<'a>(
 fn failed_in(checks: &[Check]) -> BTreeSet<(String, String)> {
     let failed = checks.iter().filter(|check| check.failed());
     failed
-        .map(|check| (check.job.clone(), clean(&check.url)))
+        .map(|check| (clean(&check.job), clean(&check.url)))
         .collect()
 }
 
@@ -384,6 +394,7 @@ impl Job {
                         why: part.why.clone(),
                         end: part.end.clone(),
                         whole,
+                        left: None,
                     })
                     .collect();
             }
@@ -406,6 +417,7 @@ impl Job {
             why: why.to_owned(),
             end: Vec::new(),
             whole: None,
+            left: None,
         });
     }
 
@@ -462,9 +474,13 @@ impl Job {
     }
 
     /// Whether `fault` of `later` is of a step that the forge says never ran here, so that
-    /// no fault of this job is the same one.
+    /// no fault of this job is the same one. A log mostly doesn't name the step.
     fn never_ran(&self, later: &Self, fault: &Fault) -> bool {
-        later.steps.failed.contains(&fault.step) && self.steps.unrun.contains(&fault.step)
+        let (failed, unrun) = (&later.steps.failed, &self.steps.unrun);
+        if failed.contains(&fault.step) {
+            return unrun.contains(&fault.step);
+        }
+        !failed.is_empty() && failed.iter().all(|step| unrun.contains(step))
     }
 }
 
@@ -546,13 +562,6 @@ impl RedRound {
             awaits |= check.running() && awaited(check, waited);
             let stopped = stopped(check, look.fetch_changed);
             round.add(check, logs.get(&check.job), kept, stopped);
-        }
-        // A look may miss a job for a while, and one that isn't seen to end may fail yet.
-        let names: BTreeSet<String> = look.checks.iter().map(name_of).collect();
-        let known = last.into_iter().flat_map(|last| &last.running);
-        for gone in known.filter(|job| !names.contains(&job.name)) {
-            awaits = true;
-            round.running.push(gone.clone());
         }
         if !look.checks.iter().any(Check::failed) {
             return Err(format!(
@@ -677,7 +686,10 @@ impl RedRound {
 
     /// Say of each fault how it stands to the rounds before. That the last one didn't
     /// check it goes before what an older one says, and its own job before another.
+    /// A round at the same head is of another run there, which no push repaired.
     fn compare(&mut self, earlier: &[Self]) {
+        let is_before = |it: &&Self| !it.head.eq_ignore_ascii_case(&self.head);
+        let earlier: Vec<&Self> = earlier.iter().filter(is_before).collect();
         let Some(last) = earlier.last() else {
             return;
         };
@@ -702,7 +714,24 @@ impl RedRound {
                 fault.before = before;
             }
             job.before = missed.then_some(first);
+            for part in &mut job.unread {
+                part.left = last
+                    .left_unread(&job.name, &part.step)
+                    .then_some(last.round);
+            }
         }
+    }
+
+    /// Whether the answer to this round left the part at `step` of the log of `job`, which
+    /// isn't read in full.
+    fn left_unread(&self, job: &str, step: &str) -> bool {
+        let Some(repair) = &self.repair else {
+            return false;
+        };
+        self.groups().iter().any(|group| {
+            let is = |(of, part): (&Job, &Unread)| of.name == job && part.step == step;
+            group.unread.is_some_and(is) && repair.left.contains_key(&group.name)
+        })
     }
 
     /// What became of the fault `at` of `later` where this round had it too, in the job
@@ -1039,7 +1068,7 @@ impl RedRound {
                 }
             }
             if let Some((job, part)) = group.unread {
-                let _ = writeln!(text, "- f1 {}{}", one_line(&job.url), said(job.before));
+                let _ = writeln!(text, "- f1 {}{}", one_line(&job.url), part.said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }
@@ -1081,7 +1110,7 @@ impl RedRound {
             }
             if let Some((job, part)) = group.unread {
                 let url = shortened(&one_line(&job.url), SHOWN_URL);
-                let _ = writeln!(text, "- f1 {url}{}", said(job.before));
+                let _ = writeln!(text, "- f1 {url}{}", part.said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }

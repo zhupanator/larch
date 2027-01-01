@@ -570,6 +570,9 @@ fn ci_now(
                 .await
             })?;
             if let Ok(result) = ended {
+                if result.verdict == CiVerdict::Green {
+                    red_round::keep_passed(dir, pr, head)?;
+                }
                 keep_slow(dir, &result.lines)?;
             }
         }

@@ -579,6 +579,12 @@ mod red_round_tests {
             red_round::keep_passed(&red.dir, &red.pr, RED).expect("kept");
             assert_eq!(settled(&red).round, 5);
             assert_eq!(settled(&red).round, 5, "the same run");
+            // The caller saw a red, and the next look shows none: that is no old red.
+            red.at(RED, vec![job(11, "a", CheckState::Running)]);
+            let at = (red.world.dyn_forge(), &red.world.pace);
+            let of = red_round::Red::waited(&red.pr, RED, false);
+            let why = block_on(red_round::reserved(at, (&red.world.run, "s1"), &of));
+            assert!(why.is_err_and(|why| why.contains("no failed job")));
         }
     }
 
@@ -603,6 +609,32 @@ mod red_round_tests {
         below(32, "child-lint");
         let second = settled(&red);
         assert_eq!((second.round, jobs_of(&second)), (2, vec!["ci/child-lint"]));
+        // While they can't be read, no round with less takes its place.
+        let lost = "checks_below".to_owned();
+        red.world.forge.state().failing.insert(lost);
+        let at = (red.world.dyn_forge(), &red.world.pace);
+        let of = (&red.world.run, "s1");
+        let why = block_on(red_round::ended(at, of, (&red.pr, RED)));
+        let why = why.expect_err("nobody can tell");
+        assert!(why.contains("whether red round 2 is of this run"), "{why}");
+        assert!(!red.dir.join("red-3.json").exists());
+    }
+
+    /// The log names no step. The forge says which one failed.
+    #[test]
+    fn a_step_that_never_ran_has_a_first_result() {
+        use StepEnd::{Failed, NotRun, Passed};
+        let red = Red::new(ForgeKind::GitHub);
+        red.at(RED, vec![failed(11, "unit")]);
+        red.log(11, &one("login", "boom"));
+        red.steps(11, &[("linux", Failed), ("windows", NotRun)]);
+        red.red(1, RED);
+        red.repaired(1, "r1-g1", &[]);
+        red.at(NEXT, vec![failed(21, "unit")]);
+        red.log(21, &one("login", "boom"));
+        red.steps(21, &[("linux", Passed), ("windows", Failed)]);
+        red.red(2, NEXT);
+        assert_eq!(red.before(2, "login"), Some(Before::FirstResult(1)));
     }
 
     /// A landing prints a job's name as one word, and the owner is asked once.
@@ -620,6 +652,9 @@ mod red_round_tests {
         red.at(RED, vec![failed(11, "Unit tests")]);
         red.red(2, RED);
         assert_eq!(names(), ["ci/Unit tests"; 2]);
+        // An answer that left it holds once the red round is done with, too.
+        red_round::keep_passed(&red.dir, &red.pr, RED).expect("kept");
+        assert_eq!(names(), ["ci/Unit tests"]);
     }
 
     #[test]

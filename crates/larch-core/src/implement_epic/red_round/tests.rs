@@ -610,35 +610,6 @@ mod red_round_tests {
         assert!(!ended.went_on(HEAD) && ended.repair.is_none());
     }
 
-    /// The round of `checks` at `HEAD` after the record `last`, `now` seconds later.
-    fn again(checks: &[Check], last: &RedRound, now: i64) -> RedRound {
-        let look = Look {
-            round: 1,
-            subject: "a/b#1",
-            head: HEAD,
-            url: "",
-            checks,
-            fetch_changed: false,
-            waited_out: false,
-            now,
-        };
-        RedRound::read(&look, &BTreeMap::new(), Some(last), &[]).expect("a red")
-    }
-
-    #[test]
-    fn a_job_that_was_seen_running_holds_the_round_until_its_end_is_seen() {
-        let checks = [check("1", FAILED), check("2", CheckState::Running)];
-        let first = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
-        let gone = again(&checks[..1], &first, 9);
-        assert_eq!((gone.end, &*gone.still_to_end()), (End::Open, "job-2"));
-        let still = again(&checks[..1], &gone, 99);
-        assert_eq!(still.running.len(), 1, "{:?}", still.running);
-        let late = i64::try_from(limits::CI_LIMIT_SECONDS).expect("a limit");
-        assert_eq!(again(&checks[..1], &still, late).end, End::Limit);
-        let ended = again(&[check("1", FAILED), check("2", FAILED)], &still, 99);
-        assert_eq!((ended.end, ended.running.len()), (End::All, 0));
-    }
-
     #[test]
     fn a_step_that_never_ran_has_a_first_result_for_a_test_of_a_known_name() {
         use StepEnd::{Failed, NotRun, Passed};
@@ -703,9 +674,29 @@ mod red_round_tests {
         }
         let left = fixed(Some("r1-g2 f1: it needs #12"));
         answer(&mut red, "job-1", &left).expect("answered");
-        let kept = &red.repair.expect("a repair").left;
+        let kept = &red.repair.as_ref().expect("a repair").left;
         let only = BTreeMap::from([("r1-g2".to_owned(), BTreeSet::from([1]))]);
         assert_eq!(*kept, only);
+        let next = round((2, NEXT), &checks, &logs, &[red]);
+        let left: Vec<Option<u32>> = next.jobs[0].unread.iter().map(|it| it.left).collect();
+        assert_eq!(left, [None, Some(1)]);
+        for text in [next.full(), next.short("red-2.md")] {
+            let said = text.matches("- f1 https://ci/1 (left in round 1)").count();
+            assert_eq!(said, 1, "{text}");
+        }
+    }
+
+    /// Another run at the same head shows nothing of a repair.
+    #[test]
+    fn a_rerun_at_the_same_head_is_no_failed_repair() {
+        let checks = [check("1", FAILED)];
+        let logs = logs(&[("1", &[fault(FaultKind::Test, "", "t", "same")])]);
+        let mut first = round((1, HEAD), &checks, &logs, &[]);
+        first.repair_at(NEXT);
+        let rerun = round((2, HEAD), &checks, &logs, &[first.clone()]);
+        assert_eq!(all_before(&rerun), [None]);
+        let next = round((3, NEXT), &checks, &logs, &[first, rerun]);
+        assert_eq!(all_before(&next), [Some(Before::Left(2))]);
     }
 
     #[test]

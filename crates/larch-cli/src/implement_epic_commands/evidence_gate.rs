@@ -1163,10 +1163,13 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
     let mut found: Vec<Fault> = Vec::new();
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut runs = BTreeSet::new();
+    let mut jobs: Vec<(String, String)> = Vec::new();
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
             continue;
         };
+        let own = round.jobs.iter();
+        jobs.extend(own.map(|job| (round.head.clone(), job.name.clone())));
         // A rerun at a head takes the place of the run before.
         if !runs.insert((round.subject.clone(), round.head.clone())) {
             continue;
@@ -1196,10 +1199,10 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             .iter()
             .filter(|_| heads.contains(&red.head.as_str()))
         {
-            // The landing has the name in one word. An answer goes by the red round's.
-            let known = { found.iter() }
-                .find(|it| it.head == red.head && is_label(name, &it.name))
-                .map(|it| it.name.clone());
+            // The landing has the name in one word. An answer goes by the red rounds'.
+            let known = { jobs.iter() }
+                .find(|(head, job)| *head == red.head && is_label(name, job))
+                .map(|(_, job)| job.clone());
             found.push(Fault {
                 name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),

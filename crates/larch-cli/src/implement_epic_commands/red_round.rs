@@ -28,6 +28,8 @@ use std::{
 
 /// How long one call asks again for what a forge doesn't give.
 const READ_SECONDS: i64 = 300;
+/// The id of the check that stands for child pipelines that can't be read.
+const BELOW: &str = "below";
 /// The exit of a call on a round that waits for jobs.
 const OPEN: u8 = 3;
 
@@ -125,7 +127,7 @@ impl Pipeline {
             // What can't be read makes no run red that shows no failed job.
             Err(_) if !self.checks.iter().any(Check::failed) => return,
             Err(why) => {
-                let id = "below".to_owned();
+                let id = BELOW.to_owned();
                 self.checks.push(Check {
                     job: id.clone(),
                     workflow: String::new(),
@@ -455,9 +457,22 @@ async fn round_of(
     }
     if round.end != End::Open {
         let now = red.look(forge, pace, pace.now() + READ_SECONDS).await?;
+        if !now.checks.iter().any(Check::failed) {
+            return Err(format!(
+                "the forge shows no failed job of {subject} at {} any more, so its CI is to be asked again",
+                red.head
+            ));
+        }
         let runs = round.end == End::All && now.checks.iter().any(Check::running);
-        if now.checks.iter().any(Check::failed) && (runs || !round.is_of_run(&now.checks)) {
-            return Ok(None);
+        if runs || !round.is_of_run(&now.checks) {
+            // A round that knows less than this one must not take its place.
+            return match now.without_log.get(BELOW) {
+                Some(why) => Err(format!(
+                    "nobody can tell whether red round {} is of this run: {why}",
+                    round.round
+                )),
+                None => Ok(None),
+            };
         }
     }
     Ok(Some(round.round))

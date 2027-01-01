@@ -657,10 +657,10 @@ fn verdict_v2(
         .iter()
         .all(|step| step.state.is_finished())
     {
-        return if !inputs.waiting.iter().any(WaitingRow::is_open_work) {
-            "done"
-        } else {
+        return if inputs.waiting.iter().any(WaitingRow::is_open_work) {
             "blocked"
+        } else {
+            "done"
         }
         .to_owned();
     }

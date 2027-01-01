@@ -26,9 +26,11 @@ use crate::{
         clone::Git,
         epic_driver,
         evidence_gate::{demands_at, put_on_record},
+        lasting,
         ledger::not_cancelled,
         named_step,
         outage::Waiting,
+        read_file,
         repair_children::reviewed_in_private,
         review_cli::{
             call_environment,
@@ -89,6 +91,8 @@ const POSTS: u32 = 3;
 const POST_SECONDS: u64 = 5;
 
 pub(super) const WHOLE: &str = "whole";
+/// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
+const WHOLE_REVIEW: &str = "review.json";
 
 /// How a call begins, ends and is made: [`Ledger::admit`], [`Ledger::leave`]
 /// and the launch.
@@ -315,6 +319,28 @@ pub fn look(
     })
 }
 
+/// Have the review of `step` here for the gate, in a run that has nothing of it: a new one
+/// after the loop's folder was lost. The inner error is as [`Round::brought_back`]'s.
+///
+/// # Errors
+/// The forge, or a file of the step, can't be read or written.
+pub(in super::super) async fn restored(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+) -> Result<Result<(), String>, String> {
+    let round = Round::of(run, step)?;
+    let is_here = || Inputs::of(&round.dir, &round.place).map(|it| it.is_some());
+    if is_here()? {
+        return Ok(Ok(()));
+    }
+    let _held = round.held()?;
+    if is_here()? {
+        return Ok(Ok(()));
+    }
+    Ok(round.brought_back(forge, &[]).await?.map(drop))
+}
+
 impl<'a> Round<'a> {
     pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
@@ -441,7 +467,7 @@ impl<'a> Round<'a> {
         self.adopted(effects)?;
         with_forge(&self.run.epic(), async |forge, _| {
             let mut known = Inputs::of(&self.dir, &self.place)?;
-            if known.is_none() && self.brought_back(forge, args).await? {
+            if known.is_none() && self.brought_back(forge, &args.prs).await?? {
                 known = Inputs::of(&self.dir, &self.place)?;
             }
             let mut inputs = match known {
@@ -519,25 +545,27 @@ impl<'a> Round<'a> {
     }
 
     /// Whether the review came back from the comments of one of the step's PRs, on a
-    /// machine that has nothing of it.
+    /// machine that has nothing of it. `prs` are more of them than the table has. The
+    /// inner error is a review that is only on the machine that ran it.
     async fn brought_back(
         &self,
         forge: &dyn RunForge,
-        args: &ReviewFirstArgs,
-    ) -> Result<bool, String> {
+        prs: &[String],
+    ) -> Result<Result<bool, String>, String> {
         let table = self.run.table()?;
         let own = (table.get(self.step)).map_or_else(Vec::new, |step| step.mr.clone());
         let root = self.root();
         let keeper = self.keeper(&root);
-        for pr in own
-            .iter()
-            .chain(args.prs.iter().filter(|pr| !own.contains(pr)))
-        {
-            if keeper.bring_back(forge, pr, &self.dir).await? {
-                return Ok(true);
+        let kept = lasting::kept(self.run, self.step)?;
+        let whole = kept.iter().find(|it| it.ends_with(WHOLE_REVIEW));
+        let whole = whole.map(|it| read_file(it)).transpose()?;
+        for pr in own.iter().chain(prs.iter().filter(|pr| !own.contains(pr))) {
+            match (keeper.bring_back(forge, pr, &self.dir, whole.as_deref())).await? {
+                Ok(false) => {}
+                there => return Ok(there),
             }
         }
-        Ok(false)
+        Ok(Ok(false))
     }
 
     /// Post what is here before `stand` waits for somebody, else say why not. A job does
@@ -580,7 +608,9 @@ impl<'a> Round<'a> {
                 } else {
                     Shown::ToReaders
                 };
-                keeper.post_all(forge, pr, &self.dir, shown).await
+                let keep =
+                    |text: &str| lasting::keep(self.run, self.step, (WHOLE_REVIEW, text)).map(drop);
+                (keeper.post_all(forge, pr, &self.dir, shown, &keep)).await
             };
             let mut left = POSTS;
             loop {

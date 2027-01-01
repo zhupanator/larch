@@ -794,6 +794,7 @@ mod review_engine_discussing_tests {
                 TARGET,
                 round.folder.path(),
                 Shown::ToReaders,
+                &|_| Ok(()),
             ));
             posted.expect_err("behind");
             let fetched = runtime.block_on(keeper.fetch(&forge, TARGET));
@@ -844,7 +845,9 @@ mod review_engine_discussing_tests {
         round.keeper(|keeper| {
             let claims = keeper.post_record(&forge, TARGET, &round.inventory);
             runtime.block_on(claims).expect("the claims");
-            let posted = keeper.post_all(&forge, TARGET, round.folder.path(), Shown::ToReaders);
+            let keep = |_: &str| Ok(());
+            let dir = round.folder.path();
+            let posted = keeper.post_all(&forge, TARGET, dir, Shown::ToReaders, &keep);
             let why = runtime.block_on(posted).expect_err("no call");
             assert!(
                 why.contains(&format!("{} was posted", positions.file())),

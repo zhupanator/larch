@@ -1,5 +1,6 @@
 //! Where the records of an epic are that outlast the loop's temporary directory
-//! (#10677, #10678): those of its final review, and the words that runs withheld.
+//! (#10677, #10678): those of its final review, the words that runs withheld, and what no
+//! forge may hold of a step (#10719).
 //!
 //! They are in `records` of the epic's folder in larch's state directory, for the
 //! user alone. `loop-start` of protocol 3 names it in the loop's file [`LASTING`],
@@ -7,8 +8,8 @@
 //! records of its review has no such file, and keeps them in its own directory.
 
 use super::{
-    Run, bindings::state_dir, epic_snapshot, lifting::loop_dir, recording::RecordLock,
-    relocating::relocations, removing::Entry, write_atomic,
+    Run, all_file_names, bindings::state_dir, epic_snapshot, lifting::loop_dir,
+    recording::RecordLock, relocating::relocations, removing::Entry, write_atomic,
 };
 use larch_core::{
     implement_epic::{
@@ -31,6 +32,8 @@ const LASTING: &str = "lasting";
 const RECORDS: &str = "records";
 /// In the place: a folder for each run that withheld words, by the run's name.
 const WORDS: &str = "words";
+/// In the place: a folder for each step that has what no forge may hold of it, by its name.
+const STEPS: &str = "steps";
 /// In the place: when the epic was done, in Unix seconds.
 const DONE: &str = "done";
 /// How long the records stay after that: the final report names files among them.
@@ -80,6 +83,48 @@ pub(super) fn words(run: &Run) -> Run {
 /// The folder in the place of the loop `dir` with one for each run's words.
 pub(super) fn all_words(dir: &Path) -> Option<PathBuf> {
     Some(of_loop(dir)?.join(WORDS))
+}
+
+/// The folder with one for each step that [`keep`] has files of.
+pub(super) fn steps(run: &Run) -> Option<PathBuf> {
+    Some(of(run)?.join(STEPS))
+}
+
+/// Keep `text`, which no forge may hold, as the file `name` of `step` for later runs too:
+/// where it is. `None` for a loop that an earlier larch began.
+///
+/// # Errors
+/// It can't be written.
+pub(super) fn keep(
+    run: &Run,
+    step: &str,
+    (name, text): (&str, &str),
+) -> Result<Option<PathBuf>, String> {
+    let Some(steps) = steps(run) else {
+        return Ok(None);
+    };
+    let (own, file) = (steps.join(step), steps.join(step).join(name));
+    for folder in [&steps, &own] {
+        own_folder(folder)?;
+    }
+    write_atomic(&file, text)?;
+    Ok(Some(file))
+}
+
+/// The files that [`keep`] has of `step`, whichever run kept them.
+///
+/// # Errors
+/// Nobody can tell which there are.
+pub(super) fn kept(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let Some(steps) = steps(run) else {
+        return Ok(Vec::new());
+    };
+    let own = steps.join(step);
+    if !is_folder(&steps)? || !is_folder(&own)? {
+        return Ok(Vec::new());
+    }
+    let names = all_file_names(&own).map_err(|error| failed(&own, &error))?;
+    Ok(names.iter().map(|name| own.join(name)).collect())
 }
 
 /// Name the place of the epic with `key` in the loop `dir`, where a new loop finds

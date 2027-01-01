@@ -1973,6 +1973,9 @@ pub mod child_review_tests {
         assert_eq!(child.job().code, 0);
         agreed(&child.first(), 1);
         assert!(told());
+        let names = posted(&child, &pr);
+        let kept = "withheld:at:review-1/confirmed-private.json";
+        assert!(names.iter().any(|it| it == kept), "{names:?}");
         TEST_DEMANDS.set(None);
     }
 

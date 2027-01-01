@@ -273,18 +273,21 @@ impl Operation {
         marks.any(|(_, of)| of < review)
     }
 
-    /// The exit criteria that stay unmet and that `project` may read of.
+    /// The exit criteria that stay unmet and that `project` may read of: those of the
+    /// epic without its name where the epic is of another one.
     fn unmet<'a>(&'a self, of: &'a Series, epic: &str, project: &str) -> Vec<&'a str> {
         let leaving = self.weighed.iter().filter_map(|it| it.leaving.as_ref());
         let all = leaving.flat_map(|it| &it.unmet).chain(&of.unmet);
         let mut all: Vec<&str> = all.map(|it| &**it).collect();
         all.sort_unstable();
         all.dedup();
-        all.retain(|id| {
-            id.strip_prefix(epic).is_some_and(|it| it.starts_with(':'))
-                || (id.split(':').next()).and_then(project_of) == Some(project)
+        let of_project = |id: &str| id.split(':').next().and_then(project_of) == Some(project);
+        let told = all.into_iter().filter_map(|id| {
+            let own = id.strip_prefix(epic).and_then(|it| it.strip_prefix(':'));
+            own.filter(|_| !of_project(epic))
+                .or_else(|| (own.is_some() || of_project(id)).then_some(id))
         });
-        all
+        told.collect()
     }
 
     /// Each thing that is left in `project`, the harm of `of` apart from what its

@@ -267,7 +267,7 @@ mod child_ends_tests {
         assert_eq!(whole.expect("the change"), RULE);
         let report = kept_private(&host.run).expect("files");
         assert!(
-            report.iter().any(|it| it.contains("/a/rule-")),
+            report.iter().any(|it| it.contains("/a/rule-kept-")),
             "{report:?}"
         );
     }

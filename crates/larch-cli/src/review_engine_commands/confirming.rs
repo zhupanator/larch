@@ -32,7 +32,7 @@ const DEMANDED: &str = "demanded.json";
 const DEMANDED_MERGE: &str = "demanded-merge.json";
 const CONFIRMED: &str = "confirmed.json";
 /// The newest one of the round that tells of security.
-const IN_PRIVATE: &str = "confirmed-private.json";
+pub const IN_PRIVATE: &str = "confirmed-private.json";
 
 /// What a confirmation is asked with.
 pub struct Asked<'a> {

@@ -695,6 +695,11 @@ fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
                 if is_sensitive(value) || is_kept(all) {
                     claims.insert(name);
                 }
+            } else if is_kept(all) {
+                // What said a known claim again has that claim's reference alone.
+                let of = all.get("claim").and_then(|it| it.get("claim"));
+                let name = of.and_then(Value::as_str).unwrap_or("a claim");
+                claims.insert(name.to_owned());
             } else if judged_in_private(all) {
                 claims.insert("a check".to_owned());
             }

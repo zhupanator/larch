@@ -28,7 +28,7 @@ const SETTLED: &str = "rule-changes.tsv";
 const QUOTED: usize = 600;
 
 /// How the name begins of a file with a change that no question tells.
-pub(super) const RULE: &str = "rule-";
+pub(super) const RULE: &str = "rule-kept-";
 
 /// Whether what is said of `step` stays on this machine.
 fn is_kept(run: &Run, step: &str) -> Result<bool, String> {

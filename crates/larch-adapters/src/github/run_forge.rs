@@ -12,8 +12,8 @@ use super::{
 use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github_actions::encode_path_segment;
 use larch_core::{
-    CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
-    GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
+    COMPLETED, CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind,
+    GitHubCloseReason, GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
     IssueMutationError, IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
     forge::{EpicChildRef, Forge, LIST_PAGE_SIZES, smaller_page_size},
@@ -64,7 +64,7 @@ mod absence;
 mod ci_pages;
 use ci_pages::{
     CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
-    job_entry, later_run_entry, run_entry, status_entry,
+    job_entry, later_run_entry, run_entry, settled, status_entry,
 };
 mod producers;
 use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
@@ -72,7 +72,7 @@ pub mod red_main;
 pub mod repair_claim;
 mod workflow_runs;
 use workflow_runs::{
-    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,
+    RunChecks, contradiction, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,
     unlisted_heads, unlisted_work,
 };
 
@@ -85,6 +85,14 @@ macro_rules! edit_fields {
 
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+
+/// Before each new look at a job that goes on though its run has ended: GitHub can be a
+/// moment late.
+const JOB_PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
 
 /// Most pages of 100 of a project's open issues and PRs, which must be read
 /// whole: GitLab's own bound, 5,000 rows.
@@ -1040,7 +1048,7 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_str)
         .and_then(Conclusion::parse);
     let state = match (text(job, "status").as_str(), conclusion) {
-        ("completed", Some(conclusion)) => CheckState::Done(conclusion),
+        (COMPLETED, Some(conclusion)) => CheckState::Done(conclusion),
         ("waiting", _) => CheckState::WaitingApproval,
         ("queued" | "pending" | "requested", _) => CheckState::Pending,
         _ => CheckState::Running,
@@ -2122,7 +2130,7 @@ impl<'a> GitHubRunForge<'a> {
                 for check in group.checks.iter_mut().filter(|own| own.failed()) {
                     if passed {
                         check.optional = Optional::Ordinary;
-                    } else if text(&group.run, "status") != "completed" {
+                    } else if text(&group.run, "status") != COMPLETED {
                         read.undecided.insert(check.job.clone());
                     }
                 }
@@ -2142,6 +2150,10 @@ impl<'a> GitHubRunForge<'a> {
             )
             .await?;
         others.extend(statuses.iter().map(status_check));
+        let is_red = groups.iter().any(RunChecks::is_red) || others.iter().any(Check::failed);
+        if !is_red && let Some(why) = groups.iter().find_map(|it| it.contradicted.as_ref()) {
+            return Err(failure(FailureKind::Contradicted, why.as_str()));
+        }
         // A failure of the code's own decides without the newer push.
         let decided =
             groups.iter().any(RunChecks::failed_itself) || others.iter().any(Check::failed);
@@ -2174,10 +2186,18 @@ impl<'a> GitHubRunForge<'a> {
         default_branch: bool,
     ) -> Result<RunChecks, Failure> {
         let workflow = text(&run, "name");
-        let jobs = self.run_jobs(repository, &run).await?;
+        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
+        let (jobs, contradicted) = self.run_jobs(&jobs, &run).await?;
+        let unknown = jobs.iter().filter(|job| contradiction(&run, job).is_some());
+        let unknown: BTreeSet<String> = unknown.filter_map(run_id).collect();
         let (mut checks, mut cancelled) = self
             .job_checks(repository, &workflow, jobs, default_branch)
             .await?;
+        // Neither green nor waited for, and no failure waits for it.
+        for check in checks.iter_mut().filter(|it| unknown.contains(&it.job)) {
+            check.state = CheckState::Missing;
+        }
         // GitHub can give a job no page of its own.
         for check in checks.iter_mut().filter(|check| check.url.is_empty()) {
             check.url = text(&run, "html_url");
@@ -2212,6 +2232,7 @@ impl<'a> GitHubRunForge<'a> {
             checks,
             cancelled,
             own,
+            contradicted,
         })
     }
 
@@ -2261,15 +2282,24 @@ impl<'a> GitHubRunForge<'a> {
         Ok((checks, cancelled))
     }
 
-    /// The jobs of the latest attempt of a workflow `run`.
+    /// The jobs that `jobs` lists of a workflow `run`. A run that has ended has no job that
+    /// goes on in the same attempt: one that GitHub shows so is read again a few times, and
+    /// what contradicts what then comes beside the jobs (#10716).
     async fn run_jobs(
         &self,
-        repository: &GitHubRepositoryRef,
+        jobs: &str,
         run: &Value,
-    ) -> Result<Vec<Value>, Failure> {
-        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
-        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
-        self.ci_rows(&jobs, "jobs", job_entry).await
+    ) -> Result<(Vec<Value>, Option<String>), Failure> {
+        let mut pauses = JOB_PAUSES.iter();
+        loop {
+            let rows = self.ci_rows(jobs, "jobs", job_entry).await?;
+            let why = rows.iter().find_map(|job| contradiction(run, job));
+            let pause = why.as_ref().and_then(|_| pauses.next());
+            let Some(pause) = pause else {
+                return Ok((rows, why));
+            };
+            tokio::time::sleep(*pause).await;
+        }
     }
 
     /// Name the pull request of the runs that list none, where telling them
@@ -2387,7 +2417,7 @@ impl<'a> GitHubRunForge<'a> {
                 )
                 .await?
                 .iter()
-                .map(|job| job_check(&workflow, job, &[]))
+                .map(|job| job_check(&workflow, &settled(job), &[]))
                 .collect();
             durations.extend(measured(&checks));
         }

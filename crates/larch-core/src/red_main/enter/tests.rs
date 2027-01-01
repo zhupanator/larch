@@ -55,6 +55,8 @@ pub(in crate::red_main) mod enter_tests {
         pub(in crate::red_main) checks: BranchState,
         unread: Option<String>,
         names: BTreeSet<String>,
+        /// The runs with a job that shows no end.
+        stuck: BTreeSet<u64>,
         /// Whether the checks can't be read.
         no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
@@ -199,6 +201,10 @@ pub(in crate::red_main) mod enter_tests {
         }
 
         fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
+            if self.state(|state| state.stuck.contains(&seen.run)) {
+                let failure = Failure::new(FailureKind::Contradicted, "`job` shows no end");
+                return Box::pin(std::future::ready(Err(failure)));
+            }
             let jobs = self.state(|state| state.failed.get(&(seen.run, seen.attempt)).cloned());
             let jobs = jobs.unwrap_or_default().into_iter();
             done(
@@ -470,6 +476,31 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(fake.issues().len(), 1);
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Mine);
         assert_eq!(fake.issues().len(), 2);
+    }
+
+    #[test]
+    fn a_workflow_with_a_job_that_shows_no_end_hides_no_other_failure() {
+        let a = session("a");
+        for stuck in [2, BESIDE + 1] {
+            let fake = Fake::default();
+            for id in [2, BESIDE + 1] {
+                fake.run_at(id, 2, 1, "completed", Some("failure"));
+                fake.fail(id, 1, &[("tests", false, "x::bin one")]);
+            }
+            fake.state(|state| state.stuck.insert(stuck));
+            assert_eq!(block_on(is_green(&fake)), Ok(false));
+            let entered = fake.enter(&a.at(0));
+            let red = if stuck == 2 { BESIDE + 1 } else { 2 };
+            assert_eq!((entered.entry, entered.run), (Entry::Mine, Some(red)));
+            assert_eq!(entered.unread.as_deref(), Some("`job` shows no end"));
+            // Alone, or beside a green one, it is neither green nor red.
+            fake.run_at(red, 2, 1, "completed", Some("success"));
+            let answer = block_on(enter(&fake, &a.at(0), &|_| false, &mut BTreeSet::new()));
+            assert_eq!(
+                answer.map_err(|own| own.kind).err(),
+                Some(FailureKind::Contradicted)
+            );
+        }
     }
 
     #[test]

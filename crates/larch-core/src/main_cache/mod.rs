@@ -10,12 +10,12 @@ pub use candidate::{
 };
 
 use crate::{
-    GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService, GitHubRepositoryRef,
-    ProcessCancellation, ReleaseSourceCommit, WorkflowJob, WorkflowRun, WorkflowRunFilters,
+    COMPLETED, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService,
+    GitHubRepositoryRef, ProcessCancellation, ReleaseSourceCommit, WorkflowJob, WorkflowRun,
+    WorkflowRunFilters,
 };
 
 const CI_WORKFLOW: &str = "ci.yaml";
-const COMPLETED: &str = "completed";
 const MERGE_GROUP: &str = "merge_group";
 const SUCCESS: &str = "success";
 const MAX_SOURCE_RUNS: usize = 100;

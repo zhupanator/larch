@@ -6382,6 +6382,188 @@ pub(super) mod github_run_forge_tests {
         })
     }
 
+    /// What GitHub said of a job or check run for good after its run had ended (#10716),
+    /// over what `entry` says.
+    fn finished_and_running(entry: Value, conclusion: &str) -> Value {
+        with(
+            entry,
+            &json!({"status": "in_progress", "conclusion": conclusion, "run_attempt": 1,
+                "created_at": "2026-12-01T10:00:00Z", "started_at": "2026-12-01T10:00:05Z",
+                "completed_at": "2026-12-01T10:05:00Z"}),
+        )
+    }
+
+    /// A PR's CI and `land --check` read the one, `post-merge` and the look at the default
+    /// branch the other.
+    #[test]
+    fn a_job_with_an_end_has_ended_whatever_its_status_says() {
+        for (conclusion, verdict) in [("success", CiVerdict::Green), ("failure", CiVerdict::Red)] {
+            let job = || finished_and_running(job_of(10, "a", conclusion), conclusion);
+            let end = CheckState::Done(Conclusion::parse(conclusion).expect("a conclusion"));
+            let run = run_of(1, "completed", conclusion);
+            let mut first = unprotected();
+            let other = app_check(90, 9, "scan", "completed", Some(conclusion));
+            let other = finished_and_running(other, conclusion);
+            first.push(("GET", CHECKS, 200, listed("check_runs", &json!([other]))));
+            let jobs = vec![(JOBS_1, json!([job()]))];
+            let (checks, _) = gate_of(first, std::slice::from_ref(&run), jobs).expect("gate");
+            let states: Vec<CheckState> = checks.iter().map(|check| check.state).collect();
+            assert_eq!(states, [end, end], "{checks:?}");
+            assert_eq!(decided(&checks), Decision::Final(verdict));
+
+            let push = with(run, &json!({"event": "push", "head_branch": "main"}));
+            let answers = head_answers(&[push], vec![(JOBS_1, json!([job()]))]);
+            let read = crate::runtime::LarchRuntime::new()
+                .expect("runtime")
+                .block_on(async {
+                    let (service, _) = scripted(answers);
+                    let cancellation = crate::runtime::Cancellation::new();
+                    let forge = GitHubRunForge::new(&service, &cancellation);
+                    forge.default_branch_checks("o/r", "h1").await
+                })
+                .expect("read");
+            assert_eq!(read.checks.len(), 1, "{:?}", read.checks);
+            assert_eq!(read.checks[0].state, end);
+        }
+    }
+
+    /// A job that runs again isn't over by how it ended before.
+    #[test]
+    fn a_job_of_a_new_attempt_has_not_ended() {
+        let old = finished_and_running(job_of(10, "a", "success"), "success");
+        let again = json!({"run_attempt": 2, "started_at": "2026-12-01T11:00:00Z"});
+        let waits = json!({"run_attempt": 2, "status": "queued", "started_at": null,
+            "created_at": "2026-12-01T11:00:00Z"});
+        let bare = json!({"run_attempt": 2, "conclusion": null, "completed_at": null});
+        // The run was read before it began again, or after.
+        for run in [
+            run_of(1, "completed", "success"),
+            with(
+                run_of(1, "in_progress", ""),
+                &json!({"run_attempt": 2, "conclusion": null}),
+            ),
+        ] {
+            for change in [&again, &waits, &bare] {
+                let jobs = vec![(JOBS_1, json!([with(old.clone(), change)]))];
+                let read = gate_of(unprotected(), std::slice::from_ref(&run), jobs);
+                let (checks, _) = read.expect("gate");
+                assert!(checks[0].running(), "{checks:?}");
+                assert!(!matches!(decided(&checks), Decision::Final(_)));
+            }
+        }
+    }
+
+    /// Its run has ended, so nothing more comes of the job: it is asked for a few times more
+    /// and then named, and it is never green.
+    #[test]
+    fn a_job_that_goes_on_after_its_run_is_not_waited_for() {
+        let stuck = with(
+            finished_and_running(job_of(10, "a", "success"), "success"),
+            &json!({"conclusion": null, "completed_at": null}),
+        );
+        for late in [0, 2, 4] {
+            let run = run_of(1, "completed", "success");
+            let mut jobs = vec![(JOBS_1, json!([stuck.clone()])); late];
+            jobs.push((JOBS_1, json!([job_of(10, "a", "success")])));
+            let mut answers = unprotected();
+            answers.extend(head_answers(&[run], jobs));
+            let runtime = crate::runtime::LarchRuntime::paused_current_thread();
+            let (gate, log) = runtime.expect("runtime").block_on(async {
+                let (service, log) = scripted(answers);
+                let cancellation = crate::runtime::Cancellation::new();
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                (forge.gating_ci("o/r#5", "h1").await, log)
+            });
+            let asked = |line: &&String| line.contains(JOBS_1);
+            let asked = log.lock().expect("log").iter().filter(asked).count();
+            assert_eq!(asked, late.min(3) + 1);
+            if late < 4 {
+                let Gate::Ours { checks, .. } = gate.expect("gate") else {
+                    panic!("no checks");
+                };
+                assert_eq!(decided(&checks), Decision::Final(CiVerdict::Green));
+                continue;
+            }
+            let failure = gate.expect_err("contradicted");
+            assert_eq!(failure.kind, FailureKind::Contradicted);
+            assert_eq!(
+                failure.to_string(),
+                "contradicted: the job `a` (10) is `in_progress`, its conclusion none, its end none, though its run 1 is `completed` with `success`"
+            );
+        }
+    }
+
+    /// A word that larch doesn't know is no result, and no reason to wait either.
+    #[test]
+    fn a_running_job_with_an_unknown_conclusion_is_not_read() {
+        let job = finished_and_running(job_of(10, "a", "success"), "succeeded");
+        let runs = [with(
+            run_of(1, "in_progress", ""),
+            &json!({"conclusion": null}),
+        )];
+        let gate = gate_of(unprotected(), &runs, vec![(JOBS_1, json!([job]))]);
+        let failure = gate.expect_err("unread");
+        assert!(
+            failure.detail.contains("no usable `conclusion`"),
+            "{failure}"
+        );
+    }
+
+    /// A failure that is known decides beside such a job, which is neither waited for nor
+    /// green. Without one, its words can't break the line or the note that tells of it.
+    #[test]
+    fn a_job_that_goes_on_after_its_run_hides_no_failure() {
+        let named = job_of(10, "a | b; c `d`", "success");
+        let stuck = || {
+            with(
+                finished_and_running(named.clone(), "success"),
+                &json!({"conclusion": null}),
+            )
+        };
+        for event in ["pull_request", "push"] {
+            for other in ["failure", "success"] {
+                let place = json!({"event": event, "head_branch": "main"});
+                let runs = [
+                    with(run_of(1, "completed", "success"), &place),
+                    with(
+                        with(run_of(2, "completed", other), &place),
+                        &json!({"workflow_id": 6}),
+                    ),
+                ];
+                let mut jobs = vec![(JOBS_1, json!([stuck()])); 4];
+                jobs.push((JOBS_2, json!([job_of(20, "e", other)])));
+                let mut answers = unprotected();
+                answers.extend(head_answers(&runs, jobs));
+                let runtime = crate::runtime::LarchRuntime::paused_current_thread();
+                let checks = runtime.expect("runtime").block_on(async {
+                    let (service, _) = scripted(answers);
+                    let cancellation = crate::runtime::Cancellation::new();
+                    let forge = GitHubRunForge::new(&service, &cancellation);
+                    if event == "push" {
+                        let read = forge.default_branch_checks("o/r", "h1").await;
+                        return read.map(|read| read.checks);
+                    }
+                    match forge.gating_ci("o/r#5", "h1").await? {
+                        Gate::Ours { checks, .. } => Ok(checks),
+                        _ => Ok(Vec::new()),
+                    }
+                });
+                if other == "failure" {
+                    let mut checks = checks.expect("checks");
+                    assert_eq!(decided(&checks), Decision::Final(CiVerdict::Red));
+                    checks.retain(|check| !check.failed());
+                    assert_eq!(checks.len(), 1, "{checks:?}");
+                    assert_eq!(decided(&checks), Decision::Wait, "never green");
+                    continue;
+                }
+                let failure = checks.expect_err("contradicted");
+                assert_eq!(failure.kind, FailureKind::Contradicted);
+                let told = "the job `a _ b_ c _d_` (10) is `in_progress`, its conclusion none, its end 2026-12-01T10:05:00Z, ";
+                assert!(failure.detail.starts_with(told), "{failure}");
+            }
+        }
+    }
+
     fn decided(checks: &[Check]) -> Decision {
         ci::decide(checks, &BTreeMap::new(), 0, true)
     }

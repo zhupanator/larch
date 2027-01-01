@@ -4,12 +4,13 @@ pub mod landing;
 mod merged;
 
 use super::{
-    AUTHORIZATION, Conclusion, GitHubRunForge, Method, failure, job_entry, parts, repository,
-    route, text,
+    AUTHORIZATION, Conclusion, GitHubRunForge, Method, failure, parts, repository, route, settled,
+    text,
 };
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
-    GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, GitHubRepositoryRef, WorkflowRun,
+    COMPLETED, GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, GitHubRepositoryRef,
+    WorkflowRun,
     implement_epic::{
         ci::{Check, CheckState},
         forge::{AccessTier, Failure, FailureKind, RunFuture},
@@ -22,7 +23,7 @@ use larch_core::{
     },
     render_failed_job_log,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
 
 /// How long the failure of a run is reported after main turned green.
@@ -93,10 +94,11 @@ impl<'a> GitHubRepair<'a> {
         let repository = repository(self.project)?;
         let Seen { run, attempt } = seen;
         let jobs = format!("actions/runs/{run}/attempts/{attempt}/jobs");
-        let jobs = self
-            .forge
-            .ci_rows(&route(&repository, &jobs), "jobs", job_entry)
-            .await?;
+        // Only an attempt that has ended is asked about.
+        let ended = json!({"id": run, "run_attempt": attempt, "status": COMPLETED,
+            "conclusion": "failure"});
+        let jobs = route(&repository, &jobs);
+        let (jobs, contradicted) = self.forge.run_jobs(&jobs, &ended).await?;
         let (checks, _) = self.forge.job_checks(&repository, "", jobs, true).await?;
         // A cancelled job says nothing, but one that got no runner does.
         let failed = checks.into_iter().filter(|check| {
@@ -106,12 +108,19 @@ impl<'a> GitHubRepair<'a> {
                     CheckState::Done(Conclusion::Failure | Conclusion::TimedOut)
                 )
         });
-        Ok(failed
+        let failed: Vec<FailedJob> = failed
             .map(|check| FailedJob {
                 name: check.name,
                 is_infra: check.infra.is_some(),
             })
-            .collect())
+            .collect();
+        // Beside a failure of the code's own it changes nothing.
+        match contradicted {
+            Some(why) if failed.iter().all(|job| job.is_infra) => {
+                Err(failure(FailureKind::Contradicted, why))
+            }
+            _ => Ok(failed),
+        }
     }
 
     async fn failed_log(&self, seen: Seen, jobs: &[String]) -> Result<Option<String>, Failure> {
@@ -1142,8 +1151,11 @@ mod tests {
                 "started_at": "2026-12-01T10:00:00Z", "completed_at": "2026-12-01T10:01:00Z",
                 "steps": [{"name": "Run", "number": 2, "status": "completed", "conclusion": conclusion}]})
         };
+        // GitHub can say so of a job for good after it has ended (#10716).
+        let mut bad = job(2, "bad", "failure");
+        bad["status"] = "in_progress".into();
         let jobs = json!({"total_count": 4, "jobs": [
-            job(1, "good", "success"), job(2, "bad", "failure"),
+            job(1, "good", "success"), bad,
             job(3, "late", "timed_out"), job(4, "stopped", "cancelled"),
         ]});
         let answers = vec![
@@ -1159,6 +1171,52 @@ mod tests {
             failed.expect("jobs"),
             [failed_job("bad"), failed_job("late")]
         );
+    }
+
+    /// #10716: an unfinished job of an attempt that has ended could be the code's failure,
+    /// so the infrastructure's ones beside it prove nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_is_not_judged_without_a_job_that_shows_no_end() {
+        let job = |id: u64, name: &str, step: &str| {
+            json!({"id": id, "name": name, "status": "completed", "conclusion": "failure",
+                "run_attempt": 2, "steps": [{"name": step, "number": 1, "conclusion": "failure"}]})
+        };
+        let stuck = json!({"id": 9, "name": "slow", "status": "in_progress",
+            "conclusion": null, "run_attempt": 2});
+        for (step, is_known) in [("Set up job", false), ("Run", true)] {
+            let jobs = json!({"total_count": 2, "jobs": [job(2, "bad", step), stuck]});
+            let mut answers = vec![("GET", JOBS, 200, jobs); 4];
+            answers.push(("GET", "/repos/o/r/check-runs/2/annotations", 200, json!([])));
+            let (failed, log) = ask!(answers, |own| own.failed_jobs(SEEN));
+            let asked = log.iter().filter(|line| line.contains(JOBS)).count();
+            assert_eq!(asked, 4, "{log:?}");
+            if is_known {
+                assert_eq!(failed.expect("jobs").len(), 1);
+            } else {
+                let failure = failed.expect_err("unread");
+                assert_eq!(failure.kind, FailureKind::Contradicted);
+                assert!(failure.detail.contains("`slow` (9)"), "{failure}");
+            }
+        }
+    }
+
+    /// #10716: such a check of another provider counts by its end.
+    #[tokio::test]
+    async fn a_check_of_another_provider_with_an_end_has_ended() {
+        for conclusion in ["SUCCESS", "FAILURE"] {
+            let own = commit(&[], &[suite("a", "kite", "IN_PROGRESS", &Value::Null)]);
+            let mut read = checks("a", (77, "kite"), &[("unit", conclusion)]);
+            read["checkRuns"]["nodes"][0]["status"] = "IN_PROGRESS".into();
+            let answers = vec![branch(&[], &[own]), read_suites(&[read])];
+            let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+            let state = checked.expect("an answer").state;
+            let failed = failed_of(&state).expect("known");
+            assert_eq!(
+                failed.len(),
+                usize::from(conclusion == "FAILURE"),
+                "{failed:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -5,17 +5,22 @@
 #[cfg(test)]
 mod gitlab_epic_forge_tests {
     use super::super::{GitLabEpicForge, child_reference, epic_reference, item_state};
+    use crate::github::LiveMutationRequest;
     use crate::gitlab::{
-        GitLabClient, GitLabCredentialSource, GitLabRunForge, GlabCredentialSource,
+        GitLabClient, GitLabCredentialSource, GitLabIssueMutationOwner, GitLabRunForge,
+        GlabCredentialSource,
     };
     use larch_core::{
         ExternalProcessRunner,
         epic_forge::{EpicForge, EpicForgeError, EpicForgeErrorKind, ItemCloser, ItemState},
         forge::{EpicChildRef, EpicRef},
-        gitlab::{GitLabHost, GitLabTransportPolicy, GitLabWorkItemState},
+        gitlab::{
+            GitLabHost, GitLabLifecycleConfig, GitLabProjectPath, GitLabTransportPolicy,
+            GitLabWorkItemState,
+        },
         implement_epic::{
             blockers::{Blocker, HIDDEN},
-            forge::RunForge,
+            forge::{ChildStatus, RunForge},
         },
     };
     use larch_test_support::{
@@ -843,6 +848,50 @@ mod gitlab_epic_forge_tests {
             forge.read_issue("g/p#3").await.expect_err("an issue"),
             "odd",
         );
+        // Nothing is written for it either.
+        let status = forge.set_status("g/p#3", ChildStatus::InProgress).await;
+        named(status.expect_err("a status"), "odd");
+        named(
+            forge.closed_by("g/p#3").await.expect_err("its closer"),
+            "odd",
+        );
+        let owner = GitLabIssueMutationOwner::new(&client, GitLabLifecycleConfig::default());
+        let project = GitLabProjectPath::parse("g/p").expect("a project");
+        let operator = LiveMutationRequest {
+            context_file: None,
+            operator_mode: true,
+            run_id: "",
+            trusted_root: None,
+            test_deny: false,
+        };
+        let noted = owner
+            .close_with_note(&NeverCancelled, &operator, &project, 3, "why")
+            .await;
+        assert_eq!(noted.expect_err("a closure").reason(), "read-failed");
+
+        // An item outside the epic that blocks a child of a known state.
+        set(&|model| {
+            model.answers.clear();
+            model.answers.insert(205, odd());
+            model.items.get_mut(&202).expect("child").open = true;
+            model.blocked_by = vec![(202, 205)];
+        });
+        let why = forge.epic_links("g&1").await.expect_err("a blocker");
+        assert!(why.detail.contains("g/p#2"), "{why}");
+        assert!(why.detail.contains("g/p#5"), "{why}");
+        named(why, "LOCKED");
+        let why = forge.outside_blockers("g&1", "g/p#2").await;
+        named(why.expect_err("an outside blocker"), "LOCKED");
+        let epic = epic_reference("g&1").expect("the epic");
+        let listed = GitLabEpicForge::new(&client)
+            .list_children(&epic, &NeverCancelled)
+            .await;
+        let why = listed.expect_err("a blocker").to_string();
+        assert!(why.contains("g/p#5") && why.contains("LOCKED"), "{why}");
+        set(&|model| {
+            model.blocked_by.clear();
+            model.items.get_mut(&202).expect("child").open = false;
+        });
         set(&|model| {
             model.answers.clear();
             model.answers.insert(101, odd());

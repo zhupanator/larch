@@ -236,11 +236,8 @@ fn is_open(state: &GitLabWorkItemState, what: &str) -> Result<bool, Failure> {
 
 /// [`is_open`] of an issue as REST gives it.
 fn is_open_issue(state: &GitLabState, what: &str) -> Result<bool, Failure> {
-    match state {
-        GitLabState::Opened | GitLabState::Reopened => Ok(true),
-        GitLabState::Closed => Ok(false),
-        state => Err(unknown_state(what, state.as_wire())),
-    }
+    let open = state.is_open_issue();
+    open.ok_or_else(|| unknown_state(what, state.as_wire()))
 }
 
 /// Whether a GitLab issue is open, and how it was closed, from its work item.
@@ -963,7 +960,8 @@ impl<'a> GitLabRunForge<'a> {
             .issue(project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if (current.state != GitLabState::Closed) == open {
+        let reference = format!("{project}#{iid}");
+        if is_open_issue(&current.state, &reference)? == open {
             return Ok(());
         }
         let update = GitLabIssueUpdate {
@@ -1029,7 +1027,7 @@ impl<'a> GitLabRunForge<'a> {
         project: &GitLabProjectPath,
         request: &GitLabMergeRequest,
     ) -> Result<ChangeRequest, Failure> {
-        let mut view = change_view(reference, request);
+        let mut view = change_view(reference, request)?;
         if let Mergeability::ReviewRequired(review) = &mut view.mergeable
             && review.kind == ReviewKind::Approval
         {
@@ -2095,16 +2093,23 @@ pub fn approval_state_rules(state: &Value) -> Option<Vec<MrRule>> {
 }
 
 /// Map a merge request to the run's view.
-#[must_use]
-pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
+///
+/// # Errors
+/// A merge request in a state that larch doesn't know: it is unread, never open
+/// (#10690).
+pub fn change_view(
+    reference: &str,
+    request: &GitLabMergeRequest,
+) -> Result<ChangeRequest, Failure> {
     // `locked` is a merge GitLab is still carrying out: the MR is open, its
     // status still being worked out.
-    let state = match request.state {
+    let state = match &request.state {
         GitLabState::Merged => ChangeState::Merged,
         GitLabState::Closed => ChangeState::Closed,
-        _ => ChangeState::Open,
+        GitLabState::Opened | GitLabState::Reopened | GitLabState::Locked => ChangeState::Open,
+        GitLabState::Other(state) => return Err(unknown_state(reference, state)),
     };
-    ChangeRequest {
+    Ok(ChangeRequest {
         reference: reference.to_owned(),
         state,
         head: request.sha.clone().unwrap_or_default(),
@@ -2136,7 +2141,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
             || request.state == GitLabState::Locked,
         not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
-    }
+    })
 }
 
 /// The commit ids of a GitLab compare: no commits list, or a commit with no
@@ -2460,7 +2465,7 @@ impl GitLabRunForge<'_> {
         let status = &request.detailed_merge_status;
         let mut lab = GitLabChange {
             pr: PrState {
-                open: change_view(change, &request).state == ChangeState::Open,
+                open: change_view(change, &request)?.state == ChangeState::Open,
                 draft: request.draft || *status == GitLabDetailedMergeStatus::DraftStatus,
                 head: request.sha.clone().unwrap_or_default(),
                 merge,
@@ -2961,7 +2966,7 @@ impl GitLabRunForge<'_> {
         let Some(request) = requests.first() else {
             return Ok(None);
         };
-        let mut view = change_view(&format!("{project_path}!{}", request.iid), request);
+        let mut view = change_view(&format!("{project_path}!{}", request.iid), request)?;
         view.source_project = self.source_project(&project(project_path)?, request).await;
         Ok(Some(view))
     }
@@ -3011,7 +3016,7 @@ impl GitLabRunForge<'_> {
             .create_merge_request(&path, &request, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let mut view = change_view(&format!("{project_path}!{}", created.iid), &created);
+        let mut view = change_view(&format!("{project_path}!{}", created.iid), &created)?;
         view.source_project = self.source_project(&path, &created).await;
         Ok(view)
     }

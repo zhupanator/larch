@@ -16,9 +16,9 @@ use larch_core::{
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabCloser, GitLabIssueLinkType, GitLabLifecycleConfig, GitLabLinkedWorkItem,
-        GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabState,
-        GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemId, GitLabWorkItemState,
-        GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabStateEventInput,
+        GitLabWorkItem, GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType,
+        GitLabWorkItemUpdate, parse_iid,
     },
     is_protected_dependency_target, redact_issue_text_outbound,
 };
@@ -419,7 +419,11 @@ impl<'a> GitLabEpicForge<'a> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Option<ItemCloser>, EpicForgeError> {
         let (project, iid) = child_parts(item)?;
-        if self.client.issue(project, iid, cancellation).await?.state != GitLabState::Closed {
+        let state = self.client.issue(project, iid, cancellation).await?.state;
+        let open = state
+            .is_open_issue()
+            .ok_or_else(|| unknown_state(item, state.as_wire()))?;
+        if open {
             return Ok(None);
         }
         let events = self
@@ -475,11 +479,15 @@ fn item_state(
     match state {
         GitLabWorkItemState::Open => Ok(ItemState::Open),
         GitLabWorkItemState::Closed => Ok(ItemState::Closed),
-        GitLabWorkItemState::Other(state) => Err(EpicForgeError::new(
-            EpicForgeErrorKind::MalformedResponse,
-            format!("{item} is in the unknown state {state:?}"),
-        )),
+        GitLabWorkItemState::Other(state) => Err(unknown_state(item, state)),
     }
+}
+
+fn unknown_state(item: &impl std::fmt::Display, state: &str) -> EpicForgeError {
+    EpicForgeError::new(
+        EpicForgeErrorKind::MalformedResponse,
+        format!("{item} is in the unknown state {state:?}"),
+    )
 }
 
 fn malformed_reference(reference: &str) -> EpicForgeError {

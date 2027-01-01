@@ -1469,8 +1469,9 @@ names its `DependencyTargetCheck`:
   `/epic` and `/audit-epic`, a direct `/block-issue`, and the pieces of a split
   use it.
 - `OwnTarget` checks nothing. It is only for an issue the same operation just
-  created, the epic a leaf is attached to, the issue a `/design` run is
-  splitting, and the tracking issue on which an `/implement` run records the
+  created, the epic a leaf is attached to, the epic that `/implement-epic`'s
+  `move` takes an issue out of, the issue a `/design` run is splitting, and the
+  tracking issue on which an `/implement` run records the
   follow-up of its partial-scope disposition. That last caller,
   `implement scope-disposition record`, asks for it in process. Before it files
   the follow-up or comments, it refuses a repository, tracking issue, or run id

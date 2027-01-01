@@ -128,7 +128,6 @@ route	larch-adapters/src/github/run_forge.rs	post_comment	post_comment
 route	larch-adapters/src/github/run_forge.rs	remove_child	remove_child
 route	larch-adapters/src/github/run_forge.rs	retry_job	retry_job
 route	larch-adapters/src/github/run_forge.rs	set_open	close_epic,set_status
-route	larch-adapters/src/github/run_forge.rs	unblock_epic	unblock_epic
 route	larch-adapters/src/github/run_forge.rs	update	update_branch
 route	larch-adapters/src/github/run_forge.rs	write_epic_body	write_epic_body
 route	larch-adapters/src/github/run_forge.rs	write_issue	write_issue_body,add_to_issue

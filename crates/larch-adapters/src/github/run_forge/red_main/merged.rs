@@ -81,8 +81,8 @@ struct Commit {
     id: String,
     statuses: Vec<Check>,
     suites: Vec<Suite>,
-    /// It has more suites than were read.
-    is_cut: bool,
+    /// Why not all its checks are known.
+    unread: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -94,9 +94,20 @@ struct Suite {
     is_begun: bool,
 }
 
-fn rows<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
+/// The list at `pointer`. `None` where the answer shows none: it is unread, not
+/// empty (#10690).
+fn rows<'a>(value: &'a Value, pointer: &str) -> Option<&'a [Value]> {
     let rows = value.pointer(pointer).and_then(Value::as_array);
-    rows.map_or(&[], Vec::as_slice)
+    rows.map(Vec::as_slice)
+}
+
+/// [`rows`], empty where GitHub says with a null at `owner` that there is nothing
+/// that could have them.
+fn rows_of<'a>(value: &'a Value, owner: &str, pointer: &str) -> Option<&'a [Value]> {
+    if value.pointer(owner).is_some_and(Value::is_null) {
+        return Some(&[]);
+    }
+    rows(value, pointer)
 }
 
 fn time(row: &Value, key: &str) -> Option<i64> {
@@ -124,26 +135,33 @@ fn commit(row: &Value) -> Commit {
         ),
         is_begun: text(row, "status") != "QUEUED",
     };
+    let statuses = rows_of(row, "/status", "/status/contexts");
     let suites = rows(row, "/checkSuites/nodes");
     let count = row
         .pointer("/checkSuites/totalCount")
         .and_then(Value::as_u64);
+    let unread = match (statuses, suites, count) {
+        (Some(_), Some(suites), Some(count)) => (count > suites.len() as u64)
+            .then_some("has more check suites than GitHub lists at once"),
+        _ => Some("shows no readable checks"),
+    };
     Commit {
         id: text(row, "oid"),
-        statuses: rows(row, "/status/contexts").iter().map(status).collect(),
-        suites: suites.iter().map(suite).collect(),
-        is_cut: count.is_some_and(|count| count > suites.len() as u64),
+        statuses: statuses.unwrap_or_default().iter().map(status).collect(),
+        suites: suites.unwrap_or_default().iter().map(suite).collect(),
+        unread,
     }
 }
 
-fn files_of(answer: &Value) -> BTreeMap<String, Option<String>> {
-    let entries = rows(answer, "/repository/object/entries").iter();
-    let files = entries.map(|entry| {
+/// The workflow files that `answer` lists, `None` when it shows no list of them.
+fn files_of(answer: &Value) -> Option<BTreeMap<String, Option<String>>> {
+    let entries = rows_of(answer, "/repository/object", "/repository/object/entries")?;
+    let files = entries.iter().map(|entry| {
         let body = entry.pointer("/object/text").and_then(Value::as_str);
         let path = format!("{FILES}{}", text(entry, "name"));
         (path, body.map(str::to_owned))
     });
-    files.collect()
+    Some(files.collect())
 }
 
 /// Go on along the first parents with the commits of `history`. The id of the
@@ -261,15 +279,22 @@ impl GitHubRepair<'_> {
                 return branch;
             }
         };
-        branch.files = Some(files_of(&answer));
-        let history = rows(&answer, "/repository/defaultBranchRef/target/history/nodes");
+        branch.files = files_of(&answer);
+        let Some(history) = rows_of(
+            &answer,
+            "/repository/defaultBranchRef",
+            "/repository/defaultBranchRef/target/history/nodes",
+        ) else {
+            branch.unread = Some("the answer shows no commits of the default branch".to_owned());
+            return branch;
+        };
         let mut next = follow(&mut branch.commits, history);
         for _ in 0..PARENTS {
             let Some(id) = &next else { break };
             let Ok(answer) = ask(COMMIT, Some(id)).await else {
                 break;
             };
-            let history = rows(&answer, "/repository/object/history/nodes");
+            let history = rows(&answer, "/repository/object/history/nodes").unwrap_or_default();
             if history.is_empty() {
                 break;
             }
@@ -278,11 +303,9 @@ impl GitHubRepair<'_> {
         branch.unread = next.map(|id| {
             format!("the checks of {id}, an earlier commit of the default branch, can't be read")
         });
-        if let Some(cut) = branch.commits.iter().find(|commit| commit.is_cut) {
-            let id = &cut.id;
-            branch.unread = Some(format!(
-                "{id} has more check suites than GitHub lists at once, so not all were read"
-            ));
+        let why = |commit: &Commit| Some((commit.id.clone(), commit.unread?));
+        if let Some((id, why)) = branch.commits.iter().find_map(why) {
+            branch.unread = Some(format!("{id} {why}, so not all were read"));
         }
         branch
     }
@@ -310,7 +333,7 @@ impl GitHubRepair<'_> {
         let count = answer.get("total_count").and_then(Value::as_u64);
         Ok(Listed {
             rows: runs.clone(),
-            is_cut: count.is_some_and(|count| count > runs.len() as u64),
+            is_cut: count.is_none_or(|count| count > runs.len() as u64),
         })
     }
 
@@ -415,9 +438,12 @@ impl GitHubRepair<'_> {
         if dynamic.is_cut {
             let all = route(repository, "actions/workflows?per_page=100");
             let all = self.forge.get(&all).await?;
-            let own = rows(&all, "/workflows");
+            let own = rows(&all, "/workflows").ok_or_else(|| {
+                let why = "the answer shows no list of workflows";
+                failure(FailureKind::Other, why.to_owned())
+            })?;
             let count = all.get("total_count").and_then(Value::as_u64);
-            if count.is_some_and(|count| count > own.len() as u64) {
+            if count.is_none_or(|count| count > own.len() as u64) {
                 left_out = Some("workflows".to_owned());
             }
             for row in own {
@@ -533,16 +559,29 @@ impl GitHubRepair<'_> {
         let ids: Vec<String> = ids.filter(|id| !known.runs.contains_key(id)).collect();
         for ids in ids.chunks(SUITES) {
             let answer = self.forge.graphql(RUNS_OF, json!({"ids": ids})).await?;
-            for suite in rows(&answer, "/nodes") {
-                if suite.pointer("/checkRuns/pageInfo/hasNextPage") == Some(&Value::Bool(true)) {
-                    let why = "a check suite has more than 100 checks, so not all were read";
-                    unread.get_or_insert_with(|| why.to_owned());
+            let suites = rows(&answer, "/nodes");
+            if suites.is_none_or(|suites| suites.len() != ids.len()) {
+                let why = "the answer shows not every check suite that was asked for";
+                unread.get_or_insert_with(|| why.to_owned());
+            }
+            for suite in suites.unwrap_or_default() {
+                let list = rows(suite, "/checkRuns/nodes");
+                let more = suite.pointer("/checkRuns/pageInfo/hasNextPage");
+                let why = match (list, more.and_then(Value::as_bool)) {
+                    (Some(_), Some(false)) => None,
+                    (_, Some(true)) => Some("has more than 100 checks"),
+                    _ => Some("shows no readable checks"),
+                };
+                if let Some(why) = why {
+                    unread.get_or_insert_with(|| {
+                        format!("a check suite {why}, so not all were read")
+                    });
                 }
                 let app = json!({"id": suite.pointer("/app/databaseId"),
                     "slug": suite.pointer("/app/slug")});
                 let is_actions = text(&app, "slug") == ACTIONS;
                 let runs = known.runs.entry(text(suite, "id")).or_default();
-                for row in rows(suite, "/checkRuns/nodes") {
+                for row in list.unwrap_or_default() {
                     // A job, which its run answers for.
                     let page = text(row, "permalink");
                     if is_actions && page.contains("/actions/runs/") {

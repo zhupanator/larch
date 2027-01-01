@@ -253,11 +253,11 @@ impl<'a> GitHubRepair<'a> {
         if let Ok(mut all) = self.writers.lock() {
             all.insert(author.id.clone(), may_write);
         }
-        Ok(may_write.then(|| KnownIssue {
-            number,
-            open: text(row, "state") == "open",
-            body,
-        }))
+        if !may_write {
+            return Ok(None);
+        }
+        let open = super::is_open(row, &self.issue_name(number))?;
+        Ok(Some(KnownIssue { number, open, body }))
     }
 
     async fn known_issues(&self) -> Result<Vec<KnownIssue>, Failure> {
@@ -835,6 +835,77 @@ mod tests {
         assert!(checked.expect("an answer").unread.is_some());
     }
 
+    /// #10690: an answer without one of its lists, or without what says that a list is
+    /// whole, is unread and never green.
+    #[tokio::test]
+    async fn checks_that_github_shows_no_list_of_are_unread() {
+        const REPOSITORY: &str = "/data/repository";
+        const HISTORY: &str = "/data/repository/defaultBranchRef/target/history";
+        let good = json!("SUCCESS");
+        let own = || {
+            commit(
+                &[status("lint", "SUCCESS")],
+                &[suite("a", "kite", "COMPLETED", &good)],
+            )
+        };
+        let read = || checks("a", (77, "kite"), &[("unit", "SUCCESS")]);
+        let without = |mut value: Value, parent: &str, key: &str| {
+            let parent = value.pointer_mut(parent).and_then(Value::as_object_mut);
+            parent.expect("a parent").remove(key).expect("a key");
+            value
+        };
+        let branch_without = |parent: &str, key: &str| {
+            let (method, path, status, answer) = branch(&[], &[own()]);
+            (method, path, status, without(answer, parent, key))
+        };
+        for (answers, is_whole) in [
+            (vec![branch(&[], &[own()]), read_suites(&[read()])], true),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/checkSuites", "totalCount")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (
+                vec![branch(&[], &[without(own(), "/checkSuites", "nodes")])],
+                false,
+            ),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/status", "contexts")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (vec![branch_without(HISTORY, "nodes")], false),
+            (
+                vec![
+                    branch(&[], &[own()]),
+                    read_suites(&[without(read(), "/checkRuns/pageInfo", "hasNextPage")]),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    branch(&[], &[own()]),
+                    read_suites(&[without(read(), "/checkRuns", "nodes")]),
+                ],
+                false,
+            ),
+            (vec![branch(&[], &[own()]), read_suites(&[])], false),
+        ] {
+            let (checked, log) = ask!(answers, |own| own.checks(Reach::Newest));
+            let unread = checked.expect("an answer").unread;
+            assert_eq!(unread.is_none(), is_whole, "{unread:?}: {log:#?}");
+        }
+        // Without the list of workflow files nobody knows what there is to wait for.
+        let answers = vec![branch_without(REPOSITORY, "object"), read_suites(&[read()])];
+        let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+        let state = checked.expect("an answer").state;
+        assert_eq!(state, BranchState::Open(Vec::new()));
+    }
+
     /// An older failure that a commit in between ended is no failure, and only
     /// the suites that weren't read yet are asked for.
     #[tokio::test]
@@ -1158,6 +1229,21 @@ mod tests {
             .map(|own| own.number)
             .collect();
         assert_eq!(numbers, [2, 6]);
+        // One in a state that larch doesn't know is unread, not closed (#10690).
+        let mut odd = issue(2, "MEMBER", "ann", marked);
+        odd["state"] = json!("odd");
+        let answers = vec![
+            ("GET", "/repos/o/r/issues", 200, json!([odd])),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                access(3, "ann", "write"),
+            ),
+        ];
+        let (issues, _) = ask!(answers, |own| own.issues());
+        let why = issues.expect_err("an unknown state");
+        assert!(why.detail.contains("o/r#2"), "{why}");
     }
 
     #[tokio::test]

@@ -6,8 +6,8 @@
 //! while in progress, `[DONE]` once closed as completed.
 
 use super::{
-    BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
-    collect_capped_response,
+    BodyError, DependencyEdge, DependencyTargetCheck, GitHubEpicForge, IssueMutationOwner,
+    LiveMutationRequest, OctocrabGitHubService, collect_capped_response,
 };
 use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github_actions::encode_path_segment;
@@ -557,23 +557,29 @@ fn issue_reference(value: &Value) -> String {
     }
 }
 
-/// Map one REST issue to the run's view.
+/// Whether the REST issue `value`, which larch calls `reference`, is open.
 ///
 /// # Errors
 /// An issue that is neither open nor closed, as far as larch can tell: it is unread,
 /// never closed (#10690).
+fn is_open(value: &Value, reference: &str) -> Result<bool, Failure> {
+    match text(value, "state").as_str() {
+        "open" => Ok(true),
+        "closed" => Ok(false),
+        _ => Err(failure(
+            FailureKind::Other,
+            format!("the answer for the issue `{reference}` shows no known state"),
+        )),
+    }
+}
+
+/// Map one REST issue to the run's view.
+///
+/// # Errors
+/// As [`is_open`].
 pub fn issue_view(value: &Value) -> Result<Issue, Failure> {
     let reference = issue_reference(value);
-    let open = match text(value, "state").as_str() {
-        "open" => true,
-        "closed" => false,
-        _ => {
-            return Err(failure(
-                FailureKind::Other,
-                format!("the answer for the issue `{reference}` shows no known state"),
-            ));
-        }
-    };
+    let open = is_open(value, &reference)?;
     let title = text(value, "title");
     Ok(Issue {
         author: value.get("user").and_then(account),
@@ -2594,11 +2600,13 @@ impl GitHubRunForge<'_> {
                 ref_path(tree_ish)
             ))
             .await?;
-        if tree.get("truncated").and_then(Value::as_bool) == Some(true) {
-            return Err(failure(
-                FailureKind::Other,
-                format!("GitHub truncated the tree {tree_ish}"),
-            ));
+        let why = match tree.get("truncated").and_then(Value::as_bool) {
+            Some(false) if tree.get("tree").is_some_and(Value::is_array) => None,
+            Some(true) => Some("GitHub truncated the tree"),
+            _ => Some("GitHub's answer shows no whole tree"),
+        };
+        if let Some(why) = why {
+            return Err(failure(FailureKind::Other, format!("{why} {tree_ish}")));
         }
         trees.insert(tree_ish.to_owned(), tree.clone());
         Ok(tree)
@@ -3105,36 +3113,27 @@ impl GitHubRunForge<'_> {
     /// The write's own answer decides nothing: one that got lost may have landed.
     async fn unblock_epic(&self, epic: &str, issue: &str) -> Result<(), Failure> {
         let (repository, number) = parts(epic)?;
-        let path = route(
-            &repository,
-            &format!("issues/{number}/dependencies/blocked_by"),
-        );
-        let link = async || {
-            let listed = self.pages_complete(&path, None).await?;
-            let Some(link) = listed
-                .iter()
-                .find(|row| issue_reference(row).eq_ignore_ascii_case(issue))
-            else {
-                return Ok(None);
-            };
-            let id = link.get("id").and_then(Value::as_u64);
-            id.map(Some)
-                .ok_or_else(|| failure(FailureKind::Other, format!("{issue} has no id")))
+        let blocker_id = self.issue_id(issue).await?;
+        // The run's own epic, which it is implementing.
+        let edge = DependencyEdge {
+            owner: repository.owner(),
+            repo: repository.name(),
+            client_issue: number,
+            blocker_id,
+            expected_updated_at: None,
+            target_check: DependencyTargetCheck::OwnTarget,
         };
-        let Some(id) = link().await? else {
+        let (service, stop) = (self.service, self.cancellation);
+        let Err(why) = service.remove_blocked_by(stop, &AUTHORIZATION, edge).await else {
             return Ok(());
         };
-        let written = self
-            .json(Method::Delete, &format!("{path}/{id}"), None)
+        let left = service
+            .list_blocked_by(stop, edge.owner, edge.repo, number)
             .await;
-        if link().await?.is_none() {
+        if left.is_ok_and(|left| left.iter().all(|link| link.issue_id() != blocker_id)) {
             return Ok(());
         }
-        written?;
-        Err(failure(
-            FailureKind::Other,
-            format!("{issue} still blocks {epic}"),
-        ))
+        Err(failure(FailureKind::Other, why.to_string()))
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {

@@ -1161,13 +1161,15 @@ pub(super) mod github_run_forge_tests {
                     "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
                         {"path": "dir", "type": "tree", "sha": "t2"}
                     ]})),
-                    "/repos/o/r/git/trees/t1" => (200, json!({"tree": [
+                    "/repos/o/r/git/trees/t1" => (200, json!({"truncated": false, "tree": [
                         {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "base-blob"}
                     ]})),
-                    "/repos/o/r/git/trees/t2" => (200, json!({"tree": [
+                    "/repos/o/r/git/trees/t2" => (200, json!({"truncated": false, "tree": [
                         {"path": "run.sh", "type": "blob", "mode": "100644", "sha": "new-blob"}
                     ]})),
                     "/repos/o/r/git/trees/cut-base" => (200, json!({"truncated": true, "tree": []})),
+                    "/repos/o/r/git/trees/no-end" => (200, json!({"tree": []})),
+                    "/repos/o/r/git/trees/no-list" => (200, json!({"truncated": false})),
                     "/repos/o/r/git/blobs/new-blob" => (200, json!({"encoding": "base64", "content": "YWJj\n"})),
                     _ => (404, json!({})),
                 };
@@ -1200,6 +1202,11 @@ pub(super) mod github_run_forge_tests {
             forge.raw_file("o/r", "run.sh", "cut-base").await.is_err(),
             "a truncated tree is an error"
         );
+        // So is an answer that doesn't say whether the tree is whole (#10690).
+        for odd in ["no-end", "no-list"] {
+            let read = forge.raw_file("o/r", "run.sh", odd).await;
+            assert!(read.expect_err(odd).detail.contains("no whole tree"));
+        }
         assert_eq!(
             forge
                 .merge_base("o/r", "ra", "rb")
@@ -2709,38 +2716,35 @@ pub(super) mod github_run_forge_tests {
     fn an_epic_loses_the_link_of_one_blocker() {
         const LINKS: &str = "/repos/o/r/issues/1/dependencies/blocked_by";
         const ONE: &str = "/repos/o/r/issues/1/dependencies/blocked_by/50";
-        let link = |repository: &str, number: u64, id: u64| {
-            json!({
-                "number": number, "id": id, "state": "open",
-                "repository_url": format!("https://api.github.com/repos/{repository}"),
-            })
-        };
-        let other = || link("p/q", 5, 51);
-        let with = || ("GET", LINKS, 200, json!([other(), link("o/r", 5, 50)]));
-        let without = || ("GET", LINKS, 200, json!([other()]));
+        // The list can leave out the repository, so the issue's id tells the link.
+        let link = |id: u64| json!({"number": 5, "id": id, "state": "open"});
+        let with = || ("GET", LINKS, 200, json!([link(51), link(50)]));
+        let without = || ("GET", LINKS, 200, json!([link(51)]));
         let gone = || ("DELETE", ONE, 200, json!({}));
         let lost = || ("DELETE", ONE, 502, json!({"message": "later"}));
         let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
-        for (answers, kind, calls) in [
-            (vec![with(), gone(), without()], None, 3),
-            (vec![without()], None, 1),
+        let refused = || ("GET", LINKS, 403, json!({"message": "Forbidden"}));
+        for (answers, is_gone, deletes) in [
+            (vec![with(), gone(), without()], true, 1),
+            (vec![without()], true, 0),
             // Its answer was lost, and it landed or didn't.
-            (vec![with(), lost(), without()], None, 3),
-            (vec![with(), lost(), with()], Some(FailureKind::Other), 3),
-            (vec![with(), gone(), with()], Some(FailureKind::Other), 3),
-            (
-                vec![("GET", LINKS, 403, json!({"message": "Forbidden"}))],
-                Some(FailureKind::Denied),
-                1,
-            ),
+            (vec![with(), lost(), without()], true, 1),
+            (vec![with(), lost(), with()], false, 1),
+            (vec![with(), gone(), with(), with()], false, 1),
+            (vec![refused(), refused()], false, 0),
+            (vec![with(), lost(), refused()], false, 1),
         ] {
             runtime.block_on(async {
-                let (service, log) = scripted(answers);
+                let mut all = vec![("GET", "/repos/o/r/issues/5", 200, link(50))];
+                all.extend(answers);
+                let (service, log) = scripted(all);
                 let cancellation = crate::runtime::Cancellation::new();
                 let forge = GitHubRunForge::new(&service, &cancellation);
-                let done = forge.unblock_epic("o/r#1", "O/r#5").await;
-                assert_eq!(done.err().map(|why| why.kind), kind);
-                assert_eq!(log.lock().expect("log").len(), calls);
+                let done = forge.unblock_epic("o/r#1", "o/r#5").await;
+                assert_eq!(done.is_ok(), is_gone, "{done:?}");
+                let log = log.lock().expect("log").clone();
+                let sent = log.iter().filter(|call| call.starts_with("DELETE"));
+                assert_eq!(sent.count(), deletes, "{log:#?}");
             });
         }
     }
@@ -2763,12 +2767,19 @@ pub(super) mod github_run_forge_tests {
         for state in [json!("locked"), Value::Null] {
             runtime.block_on(async {
                 let odd = item(9, state.clone());
+                let mut counted = item(8, json!("open"));
+                counted["issue_dependencies_summary"] =
+                    json!({"blocked_by": 1, "total_blocked_by": 1});
                 let (service, _) = scripted(vec![
                     ("GET", "/repos/o/r/issues/9", 200, odd.clone()),
                     ("GET", CHILDREN, 200, json!([odd.clone()])),
                     ("GET", "/repos/o/r/issues", 200, json!([odd.clone()])),
                     ("GET", CHILDREN, 200, children()),
-                    ("GET", LINKS, 200, json!([odd])),
+                    ("GET", LINKS, 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues/8", 200, counted),
+                    ("GET", LINKS, 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues", 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues", 200, json!([odd])),
                 ]);
                 let forge = GitHubRunForge::new(&service, &cancellation);
                 let refusals = [
@@ -2779,6 +2790,11 @@ pub(super) mod github_run_forge_tests {
                         .await
                         .expect_err("an item"),
                     forge.epic_links("o/r#1").await.expect_err("a blocker"),
+                    forge
+                        .outside_blockers("o/r#1", "o/r#8")
+                        .await
+                        .expect_err("an outside blocker"),
+                    forge.open_issues("o/r").await.expect_err("an open issue"),
                 ];
                 for why in &refusals {
                     assert!(why.detail.contains("o/r#9"), "{why}");
@@ -4789,7 +4805,7 @@ pub(super) mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/git/trees/fix/%239755%2541%2B%26",
                 200,
-                json!({"tree": [{"path": "f", "type": "blob", "mode": "100644", "sha": "s1"}]}),
+                json!({"truncated": false, "tree": [{"path": "f", "type": "blob", "mode": "100644", "sha": "s1"}]}),
             ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
@@ -5072,7 +5088,7 @@ pub(super) mod github_run_forge_tests {
             "GET",
             tree,
             200,
-            json!({"sha": "t", "tree": [{"path": "README.md", "type": "blob", "sha": "r"}]}),
+            json!({"sha": "t", "truncated": false, "tree": [{"path": "README.md", "type": "blob", "sha": "r"}]}),
         )
     }
 
@@ -6878,7 +6894,7 @@ pub(super) mod github_run_forge_tests {
         let own = json!({"full_name": "o/r", "default_branch": "main"});
         let pull = json!({"base": {"ref": "rel", "repo": own}, "head": {"ref": "fix", "sha": "h1", "repo": own},
             "created_at": "2026-01-01T10:00:00Z", "merge_commit_sha": "m1"});
-        let tree = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+        let tree = |path: &str, kind: &str, sha: &str| json!({"truncated": false, "tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
         let mut answers = first;
         answers.extend([
             ("GET", "/repos/o/r/pulls/5", 200, pull.clone()),
@@ -6910,7 +6926,12 @@ pub(super) mod github_run_forge_tests {
                 200,
                 tree(".github", "tree", "t1"),
             ),
-            ("GET", "/repos/o/r/git/trees/main", 200, json!({"tree": []})),
+            (
+                "GET",
+                "/repos/o/r/git/trees/main",
+                200,
+                json!({"truncated": false, "tree": []}),
+            ),
             (
                 "GET",
                 "/repos/o/r/git/trees/t1",
@@ -7176,6 +7197,10 @@ pub(super) mod github_run_forge_tests {
             let want = unread.then(|| Expected::Unread("the checks of rel".to_owned()));
             assert_eq!(read, want, "{status}");
         }
+        // No list of commits says nothing of them (#10690).
+        let odd = vec![("GET", "/repos/o/r/commits", 200, json!({}))];
+        let why = expects(odd, "on: schedule\n").expect_err("no list");
+        assert!(why.detail.contains("the answer is no list"), "{why}");
     }
 
     /// What [`evidence_of`] expects.
@@ -7288,11 +7313,11 @@ pub(super) mod github_run_forge_tests {
         }
         // The file was another one, or not there, at the earlier head.
         for older in [
-            json!({"tree": []}),
-            json!({"tree": [{"path": ".github", "type": "tree", "mode": "1", "sha": "t8"}]}),
+            json!({"truncated": false, "tree": []}),
+            json!({"truncated": false, "tree": [{"path": ".github", "type": "tree", "mode": "1", "sha": "t8"}]}),
         ] {
             let mut first = ran_before("pull_request", file);
-            let entry = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+            let entry = |path: &str, kind: &str, sha: &str| json!({"truncated": false, "tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
             first.extend([
                 ("GET", "/repos/o/r/git/trees/h0", 200, older),
                 (

@@ -481,7 +481,7 @@ mod going_on_tests {
         late.steps[1].note = noted("", &["C1-V-F1", "C2-R1-F1"].map(name));
         assert_eq!(late.due(), [Action::Verify { cycle: 2 }]);
         late.verify(&["C2-R1-F1"], |_| ());
-        assert!(!late.harms_left().is_empty());
+        assert_eq!(late.harms_left().len(), 1);
 
         // The code of the round has it.
         played.searched.push((2, format!("{APP}!b2")));

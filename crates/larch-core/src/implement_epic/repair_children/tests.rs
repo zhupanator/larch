@@ -384,12 +384,13 @@ mod repair_children_tests {
     /// #10687: only a repair that the code of the round lacks is still coming.
     #[test]
     fn a_repair_in_the_code_that_was_read_did_not_hold() {
+        use StepState::{Doing, Done, Dropped, Merged, Review, Todo};
         let all = found_again();
         let at = all[1].place.clone();
         let searched: Searched = [(1, "acme/app!1".to_owned()), (2, "acme/app!9".to_owned())]
             .into_iter()
             .collect();
-        let none = std::collections::BTreeSet::new();
+        let moved = std::collections::BTreeSet::new();
         // The step of the repair, in this state with these PRs, and other steps beside it.
         let is_coming = |state, prs: &[&str], note: &str, others: Vec<Step>| {
             let note = format!("{}{note}", noted("", &names(&["C1-V-F1"])));
@@ -397,7 +398,7 @@ mod repair_children_tests {
             own.state = state;
             own.mr = prs.iter().map(|it| (*it).to_owned()).collect();
             let table = StateTable::new([vec![own], others].concat());
-            match &left(&all, &at, &table, &none, &searched)[..] {
+            match &left(&all, &at, &table, &moved, &searched)[..] {
                 [Left::Again(_, _, step)] if step == "b5" => true,
                 [Left::Group(_, _)] => false,
                 other => panic!("{other:?}"),
@@ -408,7 +409,6 @@ mod repair_children_tests {
             (it.state, it.mr) = (state, vec![pr.to_owned()]);
             it
         };
-        use StepState::{Doing, Done, Dropped, Merged, Review, Todo};
         for state in [Todo, Doing, Review] {
             assert!(is_coming(state, &[], "", Vec::new()), "{state:?}");
         }

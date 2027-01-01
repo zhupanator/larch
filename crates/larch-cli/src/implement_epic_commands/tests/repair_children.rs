@@ -611,7 +611,7 @@ mod repair_children_tests {
             let old = rounds.step(1, 1);
             let pr = rounds.lands(&old.name);
             let old = rounds.step(1, 1);
-            rounds.searched = [(1, pr.clone())].into_iter().collect();
+            rounds.searched = std::iter::once((1, pr.clone())).collect();
             let mut again = some(2, 1, &[]);
             again[0].first = Some(rounds.all[0].findings[0].defect.clone());
             again[0].private = private;
@@ -629,7 +629,7 @@ mod repair_children_tests {
             let kept = fs::read_to_string(dir.join("private-C1-R2-F1.md"));
             assert_eq!(kept.is_ok_and(|it| it.contains(&said)), private);
             let state = rounds.epic.world.forge.state();
-            assert!(state.issues[&issue].comments.is_empty());
+            assert_eq!(state.issues[&issue].comments.len(), 0);
             drop(state);
             assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
         }

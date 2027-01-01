@@ -11,7 +11,7 @@ use crate::{
 };
 use larch_core::{
     LaunchGate, ProcessIdentityHost as _, RegistryEntry, RegistryRow, patience,
-    private_registry_file, private_registry_root, read_row,
+    private_registry_file, private_registry_root, scan_registry,
 };
 use std::{
     fs, io,
@@ -111,8 +111,8 @@ impl RegisteredJobs {
         (!told.is_empty()).then(|| told.join("; "))
     }
 
-    fn add(&mut self, path: PathBuf, target: &Path, within: &Path) {
-        let unresolved = match read_row(&path) {
+    fn add(&mut self, path: PathBuf, row: RegistryRow, target: &Path, within: &Path) {
+        let unresolved = match row {
             RegistryRow::Missing => None,
             RegistryRow::Present(entry) => {
                 if canonical(&entry.tmpdir).starts_with(within) {
@@ -135,35 +135,15 @@ impl RegisteredJobs {
 /// come from one look, so that no row falls between two (#9940).
 #[must_use]
 pub fn jobs_in(target: &Path, registry_root: &Path) -> RegisteredJobs {
-    let mut found = RegisteredJobs::default();
-    let unreadable = |why: String| RegisteredJobs {
-        unresolved: vec![(registry_root.to_path_buf(), why)],
+    let scan = scan_registry(registry_root);
+    let mut found = RegisteredJobs {
+        unresolved: scan.unlisted,
         ..RegisteredJobs::default()
     };
-    let entries = match fs::read_dir(registry_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return found,
-        Err(error) => return unreadable(error.to_string()),
-    };
-    if let Err(error) = private_registry_root(registry_root) {
-        return unreadable(error.to_string());
-    }
     let within = canonical(target);
-    for entry in entries {
-        match entry {
-            Ok(entry) => {
-                let path = entry.path();
-                if path.extension().is_some_and(|extension| extension == "env") {
-                    found.add(path, target, &within);
-                }
-            }
-            Err(error) => {
-                let registry = registry_root.to_path_buf();
-                found.unresolved.push((registry, error.to_string()));
-            }
-        }
+    for (path, row) in scan.rows {
+        found.add(path, row, target, &within);
     }
-    found.jobs.sort_by(|(one, _), (other, _)| one.cmp(other));
     found.unresolved.sort();
     found
 }

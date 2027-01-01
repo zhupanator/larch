@@ -415,15 +415,18 @@ fn a_call_whose_output_stays_open_counts_its_reported_turns() {
         let temp = tempfile::tempdir().expect("temp");
         let dir = temp.path().canonicalize().expect("canonical");
         let holder = Ends(dir.join("holder.pid"));
+        // Written once the holder has lost its parent, and so is out of reach.
+        let apart = dir.join("apart.pid");
         let body = format!(
-            "echo '{TURN}'\n/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid() > 0 or die; open(F, \">{holder}\") or die; print F \"$$\\n\"; close F; sleep 600' </dev/null\nwhile :; do sleep 1; done",
+            "echo '{TURN}'\n/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid() > 0 or die; open(F, \">{holder}\") or die; print F \"$$\\n\"; close F; sleep 600' </dev/null\nwhile ! test -s '{holder}'; do sleep 0.02; done\necho $$ >'{apart}'\nwhile :; do sleep 1; done",
             holder = holder.0.display(),
+            apart = apart.display(),
         );
         fake(&dir.join("bin"), "codex", &body);
         let limits = limits("30", "0.05");
         let runner = TokioProcessRunner::default();
         let cancellation = Cancellation::new();
-        let (stopper, pid) = (cancellation.clone(), holder.0.clone());
+        let (stopper, pid) = (cancellation.clone(), apart.clone());
         let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
             run_to_limit(
                 Duration::from_secs(30),

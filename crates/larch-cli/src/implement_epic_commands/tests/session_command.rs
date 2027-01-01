@@ -1732,7 +1732,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let (_, file) = lines[1].split_once(" red: see ").expect("a file");
             let text = fs::read_to_string(file).expect("the result");
             assert_eq!(text.lines().collect::<Vec<_>>(), kept);
-            assert!(host.jobs().is_empty());
+            assert_eq!(host.jobs(), Vec::<String>::new());
         }
     }
 

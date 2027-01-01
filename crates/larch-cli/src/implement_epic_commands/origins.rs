@@ -322,7 +322,7 @@ pub fn read_inbox(run: &Run, done: &[String], pace: &Pace) -> Result<Vec<String>
     }
     let answered = Evidence::<Answered>::read(&dir)?;
     let mut lines = Vec::new();
-    for row in questions(Some(&run.dir)) {
+    for row in questions(&run.dir)? {
         let asked = super::issuing::occurrence(&dir, Some(&run.dir), &row)?;
         if let Some(answer) = answered.to(&asked) {
             lines.push(format!("answer\t{}\t{}", row.reference, answer.answer));

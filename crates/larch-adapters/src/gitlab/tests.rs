@@ -2768,7 +2768,7 @@ mod gitlab_tests {
         let first = format!(
             "{P}/issues?state=all&issue_type=issue&order_by=created_at&sort=desc&per_page=2"
         );
-        let assigned = r#"{"id":1004,"iid":4,"project_id":42,"title":"Issue 4","state":"closed",
+        let assigned = r#"{"id":1004,"iid":4,"project_id":42,"title":"Issue 4","state":"closed","labels":[],
             "web_url":"https://gitlab.example.com/group/sub/project/-/issues/4",
             "closed_at":"2026-11-30T10:00:00Z","assignees":[{"id":9,"username":"ann"}]}"#;
         let harness = Harness::new(

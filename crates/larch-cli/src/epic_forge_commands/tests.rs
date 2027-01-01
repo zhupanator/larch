@@ -238,4 +238,69 @@ mod epic_forge_command_tests {
         assert_eq!(tracker.issues[&1].notes, ["Moved to epic g&4."]);
         assert!(tracker.issues[&2].open);
     }
+
+    /// An answer that gives no state, no known state, or the issue's labels in part
+    /// is unread: `/epic` takes the issue neither for open nor for closed (#10703).
+    #[test]
+    fn the_live_host_refuses_an_issue_it_cannot_read() {
+        type Spoil = fn(&mut serde_json::Value);
+        let cases: [(Spoil, &str); 3] = [
+            (
+                |issue| issue["state"] = "archived".into(),
+                "g/p#1 is in the unknown state \"archived\"",
+            ),
+            (
+                |issue| drop(issue.as_object_mut().expect("issue").remove("state")),
+                "missing field `state`",
+            ),
+            (
+                |issue| drop(issue.as_object_mut().expect("issue").remove("labels")),
+                "missing field `labels`",
+            ),
+        ];
+        for (spoil, why) in cases {
+            let mut tracker = IssueTracker::with_open_issues(2);
+            tracker.issues.get_mut(&1).expect("issue").spoil = Some(spoil);
+            let served = serve_gitlab(tracker).expect("tracker");
+            with_test_gitlab(origin(), served.stub.base_url(), || {
+                let outcome = on_gitlab(&origin(), None, async |host| {
+                    let one = host.issue(1).await.expect_err("unread issue");
+                    assert!(one.contains(why), "{one}");
+                    assert!(host.issue(2).await.expect("readable").open);
+                    let window = host.recent(100).await.err().expect("unread window");
+                    assert!(format!("{window:?}").contains("incomplete-in-flight-recovery"));
+                    Ok(())
+                });
+                assert_eq!(outcome, Ok(()));
+            });
+        }
+    }
+
+    /// A work item whose labels or widgets GitLab gave in part names no lifecycle, so
+    /// `/epic` doesn't take it for an issue that no run owns (#10703).
+    #[test]
+    fn the_live_host_refuses_a_lifecycle_from_labels_it_cannot_read() {
+        type Spoil = fn(&mut serde_json::Value);
+        let cases: [Spoil; 6] = [
+            |item| item["widgets"] = serde_json::json!([]),
+            |item| item["state"] = "ARCHIVED".into(),
+            |item| drop(item.as_object_mut().expect("item").remove("widgets")),
+            |item| item["widgets"][1]["labels"]["nodes"] = serde_json::Value::Null,
+            |item| item["widgets"][1]["labels"]["pageInfo"] = serde_json::Value::Null,
+            |item| item["widgets"][1]["labels"]["pageInfo"]["hasNextPage"] = true.into(),
+        ];
+        for (case, spoil) in cases.into_iter().enumerate() {
+            let mut tracker = IssueTracker::with_open_issues(2);
+            tracker.issues.get_mut(&1).expect("issue").spoil = Some(spoil);
+            let served = serve_gitlab(tracker).expect("tracker");
+            with_test_gitlab(origin(), served.stub.base_url(), || {
+                let outcome = on_gitlab(&origin(), None, async |host| {
+                    assert!(host.issue_managed(1).await.is_err(), "case {case}");
+                    assert_eq!(host.issue_managed(2).await, Ok(false));
+                    Ok(())
+                });
+                assert_eq!(outcome, Ok(()));
+            });
+        }
+    }
 }

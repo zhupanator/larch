@@ -571,7 +571,8 @@ impl CreatedPullRequest {
 pub struct DependencyRef {
     issue_number: u64,
     issue_id: u64,
-    open: bool,
+    /// `None` when GitHub gave no state that larch knows.
+    open: Option<bool>,
 }
 
 impl DependencyRef {
@@ -592,6 +593,13 @@ impl DependencyRef {
     /// unrecognized lifecycle state as an active blocker.
     #[must_use]
     pub const fn is_open(&self) -> bool {
+        matches!(self.open, Some(true))
+    }
+
+    /// Whether the referenced issue is open, for a caller that must not take an
+    /// unread state for a closed issue. `None` where [`Self::is_open`] guesses (#10703).
+    #[must_use]
+    pub const fn known_open(&self) -> Option<bool> {
         self.open
     }
 }
@@ -3483,8 +3491,10 @@ fn parse_issue_ref(
     Ok(DependencyRef {
         issue_number: required_u64(object, "number", number_context)?,
         issue_id: required_u64(object, "id", id_context)?,
-        open: optional_str(object, "state", limits, state_context)?
-            .is_some_and(|state| state.eq_ignore_ascii_case("open")),
+        open: optional_str(object, "state", limits, state_context)?.and_then(|state| {
+            let open = state.eq_ignore_ascii_case("open");
+            (open || state.eq_ignore_ascii_case("closed")).then_some(open)
+        }),
     })
 }
 
@@ -3939,19 +3949,22 @@ mod tests {
             { "number": 10, "id": 111, "state": "OPEN" },
             { "number": 12, "id": 222, "state": "closed" },
             { "number": 14, "id": 333 },
+            { "number": 16, "id": 444, "state": "archived" },
         ]);
         let refs = parse_dependency_refs(&value, limits()).expect("valid dependency list");
-        assert_eq!(refs.len(), 3);
+        assert_eq!(refs.len(), 4);
         assert_eq!(
             refs[0],
             DependencyRef {
                 issue_number: 10,
                 issue_id: 111,
-                open: true
+                open: Some(true)
             }
         );
         assert!(!refs[1].is_open());
         assert!(!refs[2].is_open(), "a missing state must not read as open");
+        let known: Vec<_> = refs.iter().map(DependencyRef::known_open).collect();
+        assert_eq!(known, [Some(true), Some(false), None, None]);
         assert!(dependency_present(&refs, 222));
         assert!(!dependency_present(&refs, 999));
         assert_eq!(

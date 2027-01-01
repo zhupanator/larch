@@ -623,6 +623,11 @@ mod gitlab_epic_forge_tests {
             }
         }
         model.lock().expect("model").blocked_by.clear();
+        // An unknown state is unread, never a closed target (#10703).
+        let odd = json!({ "state": "ARCHIVED", "widgets": [text, whole] });
+        model.lock().expect("model").answers.insert(202, odd);
+        let unread = forge.add_leaf_blocker(&item(2), &item(3), cancel).await;
+        assert_eq!(kind(unread), EpicForgeErrorKind::MalformedResponse);
         model
             .lock()
             .expect("model")

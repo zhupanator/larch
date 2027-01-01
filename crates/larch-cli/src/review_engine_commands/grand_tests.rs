@@ -7,7 +7,7 @@ pub mod review_engine_grand_tests {
             Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
         },
         keeping::Keeper,
-        keeping_tests::review_engine_keeping_tests::ledger,
+        keeping_tests::review_engine_keeping_tests::{ledger, ledger_of},
         searching::{Asked, Searched, search, together},
         sorting::Begin,
     };
@@ -303,7 +303,7 @@ pub mod review_engine_grand_tests {
         tell: &dyn Fn(&[Question]) -> Result<(), String>,
         (launched, judge): (&Mutex<Vec<String>>, Option<Judge>),
     ) -> Result<Stand, String> {
-        a_round_by(review, (begin, lost), tell, &|call, stage| {
+        a_round_by(review, ("run-1", begin, lost), tell, &|call, stage| {
             launched.lock().expect("launched").push(call.to_string());
             plays(call, stage, judge)
         })
@@ -312,14 +312,14 @@ pub mod review_engine_grand_tests {
     /// The same, whose calls are answered by `says`.
     pub fn a_round_by(
         review: &Review<'_>,
-        (begin, lost): (&Begin<'_>, &[Launched]),
+        (run, begin, lost): (&str, &Begin<'_>, &[Launched]),
         tell: &dyn Fn(&[Question]) -> Result<(), String>,
         says: &(dyn Fn(&CallId, &Path) -> Brought + Sync),
     ) -> Result<Stand, String> {
         let calls = Calls {
             runs_on: &runs_on,
             holds: &|_| Ok(true),
-            ledger: ledger(),
+            ledger: ledger_of(run),
             lost,
             begin,
             launch: &|call, _, stage| Ok(says(call, stage)),
@@ -845,7 +845,11 @@ pub mod review_engine_grand_tests {
             let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
             assert_eq!(rules, "### I-1: Lose nothing\n");
             let told = fs::read_to_string(stage.join("epic/changes/a~app+11.md"));
-            assert_eq!(told.expect("the PR"), "Keep it\n\nAs asked.");
+            let told = told.expect("the PR");
+            // This snapshot has no commit messages, as one of an older build.
+            let (words, commits) = told.split_once("\n\n# ").expect("two parts");
+            assert_eq!(words, "Keep it\n\nAs asked.");
+            assert!(commits.contains("no messages"), "{commits}");
         };
         let negotiators = Mutex::new(0);
         let says = |call: &CallId, stage: &Path| match call.duty {

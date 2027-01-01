@@ -90,6 +90,24 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     type Plays = Box<dyn Fn(&[String]) -> Option<i32>>;
 
+    /// The operator answers the only question of `run`, and the session settles it.
+    pub(in super::super) fn operator_answers(run: &Run, looped: &Loop) {
+        let rows = run.waiting().expect("rows");
+        assert_eq!(rows.len(), 1);
+        let of = &rows[0].reference;
+        let words = format!("answer {of}: ask them again");
+        crate::implement_epic_commands::looping::record_answer(
+            &looped.dir(),
+            of,
+            &words,
+            None,
+            &Pace::fake(0),
+        )
+        .expect("the answer");
+        let run = run.dir.display().to_string();
+        verb(&["waiting-settle", "--run", &run, "--reference", of]).expect("settled");
+    }
+
     /// The host of a session: it makes the calls that the command asks for.
     pub(in crate::implement_epic_commands) struct Host {
         pub looped: Rc<Loop>,
@@ -1852,6 +1870,19 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert!(why.contains("neither closed nor held"), "{why}");
         host.finish("a");
         assert_eq!(host.after(&["--done", "a:chore-2"]), "start b.1");
+    }
+
+    /// A step may be called as the action begins that hands over a bug of larch (#10663).
+    #[test]
+    fn a_step_called_notice_has_its_answers() {
+        let host = Host::new(ForgeKind::GitHub, &[("notice", ""), ("b", "notice")]);
+        host.row("notice", |step| step.kind = StepKind::Chore);
+        let host = host.begun();
+        assert_eq!(host.next(), "wait -");
+        host.end_job("notice:chore-1", 0);
+        assert_eq!(host.next(), "judge notice:chore-1");
+        host.finish("notice");
+        assert_eq!(host.after(&["--done", "notice:chore-1"]), "start b.1");
     }
 
     /// Nothing starts before the continuation was read, not only asked for.

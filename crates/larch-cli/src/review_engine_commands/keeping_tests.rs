@@ -71,7 +71,7 @@ pub mod review_engine_keeping_tests {
         ledger_of("run-1")
     }
 
-    fn ledger_of(run: &str) -> Ledger<'_> {
+    pub fn ledger_of(run: &str) -> Ledger<'_> {
         Ledger {
             session: "s-1",
             run,

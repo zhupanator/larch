@@ -625,6 +625,10 @@ larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_child_that_was_stopped_in_its_third_round_is_finished	github	4.83 s of processor time; a whole child, broken off five times
 larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_child_that_was_stopped_is_finished_with_the_same_counts	github	5.34 s of processor time; a whole child, stopped six times
 larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_disputed_finding_comes_back_to_its_owner	github	4.14 s of processor time; a whole child on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugged_tests::a_bug_is_told_once_and_its_issue_recorded_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugged_tests::a_bug_is_told_once_and_its_issue_recorded_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugged_tests::a_bug_that_cannot_be_told_is_in_the_hand_back_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugged_tests::a_bug_that_cannot_be_told_is_in_the_hand_back_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_github	github	a whole epic from its first child to its closing

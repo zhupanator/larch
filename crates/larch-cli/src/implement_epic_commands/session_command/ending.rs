@@ -8,7 +8,7 @@ use super::{
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, instructions, outcomes, progress,
+    Run, debugging, instructions, outcomes, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -151,7 +151,7 @@ impl Driver<'_> {
                 continue;
             }
             ending.left.extend(asked);
-            let file = self.hand_back(&ending, &unanswered)?;
+            let (file, bugs) = self.hand_back(&ending, &unanswered)?;
             larch_adapters::remove_file_if_present(&self.run.dir.join(ENDING))?;
             let mut lines = vec![
                 format!("why {}", ending.why),
@@ -160,6 +160,14 @@ impl Driver<'_> {
             ];
             lines.extend(ending.left);
             lines.extend(unanswered);
+            // Only now that no cut-off end is made again: one that is noted is told by
+            // no later session.
+            if let Err(why) = bugs.listed(self.run) {
+                let why = one_line(&why);
+                lines.push(format!(
+                    "larch bugs that the next session tells again: {why}"
+                ));
+            }
             return Ok(Act::new(Kind::End, &ending.cause, "-", lines));
         }
     }
@@ -355,8 +363,13 @@ impl Driver<'_> {
         Ok(open.chain(asked).map(one_line).collect())
     }
 
-    /// Write the hand-back for the loop driver, last of all.
-    fn hand_back(&self, ending: &Ending, unanswered: &[String]) -> Result<PathBuf, String> {
+    /// Write the hand-back for the loop driver, last of all. With it come
+    /// larch's bugs in it, to be noted as handed back.
+    fn hand_back(
+        &self,
+        ending: &Ending,
+        unanswered: &[String],
+    ) -> Result<(PathBuf, debugging::Left), String> {
         let (n, _) = self.run.session();
         let verdict = ending.verdict();
         let path = |name: &str, given: bool| {
@@ -387,6 +400,12 @@ impl Driver<'_> {
                 "and {more} more in the epic's waiting list and state"
             ));
         }
+        // The debugger's. A record that can't be read keeps no session from ending.
+        let bugs = debugging::left(self.run).unwrap_or_else(|why| {
+            report.push(format!("larch bugs that can't be read: {}", one_line(&why)));
+            debugging::Left::default()
+        });
+        report.extend(bugs.lines());
         for line in report {
             let _ = writeln!(text, "{}", one_line(&line));
         }
@@ -394,6 +413,6 @@ impl Driver<'_> {
         let dir = loop_of(self.run).unwrap_or_else(|| self.run.dir.clone());
         let file = dir.join(format!("session-{n}.md"));
         write_atomic(&file, &text)?;
-        Ok(file)
+        Ok((file, bugs))
     }
 }

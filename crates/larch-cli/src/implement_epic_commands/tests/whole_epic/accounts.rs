@@ -286,7 +286,7 @@ mod accounts_tests {
                     (ACTION, "wait") => waits += 1,
                     // Before any work: the epic must hold its protocol.
                     ("session", "record") if name == "checkpoint" => {}
-                    (ACTION, "confirm" | "start" | "wake" | "stop")
+                    (ACTION, "confirm" | "start" | "wake" | "stop" | "send")
                     | ("session", "host" | "judgment" | "wait")
                     | ("owner" | "driver", "repair" | "position" | "judgment")
                     | ("red-main agent", "repair")

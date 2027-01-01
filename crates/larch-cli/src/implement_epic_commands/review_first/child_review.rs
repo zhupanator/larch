@@ -76,6 +76,9 @@ pub enum Stand {
     Uncertain(Vec<Launched>),
     /// No independent reviewer answered, and why. The review's job waits for one.
     NoReviewer(String),
+    /// Every answer to a work was refused, also after new attempts: the question for
+    /// the operator, who wasn't asked yet.
+    Refused(String),
     /// What a reviewer has on record can't be read, and why.
     Unread(String),
     /// A change of the review has no PR yet, or its PR isn't what was reviewed.

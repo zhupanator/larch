@@ -37,6 +37,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
+        outages::{calls_in, given_up, question, told},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -183,7 +184,8 @@ pub(super) fn standing(run: &Run, dir: &Path, of: &str) -> Result<Option<Standin
     Ok(kept)
 }
 
-fn name_of(run: &Run) -> String {
+/// The name of the run's directory.
+pub(super) fn name_of(run: &Run) -> String {
     let name = run.dir.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -587,10 +589,11 @@ pub(super) fn through_outages(
 ) -> Standing {
     let before = RefCell::new(BTreeSet::new());
     let reviews = epic_snapshot::folder(run).join(REVIEWS);
+    let what = &format!("{of} of cycle {cycle} of the epic's final review");
     let waiting = Waiting {
         run,
         key: &key(cycle),
-        what: &format!("{of} of cycle {cycle} of the epic's final review"),
+        what,
         pace,
         conversations: &|| every_conversation(&reviews),
         holds: &|_| true,
@@ -610,10 +613,65 @@ pub(super) fn through_outages(
             // What the driver was asked beside the wait is still open.
             let kept = standing(run, dir, of)?;
             now.questions = kept.map_or_else(Vec::new, |it| it.questions);
+        } else if now.outage {
+            let conversations = every_conversation(&reviews)?;
+            let calls = calls_in(&conversations)?;
+            let all = given_up(conversations, &name_of(run), &|_| true)?;
+            if !all.is_empty() {
+                // A reason can have a reviewer's words, and the epic shows what holds the work.
+                now.held = Some("each answer to some work was refused".to_owned());
+                now.ask = Some(question(what, (&reviews, calls), &all));
+            }
         }
         Ok(now)
     });
     left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
+}
+
+/// Whether the work whose standing has the question `ask` still waits for the operator. It is
+/// asked here, once, and a row that left the list without an answer is put back. With the
+/// answer the next job asks for the work again.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn waits_for_answer(run: &Run, ask: &str) -> Result<bool, String> {
+    let lock = super::recording::StateLock::take(run, "session")?;
+    let asked = super::waitlist::ask_stop(
+        run,
+        &lock,
+        &[],
+        (&larch_core::implement_epic::table::one_line(ask), ask),
+        super::waitlist::is_answered,
+    )?;
+    drop(lock);
+    if !asked.starts_with("resolved ") {
+        return Ok(true);
+    }
+    let reviews = epic_snapshot::folder(run).join(REVIEWS);
+    told(&given_up(
+        every_conversation(&reviews)?,
+        &name_of(run),
+        &|_| true,
+    )?)?;
+    Ok(false)
+}
+
+/// Take the question away from the standing `stand` of the work `of`, whose next job begins:
+/// that one's end must not be told by it.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn begins_anew(
+    run: &Run,
+    dir: &Path,
+    of: &str,
+    mut stand: Standing,
+) -> Result<(), String> {
+    if stand.ask.take().is_none() {
+        return Ok(());
+    }
+    stand.held = None;
+    keep(run, dir, of, stand)
 }
 
 /// Keep where the work `of` stands `now` with what was decided, and tell it.

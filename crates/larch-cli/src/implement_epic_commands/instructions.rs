@@ -27,6 +27,10 @@ use std::{
 /// `unsure`, which the run that wrote the continuation says of it.
 pub(super) const INSTRUCTIONS: &str = "instructions.tsv";
 
+/// The run file of the entries that its continuation has no room for: an entry under each
+/// heading there names this file and stands for them (#10714).
+pub(super) const WHOLE: &str = "continue-whole.md";
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum State {
     /// No session that read it before this one broke off: it is still to do.
@@ -233,7 +237,8 @@ fn words(entry: &str) -> String {
 /// Compare the continuation `text`, which `run` just wrote, with the one it
 /// read. An entry that is not done and is in no entry of the new one is a
 /// `left <n> <state> <text>` line. One that may have been done, and is in the
-/// new one, is `unsure` there too: the next session must not take it for owed.
+/// new one, is `unsure` there too: the next session must not take it for owed. An entry of
+/// [`WHOLE`] is in those that name that file.
 ///
 /// # Errors
 /// As [`entry_lines`], and when a mark can't be written.
@@ -242,6 +247,16 @@ pub(super) fn carry_over(run: &Run, text: &str) -> Result<Vec<String>, String> {
     let (new, old) = (entries(text), entries(&read));
     let states = states(run, &read, old.len())?;
     let new: Vec<String> = new.iter().map(|entry| words(entry)).collect();
+    let whole = format!("`{}`", run.dir.join(WHOLE).display());
+    let naming = new.iter().enumerate();
+    let naming = naming.filter(|(_, entry)| entry.contains(&whole));
+    let naming: Vec<usize> = naming.map(|(at, _)| at).collect();
+    let apart = if naming.is_empty() {
+        Vec::new()
+    } else {
+        entries(&run.read_kept(WHOLE)?)
+    };
+    let apart: Vec<String> = apart.iter().map(|entry| words(entry)).collect();
     let mut left = Vec::new();
     let mut unsure = Vec::new();
     for (at, (entry, state)) in old.iter().zip(states).enumerate() {
@@ -250,7 +265,10 @@ pub(super) fn carry_over(run: &Run, text: &str) -> Result<Vec<String>, String> {
         }
         let own = words(entry);
         let mut found = false;
-        for (at, _) in new.iter().enumerate().filter(|(_, new)| new.contains(&own)) {
+        let is_apart = apart.iter().any(|entry| entry.contains(&own));
+        let named = naming.iter().copied().filter(|_| is_apart);
+        let inside = new.iter().enumerate().filter(|(_, new)| new.contains(&own));
+        for at in inside.map(|(at, _)| at).chain(named) {
             found = true;
             if state != State::Owed {
                 unsure.push(at + 1);

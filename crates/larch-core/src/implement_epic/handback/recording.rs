@@ -379,6 +379,9 @@ pub fn session_lines(handback: &OwnerHandbackV2) -> Vec<String> {
     lines
 }
 
+/// What a line with the time of a recorded file begins with, in `recorded.tsv`.
+const WRITTEN: &str = "written";
+
 /// One line of a step's `recorded.tsv`: a hand-back recorded whole.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecordLine {
@@ -389,14 +392,22 @@ pub struct RecordLine {
     pub verdict: String,
     /// When it was recorded, to the nanosecond.
     pub when: jiff::Timestamp,
+    /// The file's own time as it was when larch read what it recorded: a line of its
+    /// own before the receipt, which a larch before #10710 skips. `None` in another
+    /// receipt than a hand-back's, and in one of such a larch.
+    pub written: Option<jiff::Timestamp>,
 }
 
 impl RecordLine {
-    /// The line, tab-separated, with its newline.
+    /// The line, tab-separated, with its newline, after the one of the file's time.
     #[must_use]
     pub fn render(&self) -> String {
+        let written = self
+            .written
+            .map(|time| format!("{WRITTEN}\t{}\n", utc_nanos(time)));
         format!(
-            "{}\t{}\t{}\t{}\n",
+            "{}{}\t{}\t{}\t{}\n",
+            written.unwrap_or_default(),
             self.digest,
             self.path,
             self.verdict,
@@ -415,15 +426,44 @@ impl RecordLine {
             path: path.to_owned(),
             verdict: verdict.to_owned(),
             when: when.trim().parse().ok()?,
+            written: None,
         })
     }
 
     /// Whether a hand-back of `digest`, last written at `modified`, is the
-    /// one this line recorded and not written since.
+    /// one this line recorded and not written since. The file's time is held to the
+    /// one recorded of it, never to the clock: on Linux a file's time lags behind the
+    /// clock, so one written right after its recording can seem older (#10710).
+    /// Only a line without that time goes by when it was recorded.
     #[must_use]
     pub fn replays(&self, digest: &str, modified: jiff::Timestamp) -> bool {
-        self.digest == digest && modified <= self.when
+        let unchanged = self
+            .written
+            .map_or_else(|| modified <= self.when, |written| modified == written);
+        self.digest == digest && unchanged
     }
+}
+
+/// The hand-backs of a `recorded.tsv`, in order, each with its file's time where the
+/// line right before it has one. Any other line is passed over.
+#[must_use]
+pub fn records(text: &str) -> Vec<RecordLine> {
+    let mut written = None;
+    let mut records = Vec::new();
+    for line in text.lines() {
+        let before = written.take();
+        if let Some(record) = RecordLine::parse(line) {
+            records.push(RecordLine {
+                written: before,
+                ..record
+            });
+        } else {
+            written = line
+                .strip_prefix(WRITTEN)
+                .and_then(|time| time.trim().parse().ok());
+        }
+    }
+    records
 }
 
 /// The last line of a `recorded.tsv`, when it is a record line.
@@ -433,6 +473,7 @@ pub fn last_record(text: &str) -> Option<RecordLine> {
         .rev()
         .find(|line| !line.trim().is_empty())
         .and_then(RecordLine::parse)
+        .and_then(|_| records(text).pop())
 }
 
 /// A file's digest: the SHA-256 of its bytes and its size, `<sha256>/<size>`.

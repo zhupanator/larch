@@ -295,9 +295,8 @@ pub fn never_carried(name: &str) -> bool {
 /// `None` when no line is that old, so nothing is carried.
 #[must_use]
 pub fn trim_recorded(text: &str, before: jiff::Timestamp) -> Option<String> {
-    let kept: String = text
-        .lines()
-        .filter_map(super::handback::recording::RecordLine::parse)
+    let kept: String = super::handback::recording::records(text)
+        .into_iter()
         .filter(|line| line.when < before)
         .map(|line| line.render())
         .collect();

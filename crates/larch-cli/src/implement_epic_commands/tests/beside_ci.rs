@@ -75,6 +75,7 @@ mod beside_ci_tests {
             path: path.display().to_string(),
             verdict: "more".to_owned(),
             when: jiff::Timestamp::now(),
+            written: None,
         };
         fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");
         fs::write(dir.join("next-phase"), format!("{next}\n")).expect("phase");

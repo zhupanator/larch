@@ -206,6 +206,7 @@ impl World {
             head: &head,
             authorization,
             still_authorized: still,
+            may_send: &|| Ok(()),
             merge: &merge,
             settings: &self.settings,
         }))

@@ -1064,6 +1064,16 @@ pub(super) fn dashed(items: &[String]) -> String {
     }
 }
 
+/// `template` with its `values`, of which `paths` are some.
+fn filled(
+    template: &str,
+    values: &BTreeMap<String, String>,
+    paths: &[&Path],
+) -> Result<String, String> {
+    let text = brief::fill(template, values, &["context", "findings"])?;
+    Ok(brief::tell_plain(text, paths))
+}
+
 /// The values every brief template may use, for `step` as [`at_current_heads`]
 /// gives it, `now`, each path as the run's protocol has it.
 fn builtins(
@@ -1244,11 +1254,10 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     owner_values(run, (role, step), &template, &mut values)?;
     let agent = (role, number, round, attempt);
     place_handle(run, &args.step, &template, agent, &mut values)?;
-    let filled = brief::fill(&template, &values, &["context", "findings"])?;
-    let plain = brief::tell_plain(filled, &[&run.dir, &dir]);
+    let filled = filled(&template, &values, &[&run.dir, &dir])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
-    let filled = plain + &brief::name_part(role, part, root, &run.dir);
+    let filled = filled + &brief::name_part(role, part, root, &run.dir);
     let suffix = if number > 1 {
         format!("-{number}")
     } else {

@@ -16,7 +16,7 @@ use super::{
     read_optional_file,
     recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
-    steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
+    steps::{keep_count, merged_as, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
     waitlist::{ask_once_locked, finish_ask, log_missing},
     write_atomic,
@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     handback::remainder::{self, LEFT_TSV},
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, RunLists, add, apply, remove, settled_effect},
-    protocol,
+    owed_check, protocol,
     reviewed::{LastReading, Verdict},
     table::{StateTable, Step, StepKind, StepState, WaitingRow, project_of},
     timeline::is_full_sha,
@@ -109,6 +109,8 @@ struct Read {
     facts: Facts,
     /// What the step's files showed.
     reading: LastReading,
+    /// The project and merge commit of each PR.
+    merged: Vec<(String, String)>,
     /// The comments the fetch skipped, one line each.
     skipped: Vec<String>,
 }
@@ -167,12 +169,16 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
         ));
     };
     let reading = reviewing::last_reading(run, step)?;
-    let mut merges = Vec::new();
+    let (mut merges, mut merged) = (Vec::new(), Vec::new());
     for (at, change) in changes.iter().enumerate() {
         let read = reading.heads[at].as_deref();
         let whole = reading.bases[at].as_deref().zip(read);
         let unread = unread(forge, change, whole).await?;
         merges.push(Merge::new(&change.reference, &change.head, read, &unread));
+        merged.push(merged_as(
+            &change.reference,
+            change.merge_commit.as_deref(),
+        )?);
     }
     let mut facts = Facts {
         issue,
@@ -186,6 +192,7 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
     Ok(Read {
         facts,
         reading,
+        merged,
         skipped,
     })
 }
@@ -333,6 +340,10 @@ fn answered(
             }
             let op = Op::SettleMerged(read.facts.accepted(reference, answer.is_none()));
             apply(&mut table, &mut lists, name, &op)?;
+            for (project, commit) in &read.merged {
+                let step = table.get_mut(name)?;
+                step.note = owed_check::owe(&step.note, project, commit);
+            }
         } else {
             add(&mut lists.finished, name);
             remove(&mut lists.running, name);

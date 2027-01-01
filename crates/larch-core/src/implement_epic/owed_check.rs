@@ -173,11 +173,21 @@ pub fn settle(
 }
 
 /// `text`, the new note of a step whose saved note is `saved`, with the checks
-/// of that one: a note is free text that many commands write, and only the
-/// check itself ends one.
+/// of that one and, of others, only those still owed: a note is free text that many
+/// commands write, and only the check itself ends one or has a bug.
 #[must_use]
 pub fn kept(saved: &str, text: &str) -> String {
     let had: Vec<OwedCheck> = all(saved).collect();
+    let is_made_up = |check: &OwedCheck| check.standing != Standing::Owed && !had.contains(check);
+    let own;
+    let text = if all(text).any(|check| is_made_up(&check)) {
+        own = note_without(text, |part| {
+            OwedCheck::parse(part).is_some_and(|check| is_made_up(&check))
+        });
+        &own
+    } else {
+        text
+    };
     if had
         .iter()
         .all(|check| all(text).any(|other| other == *check))
@@ -281,6 +291,10 @@ mod tests {
         assert_eq!(kept(&saved, &more), more);
         let bug = format!("post-merge bug {APP} {one} acme/app#9");
         assert_eq!(kept(&bug, &saved), format!("left: x ; {bug}"));
+        // Words that settle a check before it is owed are no check's result.
+        for text in [&bug, &format!("post-merge unknown {APP} {one} seen")] {
+            assert_eq!(kept("", &format!("left: x ; {text}")), "left: x");
+        }
         for text in [
             "post-merge the branch is red",
             "post-merge owed acme/app abc",

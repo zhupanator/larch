@@ -1243,6 +1243,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let line = format!("spend\t≥ 7.00\t-\t-\t{since}");
         let all = [first, unread];
         assert_eq!(spend(&all, 2), line);
+        // Alone it still says that something was spent, and from where that isn't known.
+        let alone = [all[1].clone()];
+        assert_eq!(spend(&alone, 2), format!("spend\t?\t-\t-\t{since}"));
+        let mut lost = alone[0].clone();
+        lost.body = lost.body.replace(SESSION_HEADER, "other");
+        assert_eq!(spend(&[lost], 2), format!("spend\t?\t-\t-\t{since}"));
         // Protocol 2 names none.
         let told = ledger::spend_line(&all, Some(&steps(2)), None);
         assert_eq!(told, "spend\t≥ 7.00\t-\t-");
@@ -1485,6 +1491,31 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert!(!looped.dir().join("asked.tsv").exists(), "{verdict}");
             assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
             assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
+        }
+    }
+
+    /// A forge that can't be read holds up the lines of a cancellation, never the
+    /// cancellation (#10628): the session winds down, and the end run again is cancelled,
+    /// by whatever call.
+    #[test]
+    fn a_cancellation_holds_while_the_forge_is_down() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let started = looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("1"));
+            let started = started.expect("loop-start");
+            let (id, limit) = (value(&started, "id"), value(&started, "limit"));
+            let (run, _) = looped.run_limited(1, id, Some(limit));
+            let end = |cancel, epic: ledger::EpicNow<'_>| {
+                ledger::conclude(&looped.dir(), epic, &Pace::fake(0), None, cancel, None)
+            };
+            let down = |_: &str| Err(ledger::Unread::Failed("the forge is down".to_owned()));
+            let refused = end(true, &down).expect_err("no resume line");
+            assert!(refused.contains("the forge is down"), "{refused}");
+            assert!(run.join("cancelled").exists() && run.join("draining").exists());
+            assert!(refused.contains("the session is cancelled"), "{refused}");
+            assert_eq!(looped.ledger()[0].1, "-");
+            let (ended, _) = end(false, &ledger::read_epic).expect("loop-end");
+            assert!(ended[0].starts_with("stop\tcancelled\t"), "{ended:?}");
         }
     }
 

@@ -4,7 +4,7 @@
 //! off, or whose checkpoint failed, is made again as the same one.
 
 use super::{
-    Act, Driver, Kind, approvals_left,
+    Act, Driver, Kind, approvals_left, argument,
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
@@ -87,7 +87,7 @@ impl Ending {
             "when that is settled, it makes the same end again, and starts nothing before:"
                 .to_owned(),
         );
-        lines.push(format!("then session --run {}", run.dir.display()));
+        lines.push(format!("then session --run {}", argument(&run.dir)));
         Act::new(Kind::Judge, "ending", "-", lines)
     }
 }
@@ -178,7 +178,7 @@ impl Driver<'_> {
         let mut lines = vec![format!("why {}", ending.why)];
         lines.extend(ending.left);
         lines.push("when `finish` has closed the epic, it writes the hand-back:".to_owned());
-        lines.push(format!("then session --run {}", self.run_dir()));
+        lines.push(format!("then session --run {}", self.run_argument()));
         Act::new(Kind::End, &ending.cause, "-", lines)
     }
 

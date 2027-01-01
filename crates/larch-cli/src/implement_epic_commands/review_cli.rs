@@ -24,7 +24,7 @@ use super::programs::{handed_on, programs};
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     account::{EpicAccount, held_by_another, login_stop, set_conversation_aside},
-    all_file_names,
+    all_file_names, argument,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
@@ -2940,7 +2940,7 @@ impl<'a> ReviewClone<'a> {
                     return Err(format!(
                         "the clone has not {}'s {what} {id}; fetch it first: `git -C {} fetch <its project's remote> {branch}`",
                         change.reference,
-                        self.dir.display()
+                        argument(&self.dir)
                     ));
                 }
             }

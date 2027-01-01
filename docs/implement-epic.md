@@ -474,6 +474,8 @@ Inactive, like all of protocol 3: a run of protocol 2 refuses it (#9739). `sessi
 
 The first line is `action <kind> <name>`. One `<field> <value>` line each follows.
 
+Each command that a verb of protocol 3 prints, or that a brief is filled with, runs in a shell as it stands (#10670). `shell_quote` in `crates/larch-core/src/shell.rs` quotes a path in it that a shell would take apart, and leaves a plain one as it is. A value that stands alone, such as `run <path>` or `expects <path>`, isn't quoted. Where the two differ, a brief's **Paths** line gives both: the path as it is, for files and hand-backs, and the one for a command. A brief of protocol 2 has its paths as they are, since its templates have their own quotes. The plugin's own path can't have such a sign: no brief is made for one that has.
+
 | Kind | What the session does |
 |---|---|
 | `start <step>.<k>` | makes the one Agent call that the lines give (description, agent type, model, effort, prompt), in the background, then calls again with `--started <step>.<k> --agent <id>`, or with `--failed <step>.<k> --why <why>` when the host made no agent |

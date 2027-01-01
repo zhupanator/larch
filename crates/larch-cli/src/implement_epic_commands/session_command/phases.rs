@@ -291,7 +291,7 @@ impl Driver<'_> {
                 let key = Digest::of(&lines.join("\n"));
                 let then = format!(
                     "command file-older --run {} --step <review> --looked <file>",
-                    self.run_dir()
+                    self.run_argument()
                 );
                 let lines = lines.iter().map(|it| format!("line {}", one_line(it)));
                 let lines = lines.chain([then]).collect();

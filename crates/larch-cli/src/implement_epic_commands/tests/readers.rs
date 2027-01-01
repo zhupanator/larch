@@ -17,7 +17,7 @@ mod readers_tests {
         table::{
             MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of,
         },
-        withheld_words::marks_in,
+        withheld_words::{WHAT, WHAT_PRIVATE, marks_in},
     };
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
@@ -171,6 +171,7 @@ mod readers_tests {
                         "ask: q1 holds s1: words withheld",
                         "end: more words withheld",
                         "A1. words withheld",
+                        WHAT,
                     ] {
                         assert!(shown.contains(kept), "{kept}: {shown}");
                     }
@@ -372,21 +373,32 @@ mod readers_tests {
     /// issue to its members. GitHub has no such setting.
     #[test]
     fn a_step_whose_issue_not_everyone_can_read_is_withheld() {
-        for (kind, items, single) in [
-            (ForgeKind::GitLab, false, false),
-            (ForgeKind::GitLab, true, true),
+        let kind = ForgeKind::GitLab;
+        for (items, single, why) in [
+            (false, false, WHAT),
+            (true, true, WHAT_PRIVATE),
+            (true, false, WHAT_PRIVATE),
         ] {
             let world = world(kind, 3, Some(true));
             let lib = names(kind).lib;
             let mut state = world.forge.state();
             state.settings.get_mut(lib).expect("lib").public_items = items;
-            let issue = state.issues.get_mut(&format!("{lib}#2")).expect("issue");
-            issue.members_only = single;
+            let reference = format!("{lib}#2");
+            if items && !single {
+                // Nobody can tell.
+                state.issues.remove(&reference).expect("issue");
+            } else {
+                let issue = state.issues.get_mut(&reference).expect("issue");
+                issue.members_only = single;
+            }
             drop(state);
             write(&world, &first(&world));
             let shown = epic(&world);
             assert!(!shown.contains(PRIVATE), "{items} {single}: {shown}");
             assert!(shown.contains("open words"), "{shown}");
+            for one in [WHAT, WHAT_PRIVATE] {
+                assert_eq!(shown.contains(one), one == why, "{one}: {shown}");
+            }
         }
     }
 

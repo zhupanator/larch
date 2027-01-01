@@ -17,7 +17,7 @@ use super::{
     recording::StateLock,
     recovering::earlier_dirs,
     relocating,
-    room::{self, unfiled},
+    room::{self, Unfiled, unfiled},
     round_files::{names_in, write_durable},
     splitting::outsider,
     write_atomic,
@@ -666,6 +666,7 @@ impl<'a> Work<'a> {
 
     /// Refuse groups whose steps the epic's description has no room for.
     async fn room(&self, grouping: &Grouping) -> Result<(), String> {
+        let epic = self.run.epic();
         let mut table = self.run.table()?;
         let mut names = BTreeMap::new();
         let mut titles = BTreeMap::new();
@@ -684,7 +685,9 @@ impl<'a> Work<'a> {
                 new_step(FoundKind::Bug, Some(&issue), &name, &new),
                 true,
             )?;
-            titles.insert(issue, group.title.clone());
+            let title = group.title.clone();
+            let private = self.repaired(&epic, group, Waits::default())?.is_private();
+            titles.insert(issue, Unfiled { title, private });
             names.insert(group.number, name);
         }
         room::check(self.forge, self.run, &table, &titles).await
@@ -945,6 +948,7 @@ impl<'a> Work<'a> {
                 note: new.note.clone(),
                 pending: (self.dir).join(format!("{PENDING}{}", &names.as_str()[..16])),
                 findings,
+                private: repaired.is_private(),
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()

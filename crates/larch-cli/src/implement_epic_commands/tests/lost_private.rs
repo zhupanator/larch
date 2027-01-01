@@ -271,8 +271,7 @@ mod lost_private_tests {
                     assert_eq!(taken.expect("taken").lines, ["next already-done"]);
                     assert_eq!(own_merge::settled(&host.run, "a", &Pace::fake(0)), Ok(true));
                     assert_eq!(row().state, StepState::Done);
-                    let unread: Vec<_> = unreviewed::of(&row()).collect();
-                    assert_eq!(unread.len(), 1, "{}", row().note);
+                    assert_eq!(unreviewed::of(&row()).count(), 1, "{}", row().note);
                 }
             }
         }

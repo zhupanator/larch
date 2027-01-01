@@ -36,7 +36,7 @@ use larch_core::{
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
         settings::Settings,
-        table::{Step, one_line},
+        table::{StateTable, Step, one_line},
         utc_now,
     },
     read_optional_text,
@@ -94,8 +94,8 @@ impl NoteKnown {
 ///
 /// # Errors
 /// Names a file that can't be read or written.
-pub(super) fn briefed(dir: &Path, row: &Step) -> Result<(), String> {
-    let words = note_words(dir, row)?;
+pub(super) fn briefed(dir: &Path, table: &StateTable, row: &Step) -> Result<(), String> {
+    let words = note_words(dir, table, row)?;
     NoteKnown {
         known: words.clone(),
         shown: words,
@@ -108,8 +108,8 @@ pub(super) fn briefed(dir: &Path, row: &Step) -> Result<(), String> {
 ///
 /// # Errors
 /// Names a file that can't be read.
-pub(super) fn shown_words(dir: &Path, row: &Step) -> Result<String, String> {
-    NoteKnown::of(dir)?.map_or_else(|| note_words(dir, row), |had| Ok(had.shown))
+pub(super) fn shown_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
+    NoteKnown::of(dir)?.map_or_else(|| note_words(dir, table, row), |had| Ok(had.shown))
 }
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
@@ -269,6 +269,17 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
         .then(|| Due::new(Cause::Unblocked, vec![own.display().to_string()])))
 }
 
+/// The phase that the last hand-back `more` in the step directory `dir` named.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn next_phase(dir: &Path) -> Result<Option<NextPhase>, String> {
+    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
+    (!next.is_empty())
+        .then(|| NextPhase::parse_file(&next))
+        .transpose()
+}
+
 /// What the step's records say is due where nothing else does: the round its
 /// owner left, by its findings. A red or a conflict of a head that the step's
 /// PRs, at `heads`, have left is none.
@@ -276,10 +287,7 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, String> {
-    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
-    let next = (!next.is_empty())
-        .then(|| NextPhase::parse_file(&next))
-        .transpose()?;
+    let next = next_phase(dir)?;
     let (round, work) = match next.as_ref().map(|next| &next.phase) {
         // What the review asks for was owed, and is asked anew at each turn.
         Some(Phase::Round(..)) if next.as_ref().is_some_and(is_of_review) => return Ok(None),
@@ -607,7 +615,7 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     lines.extend(due.iter().map(Due::line));
     // What the operator decided stands in the note, which its brief had before.
     let decided = |one: &Due| matches!(one.cause, Cause::Unblocked | Cause::Answered);
-    let words = note_words(dir, row)?;
+    let words = note_words(dir, &table, row)?;
     let mut had = NoteKnown::of(dir)?.unwrap_or_else(|| NoteKnown {
         known: words.clone(),
         ..NoteKnown::default()
@@ -621,10 +629,8 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
             lines.push(format!("step-note changed: {what}"));
         }
     }
-    if had.shown != words || !dir.join(NOTE_KNOWN).exists() {
-        had.shown = words;
-        had.keep(dir)?;
-    }
+    had.shown = words;
+    had.keep(dir)?;
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
         let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);

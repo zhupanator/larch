@@ -138,7 +138,7 @@ pub fn give_from(
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     need_two("loop-grant", dir)?;
-    let refused = |why: String| format!("loop-grant refused: {why}; nothing granted");
+    let refused = |why: String| format!("loop-grant: {why}; nothing granted");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let loop_id = under_way(dir).map_err(refused)?;
     let gitlab = is_gitlab(read(dir, "epic").trim());
@@ -231,7 +231,7 @@ pub fn end_all_from(
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     need_two("loop-hold", dir)?;
-    let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
+    let refused = |why: String| format!("loop-hold: {why}; nothing ended");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
     let mut taken = read_inputs(dir).map_err(refused)?;

@@ -10,6 +10,7 @@ use super::{
     is_token,
     lift::{self, NOTE_SEPARATOR, note_parts, note_without},
     owed_check, remainder_record, repair_children, split,
+    table::{StateTable, Step},
     unreviewed::Accepted,
     waiting::NOTE_HOLDS,
 };
@@ -43,8 +44,9 @@ pub fn is_entry(part: &str) -> bool {
             .is_some_and(|digest| digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// Whether `part` of a note is such a record, or begins as one that has free words:
-/// nothing that a note of several steps may say.
+/// Whether `part` of a note is a record of one step's, or begins as one: nothing that
+/// a note of several steps may say. The `parts` of a split are told from a person's
+/// `parts missing` by what stands before them alone.
 #[must_use]
 pub fn is_like_one(part: &str) -> bool {
     let begins = [
@@ -54,7 +56,9 @@ pub fn is_like_one(part: &str) -> bool {
         OWNER_ASKED,
         lift::BYPASSED,
     ];
-    is_entry(part) || begins.iter().any(|begin| part.starts_with(begin))
+    is_of_the_way(part)
+        || already_done::is_entry(part)
+        || begins.iter().any(|begin| part.starts_with(begin))
 }
 
 /// What others wrote in the `note` of a step under way, `left` its
@@ -67,6 +71,15 @@ pub fn words(note: &str, left: &str) -> String {
     note_without(&remainder::without(note, left), |part| {
         part.is_empty() || part == "-" || is_of_the_way(part)
     })
+}
+
+/// [`words`] of the note of `step` in `table`. What a shared note says is never a
+/// record of the step's, whatever its form.
+#[must_use]
+pub fn words_of(table: &StateTable, step: &Step, left: &str) -> String {
+    let own = words(&table.shared.cell(step), left);
+    // A note that can't be made whole is as its cell is, and its step is held.
+    table.shared.expand(&own).map_or(own, |(note, _)| note)
 }
 
 /// What is new and what is gone in `now`, the [`words`] of a note, since they were
@@ -100,6 +113,23 @@ pub fn changed(had: &str, now: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::implement_epic::{shared_notes::define, table::StepKind};
+
+    #[test]
+    fn what_a_shared_note_says_is_words_in_any_form() {
+        let digest = "1a".repeat(32);
+        let mut table = StateTable::new(vec![Step::new("s1", StepKind::Issue, None)]);
+        table.protocol = 2;
+        define(&mut table, "which", "rounds").expect("shared");
+        let own = format!("counts unknown: |which| ; review left review-remainder-2.md:{digest}");
+        let shared = table.shared.clone();
+        shared.open(&mut table.steps[0], own);
+        assert!(table.steps[0].note.starts_with("counts unknown: rounds ; "));
+        assert_eq!(
+            words_of(&table, &table.steps[0], ""),
+            "counts unknown: rounds"
+        );
+    }
 
     #[test]
     fn only_what_larch_writes_by_itself_is_taken_out() {

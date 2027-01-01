@@ -371,6 +371,7 @@ mod shared_notes_tests {
             "holds: s2",
             "repairs C1-R1-F1",
             "counts unknown: rounds",
+            "split: part 1 of the split posted on o/r#2; parts s1",
             "read /Users/someone/rules.md",
         ] {
             define(&mut table, "rules", text).unwrap_err();
@@ -378,6 +379,7 @@ mod shared_notes_tests {
         for name in ["", "a b", "rules@1", "|"] {
             define(&mut table, name, RULES).unwrap_err();
         }
+        define(&mut table, "rules", "parts missing").expect("no split's");
         define(&mut table, "rules", "two\nlines").expect("stored");
         assert_eq!(table.shared.text("rules"), Ok("two lines"));
     }

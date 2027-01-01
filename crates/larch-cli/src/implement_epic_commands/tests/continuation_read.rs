@@ -2,6 +2,7 @@
 //! this machine, the provenance refusals, and the `ahead` lines.
 #[cfg(test)]
 mod continuation_read_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         Run, StartRunArgs,
@@ -390,10 +391,7 @@ mod continuation_read_tests {
             .expect("symlink");
         let whole = continuation(&[format!("{}/r1/steps/s3", root.display())]);
         let refused = read(&r2, &whole).expect_err("symlink");
-        assert!(
-            refused.starts_with("continuation-read refused "),
-            "{refused}"
-        );
+        told_once("continuation-read", &refused);
         assert!(refused.contains("a symlink"), "{refused}");
         std::os::unix::fs::symlink(&outside, root.join("r5")).expect("symlink");
         let refused = read(

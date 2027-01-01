@@ -45,7 +45,7 @@ use larch_core::implement_epic::{
         remainder::LEFT_TSV,
         short,
     },
-    note_entries::words,
+    note_entries::words_of,
     protocol, read_optional,
     requests::{Cause, Due},
     rounds::round_of_any,
@@ -474,7 +474,7 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         (&name, step, &owner),
         prs,
         args.add.clone(),
-        &note_words(dir, row)?,
+        &note_words(dir, &table, row)?,
         &text,
     )?;
     if !protocol::replaces_by_context(run.protocol()?) {
@@ -787,10 +787,11 @@ enum Halt {
 /// How the reason begins where words of the step's note changed.
 const NOTE_CHANGED: &str = "the step's note changed since the owner's push";
 
-/// What others than larch wrote in the note of `row`, whose directory is `dir`.
-pub(super) fn note_words(dir: &Path, row: &Step) -> Result<String, String> {
+/// What others than larch wrote in the note of `row` of `table`, whose directory is
+/// `dir`.
+pub(super) fn note_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
     let left = read_optional_file(&dir.join(LEFT_TSV))?;
-    Ok(words(&row.note, &left))
+    Ok(words_of(table, row, &left))
 }
 
 /// An owner that starts at the first review, told why.
@@ -848,7 +849,7 @@ impl Operation<'_> {
     fn ruled(&self) -> Result<Option<Ending>, String> {
         let made = &self.kept.transfer;
         let table = self.run.table()?;
-        let now = note_words(self.dir, named_step(&table, &made.step)?)?;
+        let now = note_words(self.dir, &table, named_step(&table, &made.step)?)?;
         let told = |what| again(&format!("{NOTE_CHANGED}: {what}"));
         Ok(made.changed(&now).map(told))
     }

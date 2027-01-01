@@ -2246,7 +2246,7 @@ Protocol 3 only. A settled finding can be about the title or the description of 
 - **The record** is `own-texts.json`, beside the folder `epic-review`, for the user alone: each text before and after. It is written before the forge is. The next call after a break looks at the PR first: it takes a text that came there as done, and writes only where the old one still stands.
 - **The next check** of the epic's repairs reads each landed PR's text from the forge, as it is then. `already-done` alone counts for nothing there.
 - **Earlier versions.** Both forges may still show readers the text before. A `history:` line has the owner say so.
-- **Not covered:** issues and comments that larch wrote. Nothing records their text, so no command replaces them.
+- **Issues and comments** aren't replaced, those that larch wrote included: nothing records their text, and GitLab doesn't say who edited a note. With `--left <issue>`, the epic or an issue of its steps, the owner has such a place named as left in the `done_by:` line.
 
 ### Another round, another cycle, or enough
 

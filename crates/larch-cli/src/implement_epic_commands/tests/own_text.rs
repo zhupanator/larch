@@ -269,6 +269,28 @@ mod own_text_tests {
         }
     }
 
+    /// An issue's text and its comments stay, and the hand-back names the issue.
+    #[test]
+    fn an_issue_is_left_by_name() {
+        for kind in KINDS {
+            let epic = Epic::new(kind);
+            let said = epic.verb(&["--left", "x/y#1"]).expect_err("refused");
+            assert!(said.contains("neither the epic nor"), "{said}");
+            let issue = epic.run.epic();
+            let new = format!("One\n\n{NEW}");
+            let lines = epic.verb(&["--left", &issue]).expect("left");
+            // The step has a PR's text to repair too.
+            assert!(!lines.iter().any(|it| it.starts_with("done_by: ")));
+            let lines = epic.replaces(&epic.pr, &new).expect("replaced");
+            let left = format!("left {issue}: larch replaces no text of an issue");
+            assert!(lines.iter().any(|it| it.starts_with(&left)), "{lines:?}");
+            let done = lines.iter().find(|it| it.starts_with("done_by: "));
+            let done = done.expect("over");
+            assert!(done.contains(&format!("{issue}, since larch")), "{done}");
+            assert_eq!(epic.writes(), 1);
+        }
+    }
+
     /// What no finding names, and what larch wouldn't post, is refused.
     #[test]
     fn a_text_that_larch_would_not_post_is_refused() {

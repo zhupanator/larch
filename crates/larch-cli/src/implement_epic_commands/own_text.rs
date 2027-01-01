@@ -203,6 +203,23 @@ impl Repair<'_> {
         }
     }
 
+    /// A line for each text of the step, with a file in `dir`, written anew if `is_new`,
+    /// for what is still to be repaired.
+    fn lines(&self, dir: &Path, is_new: bool) -> Result<Vec<String>, String> {
+        let lines = self.texts.of(self.step).into_iter().map(|one| {
+            let pr = &one.pr;
+            Ok(match &one.state {
+                State::Left(why) => format!("left {pr}: {}", why.as_str()),
+                State::Replaced(_) => format!("replaced {pr}"),
+                State::Shown | State::Writing(_) => {
+                    let file = shown(dir, pr, &one.before, is_new)?;
+                    format!("text {pr} {}", file.display())
+                }
+            })
+        });
+        lines.collect()
+    }
+
     /// Whether `now` is what `pr` said before this step's write.
     fn is_still(&self, pr: &str, now: &ChangeText) -> bool {
         let last = self.texts.last(self.step, pr);
@@ -210,11 +227,22 @@ impl Repair<'_> {
     }
 }
 
+/// Refuse an `issue` that is neither the `epic` nor one of its `steps`.
+fn known_issue(epic: &str, steps: &[Step], issue: &str) -> Result<(), String> {
+    let mut issues = steps.iter().filter_map(|it| it.issue.as_deref());
+    if issue == epic || issues.any(|it| it == issue) {
+        return Ok(());
+    }
+    Err(format!(
+        "{issue} is neither the epic nor an issue of its steps"
+    ))
+}
+
 /// `own-text`.
 ///
 /// # Errors
-/// Refuses a step that is over, a PR that none of its findings names, and a new text
-/// that larch wouldn't post. Names what can't be read or written.
+/// Refuses a step that is over, a PR that none of its findings names, an issue that isn't
+/// the epic's, and a new text that larch wouldn't post. Names what can't be read or written.
 pub fn own_text(args: &OwnTextArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !protocol::keeps_landings(run.protocol()?) {
@@ -251,15 +279,21 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
         }
         _ => None,
     };
-    if named.is_empty() {
+    if let Some(issue) = &args.left {
+        if conditions.is_empty() {
+            return Err(format!("{} repairs no settled finding", step.name));
+        }
+        known_issue(&run.epic(), &table.steps, issue)?;
+    }
+    let (place, dir) = (place(&run)?, run.step_dir(&step.name)?);
+    let _lock = RecordLock::take(place.join("own-texts.lock"), "own-text", &step.name)?;
+    let texts = texts(&run)?;
+    if named.is_empty() && args.left.is_none() && texts.of(&step.name).is_empty() {
         return Ok(Outcome::ok(vec![
             "none: no settled finding of this step is about what a landed pull request says"
                 .to_owned(),
         ]));
     }
-    let (place, dir) = (place(&run)?, run.step_dir(&step.name)?);
-    let _lock = RecordLock::take(place.join("own-texts.lock"), "own-text", &step.name)?;
-    let texts = texts(&run)?;
     let mut lines = with_forge(&run.epic(), async |forge, _| {
         let me = forge.current_user().await;
         let mut repair = Repair {
@@ -269,7 +303,14 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
             place: &place,
             texts: texts.clone(),
         };
-        let mut lines = Vec::new();
+        if let Some(issue) = &args.left {
+            // Its text isn't read: nothing would be done with it.
+            let untold = ChangeText {
+                title: String::new(),
+                description: String::new(),
+            };
+            repair.put(issue, &untold, State::Left(Why::Issue))?;
+        }
         for (pr, recorded) in &named {
             let now = repair.now(pr, *recorded).await?;
             match (&wanted, now) {
@@ -282,17 +323,7 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
                 _ => {}
             }
         }
-        for one in repair.texts.of(&step.name) {
-            let pr = &one.pr;
-            lines.push(match &one.state {
-                State::Left(why) => format!("left {pr}: {}", why.as_str()),
-                State::Replaced(_) => format!("replaced {pr}"),
-                State::Shown | State::Writing(_) => {
-                    let file = shown(&dir, pr, &one.before, wanted.is_none())?;
-                    format!("text {pr} {}", file.display())
-                }
-            });
-        }
+        let mut lines = repair.lines(&dir, wanted.is_none())?;
         if let Some(done) = repair
             .texts
             .done(&step.name, has_private(&run, &step.name)?)

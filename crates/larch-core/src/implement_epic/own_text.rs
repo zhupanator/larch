@@ -27,6 +27,8 @@ pub enum Why {
     Unrecorded,
     Foreign,
     Changed,
+    /// An issue's text or a comment on it, which larch never replaces.
+    Issue,
 }
 
 impl Why {
@@ -36,6 +38,7 @@ impl Why {
             Self::Unrecorded => "no record shows that larch wrote it",
             Self::Foreign => "the forge names another writer, or doesn't name each",
             Self::Changed => "it was changed since larch wrote it",
+            Self::Issue => "larch replaces no text of an issue and no comment",
         }
     }
 }
@@ -276,6 +279,9 @@ impl Texts {
         });
         // Not by its reference, which would name the PR that did the step's work.
         let left = left.map(|(pr, why)| {
+            if why == Why::Issue {
+                return format!("{pr}, since {}", why.as_str());
+            }
             let number = pr.rsplit(['#', '!']).next().unwrap_or_default();
             let project = project_of(pr).unwrap_or_default();
             format!("number {number} of {project}, since {}", why.as_str())
@@ -416,6 +422,9 @@ mod tests {
         assert!(done.contains("1 merged"), "{done}");
         assert!(done.contains("number 2 of a/b, since the forge"), "{done}");
         assert!(!done.contains("a/b!2"), "{done}");
+        all.put(entry("t", "a/b#3", State::Left(Why::Issue)));
+        let left = all.done("t", false).expect("over");
+        assert!(left.contains("a/b#3, since larch replaces no"), "{left}");
         let done = all.done("s", true).expect("over");
         assert!(!done.contains("a/b") && !done.contains("text"), "{done}");
         // What was replaced is kept when its step reads the text again.

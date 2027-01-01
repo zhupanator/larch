@@ -24,6 +24,7 @@ mod settling_merged_tests {
         forge::{ChangeState, Comment, ForgeKind},
         inputs::{Inputs, PrInput, SORTING, ended_call},
         origins::Input,
+        owed_check,
         rounds::compose_protocol_two_comment,
         table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
         unreviewed,
@@ -318,6 +319,9 @@ mod settling_merged_tests {
             assert_eq!((s1.state, s1.review), (StepState::Done, Review::None));
             let unread = "cccccccccccc,dddddddddddd";
             assert!(s1.note.contains(unread), "{}", s1.note);
+            // Its commit on the default branch owes a check, as every landing's does.
+            let owed = format!("post-merge owed {} {}", fixture.app, sha('9'));
+            assert!(s1.note.contains(&owed), "{}", s1.note);
             let (table, waiting, open, comments) = fixture.all();
             assert_eq!((waiting, open, comments), (0, false, 1));
             let plan = blocks::plan_rows(&table, &<_>::default(), &<_>::default());
@@ -339,6 +343,23 @@ mod settling_merged_tests {
             lines(fixture.settle());
             assert_eq!(fixture.all(), before);
         }
+    }
+
+    /// What its owner left says nothing of the check of the merge (#10465).
+    #[test]
+    fn what_its_owner_left_ends_no_check() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        for dir in [&fixture.run.dir, &fixture.looped.dir()] {
+            fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
+        }
+        let at = format!("{} {}", fixture.app, sha('9'));
+        let left = format!("the docs ; post-merge unknown {at} checked\n");
+        fixture.file("rest.md", &left);
+        lines(fixture.settle());
+        let note = fixture.row("s1").note;
+        assert!(note.contains(&format!("post-merge owed {at}")), "{note}");
+        assert!(!note.contains("post-merge unknown"), "{note}");
     }
 
     /// #10625: what the owner left of the issue keeps it open and is given to a step,
@@ -914,10 +935,20 @@ mod settling_merged_tests {
             .open = false;
         let file = fixture.run.dir.join("summary.md");
         fs::write(&file, "All is done.").expect("summary");
-        lines(checkpoint::finish(&FileArgs {
-            run: fixture.run.dir.clone(),
-            file: file.clone(),
-        }));
+        let finish = || {
+            checkpoint::finish(&FileArgs {
+                run: fixture.run.dir.clone(),
+                file: file.clone(),
+            })
+        };
+        let refused = finish().expect("what is open").lines;
+        assert!(refused[0].starts_with("open post-merge s1 "), "{refused:?}");
+        let mut table = fixture.run.table().expect("table");
+        let landed = (fixture.app, sha('9'));
+        assert!(owed_check::settle(&mut table, (landed.0, &landed.1), None));
+        fixture.run.save_accepting(&table).expect("table");
+        lines(finish());
+
         let report = fs::read_to_string(file).expect("summary");
         assert!(report.contains("cccccccccccc,dddddddddddd"), "{report}");
     }

@@ -447,7 +447,7 @@ mod review_engine_costs_tests {
                 make(&mut all, &judge(attempt), terms("run-1", 1), end, spent);
             }
             let of = |rows: &[AgentRow]| table(&recorded(rows).rows);
-            let mut made = rows(&all, "run-1");
+            let mut made = rows(&all, "run-1", 1);
             let whole = of(&made);
             assert_eq!(whole[0][4..6], ["Retries", "For the form"]);
             assert_eq!(whole[1][3..6], ["2", "1", count]);
@@ -472,7 +472,7 @@ mod review_engine_costs_tests {
         all.start(&second, terms("run-1", 1)).expect("started");
         all.again(&reply(&second, 1, whole(0))).expect("stopped");
         let shown = |all: &Conversation| {
-            let table = table(&recorded(&rows(all, "run-1")).rows);
+            let table = table(&recorded(&rows(all, "run-1", 1)).rows);
             table[1][5].clone()
         };
         assert_eq!(shown(&all), "0");

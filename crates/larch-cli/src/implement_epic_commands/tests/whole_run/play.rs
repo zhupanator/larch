@@ -156,11 +156,16 @@ impl Session<'_> {
         for line in recorded {
             if let Some(landed) = line.strip_prefix("landed ") {
                 let (project, commit) = landed.split_once(' ').expect("landed");
-                default_green(self.harness, project, commit);
-                let post = self.verb("post-merge", &["--project", project, "--commit", commit]);
-                assert!(post[0].starts_with("pipeline green success "), "{post:?}");
+                self.post_green(project, commit);
             }
         }
+    }
+
+    /// `post-merge` of a landed commit, the default branch's pipeline green.
+    pub fn post_green(&self, project: &str, commit: &str) {
+        default_green(self.harness, project, commit);
+        let post = self.verb("post-merge", &["--project", project, "--commit", commit]);
+        assert!(post[0].starts_with("pipeline green success "), "{post:?}");
     }
 
     /// `done`: the summary, `finish`, the end-of-session sweep, the last

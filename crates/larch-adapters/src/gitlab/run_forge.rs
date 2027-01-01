@@ -24,12 +24,11 @@ use larch_core::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
         GitLabDetailedMergeStatus, GitLabDiff, GitLabDownstreamPipeline, GitLabError,
         GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabIssueLinkType,
-        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabLifecycleError, GitLabMergeMethod,
-        GitLabMergeRequest, GitLabNamespacePath, GitLabPipeline, GitLabProjectPath,
-        GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput,
-        GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemId, GitLabWorkItemState,
-        GitLabWorkItemType, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
-        default_branch_candidates,
+        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
+        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
+        GitLabWorkItemChild, GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType,
+        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -209,8 +208,8 @@ pub fn work_item_resolution(
     } else {
         match lifecycle.lifecycle_of(item) {
             Ok(GitLabLifecycle::Done) => Some(Resolution::Completed),
-            // Labels not read in full say nothing.
-            Ok(GitLabLifecycle::Open) | Err(GitLabLifecycleError::UnreadLabels) => None,
+            Ok(GitLabLifecycle::Open) => None,
+            // Labels not read in full show no issue as done.
             Ok(GitLabLifecycle::Implementing) | Err(_) => Some(Resolution::Other),
         }
     };

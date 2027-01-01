@@ -233,11 +233,11 @@ impl Entered {
     /// With all that `read` found, whatever the answer is.
     fn with(mut self, read: &Read, unread: Option<String>) -> Self {
         if let Read::Red(reds) = read {
-            for Red { red, .. } in reds {
-                if red.run.workflow_name == CHECKS {
-                    self.red_commits.push(red.run.head_sha.clone());
+            for Red { found, .. } in reds {
+                if found.run.workflow_name == CHECKS {
+                    self.red_commits.push(found.run.head_sha.clone());
                 } else {
-                    self.reds.push(red.run.database_id);
+                    self.reds.push(found.run.database_id);
                 }
             }
         }
@@ -309,9 +309,21 @@ enum Use {
 }
 
 struct Red {
-    red: RedRun,
+    found: RedRun,
     /// `None` while GitHub's own failure is tried again.
     keys: Option<BTreeSet<FailureKey>>,
+    /// The log couldn't be read now, so `keys` name whole jobs.
+    is_unread: bool,
+}
+
+impl Red {
+    const fn tried_again(found: RedRun) -> Self {
+        Self {
+            found,
+            keys: None,
+            is_unread: false,
+        }
+    }
 }
 
 /// Whether the session with this owner's token has surely ended.
@@ -401,7 +413,7 @@ async fn enter_once(
         Read::NoRuns => return Ok(Some(entered(Entry::NoRuns, None, before))),
         Read::Unknown => return Ok(Some(entered(Entry::Unknown, None, before))),
         Read::Green(green) => (&green.run, false),
-        Read::Red(reds) => (&reds[0].red.run, reds[0].keys.is_none()),
+        Read::Red(reds) => (&reds[0].found.run, reds[0].keys.is_none()),
     };
     let by = Some(run);
     let claim = settle(forge, before.clone().unwrap_or_default(), me).await?;
@@ -526,19 +538,20 @@ async fn decide_all(
         resolved: Vec::new(),
         unproven: Vec::new(),
     };
-    for (index, Red { red, keys }) in reds.iter().enumerate() {
+    for (index, own) in reds.iter().enumerate() {
+        let found = &own.found;
         let claim = decision.record.as_ref().unwrap_or(claim);
-        let contained = contained(forge, claim, &red.run.head_sha).await?;
+        let contained = contained(forge, claim, &found.run.head_sha).await?;
         // Each can add an incident.
         let incident = short_hash(&format!("{} {index}", me.incident));
         let me = &Me {
             incident: &incident,
             ..*me
         };
-        let keys = keys.as_ref().unwrap_or(&NONE);
         let reading = Reading::Red {
-            red,
-            keys,
+            red: found,
+            keys: own.keys.as_ref().unwrap_or(&NONE),
+            is_unread: own.is_unread,
             contained: &contained,
         };
         let next = decide(claim, reading, me);
@@ -966,12 +979,13 @@ async fn red_checks(forge: &dyn RepairForge, failed: &[Failed]) -> Result<Red, F
     let commit = failed.first().map_or("", |own| &own.commit);
     let last = failed.iter().map(|own| ended(&own.check)).max();
     Ok(Red {
-        red: RedRun {
+        found: RedRun {
             run: checks_run(commit, last.unwrap_or(0), "failure"),
             first_red: commit.to_owned(),
             last_green: None,
         },
         keys: Some(failure_keys(&names, &log)),
+        is_unread: false,
     })
 }
 
@@ -1057,7 +1071,7 @@ async fn read_workflow(
         Settled::Other(_) => return Ok(Some(Read::Unknown)),
     };
     if purpose == Use::Look || !red.run.status.eq_ignore_ascii_case("completed") {
-        return Ok(Some(Read::Red(vec![Red { red, keys: None }])));
+        return Ok(Some(Read::Red(vec![Red::tried_again(red)])));
     }
     if red.run.attempt == 1 && only_infra(&jobs) {
         match forge.retry(seen).await? {
@@ -1066,25 +1080,29 @@ async fn read_workflow(
                 red.run.attempt += 1;
                 "queued".clone_into(&mut red.run.status);
                 red.run.conclusion = None;
-                return Ok(Some(Read::Red(vec![Red { red, keys: None }])));
+                return Ok(Some(Read::Red(vec![Red::tried_again(red)])));
             }
             Retry::Already => return Ok(None),
             // Then somebody has to look at it.
             Retry::Refused => {}
         }
     }
-    let keys = match keys_of(forge, seen, &jobs).await {
-        Ok(keys) => keys,
+    let (keys, is_unread) = match keys_of(forge, seen, &jobs).await {
+        Ok(keys) => (keys, false),
         // That they failed is known, and their names say enough (#10537).
         Err(failure) => {
             let workflow = &red.run.workflow_name;
             let why = format!("the log of {workflow} can't be read: {}", failure.detail);
             problems.push(why);
-            failure_keys(&names_of(&jobs), "")
+            (failure_keys(&names_of(&jobs), ""), true)
         }
     };
-    let keys = Some(keys);
-    Ok(Some(Read::Red(vec![Red { red, keys }])))
+    let red = Red {
+        found: red,
+        keys: Some(keys),
+        is_unread,
+    };
+    Ok(Some(Read::Red(vec![red])))
 }
 
 /// The record with what GitHub says about the change that it waits for.

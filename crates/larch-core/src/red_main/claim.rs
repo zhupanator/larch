@@ -451,7 +451,7 @@ impl Claim {
     fn add(
         &mut self,
         red: &RedRun,
-        keys: &BTreeSet<FailureKey>,
+        (keys, is_unread): (&BTreeSet<FailureKey>, bool),
         contained: &BTreeSet<&str>,
         id: &str,
     ) {
@@ -461,7 +461,10 @@ impl Claim {
             if contained.contains(merge_commit.as_str()));
         let mut unmet = Vec::new();
         for failure in keys.iter().map(Failure::from) {
-            let known = |incident: &Incident| incident.failures.contains(&failure);
+            // Without its log a job that failed before is no new failure, and no
+            // repair starts over for it.
+            let is_known = |own: &Failure| own == &failure || is_unread && own.job == failure.job;
+            let known = |incident: &Incident| incident.failures.iter().any(is_known);
             let mut is_new = !self.incidents.iter().any(known);
             let mut is_met = false;
             for incident in &mut self.incidents {
@@ -661,6 +664,8 @@ pub enum Reading<'a> {
     Red {
         red: &'a RedRun,
         keys: &'a BTreeSet<FailureKey>,
+        /// The log couldn't be read now, so `keys` name whole jobs.
+        is_unread: bool,
         /// Those of [`Claim::merge_commits`] that the run contains.
         contained: &'a BTreeSet<&'a str>,
     },
@@ -774,10 +779,11 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     if let Reading::Red {
         red,
         keys,
+        is_unread,
         contained,
     } = reading
     {
-        next.add(red, keys, contained, me.incident);
+        next.add(red, (keys, is_unread), contained, me.incident);
     }
     let mut resolved = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
@@ -1024,6 +1030,7 @@ mod tests {
                 let reading = super::Reading::Red {
                     red,
                     keys,
+                    is_unread: false,
                     contained,
                 };
                 super::decide(claim, reading, me)

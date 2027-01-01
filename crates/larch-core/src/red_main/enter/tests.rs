@@ -944,6 +944,29 @@ pub(in crate::red_main) mod enter_tests {
         assert!(fake.issues()[0].0.contains("tests"));
     }
 
+    /// Its job is known, so nothing new failed and the repair goes on.
+    #[test]
+    fn a_log_that_cannot_be_read_starts_no_repair_over() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        let before = fake.claim().expect("a claim").incidents;
+        assert!(before[0].failures[0].display().contains("::"));
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        assert_eq!(fake.claim().expect("a claim").incidents, before);
+        fake.state(|state| state.log_error = None);
+        fake.green(3);
+        let end = fake.enter(&a.at(120));
+        assert_eq!((end.entry, end.claim), (Entry::Green, None));
+    }
+
     #[test]
     fn a_job_that_the_forge_failed_is_run_again_first() {
         let fake = Fake::default();

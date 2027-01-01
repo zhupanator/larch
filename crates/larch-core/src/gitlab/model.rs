@@ -398,6 +398,19 @@ pub enum GitLabCloser {
     Person,
 }
 
+impl GitLabState {
+    /// Whether an issue in this state is open. `None` for a state that larch doesn't
+    /// know, or that no issue has: it is unread, neither open nor closed (#10690).
+    #[must_use]
+    pub const fn is_open_issue(&self) -> Option<bool> {
+        match self {
+            Self::Opened | Self::Reopened => Some(true),
+            Self::Closed => Some(false),
+            Self::Locked | Self::Merged | Self::Other(_) => None,
+        }
+    }
+}
+
 impl GitLabStateEvent {
     /// Return what closed the issue, or `None` when this event is not a close.
     #[must_use]

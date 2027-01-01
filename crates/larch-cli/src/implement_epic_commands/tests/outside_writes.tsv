@@ -107,6 +107,7 @@ op	set_status	write
 op	settings	read
 op	source_clone	read
 op	start_ci	write
+op	unblock_epic	write
 op	unjudged_comments	read
 op	update_branch	write
 op	write_approval	write
@@ -154,6 +155,7 @@ route	larch-adapters/src/gitlab/run_forge.rs	retry_job	retry_job
 route	larch-adapters/src/gitlab/run_forge.rs	set_squash	set_squash
 route	larch-adapters/src/gitlab/run_forge.rs	start_ci	start_ci
 route	larch-adapters/src/gitlab/run_forge.rs	status	set_status
+route	larch-adapters/src/gitlab/run_forge.rs	unblock_epic	unblock_epic
 route	larch-adapters/src/gitlab/run_forge.rs	update	update_branch
 route	larch-adapters/src/gitlab/run_forge.rs	write_body	write_epic_body,write_issue_body
 route	larch-adapters/src/gitlab/run_forge/lift.rs	cancel_auto_merge	cancel_auto_merge
@@ -215,6 +217,7 @@ call	larch-cli/src/implement_epic_commands/scripted.rs	reformat_make	create_chan
 call	larch-cli/src/implement_epic_commands/splitting.rs	post	post_comment	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_split_repeats_no_write_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_split_repeats_no_write_on_gitlab
 call	larch-cli/src/implement_epic_commands/splitting.rs	record	create_issue	larch-cli/src/implement_epic_commands/tests/split_start.rs::split_start_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_split_repeats_no_write_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_split_repeats_no_write_on_gitlab
 call	larch-cli/src/implement_epic_commands/steps.rs	anomaly	create_issue	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::what_an_agent_files_is_filed_and_said_once
+call	larch-cli/src/implement_epic_commands/steps.rs	move_out	unblock_epic	larch-cli/src/implement_epic_commands/tests/move_out.rs::a_moved_issue_blocks_the_epic_no_more
 call	larch-cli/src/implement_epic_commands/steps.rs	post_comment_once	post_comment	larch-cli/src/implement_epic_commands/tests/settling_merged.rs::a_settle_cut_short_is_finished_once,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::child_issues_repeat_no_write_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::child_issues_repeat_no_write_on_gitlab
 call	larch-cli/src/implement_epic_commands/steps.rs	reparent	add_child	larch-cli/src/implement_epic_commands/tests/move_out.rs::an_add_whose_answer_was_lost_is_seen_to_have_landed
 call	larch-cli/src/implement_epic_commands/steps.rs	reparent	remove_child	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::child_issues_repeat_no_write_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::child_issues_repeat_no_write_on_gitlab

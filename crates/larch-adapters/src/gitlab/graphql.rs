@@ -536,7 +536,8 @@ impl GitLabClient {
     }
 
     /// Read every page of a GraphQL connection. `locate` returns `Ok(None)`
-    /// when the owner exists but has no such connection.
+    /// when the owner exists but has no such connection: one that was there on
+    /// the page before is an error.
     async fn graphql_connection(
         &self,
         document: &str,
@@ -545,33 +546,22 @@ impl GitLabClient {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<Value>, GitLabError> {
         let mut nodes = Vec::new();
-        for _ in 0..self.policy.pages() {
+        for number in 0..self.policy.pages() {
             let data = self
                 .graphql(document, variables.clone(), Idempotency::Read, cancellation)
                 .await?;
-            let Some(connection) = locate(&data)? else {
+            let connection = locate(&data)?;
+            if connection.is_none() && number == 0 {
                 return Ok(nodes);
-            };
-            let page = connection
-                .get("nodes")
-                .and_then(Value::as_array)
-                .ok_or_else(|| malformed("GitLab connection has no nodes"))?;
+            }
+            let (page, cursor) = connection_page(connection)?;
             nodes.extend(page.iter().cloned());
             if nodes.len() > self.policy.items() {
                 return Err(limit_exceeded("GraphQL connection returned too many nodes"));
             }
-            let info = connection.get("pageInfo");
-            if !info
-                .and_then(|info| info.get("hasNextPage"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            let Some(cursor) = cursor else {
                 return Ok(nodes);
-            }
-            let cursor = info
-                .and_then(|info| info.get("endCursor"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| malformed("GitLab connection has a next page but no cursor"))?;
+            };
             variables["after"] = json!(cursor);
         }
         Err(limit_exceeded("GraphQL connection exceeded the page limit"))

@@ -16,11 +16,12 @@ use super::{
 use larch_core::implement_epic::{
     forge::{AccessTier, Issue, Parent, RunForge},
     found::{AGAINST_NONE, filed_row},
+    protocol,
     split::{self, Claim, Part, PartId, Row},
     table::project_of,
     utc_now,
 };
-use larch_core::redact_issue_text_outbound;
+use larch_core::{redact_issue_text_outbound, shell_quote};
 use std::{collections::BTreeMap, path::Path};
 
 /// The owner's split in the step directory.
@@ -72,6 +73,19 @@ fn stopped(word: &str, why: &str) -> Outcome {
     )
 }
 
+/// The stop of a split that only a judgment settles, with the call that keeps it.
+fn undecided(run: &Run, name: &str, why: &str) -> Verb {
+    let mut stop = stopped("unsettled", why);
+    if protocol::decides_alone(run.protocol()?) {
+        let asked = shell_quote(&stop.lines[0]);
+        stop.lines.push(format!(
+            "decide settle-alone --run {} --step {name} --asked {asked} --decision <what> --why <why>",
+            shell_quote(&run.dir.display().to_string()),
+        ));
+    }
+    Ok(stop)
+}
+
 /// Read the owner's files and `split.tsv`, and check the whole split
 /// against the table.
 fn check(run: &Run, dir: &Path, name: &str) -> Result<Checked, String> {
@@ -113,7 +127,7 @@ async fn record(forge: &dyn RunForge, run: &Run, dir: &Path, name: &str, checked
     let settled = match settle(forge, &epic, name, &project, &checked).await {
         Ok(settled) => settled,
         Err(Halt::Refused(why)) => return Ok(refused(&why)),
-        Err(Halt::Unsettled(why)) => return Ok(stopped("unsettled", &why)),
+        Err(Halt::Unsettled(why)) => return undecided(run, name, &why),
         Err(Halt::Failed(why)) => return Err(why),
     };
     room(forge, run, name, &project, (&checked, &settled)).await?;

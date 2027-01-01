@@ -572,14 +572,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     /// The repair's agent of a session that broke off fell silent, so nobody can tell
     /// whether it has ended: no other starts, and the operator is asked.
     #[test]
-    fn a_repair_that_may_have_ended_is_asked_about() {
+    fn a_repair_that_may_have_ended_is_waited_for() {
         let kind = ForgeKind::GitHub;
         let (mut whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
         whole.host.agent("id-red", &described, Says::Quiet);
         whole.host.call(&GIVEN);
         whole.takes_over();
         let lines = whole.goes();
-        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
         assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
@@ -708,8 +709,9 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         ends(repair(4));
         ends(repair(5));
         let lines = whole.host.call(&[]);
-        assert_eq!(lines[0], "action judge red-main", "{lines:?}");
-        assert!(lines[1].contains("after 2 repairs"), "{lines:?}");
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        let pauses = |it: &String| it.contains("red after 2 repairs");
+        assert!(lines.iter().any(pauses), "{lines:?}");
         let left = format!("{app}\n");
         whole.host.run.write("red-main-left", &left).expect("left");
         let token = branch.state(|own| own.owners.first().cloned());

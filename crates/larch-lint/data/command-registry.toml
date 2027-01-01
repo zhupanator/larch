@@ -7508,6 +7508,15 @@ clean_install_test = "clean-install-implement-epic-shared-note"
 
 [[commands]]
 domain = "implement-epic"
+verb = "settle-alone"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10679
+migration_issue = 10679
+clean_install_test = "clean-install-implement-epic-settle-alone"
+
+[[commands]]
+domain = "implement-epic"
 verb = "settle-merged"
 machine_stdout = false
 owner = "rust"

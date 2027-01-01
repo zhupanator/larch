@@ -355,9 +355,11 @@ mod settling_merged_tests {
                 fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
             }
             fixture.file("rest.md", &format!("{rest}\n"));
-            lines(fixture.settle());
-            fixture.answer("q1", YES);
+            // Protocol 3 waits for no answer.
             let settled = lines(fixture.settle());
+            assert_eq!(fixture.run.waiting(), Ok(Vec::new()));
+            let note = fixture.row("s1").note;
+            assert!(!note.contains(YES), "{note}");
             let is_left = rest != "none";
             let asked = |lines: &[String]| {
                 let add = format!("remainder add s1-rest {}#2 s1 ", fixture.app);
@@ -383,6 +385,21 @@ mod settling_merged_tests {
             let before = fixture.all();
             assert_eq!(asked(&lines(fixture.settle())), usize::from(is_left));
             assert_eq!(fixture.all(), before);
+            // The command itself keeps that for the session, also where it was cut off.
+            fixture.run.write("ends-later", "s1\n").expect("cut off");
+            crate::implement_epic_commands::deciding_alone::settle_rows(
+                &fixture.run,
+                &crate::implement_epic_commands::binding::Pace::fake(0),
+            )
+            .expect("settled");
+            let kept = crate::implement_epic_commands::outcomes::read(&fixture.dir());
+            let kept = kept.expect("read").map_or_else(Vec::new, |kept| {
+                // As `session --done` takes it.
+                assert_eq!(kept.name, "s1:settle-merged");
+                kept.lines
+            });
+            assert_eq!(asked(&kept), usize::from(is_left), "{kept:?}");
+            assert_eq!(fixture.run.read_kept("ends-later"), Ok(String::new()));
             if !is_left {
                 continue;
             }

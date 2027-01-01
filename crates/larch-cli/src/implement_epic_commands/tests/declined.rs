@@ -5,8 +5,15 @@ mod declined_tests {
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, agreed, red, verb},
     };
-    use crate::implement_epic_commands::{binding::Pace, looping::record_answer};
-    use larch_core::implement_epic::{forge::ForgeKind, requests::How, table::WaitingKind};
+    use crate::implement_epic_commands::{
+        binding::Pace, looping::record_answer, session_requests::requests_of, waitlist::add_row,
+    };
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        one_owner::{Owner, owner},
+        requests::How,
+        table::{StepState, WaitingKind},
+    };
     use std::fs;
 
     const TOLD: &str = "send notice:questions";
@@ -66,7 +73,8 @@ mod declined_tests {
     }
 
     /// Acceptance 1 and 3: the steps go on with the rule in force, the session ends in
-    /// order and names the call, and so does the next one, which tries it once more.
+    /// order and names the call, and so does the next one, which tries it once more. The
+    /// one after that doesn't.
     #[test]
     fn a_declined_rule_stops_only_what_it_forbids() {
         for kind in KINDS {
@@ -82,7 +90,7 @@ mod declined_tests {
             assert!(turn.iter().any(|line| line.contains(WORDS)), "{turn:?}");
             works_to_its_end(&host, "a");
             works_to_its_end(&host, "c");
-            for n in [1, 2] {
+            for n in [1, 2, 3] {
                 let end = host.call(&[]);
                 assert_eq!(end[0], "action end declined", "{end:?}");
                 let text = hands_back(&host, &end);
@@ -107,6 +115,10 @@ mod declined_tests {
                     let command = next.iter().find_map(|line| line.strip_prefix("command "));
                     let words: Vec<&str> = command.expect("a command").split(' ').collect();
                     verb(&words).expect("read");
+                }
+                if n == 2 {
+                    host.run = Host::session(&host.looped, 3, None);
+                    host.read_on();
                 }
             }
         }
@@ -139,6 +151,202 @@ mod declined_tests {
         assert_eq!(lines[0], "action judge inbox");
         let said = lines.join("\n");
         assert!(said.contains(WORDS) && said.contains("allowed"), "{said}");
+    }
+
+    /// Session 1 was told nothing, and the next one reads what it is given.
+    fn next_session(host: &mut Host, n: u32) {
+        let end = host.call(&[]);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        hands_back(host, &end);
+        let ended = host.looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+        host.run = Host::session(&host.looped, n, None);
+    }
+
+    /// The operator's other words are given all the same, also those that come later.
+    #[test]
+    fn another_line_of_the_inbox_is_given() {
+        let host = declined_rule(ForgeKind::GitHub);
+        let words = host.looped.dir().join("words.tsv");
+        let had = fs::read_to_string(&words).expect("words");
+        fs::write(&words, format!("{had}w2\tword\t-\ti2\tStart c now.\n")).expect("word");
+        let lines = host.call(&["--started", "c.2", "--agent", "id-c"]);
+        assert_eq!(lines[0], "action judge inbox");
+        let said = lines.join("\n");
+        assert!(
+            said.contains("Start c now.") && !said.contains(WORDS),
+            "{said}"
+        );
+    }
+
+    /// An inbox that can't be read has no line to name.
+    #[test]
+    fn a_declined_repair_of_the_inbox_ends_the_session() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        fs::write(host.looped.dir().join("words.tsv"), "damaged\n").expect("words");
+        assert_eq!(host.next(), "judge inbox");
+        let declined = ["--declined", "inbox", "--call", "Edit", "--why", WHY];
+        let end = host.call(&declined);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        assert!(hands_back(&host, &end).contains("declined `Edit` for `inbox`"));
+    }
+
+    /// The operator's answer that the session couldn't act on came in time, so the loop
+    /// asks about the call and doesn't start at once.
+    #[test]
+    fn a_declined_answer_does_not_start_the_loop_again() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        let wall = "Wall (approval): May b merge?";
+        let question = add_row(
+            &host.run,
+            WaitingKind::Question,
+            "",
+            &["a".to_owned()],
+            wall,
+        );
+        let question = question.expect("asked").reference;
+        host.started("a.1", "id-a", "a own");
+        let pace = Pace::fake(0);
+        record_answer(&host.looped.dir(), &question, WORDS, None, &pace).expect("recorded");
+        assert_eq!(host.next(), "judge inbox");
+        let mut declined = RULE;
+        (declined[5], declined[7]) = (&question, "a");
+        host.after(&declined);
+        works_to_its_end(&host, "a");
+        let end = host.call(&[]);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        hands_back(&host, &end);
+        let ended = host.looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+        let asked = ended.join("\n");
+        assert!(asked.contains("declined the call `rule`"), "{asked}");
+    }
+
+    /// Declined again after the operator's answer, it is asked anew.
+    #[test]
+    fn a_call_declined_after_an_answer_is_asked_again() {
+        let host = declined_rule(ForgeKind::GitHub);
+        let first = host.run.waiting().expect("rows")[0].reference.clone();
+        host.started("c.2", "id-c", "c own");
+        let pace = Pace::fake(0);
+        record_answer(&host.looped.dir(), &first, "allowed", None, &pace).expect("recorded");
+        assert_eq!(host.after(&DONE), "judge inbox");
+        let lines = host.call(&RULE);
+        assert!(!lines.join("\n").contains(WORDS), "{lines:?}");
+        let rows = host.run.waiting().expect("rows");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|row| row.holds == ["b"]), "{rows:?}");
+    }
+
+    /// What the session was given to read, and couldn't, is the next one's as it is.
+    #[test]
+    fn a_continuation_that_was_not_read_goes_on_whole() {
+        for kind in KINDS {
+            const OWED: &str = "Ask Ada about b.";
+            let mut host = declined_rule(kind);
+            let read = format!(
+                "#### Where the run stands\nx\n#### First\n- {OWED}\n#### Instructions\nnone.\n"
+            );
+            host.run.write("continued.md", &read).expect("read");
+            host.started("c.2", "id-c", "c own");
+            host.after(&DONE);
+            works_to_its_end(&host, "a");
+            works_to_its_end(&host, "c");
+            next_session(&mut host, 2);
+            let given = host.run.read("continuation-epic.md");
+            assert!(given.contains("declined"), "{given}");
+            assert_eq!(host.next(), "judge inbox");
+            assert_eq!(host.after(&RULE), "judge continuation");
+            let call = "continuation-read";
+            let declined = ["--declined", "continuation", "--call", call, "--why", WHY];
+            let end = host.call(&declined);
+            assert_eq!(end[0], "action end declined", "{end:?}");
+            let text = hands_back(&host, &end);
+            assert!(text.contains("declined `continuation-read` for"), "{text}");
+            let ended = host.looped.end();
+            assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+            host.run = Host::session(&host.looped, 3, None);
+            // All that the first session left is in what the third one reads.
+            let next = host.run.read("continuation-epic.md");
+            let left = given
+                .lines()
+                .filter(|line| line.contains("steps/") || line.contains(OWED));
+            let left: Vec<&str> = left.collect();
+            assert!(left.len() > 1, "{given}");
+            for line in left {
+                assert!(next.contains(line), "{line}: {next}");
+            }
+            host.read_on();
+        }
+    }
+
+    /// The owner keeps its conversation, and nothing public has why.
+    #[test]
+    fn a_declined_wake_keeps_the_owner() {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        host.hand_back("a", "more", "implement the rest", None);
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "wake a.2");
+        let declined = ["--declined", "a.2", "--call", "SendMessage", "--why", WHY];
+        let end = host.call(&declined);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        assert_eq!(host.run.read("owner-mode"), "wakes\t-\n");
+        let requests = requests_of(&host.step_dir("a")).expect("requests");
+        assert_eq!(owner(&requests), Owner::Known("id-a"));
+        assert!(hands_back(&host, &end).contains(WHY));
+        host.looped.end();
+        host.run = Host::session(&host.looped, 2, None);
+        host.read_on();
+        host.next();
+        assert!(!public(&host).contains(WHY));
+    }
+
+    /// Another call for the step, declined before, is none of its owner's.
+    #[test]
+    fn an_owners_first_declined_call_is_asked_about() {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        let declined = ["--declined", "a.1", "--call", "Agent", "--why", WHY];
+        assert_eq!(host.after(&declined), "end declined");
+        hands_back_again(&mut host, 2);
+        host.read_on();
+        assert_eq!(host.next(), "start a.2");
+        host.started("a.2", "id-a", "a own");
+        escalates(&host, "a");
+        let end = host.call(&[]);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        let text = hands_back(&host, &end);
+        assert!(text.contains("declined `git-push` for"), "{text}");
+        assert!(!text.contains("given up"), "{text}");
+    }
+
+    /// An end that the loop has is over, and session `n` is the next one.
+    fn hands_back_again(host: &mut Host, n: u32) {
+        let last = n - 1;
+        host.agent_of(last, &format!("s{last}"), Says::Ended);
+        host.looped.end();
+        host.run = Host::session(&host.looped, n, None);
+    }
+
+    /// The third session gives no start whose call was declined in two.
+    #[test]
+    fn a_start_declined_in_two_sessions_waits_for_an_answer() {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        for n in [2, 3] {
+            let next = host.next();
+            let name = next.strip_prefix("start ").expect("a start");
+            let declined = ["--declined", name, "--call", "Agent", "--why", WHY];
+            assert_eq!(host.after(&declined), "end declined");
+            hands_back_again(&mut host, n);
+            host.read_on();
+        }
+        let end = host.call(&[]);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        assert!(hands_back(&host, &end).contains("declined `Agent` for"));
+        assert!(!host.looped.end()[0].contains("broken"));
     }
 
     /// Acceptance 2: an owner's declined call holds its step alone. The next session asks
@@ -204,12 +412,12 @@ mod declined_tests {
         assert_eq!(host.next(), "start a.1");
         let declined = ["--declined", "a.1", "--call", "Agent", "--why", WHY];
         assert_eq!(host.after(&declined), "start b.1");
-        assert_eq!(host.how("a"), [Some(How::Failed)]);
+        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
         assert_eq!(host.started("b.1", "id-b", "b own"), TOLD);
         assert_eq!(host.after(&DONE), "wait -");
         works_to_its_end(&host, "b");
         assert_eq!(host.next(), "end declined");
-        assert_eq!(host.how("a"), [Some(How::Failed)]);
+        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
     }
 
     /// What nothing can go on without ends the session in order too.
@@ -253,6 +461,105 @@ mod declined_tests {
         assert!(!ended[0].contains("broken"), "{ended:?}");
     }
 
+    /// Nor does a step that is taken for running keep the loop from taking the hand-back.
+    #[test]
+    fn a_declined_end_over_a_running_step_is_no_broken_one() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        host.started("a.1", "id-a", "a own");
+        host.agent("id-a", "a own", Says::Ended);
+        host.ask("a");
+        host.row("a", |step| step.state = StepState::Doing);
+        let why = "the operator's";
+        host.run
+            .write("ending", &format!("operator\n{why}\n"))
+            .expect("an end");
+        *host.no_move.borrow_mut() = Some("no move");
+        assert_eq!(host.next(), "judge ending");
+        *host.no_move.borrow_mut() = Some("no move");
+        let declined = ["--declined", "ending", "--call", "Bash", "--why", WHY];
+        let end = host.call(&declined);
+        assert_eq!(end[0], "action end operator", "{end:?}");
+        let text = hands_back(&host, &end);
+        assert!(
+            text.contains("a isn't given up in order: no move"),
+            "{text}"
+        );
+        let ended = host.looped.end();
+        assert!(!ended[0].contains("broken"), "{ended:?}");
+    }
+
+    /// A phase whose last record isn't made is not done.
+    #[test]
+    fn a_declined_last_record_of_a_done_epic_is_blocked() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        host.finish("a");
+        let summary = "FYI: Epic done: https://forge.test/e\nx\nChild Issues: 1\nSummary: x\n";
+        host.run.write("summary.md", summary).expect("summary");
+        host.run
+            .write("ending", "phase-done\nevery phase is done\n")
+            .expect("an end");
+        *host.no_checkpoints.borrow_mut() = vec![Some("no checkpoint"); 3];
+        assert_eq!(host.next(), "judge ending");
+        let declined = ["--declined", "ending", "--call", "Bash", "--why", WHY];
+        let end = host.call(&declined);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        let text = hands_back(&host, &end);
+        assert!(text.contains("verdict: blocked"), "{text}");
+        assert!(text.contains("the last checkpoint isn't made"), "{text}");
+        let ended = host.looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+    }
+
+    /// A run that another one went past writes nothing, and ends in order.
+    #[test]
+    fn a_declined_new_run_ends_the_session() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        let why = "the epic holds a state that this run never loaded";
+        host.run
+            .write("superseded", &format!("{why}\n"))
+            .expect("superseded");
+        assert_eq!(host.next(), "judge superseded");
+        let declined = [
+            "--declined",
+            "superseded",
+            "--call",
+            "start-run",
+            "--why",
+            WHY,
+        ];
+        let before = public(&host);
+        let end = host.call(&declined);
+        assert_eq!(end[0], "action end declined", "{end:?}");
+        assert_eq!(public(&host), before);
+        let text = hands_back(&host, &end);
+        assert!(text.contains(why), "{text}");
+        assert!(text.contains("declined `start-run` for"), "{text}");
+        let ended = host.looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+    }
+
+    /// However much there is to say, what was declined comes first, and where the rest is.
+    #[test]
+    fn a_crowded_hand_back_names_the_calls_first() {
+        let host = declined_rule(ForgeKind::GitHub);
+        let file = host.looped.dir().join("declined.tsv");
+        let line = fs::read_to_string(&file).expect("records");
+        let more: String = (0..20)
+            .map(|n| line.replace("\tw1\t", &format!("\tv{n}\t")))
+            .collect();
+        fs::write(&file, line + &more).expect("records");
+        host.started("c.2", "id-c", "c own");
+        works_to_its_end(&host, "a");
+        works_to_its_end(&host, "c");
+        host.after(&DONE);
+        let end = host.call(&[]);
+        let text = hands_back(&host, &end);
+        let named = text.lines().filter(|line| line.starts_with("declined `"));
+        assert!(named.count() > 10, "{text}");
+        assert!(text.contains("`declined.tsv` of its loop"), "{text}");
+    }
+
     /// An answer that names nothing that is open changes nothing.
     #[test]
     fn a_wrong_answer_is_refused() {
@@ -267,7 +574,7 @@ mod declined_tests {
             }
             host.refused(&words)
         };
-        assert!(with(&[(1, "b.7")]).contains("has no open line"));
+        assert!(with(&[(1, "b.7")]).contains("no action `b.7` is open"));
         assert!(with(&[(3, "rule --file x")]).contains("is no name of a call"));
         assert!(with(&[(5, "w9")]).contains("has no open line `w9`"));
         assert!(with(&[(7, "z")]).contains('z'));

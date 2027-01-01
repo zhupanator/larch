@@ -1,38 +1,86 @@
-//! What the host, or a person, declined in this session (#10699).
+//! What the host, or a person, declined (#10699).
 //!
-//! A declined call stops only what needs it. The run keeps the action that it was for, and
+//! A declined call stops only what needs it. The loop keeps the action that it was for, and
 //! the operator is asked at the wall `approval`. While that question waits, the session
 //! gives the action to nobody again. The next session takes the question back and gives the
-//! action once more, since the permission may have changed.
+//! action once more, since the permission may have changed. Declined again, the question
+//! stays until the operator answers it.
 //!
 //! The operator's words whose action was declined hold all the same: every brief has them
-//! from the run's own record, which nothing public shows.
+//! from the loop's own record, which nothing public shows.
 
 use super::{
     Run,
-    deciding_alone::{asked_before, give_up_steps, tell, withdraw},
-    recovering::is_answered,
-    waitlist::ask_once,
+    deciding_alone::{give_up_steps, tell, withdraw},
+    granting::read_ledger,
+    recovering::{is_answered, loop_of},
+    waitlist::add_row,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     deciding::{at_wall, declined_again, declined_call, is_declined},
     is_token,
+    requests::Request,
     table::{WaitingKind, one_line},
 };
-use std::fmt::Write as _;
+use std::{fmt::Write as _, path::PathBuf};
 
-/// The run's file of them: the question that asks the operator, the action, the id of the
-/// inbox's line or `-`, the call, why, and the operator's words or `-`.
-const DECLINED: &str = "declined.tsv";
+/// The loop's file of them, or that of a run without a loop: a line for each
+/// [`Declined`], its cells in the order of the fields.
+pub(super) const DECLINED: &str = "declined.tsv";
+/// The session that took back what an earlier one had asked.
+const BEGUN: &str = "declined-begun";
+/// In place of the question that was taken back, since its session ended.
+const BACK: &str = "back";
+/// In place of the key of an action that was declined in two sessions: whatever it is
+/// about now, it isn't given.
+const ANY: &str = "*";
+const CELLS: usize = 8;
 
-/// A call that was declined, for the action `of`.
+/// What a call was for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Of {
+    /// What makes it the same in every session.
+    pub about: String,
+    /// The action's name, which may be public.
+    pub name: String,
+    /// The action's key, which has all that it said.
+    pub key: String,
+}
+
+impl Of {
+    /// The action `key`, `<kind> <name> <rest>`.
+    pub(super) fn act(key: &str) -> Self {
+        let about: Vec<&str> = key.split(' ').take(2).collect();
+        Self {
+            about: about.join(" "),
+            name: about.get(1).copied().unwrap_or_default().to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    /// The action `key`, which sets an agent of `whom` to work.
+    pub(super) fn agent(key: &str, whom: &str) -> Self {
+        Self {
+            about: agent_of(whom),
+            ..Self::act(key)
+        }
+    }
+}
+
+fn agent_of(whom: &str) -> String {
+    format!("agent {whom}")
+}
+
+/// A call that was declined.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Declined {
+    /// The question that asks the operator, or [`BACK`].
     question: String,
-    pub of: String,
+    pub of: Of,
     /// The line of the inbox that the action was about, or `-`.
     pub word: String,
-    pub call: String,
+    call: String,
     why: String,
     /// The operator's words in that line, or `-`.
     words: String,
@@ -41,15 +89,30 @@ pub(super) struct Declined {
 impl Declined {
     fn parse(line: &str) -> Option<Self> {
         let cells = line.split('\t').map(str::to_owned).collect::<Vec<_>>();
-        let [question, of, word, call, why, words] = cells.try_into().ok()?;
+        let cells: [String; CELLS] = cells.try_into().ok()?;
+        let [question, about, name, key, word, call, why, words] = cells;
         Some(Self {
             question,
-            of,
+            of: Of { about, name, key },
             word,
             call,
             why,
             words,
         })
+    }
+
+    fn line(&self) -> String {
+        let cells: [&str; CELLS] = [
+            &self.question,
+            &self.of.about,
+            &self.of.name,
+            &self.of.key,
+            &self.word,
+            &self.call,
+            &self.why,
+            &self.words,
+        ];
+        cells.join("\t")
     }
 
     /// What it was for, in words that may be public.
@@ -61,26 +124,62 @@ impl Declined {
     pub(super) fn public(&self) -> String {
         format!("`{}` for {}", self.call, self.what())
     }
+
+    /// Whether the action with the key `key` isn't given for it. A line of the inbox
+    /// keeps back nothing but itself.
+    pub(super) fn bars(&self, key: &str) -> bool {
+        let is_any = self.of.key == ANY && self.of.about == Of::act(key).about;
+        self.word == "-" && (is_any || self.of.key == key)
+    }
+
+    /// Whether it set an agent of `whom` to work.
+    pub(super) fn is_agent_of(&self, whom: &str) -> bool {
+        self.of.about == agent_of(whom)
+    }
+
+    /// Whether `other` is the same call for the same.
+    fn is_same(&self, other: &Self) -> bool {
+        self.of.about == other.of.about && self.word == other.word && self.call == other.call
+    }
+
+    /// Whether another run can have the same action: the number of a request, or of a job,
+    /// is the run's own.
+    fn outlives_its_run(&self) -> bool {
+        let name = &self.of.name;
+        let is_numbered = Request::named(name).is_some() || name.contains(':');
+        self.word != "-" || self.of.about.starts_with("agent ") || !is_numbered
+    }
 }
 
-fn what(of: &str, word: &str) -> String {
+fn what(of: &Of, word: &str) -> String {
     if word == "-" {
-        format!("`{of}`")
+        format!("`{}`", of.name)
     } else {
         format!("the operator's `{word}`")
     }
 }
 
-/// Every record of `run`.
+fn home(run: &Run) -> PathBuf {
+    loop_of(run).unwrap_or_else(|| run.dir.clone())
+}
+
+/// Every record of the loop of `run`.
 fn all(run: &Run) -> Result<Vec<Declined>, String> {
-    let text = run.read_kept(DECLINED)?;
-    (text.lines())
+    let path = home(run).join(DECLINED);
+    (read_ledger(&path)?.lines())
         .map(|line| {
-            let path = run.dir.join(DECLINED);
             let unread = || format!("{}: a line of it can't be read", path.display());
             Declined::parse(line).ok_or_else(unread)
         })
         .collect()
+}
+
+fn save(run: &Run, all: &[Declined]) -> Result<(), String> {
+    let mut text = String::new();
+    for one in all {
+        let _ = writeln!(text, "{}", one.line());
+    }
+    write_atomic(&home(run).join(DECLINED), &text)
 }
 
 /// The declined calls whose question still waits for the operator. An answer has the
@@ -104,22 +203,42 @@ pub(super) fn open(run: &Run) -> Result<Vec<Declined>, String> {
     Ok(open)
 }
 
-/// Take back, once in a run, what an earlier session asked about a declined call: this one
-/// makes the call again.
+/// Take back, once in a session, what an earlier one asked about a declined call: this one
+/// makes the call again. What was declined in two sessions stays asked.
 ///
 /// # Errors
 /// The question can't be settled: the next call tries again.
 pub(super) fn begin(run: &Run) -> Result<(), String> {
-    if run.exists(DECLINED) {
+    let begun = home(run).join(BEGUN);
+    let own = format!("{}\n", run.session().1);
+    if read_ledger(&begun)? == own {
         return Ok(());
     }
+    let mut all = all(run)?;
     for row in run.waiting()? {
         let is_it = row.kind == WaitingKind::Question && is_declined(&row.why);
-        if is_it && !is_answered(run, &row.reference)? {
+        if !is_it || is_answered(run, &row.reference)? {
+            continue;
+        }
+        let asks = |one: &Declined| one.question == row.reference;
+        let twice = all.iter().filter(|one| asks(one)).any(|one| {
+            let before = |other: &Declined| other.question == BACK && other.is_same(one);
+            one.outlives_its_run() && all.iter().any(before)
+        });
+        for one in all.iter_mut().filter(|one| asks(one)) {
+            if twice {
+                ANY.clone_into(&mut one.of.key);
+            } else {
+                BACK.clone_into(&mut one.question);
+            }
+        }
+        // First: a stop in between withdraws the question without a record.
+        save(run, &all)?;
+        if !twice {
             withdraw(run, &row, "the next session makes the call again")?;
         }
     }
-    run.write(DECLINED, "")
+    write_atomic(&begun, &own)
 }
 
 /// A call that was declined, as its agent tells it.
@@ -131,39 +250,50 @@ pub(super) struct Call<'a> {
     pub holds: &'a [String],
 }
 
-/// Keep that `call` was declined for the action `of`, and ask the operator. `line` is the
-/// line of the inbox that it was about: its id, and the operator's words if it has any.
+/// Keep that `call` was declined for `of`, and ask the operator. `line` is the line of the
+/// inbox that it was about: its id, and the operator's words if it has any.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
 pub(super) fn keep(
     run: &Run,
-    of: &str,
+    of: Of,
     line: Option<(&str, Option<&str>)>,
     call: &Call<'_>,
 ) -> Result<(), String> {
     let (word, words) = line.unwrap_or(("-", None));
-    let asked = declined_call(call.name, &what(of, word));
-    let question = ask_once(run, call.holds, &at_wall("approval", &asked)?)?;
-    let cells = [
-        &question,
+    let asked = at_wall("approval", &declined_call(call.name, &what(&of, word)))?;
+    // One that the operator has answered asks nothing any more.
+    let mut question = None;
+    for row in run.waiting()? {
+        let holds = call.holds.iter().all(|step| row.holds.contains(step));
+        if row.why == asked && holds && !is_answered(run, &row.reference)? {
+            question = Some(row.reference);
+            break;
+        }
+    }
+    let question = match question {
+        Some(question) => question,
+        None => add_row(run, WaitingKind::Question, "", call.holds, &asked)?.reference,
+    };
+    let one = Declined {
+        question,
         of,
-        word,
-        call.name,
-        &one_line(call.why),
-        &one_line(words.unwrap_or("-")),
-    ];
-    let line = cells.join("\t");
-    let mut text = run.read_kept(DECLINED)?;
-    if !text.lines().any(|had| had == line) {
-        let _ = writeln!(text, "{line}");
-        run.write(DECLINED, &text)?;
+        word: word.to_owned(),
+        call: call.name.to_owned(),
+        why: one_line(call.why),
+        words: one_line(words.unwrap_or("-")),
+    };
+    let mut all = all(run)?;
+    if !all.contains(&one) {
+        all.push(one);
+        save(run, &all)?;
     }
     Ok(())
 }
 
 /// Take `escalate declined <call>: <why>` of `step`'s owner, whose text is `said`. The next
-/// session asks the owner once more. Declined again, the step is given up.
+/// session asks the owner once more. The same call declined again, the step is given up.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
@@ -174,11 +304,12 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let name = name.trim_matches('`');
     let name = if is_token(name) { name } else { "a-call" };
     let holds = [step.to_owned()];
-    let of = format!("{step}:owner");
-    let asked = declined_call(name, &what(&of, "-"));
-    let asked = at_wall("approval", &asked)?;
-    let waits = run.waiting()?.iter().any(|row| row.why == asked);
-    if !waits && asked_before(run, step, is_declined)? > 0 {
+    let of = Of::act(&format!("owner {step}:owner"));
+    let before = all(run)?.into_iter().any(|one| {
+        let same = one.of.about == of.about && one.call == name;
+        one.question == BACK && same
+    });
+    if before {
         let why = one_line(why);
         tell(
             run,
@@ -191,7 +322,16 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
         why,
         holds: &holds,
     };
-    keep(run, &of, None, &call)
+    keep(run, of, None, &call)
+}
+
+/// The lines of the inbox whose action was declined. An answer among them didn't come too
+/// late for the session: it has seen it.
+///
+/// # Errors
+/// As [`open`].
+pub(super) fn seen(run: &Run) -> Result<Vec<String>, String> {
+    Ok(open(run)?.into_iter().map(|one| one.word).collect())
 }
 
 /// What the run's own hand-back says of each.
@@ -238,8 +378,10 @@ pub(super) fn brief_part(run: &Run, is_panel: bool) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DECLINED, all};
+    use super::{DECLINED, Declined, Of, all};
     use crate::implement_epic_commands::Run;
+
+    const LINE: &str = "q1\tjudge inbox\tinbox\tjudge inbox x\tw1\trule\tno\tHold b";
 
     #[test]
     fn a_damaged_record_is_named() {
@@ -248,10 +390,28 @@ mod tests {
             dir: root.path().to_path_buf(),
         };
         assert_eq!(all(&run), Ok(Vec::new()));
-        run.write(DECLINED, "q1\tinbox\tw1\trule\tno\tHold b\n")
-            .expect("written");
+        run.write(DECLINED, &format!("{LINE}\n")).expect("written");
         assert_eq!(all(&run).expect("read").len(), 1);
         run.write(DECLINED, "q1\tinbox\n").expect("written");
         assert!(all(&run).expect_err("damaged").contains(DECLINED));
+    }
+
+    /// Another action of the same name is no declined one.
+    #[test]
+    fn a_record_bars_its_own_action_alone() {
+        let mut one = Declined::parse(LINE).expect("a record");
+        assert_eq!(one.line(), LINE);
+        assert!(!one.bars("judge inbox x"), "a word bars itself alone");
+        "-".clone_into(&mut one.word);
+        one.of = Of::act("stop a.1 -");
+        assert!(one.bars("stop a.1 -"));
+        assert!(!one.bars("judge a.1 lines") && !one.bars("stop a.2 -"));
+        assert!(!one.outlives_its_run());
+        one.of = Of::agent("start a.1 -", "a");
+        assert!(one.outlives_its_run() && one.is_agent_of("a"));
+        one.of = Of::act("record checkpoint one");
+        assert!(!one.bars("record checkpoint two"));
+        "*".clone_into(&mut one.of.key);
+        assert!(one.bars("record checkpoint two") && one.outlives_its_run());
     }
 }

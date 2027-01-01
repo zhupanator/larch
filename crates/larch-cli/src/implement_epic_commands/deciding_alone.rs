@@ -254,11 +254,7 @@ fn withdraw_after(
 }
 
 /// How often `step` was asked about in words that `is` takes, by its timeline.
-pub(super) fn asked_before(
-    run: &Run,
-    step: &str,
-    is: impl Fn(&str) -> bool,
-) -> Result<usize, String> {
+fn asked_before(run: &Run, step: &str, is: impl Fn(&str) -> bool) -> Result<usize, String> {
     let log = log_text(run, step)?;
     let asks = log.lines().filter_map(|line| line.split_once(" ask: "));
     let asks = asks.filter_map(|(_, text)| timeline::Ask::parse(text));

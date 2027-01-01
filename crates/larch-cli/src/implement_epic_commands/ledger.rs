@@ -1525,6 +1525,8 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
     let Some(run) = own.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
         return Ok((asked, false));
     };
+    let seen = super::declined::seen(&run)?;
+    asked.retain(|row| !seen.contains(&row.reference));
     let all = asked.len();
     let open = super::telling::unanswered(dir, &run, asked)?;
     let is_late = open.len() < all;

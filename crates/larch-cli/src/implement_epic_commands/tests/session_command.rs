@@ -112,7 +112,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// The lines that `next` has first, as of a red default branch.
         pub first: RefCell<Vec<String>>,
         /// What the next move of a step, and the next start of a job, fail with.
-        no_move: RefCell<Option<&'static str>>,
+        pub no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
         /// The operator cancels right after the next move of a step.
         cancels: Cell<bool>,

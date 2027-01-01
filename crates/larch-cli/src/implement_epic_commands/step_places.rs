@@ -71,8 +71,9 @@ pub(super) fn work_of(run: &Run, step: &Step) -> Work {
 
 /// The work that a request to an agent, or a job, shows in `run`: on its steps, on
 /// those of `left`, which an earlier session may still work on (`true` where that is
-/// known of this step), and on the red default branches of `repaired`. What can't be read counts for a step whose work
-/// began, and not for one that only waits for its start.
+/// known of this step), and on the red default branches of `repaired`. What can't be
+/// read counts for a step whose work began, and not for one that only waits for its
+/// start.
 ///
 /// # Errors
 /// The runs of the loop can't be read.
@@ -86,6 +87,9 @@ pub(super) fn at_work(
     for step in &table.steps {
         let mut work = work_of(run, step);
         let requests = requests_of(&work.jobs[0]);
+        // A step can be dropped before its start.
+        work.begun &=
+            step.state != StepState::Dropped || !requests.as_ref().is_ok_and(Vec::is_empty);
         let is_open = requests.map(|requests| requests.iter().any(Request::is_open));
         let mut works = is_open.unwrap_or(work.begun);
         let left = left.get(&step.name);

@@ -343,6 +343,8 @@ mod machine_places_tests {
         assert_eq!(counted(), ["a", "@red-main:*"]);
         fs::write(machine.registry(), "no directory").expect("the registry");
         assert_eq!(counted(), ["a", "@red-main:*"]);
+        run.host.row("b", |step| step.state = StepState::Dropped);
+        assert_eq!(counted(), ["a", "@red-main:*"]);
     }
 
     /// The process of its session lives, and nothing was heard of the run for long: the

@@ -14,7 +14,7 @@ use super::{
     recording::StateLock,
     review_first::child_panel,
     reviewing,
-    settling_merged::{free, keep_rest},
+    settling_merged::{free, keep_rest, rest_asked},
     steps::note_once,
 };
 use larch_core::implement_epic::{
@@ -114,8 +114,9 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     let (dir, merged) = (run.step_dir(name)?, format!("{name}:merged"));
     match found {
         Found::Other => return Ok(false),
-        Found::Agreed => {}
-        Found::Read(lines) => {
+        Found::Agreed => outcomes::add(&dir, &merged, &rest_asked(run, name)?)?,
+        Found::Read(mut lines) => {
+            lines.extend(rest_asked(run, name)?);
             outcomes::add(&dir, &merged, &lines)?;
         }
         Found::Unread => {

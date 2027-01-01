@@ -22,6 +22,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             landing_left::reconciled,
             lasting,
             ledger::{RUN_TSV, read_pairs},
+            outcomes::OUTCOME,
             own_merge,
             programs::{programs, set_test_programs},
             remainders::publish,
@@ -1432,6 +1433,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert!(row.state.is_landed(), "{row:?}");
             let left = fs::read_to_string(step.dir().join(LEFT_TSV)).expect("the rest");
             assert!(left.contains("the docs"), "{left}");
+            // No step holds that work yet, and the session is asked for one.
+            let asked = fs::read_to_string(step.dir().join(OUTCOME)).expect("what is asked");
+            assert!(asked.contains("remainder add"), "{asked}");
             TEST_DEMANDS.set(None);
         }
     }

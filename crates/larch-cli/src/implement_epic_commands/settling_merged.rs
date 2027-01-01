@@ -285,6 +285,20 @@ pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result
     )
 }
 
+/// What the session is asked for the work that the owner of the step `name` left, while
+/// no step holds it.
+///
+/// # Errors
+/// What can't be read or written.
+pub(super) fn rest_asked(run: &Run, name: &str) -> Result<Vec<String>, String> {
+    let dir = run.step_dir(name)?;
+    let Some(rest) = one_owner::standing(run, &dir)? else {
+        return Ok(Vec::new());
+    };
+    let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
+    replay_left(run, name, &dir, &rest, &tsv)
+}
+
 /// Settle the question `row` of the step `name` on the operator's recorded
 /// answer, and with `asked`, the step as it was read and its facts, end the
 /// step. Whether an answer is recorded.
@@ -438,11 +452,7 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     same_issue(step)?;
     let mut lines = vec![format!("step {name} {}", step.state)];
     lines.extend(unreviewed::lines(step));
-    let dir = run.step_dir(name)?;
-    if let Some(rest) = one_owner::standing(run, &dir)? {
-        let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
-        lines.extend(replay_left(run, name, &dir, &rest, &tsv)?);
-    }
+    lines.extend(rest_asked(run, name)?);
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {
         let text = format!("{} (/implement-epic)", unreviewed::lines(step).join("\n"));

@@ -195,8 +195,8 @@ struct View {
     holds: BTreeMap<String, String>,
     /// Whether one of them goes on without the session's next answer.
     moving: bool,
-    /// How many of them only pause.
-    paused: usize,
+    /// What only pauses, whichever question or job it is of now.
+    paused: BTreeSet<String>,
     /// What an earlier session left, as `next` tells it.
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
@@ -244,10 +244,10 @@ impl View {
         self.stop(step, why);
     }
 
-    /// Hold `step`, which is tried again after a pause.
-    fn pause(&mut self, step: &str, why: &str) {
-        self.paused += 1;
-        self.hold(step, why);
+    /// Hold `step`, which is tried again after a pause: `of` names it in each of them.
+    fn pause(&mut self, step: &str, of: &str, why: &str) {
+        self.paused.insert(of.to_owned());
+        self.stop(step, why);
     }
 
     /// Hold `step`, whose next request `why` keeps back, and tell of it.
@@ -588,9 +588,11 @@ impl Driver<'_> {
             self.run.write(AGAIN, "given-up steps are tried again\n")?;
         }
         loop {
-            notes.extend(deciding_alone::settle_rows(self.run, self.pace)?);
-            // What an earlier session left is carried in before a step is judged.
-            if !recovering::held(self.run)?.1.is_empty() {
+            notes.extend(self.settles()?);
+            // What an earlier session left is carried in before a step is judged, and a
+            // question about it goes with what it is about.
+            let asks = |row: &WaitingRow| recovering::asks(&row.why);
+            if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
                     line.starts_with("unanswered ") || line.starts_with("uncarried ")
@@ -620,7 +622,7 @@ impl Driver<'_> {
             }
             if verdict.verdict == "blocked" && !self.stopping() {
                 for step in verdict.rows.iter().filter_map(|row| outside::unread(row)) {
-                    view.pause(step, "waits until the links of its issue can be read");
+                    view.pause(step, step, "waits until the links of its issue can be read");
                 }
             }
             let chosen = self.choose(&mut view, &verdict.held)?;
@@ -632,15 +634,18 @@ impl Driver<'_> {
             if let Some(act) = chosen {
                 return self.give(&act, &notes);
             }
-            let under_way = view.moving || verdict.waits;
+            let under_way = view.moving || verdict.waits || self.rests(&view)?;
             if !under_way {
                 // Each was given before, and nothing moves before it is settled:
                 // the session may end over a judgment alone.
                 let ends = !verdict.barred
                     && (verdict.verdict != "go" || self.stopping() || !view.broken.is_empty());
-                // A question that is no wall is the session's to decide before it ends.
-                let kept =
-                    |act: &Act| act.kind != Kind::Judge || !ends || act.name.starts_with(QUESTION);
+                // A question that is no wall is the session's to decide before it ends, but
+                // for an end that waits for nothing.
+                let decides = !self.stops()?;
+                let kept = |act: &Act| {
+                    act.kind != Kind::Judge || !ends || (decides && act.name.starts_with(QUESTION))
+                };
                 let act = match view.acts.iter().position(kept) {
                     Some(at) => view.acts.remove(at),
                     None if self.goes_on_alone(&verdict)? => continue,
@@ -663,10 +668,33 @@ impl Driver<'_> {
     /// Before the session ends over steps that wait: try what was given up once more.
     /// Whether anything goes on.
     fn goes_on_alone(&self, pass: &Pass) -> Result<bool, String> {
-        if pass.barred || self.stopping() || self.forced()?.is_some() {
+        if pass.barred || self.stops()? {
             return Ok(false);
         }
         Ok(pass.verdict == "blocked" && deciding_alone::try_again(self.run, false)?)
+    }
+
+    /// Whether the session ends as soon as nothing is under way.
+    fn stops(&self) -> Result<bool, String> {
+        Ok(self.stopping() || self.forced()?.is_some())
+    }
+
+    /// Settle what code can, unless the session stops, or words of the operator wait that
+    /// may be an answer.
+    fn settles(&self) -> Result<Vec<String>, String> {
+        let words = self.inbox().is_some_and(|act| act.name == "inbox");
+        if words || self.stops()? {
+            return Ok(Vec::new());
+        }
+        let notes = deciding_alone::settle_rows(self.run, self.pace);
+        Ok(notes.unwrap_or_else(|why| vec![format!("note {}", one_line(&why))]))
+    }
+
+    /// Whether the session waits for the pauses in `view`: not when it stops, nor when
+    /// nothing has got past them for a day.
+    fn rests(&self, view: &View) -> Result<bool, String> {
+        let long = deciding_alone::paused_for_long(self.run, &view.paused, self.pace.now())?;
+        Ok(!view.paused.is_empty() && !long && !self.stops()?)
     }
 
     /// Refuse a session that has ended, or that another one came after: it writes and
@@ -706,7 +734,7 @@ impl Driver<'_> {
     /// The one wait for everything under way. Where that is pauses alone, the next call
     /// waits for as long as the host lets one run, so that the session costs little.
     fn wait_act(&self, view: &View, pass: &Pass) -> Act {
-        let mut lines = if view.paused == view.holds.len() && !pass.waits {
+        let mut lines = if !view.moving && !pass.waits {
             vec![
                 "why nothing is left but pauses".to_owned(),
                 format!("then session --run {} --rest", self.run_argument()),
@@ -740,12 +768,16 @@ impl Driver<'_> {
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
         view.acts.extend(self.inbox());
-        let (paused, judged) = deciding_alone::left(self.run, self.pace)?;
-        for (question, why) in paused {
-            view.pause(&question, &why);
-        }
-        for row in &judged {
-            view.acts.push(self.question_act(row)?);
+        match deciding_alone::left(self.run, self.pace) {
+            Ok((paused, judged)) => {
+                for one in paused {
+                    view.pause(&one.question, &one.of, &one.why);
+                }
+                for (row, fails) in &judged {
+                    view.acts.push(self.question_act(row, fails.as_deref())?);
+                }
+            }
+            Err(why) => view.acts.push(Act::judge("questions", &why)),
         }
         view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
@@ -1336,7 +1368,8 @@ impl Driver<'_> {
     }
 
     /// Have the session decide what the question `row` is about.
-    fn question_act(&self, row: &WaitingRow) -> Result<Act, String> {
+    /// `fails` is why the command can't settle it by itself.
+    fn question_act(&self, row: &WaitingRow, fails: Option<&str>) -> Result<Act, String> {
         let call = format!(
             "settle-alone --run {} --question {}",
             shell_quote(&self.run_dir()),
@@ -1346,17 +1379,24 @@ impl Driver<'_> {
             format!("why {}", one_line(&row.why)),
             format!("holds {}", steps::dashed(&row.holds)),
         ];
-        let earlier = deciding_alone::earlier(self.run, row)?;
-        lines.extend(earlier.iter().map(|one| format!("before {one}")));
-        if !earlier.is_empty() {
-            lines.push("it came back: take another way if the last one didn't help".to_owned());
-        }
+        lines.extend(fails.map(|why| format!("larch tries to settle it, and fails: {why}")));
+        lines.extend(self.before(&row.holds, &row.why)?);
         lines.extend([
             format!("decide {call} --decision <what> --why <why>"),
             format!("or, where no safe way is left, {call} --give-up --why <why>"),
         ]);
         let name = format!("{QUESTION}{}", row.reference);
         Ok(Act::new(Kind::Judge, &name, &row.since, lines))
+    }
+
+    /// What was decided before on `asked`, of the steps it `holds`, as an act tells it.
+    fn before(&self, holds: &[String], asked: &str) -> Result<Vec<String>, String> {
+        let earlier = deciding_alone::earlier(self.run, holds, asked)?;
+        let mut lines: Vec<String> = earlier.iter().map(|one| format!("before {one}")).collect();
+        if !lines.is_empty() {
+            lines.push("it came back: take another way if the last one didn't help".to_owned());
+        }
+        Ok(lines)
     }
 
     /// What waits for the session in its inbox.
@@ -1749,7 +1789,8 @@ impl Driver<'_> {
                 && self.pace.now() < last + deciding::pause(more)
             {
                 let why = format!("red after {failed} repairs: the next one begins later");
-                view.pause(&format!("red-main {project}"), &why);
+                let name = format!("red-main {project}");
+                view.pause(&name, &name, &why);
                 continue;
             }
             let of = (RED, "red-main agent");
@@ -2469,6 +2510,16 @@ impl Driver<'_> {
             (_, "done", _) => (
                 "phase-done",
                 "every phase of the epic is done, and each has its records".to_owned(),
+            ),
+            _ if !view.paused.is_empty() => (
+                "infrastructure",
+                format!(
+                    "for a day nothing got past what should pass by itself: {}",
+                    (view.holds.iter())
+                        .map(|(step, why)| format!("{step} {why}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ),
             _ if !retired.is_empty() => (
                 "host",

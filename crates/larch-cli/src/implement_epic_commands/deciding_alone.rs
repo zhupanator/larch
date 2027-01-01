@@ -8,31 +8,53 @@
 
 use super::{
     Outcome, Run, SettleAloneArgs, Verb,
+    account::INFRASTRUCTURE,
     binding::Pace,
-    ledger, posting,
+    checkpoint, landing, ledger, outcomes, posting,
     recording::StateLock,
-    recovering::{self, answered_question, loop_of},
-    rule_change, settling_merged,
-    steps::{check_note, settle_elsewhere, settle_two},
+    recovering::{self, is_answered, loop_of},
+    review_first::child_panel::SIGNED_OUT,
+    rule_change,
+    session_requests::dir_of,
+    settling_merged,
+    steps::{check_note, settle_elsewhere, settle_two, settle_undecided},
     waitlist::{add_row, ask_once, log_text},
 };
+use crate::review_engine_commands::outages;
+use larch_adapters::account_health;
 use larch_core::implement_epic::{
     authority, deciding, elsewhere,
     lift::with_note,
-    parse_utc,
+    operator_answers, parse_utc, protocol, skill_step,
     sync::{is_any_closed_early_question, is_closed_early_question},
     table::{Step, WaitingKind, WaitingRow, one_line},
     timeline::{self, Form as _},
-    unreviewed, utc_now,
+    unreviewed, utc_now, withheld_words,
 };
+use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The run's file of what it decided or gave up without a step's note: its hand-back
 /// tells each line.
 const ALONE: &str = "alone";
 /// The loop's file of the steps given up that were tried once more: when, and the step.
 const TRIED_AGAIN: &str = "tried-again.tsv";
-/// How a question begins that waits for what passes by itself.
-const PASSES: &str = "Passes by itself, no answer needed: ";
+/// The loop's file of what was decided or given up of no step: no note has it.
+const OF_NO_STEP: &str = "decided-alone";
+/// The run's file of the questions that the command can't settle: each with since when, and
+/// why.
+const UNSETTLED: &str = "unsettled";
+/// For how many seconds it tries that before the session decides.
+const TRIES_SECONDS: i64 = 3600;
+/// The run's file of the steps whose unread merge it settles: what that printed isn't kept
+/// for the session yet.
+const ENDS_LATER: &str = "ends-later";
+/// The loop's file of what pauses: the person's start, the step or work, since when, and
+/// when it was last seen to.
+const PAUSES: &str = "pauses.tsv";
+/// How long nothing but pauses may be left before the session ends, to be gone on with.
+const MOST_PAUSED: i64 = 24 * 3600;
+/// What doesn't pause for so long went on: the longest pause, and as long for its try.
+const WENT_ON: i64 = 8 * 3600;
 
 /// What becomes of a question.
 enum Way {
@@ -54,33 +76,28 @@ enum Way {
 
 fn way(row: &WaitingRow) -> Way {
     let why = row.why.as_str();
-    if deciding::is_at_wall(why)
-        || why.contains(" (lift ")
+    // Words that this machine lacks can't be judged here.
+    if deciding::is_at_wall(why) || withheld_words::is_mark(why.trim()) {
+        Way::Wall
+    } else if skill_step::is_stop(why) {
+        // The rest is the skill's own words, which can quote any other question.
+        Way::Judge
+    } else if is_pause(why) && !row.holds.is_empty() {
+        Way::Pause
+    } else if operator_answers::asks_lift(why)
         || rule_change::is_question(why)
         || authority::is_question(why)
     {
         Way::Wall
-    } else if is_pause(why) && !row.holds.is_empty() {
-        Way::Pause
     } else if posting::asks(why) {
         Way::PostAgain
     } else if let Some(step) = unreviewed::asked(row) {
         Way::ReadLater(step.to_owned())
     } else if elsewhere::is_question(why) {
         Way::ReadOther
-    } else if is_any_closed_early_question(why)
-        || [
-            "skill stopped (",
-            "chore refused, ",
-            "chore stopped ",
-            "The recording of ",
-        ]
-        .iter()
-        .any(|begins| why.starts_with(begins))
-        || why.contains(" was closed unmerged by its author: ")
-    {
+    } else if is_any_closed_early_question(why) {
         Way::GiveUp
-    } else if recovering::asks(why) || why.contains(" could not be adopted: ") || is_pause(why) {
+    } else if recovering::asks(why) || checkpoint::asks_of_adoption(why) || is_pause(why) {
         Way::Tell
     } else {
         Way::Judge
@@ -89,9 +106,10 @@ fn way(row: &WaitingRow) -> Way {
 
 /// Whether the question `why` is about what passes by itself.
 fn is_pause(why: &str) -> bool {
-    why.starts_with(PASSES)
-        || super::landing::is_unchanged(why)
-        || why.contains(" can't go on after ")
+    deciding::is_passing(why)
+        || landing::is_unchanged(why)
+        || outages::is_question(why)
+        || authority::passes(why)
 }
 
 /// Whether the question `row` is the operator's.
@@ -100,10 +118,18 @@ pub(super) fn is_wall(row: &WaitingRow) -> bool {
 }
 
 /// The questions of `run` that are no wall, and that the operator hasn't answered.
+///
+/// # Errors
+/// The list, or the record of the answers, can't be read: nobody knows then whether there
+/// is one.
 fn open(run: &Run) -> Result<Vec<WaitingRow>, String> {
-    let mut rows = run.waiting()?;
-    rows.retain(|row| row.kind == WaitingKind::Question && !is_wall(row));
-    rows.retain(|row| answered_question(run, &row.reference).is_err());
+    let mut rows = Vec::new();
+    for row in run.waiting()? {
+        if row.kind == WaitingKind::Question && !is_wall(&row) && !is_answered(run, &row.reference)?
+        {
+            rows.push(row);
+        }
+    }
     Ok(rows)
 }
 
@@ -118,6 +144,27 @@ fn tell(run: &Run, line: &str) -> Result<(), String> {
     run.write(ALONE, &told)
 }
 
+/// What was decided or given up of no step, by this loop's sessions.
+fn of_no_step(run: &Run) -> Result<String, String> {
+    match loop_of(run) {
+        Some(dir) => super::granting::read_ledger(&dir.join(OF_NO_STEP)),
+        None => run.read_kept(ALONE),
+    }
+}
+
+/// [`tell`] `line`, which is of no step, and keep it for the loop's later sessions.
+fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
+    let line = one_line(line);
+    if let Some(dir) = loop_of(run) {
+        let mut text = of_no_step(run)?;
+        if !text.lines().any(|had| had == line) {
+            let _ = writeln!(text, "{line}");
+            super::write_atomic(&dir.join(OF_NO_STEP), &text)?;
+        }
+    }
+    tell(run, &line)
+}
+
 /// What the run decided and gave up by itself, for its hand-back: a line for each.
 ///
 /// # Errors
@@ -127,7 +174,12 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
         .into_iter()
         .map(|(step, why)| format!("given up {step}: {why}"))
         .collect();
-    lines.extend(run.read_kept(ALONE)?.lines().map(str::to_owned));
+    let own = run.read_kept(ALONE)?;
+    let before = of_no_step(run)?;
+    let before = before.lines().filter(|line| {
+        line.starts_with(deciding::GIVEN_UP) && !own.lines().any(|had| had == *line)
+    });
+    lines.extend(before.chain(own.lines()).map(str::to_owned));
     let red = run.read_kept("red-main-left")?;
     let red = red.lines().filter(|project| !project.trim().is_empty());
     lines.extend(red.map(|project| format!("given up the red default branch of {project}")));
@@ -139,34 +191,48 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
 /// # Errors
 /// The waiting list can't be read.
 pub(super) fn given_up(run: &Run) -> Result<Vec<(String, String)>, String> {
+    if !protocol::decides_alone(run.protocol()?) {
+        return Ok(Vec::new());
+    }
     let rows = run.waiting()?.into_iter();
     Ok(rows
         .filter_map(|row| Some((row.reference.clone(), deciding::given_up(&row)?.to_owned())))
         .collect())
 }
 
-/// Give up each of `steps` for `why`: a row holds it, and with it what depends on it.
-fn give_up_steps(run: &Run, steps: &[String], why: &str) -> Result<(), String> {
+/// Give up each of `steps` for `why`: a row holds it, and with it what depends on it. `of`
+/// names the question, where there is one.
+fn give_up_steps(run: &Run, steps: &[String], of: &str, why: &str) -> Result<(), String> {
+    // Of several, the words can be of another one's project: each names them all.
+    let why = if steps.len() > 1 {
+        format!("{of} {why}")
+    } else {
+        why.to_owned()
+    };
+    let why = deciding::given_up_for(&why);
     for step in steps {
         let holds = std::slice::from_ref(step);
-        let why = deciding::given_up_for(why);
         add_row(run, WaitingKind::Decision, step, holds, &why)?;
+    }
+    if steps.is_empty() {
+        tell_of_none(run, &why)?;
     }
     Ok(())
 }
 
+/// Take the question `row` back, unless the operator has answered it.
 fn withdraw(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
-    settle_two(run, &row.reference, None, Some(why), &Pace::real()).map(drop)
+    withdraw_after(run, row, why, &|| Ok(()))
 }
 
-/// Give up what the question `row` holds, for `why`. Its steps are held by their own rows
-/// before it goes.
-fn give_up(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
-    give_up_steps(run, &row.holds, why)?;
-    if row.holds.is_empty() {
-        tell(run, &format!("given up: {why}"))?;
-    }
-    withdraw(run, row, "larch gave it up by itself")
+/// [`withdraw`] once `first` is done. No answer comes between the two.
+fn withdraw_after(
+    run: &Run,
+    row: &WaitingRow,
+    why: &str,
+    first: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    settle_undecided(run, &row.reference, why, &Pace::real(), first).map(drop)
 }
 
 /// How often `step` was asked about in words that `is` takes, by its timeline.
@@ -189,20 +255,68 @@ fn until(run: &Run, row: &WaitingRow) -> Result<i64, String> {
     Ok(parse_utc(&row.since).unwrap_or_default() + deciding::pause(before))
 }
 
+/// Since when the command fails to settle the question `reference`, and why, by the `text`
+/// of [`UNSETTLED`].
+fn unsettled<'a>(text: &'a str, reference: &str) -> Option<(i64, &'a str)> {
+    let mut all = text.lines().filter_map(|line| line.split_once('\t'));
+    let (_, rest) = all.find(|(of, _)| *of == reference)?;
+    let (since, why) = rest.split_once('\t')?;
+    Some((since.parse().ok()?, why))
+}
+
 /// Settle each question that code can, and give up what nothing is left for: a note for
-/// each that can't be settled now.
+/// each that can't be settled now. That is tried again for [`TRIES_SECONDS`], and then the
+/// session decides.
 ///
 /// # Errors
-/// The waiting list can't be read.
+/// The waiting list, or the record of the answers, can't be read.
 pub(super) fn settle_rows(run: &Run, pace: &Pace) -> Result<Vec<String>, String> {
-    let mut notes = Vec::new();
+    for step in run.read_kept(ENDS_LATER)?.lines() {
+        settle_later(run, step, pace)?;
+    }
+    let before = run.read_kept(UNSETTLED)?;
+    let (mut notes, mut kept) = (Vec::new(), String::new());
     for row in open(run)? {
-        if let Err(why) = settle_row(run, &row, pace) {
-            let why = one_line(&why);
-            notes.push(format!("note {} not settled yet: {why}", row.reference));
-        }
+        let Err(why) = settle_row(run, &row, pace) else {
+            continue;
+        };
+        let (reference, why) = (&row.reference, one_line(&why));
+        let since = unsettled(&before, reference).map_or_else(|| pace.now(), |(since, _)| since);
+        let _ = writeln!(kept, "{reference}\t{since}\t{why}");
+        notes.push(format!("note {reference} not settled yet: {why}"));
+    }
+    if kept != before {
+        run.write(UNSETTLED, &kept)?;
     }
     Ok(notes)
+}
+
+/// End `step`, whose merge nobody read, and keep for the session what that leaves to it.
+/// The run's file names the step until both are done.
+fn settle_later(run: &Run, step: &str, pace: &Pace) -> Result<(), String> {
+    let others = |text: &str| {
+        let others = text.lines().filter(|own| *own != step);
+        others.fold(String::new(), |all, own| format!("{all}{own}\n"))
+    };
+    let kept = run.read_kept(ENDS_LATER)?;
+    if !kept.lines().any(|own| own == step) {
+        run.write(ENDS_LATER, &format!("{kept}{step}\n"))?;
+    }
+    let done = settling_merged::settle_at(run, step, pace);
+    if let Ok(done) = &done {
+        let lines = (done.lines.iter()).filter(|line| !line.starts_with("settled "));
+        let lines: Vec<String> = lines.cloned().collect();
+        outcomes::add(&dir_of(run, step), "settle-merged", &lines)?;
+    } else if run
+        .table()?
+        .get(step)
+        .is_some_and(|of| of.state.is_landed())
+    {
+        // It has ended, and what it leaves isn't told yet.
+        return done.map(drop);
+    }
+    run.write(ENDS_LATER, &others(&run.read_kept(ENDS_LATER)?))?;
+    done.map(drop)
 }
 
 fn settle_row(run: &Run, row: &WaitingRow, pace: &Pace) -> Result<(), String> {
@@ -213,66 +327,139 @@ fn settle_row(run: &Run, row: &WaitingRow, pace: &Pace) -> Result<(), String> {
         Way::Pause => withdraw(run, row, "its pause is over, so larch tries again"),
         Way::PostAgain => posting::settle_alone(run, row),
         Way::ReadLater(step) => {
-            settling_merged::settle_at(run, &step, pace)?;
+            settle_later(run, &step, pace)?;
             if run.waiting()?.iter().any(|own| own == row) {
                 withdraw(run, row, "it was asked about the step as it was")?;
             }
             Ok(())
         }
         Way::ReadOther => {
-            let lock = StateLock::take(run, "session")?;
-            settle_elsewhere(run, row, &elsewhere::later(&row.reference))?;
-            drop(lock);
-            withdraw(run, row, "the epic's final review reads what merged")
+            let first = || {
+                let _lock = StateLock::take(run, "session")?;
+                settle_elsewhere(run, row, &elsewhere::later(&row.reference))
+            };
+            withdraw_after(
+                run,
+                row,
+                "the epic's final review reads what merged",
+                &first,
+            )
         }
         Way::Tell => {
-            tell(run, &format!("left as it is: {why}"))?;
-            withdraw(run, row, "it holds nothing")
+            let first = || tell(run, &format!("left as it is: {why}"));
+            withdraw_after(run, row, "it holds nothing", &first)
         }
-        Way::GiveUp => give_up(run, row, why),
+        Way::GiveUp => {
+            let of = deciding::of_question(&row.reference, &row.holds);
+            let first = || give_up_steps(run, &row.holds, &of, why);
+            withdraw_after(run, row, "larch gave it up by itself", &first)
+        }
     }
 }
 
-/// Questions that wait for what passes by itself, each with until when.
-type Paused = Vec<(String, String)>;
+/// A question that waits for what passes by itself.
+pub(super) struct Paused {
+    pub(super) question: String,
+    /// What pauses, whichever question is about it now.
+    pub(super) of: String,
+    /// Until when.
+    pub(super) why: String,
+}
 
-/// What the questions left ask of a look: those that wait for what passes by itself, each
-/// with until when, and those that the session judges.
-///
+/// What the questions left ask of a look: those that wait for what passes by itself, and
+/// those that the session judges, each with why the command can't settle it, if it tried.
+pub(super) type Left = (Vec<Paused>, Vec<(WaitingRow, Option<String>)>);
+
 /// # Errors
-/// The waiting list can't be read.
-pub(super) fn left(run: &Run, pace: &Pace) -> Result<(Paused, Vec<WaitingRow>), String> {
+/// The waiting list, or the record of the answers, can't be read.
+pub(super) fn left(run: &Run, pace: &Pace) -> Result<Left, String> {
     let (mut paused, mut judged) = (Vec::new(), Vec::new());
+    let failed = run.read_kept(UNSETTLED)?;
     for row in open(run)? {
-        match way(&row) {
-            Way::Judge => judged.push(row),
-            Way::Pause | Way::PostAgain => {
-                let why = match until(run, &row)? {
-                    until if pace.now() < until => {
-                        let at = jiff::Timestamp::from_second(until);
-                        at.map_or_else(|_| "later".to_owned(), |at| at.to_string())
-                    }
-                    _ => "now".to_owned(),
-                };
-                paused.push((row.reference, format!("is tried again {why}")));
+        let fails = unsettled(&failed, &row.reference);
+        let why = match way(&row) {
+            Way::Judge => {
+                judged.push((row, None));
+                continue;
             }
-            _ => {}
-        }
+            _ if fails.is_some_and(|(since, _)| pace.now() - since >= TRIES_SECONDS) => {
+                let why = fails.map(|(_, why)| why.to_owned());
+                judged.push((row, why));
+                continue;
+            }
+            Way::Pause | Way::PostAgain if pace.now() < until(run, &row)? => {
+                let at = jiff::Timestamp::from_second(until(run, &row)?);
+                at.map_or_else(|_| "later".to_owned(), |at| at.to_string())
+            }
+            Way::Pause | Way::PostAgain => "now".to_owned(),
+            _ if fails.is_some() => "soon".to_owned(),
+            _ => continue,
+        };
+        paused.push(Paused {
+            of: super::steps::dashed(&row.holds),
+            question: row.reference,
+            why: format!("is tried again {why}"),
+        });
     }
     Ok((paused, judged))
 }
 
-/// What the run decided before on what `row` asks, by the notes of the steps it holds.
+/// Whether each of `paused` has paused for [`MOST_PAUSED`] in the sessions since a person's
+/// start, and keep since when each does.
+///
+/// # Errors
+/// The loop's file can't be read or written.
+pub(super) fn paused_for_long(
+    run: &Run,
+    paused: &BTreeSet<String>,
+    now: i64,
+) -> Result<bool, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(false);
+    };
+    let person = ledger::started_by_person(&dir)?.unwrap_or_default();
+    let path = dir.join(PAUSES);
+    let had = super::granting::read_ledger(&path)?;
+    let (mut kept, mut long) = (String::new(), !paused.is_empty());
+    let mut of = BTreeSet::new();
+    for line in had.lines() {
+        let [by, name, since, last] = line.split('\t').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let seconds = |text: &str| text.parse::<i64>().unwrap_or(0);
+        if by != person || now - seconds(last) > WENT_ON {
+            continue;
+        }
+        let pauses = paused.contains(name);
+        let last = if pauses { now } else { seconds(last) };
+        let _ = writeln!(kept, "{person}\t{name}\t{since}\t{last}");
+        if pauses {
+            of.insert(name);
+            long &= now - seconds(since) >= MOST_PAUSED;
+        }
+    }
+    for name in paused.iter().filter(|name| !of.contains(name.as_str())) {
+        let _ = writeln!(kept, "{person}\t{name}\t{now}\t{now}");
+        long = false;
+    }
+    if kept != had {
+        super::write_atomic(&path, &kept)?;
+    }
+    Ok(long)
+}
+
+/// What was decided before on `asked`, by the notes of the steps that it `holds`, or of no
+/// step by the loop's own file.
 ///
 /// # Errors
 /// The state can't be read.
-pub(super) fn earlier(run: &Run, row: &WaitingRow) -> Result<Vec<String>, String> {
-    let told = run.read_kept(ALONE)?;
+pub(super) fn earlier(run: &Run, holds: &[String], asked: &str) -> Result<Vec<String>, String> {
+    let told = of_no_step(run)?;
     let table = run.table()?;
-    let steps = row.holds.iter().filter_map(|step| table.get(step));
+    let steps = holds.iter().filter_map(|step| table.get(step));
     let notes = steps.flat_map(|step| deciding::entries(&step.note));
-    let own = told.lines().filter(|_| row.holds.is_empty());
-    let all = deciding::earlier(notes.chain(own), &row.why);
+    let own = told.lines().filter(|_| holds.is_empty());
+    let all = deciding::earlier(notes.chain(own), asked);
     Ok(all.map(str::to_owned).collect())
 }
 
@@ -338,38 +525,115 @@ pub(super) fn waits_for_issue<'a>(row: &WaitingRow, step: &'a Step) -> Option<&'
     is_closed_early_question(why, issue, &step.name).then_some(issue)
 }
 
+/// Ask that somebody signs in, as `why` says, for `step`: one question for all steps that
+/// wait for the same.
+fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
+    let why = deciding::at_wall("login", why)?;
+    let mut holds = vec![step.to_owned()];
+    let mut rows = run.waiting()?.into_iter();
+    let same = |row: &WaitingRow| row.kind == WaitingKind::Question && row.why == why;
+    if let Some(row) = rows.find(same)
+        && !is_answered(run, &row.reference)?
+    {
+        if row.holds.iter().any(|held| held == step) {
+            return Ok(());
+        }
+        holds = [&row.holds[..], &holds].concat();
+        withdraw(run, &row, &format!("it is asked again with {step}"))?;
+    }
+    add_row(run, WaitingKind::Question, "", &holds, &why).map(drop)
+}
+
 /// Take `line` of `step`'s recorded result where it waits for what passes by itself, for
 /// a login, or for a post that nobody knows the end of. Whether it is one.
 ///
 /// # Errors
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
-    let holds = [step.to_owned()];
-    let why = if let Some(why) = line.strip_prefix("escalate infra ") {
-        if why.contains("account") {
-            deciding::at_wall("login", why)?
-        } else {
-            format!("{PASSES}{why}")
+    let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
+        if is_signed_out(why) {
+            return ask_login(run, step, why).map(|()| true);
         }
+        why
     } else if let Some(why) = line.strip_prefix("escalate stuck ")
         && why.starts_with("CI never started")
     {
-        format!("{PASSES}{why}")
+        why
     } else if let Some(why) = line.strip_prefix("escalate question ")
         && posting::asks(why)
     {
-        why.to_owned()
+        ask_once(run, &[step.to_owned()], why)?;
+        return Ok(true);
     } else if let Some(why) = line.strip_prefix(&format!("blocked {step} "))
-        && (why.contains(" is queued at ") || why.contains(" can't be read"))
-        // Of the run's own files that is none.
-        && !why.ends_with("record it again")
+        && landing::passes(why)
     {
-        format!("{PASSES}{why}")
+        why
     } else {
         return Ok(false);
     };
-    ask_once(run, &holds, &why)?;
+    // With the step's name, so that another one in the same words waits for itself.
+    let why = deciding::passing(&format!("{step}: {passing}"));
+    ask_once(run, &[step.to_owned()], &why)?;
     Ok(true)
+}
+
+/// Whether the reason `why` is that an account isn't signed in, in the words of the review's
+/// commands: an address in a reason has an `account` in it too.
+pub(super) fn is_signed_out(why: &str) -> bool {
+    let account = why.strip_prefix(INFRASTRUCTURE);
+    why.starts_with(SIGNED_OUT) || account.is_some_and(account_health::needs_login)
+}
+
+/// Write the decision `said`, of the question `of` or of none, into the note of each step
+/// that it `holds`, or for no step into the loop's file, then tell and log it. One that is
+/// there already isn't written again: a call that was cut off is made once more.
+fn note_decision(
+    run: &Run,
+    holds: &[String],
+    of: &str,
+    said: (&str, &str, &str),
+) -> Result<(), String> {
+    let noted = |had: &[&str]| {
+        let Some(entry) = deciding::entry(had.iter().copied(), of, said) else {
+            let named = format!(" {of}: ");
+            let own = had
+                .iter()
+                .rfind(|own| of.is_empty() || own.contains(&named));
+            return Ok((own.map_or_else(String::new, |own| (*own).to_owned()), false));
+        };
+        check_note(&entry).map(|()| (entry, true))
+    };
+    let mut made = Vec::new();
+    if holds.is_empty() {
+        let text = of_no_step(run)?;
+        let had = text
+            .lines()
+            .filter(|line| deciding::entry_head(line).is_some());
+        let (entry, _) = noted(&had.collect::<Vec<_>>())?;
+        tell_of_none(run, &entry)?;
+        made.push(("-", entry));
+    } else {
+        let _lock = StateLock::take(run, "session")?;
+        let mut table = run.table()?;
+        for name in holds {
+            let step = table.get_mut(name)?;
+            let (entry, is_new) = noted(&deciding::entries(&step.note).collect::<Vec<_>>())?;
+            if is_new {
+                step.note = with_note(&step.note, &entry);
+            }
+            made.push((name, entry));
+        }
+        run.save_table(&table)?;
+    }
+    for (step, entry) in &made {
+        if *step != "-" {
+            tell(run, &format!("{step}: {entry}"))?;
+        }
+        if !log_text(run, step)?.contains(entry.as_str()) {
+            run.log(step, &timeline::line(&utc_now(), "note", entry))?;
+        }
+    }
+    Ok(())
 }
 
 /// `settle-alone`: the session's decision on a question, or that a step is given up.
@@ -397,11 +661,6 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
                     row.why
                 )));
             }
-            if answered_question(&run, reference).is_ok() {
-                return Err(refused(format!(
-                    "the operator answered {reference}: act on that, and `waiting-settle` it"
-                )));
-            }
             Some(row)
         }
     };
@@ -419,51 +678,27 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
         }
     };
     let why = one_line(&args.why);
+    let of = row.as_ref().map_or_else(String::new, |row| {
+        deciding::of_question(&row.reference, &row.holds)
+    });
+    // An answer comes first: with one on record nothing is done.
+    let settled = |by: &str, first: &dyn Fn() -> Result<(), String>| match &row {
+        Some(row) => withdraw_after(&run, row, by, first).map_err(refused),
+        None => first().map_err(refused),
+    };
     let Some(choice) = &args.decision else {
         check_note(&why).map_err(refused)?;
-        give_up_steps(&run, &holds, &why)?;
-        if holds.is_empty() {
-            tell(&run, &format!("given up: {why}"))?;
-        }
-        if let Some(row) = &row {
-            withdraw(&run, row, "the session gave it up")?;
-        }
+        settled("the session gave it up", &|| {
+            give_up_steps(&run, &holds, &of, &why)
+        })?;
         return Ok(Outcome::ok(vec![format!(
             "given-up {}",
             super::steps::dashed(&holds)
         )]));
     };
-    let noted = |had: usize| {
-        let entry = deciding::entry(had, &asked, choice, &why);
-        check_note(&entry).map(|()| entry)
-    };
-    let mut made = Vec::new();
-    if holds.is_empty() {
-        let told = run.read_kept(ALONE)?;
-        made.push(("-", noted(told.lines().count()).map_err(refused)?));
-    } else {
-        let _lock = StateLock::take(&run, "session")?;
-        let mut table = run.table()?;
-        for name in &holds {
-            let step = table.get_mut(name)?;
-            let entry = noted(deciding::entries(&step.note).count()).map_err(refused)?;
-            step.note = with_note(&step.note, &entry);
-            made.push((name, entry));
-        }
-        run.save_table(&table)?;
-    }
-    for (step, entry) in &made {
-        let of = if *step == "-" {
-            String::new()
-        } else {
-            format!("{step}: ")
-        };
-        tell(&run, &format!("{of}{entry}"))?;
-        run.log(step, &timeline::line(&utc_now(), "note", entry))?;
-    }
-    if let Some(row) = &row {
-        withdraw(&run, row, "the session decided it")?;
-    }
+    settled("the session decided it", &|| {
+        note_decision(&run, &holds, &of, (&asked, choice, &why))
+    })?;
     Ok(Outcome::ok(vec![format!(
         "decided {}",
         super::steps::dashed(&holds)

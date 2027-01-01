@@ -36,6 +36,7 @@ use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
+    deciding,
     evidence::Evidence,
     forge::RunForge,
     grand_driver, holder,
@@ -44,7 +45,7 @@ use larch_core::implement_epic::{
     protocol,
     requests::{Channel, Ended, How},
     table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line},
-    utc_now, waiting,
+    utc_now, waiting, withheld_words,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,6 +67,9 @@ pub(super) const COSTS: &str = "costs";
 /// the second since which they are known to be silent.
 const SILENT: &str = "silent.tsv";
 
+/// The step's folder of the clones of such agents.
+pub(super) const CLONES_LEFT: &str = "clones-left";
+
 /// How long such an agent is waited for, where the run decides alone, on top of
 /// [`QUIET_SECONDS`]: an owner's longest job in the background is no longer without a
 /// turn of its own.
@@ -83,6 +87,8 @@ enum Kind {
     Running,
     /// Whether an agent or a job has ended can't be told: only the operator can.
     Unsure,
+    /// Jobs whose list or start can't be read: silence says nothing of them.
+    UnreadJob,
     /// A job not proven gone.
     Job,
     /// A hand-back no session recorded; `true` until this run holds it.
@@ -94,7 +100,7 @@ enum Kind {
 impl Kind {
     /// An agent that may still act.
     const fn agent(self) -> bool {
-        matches!(self, Self::Running | Self::Unsure)
+        matches!(self, Self::Running | Self::Unsure | Self::UnreadJob)
     }
 
     /// What nothing acts through: only this run has still to take it.
@@ -109,6 +115,8 @@ struct Hold {
     session: u32,
     id: String,
     kind: Kind,
+    /// The step whose agent or job it is, where that is known.
+    of: Option<String>,
     /// The steps of this run it holds, unfinished.
     steps: Vec<String>,
     /// The finished ones, held against `clean` alone.
@@ -130,7 +138,7 @@ impl Hold {
     fn line(&self) -> String {
         let kind = match self.kind {
             Kind::Running => "running",
-            Kind::Unsure => "unsure",
+            Kind::Unsure | Kind::UnreadJob => "unsure",
             Kind::Job => "job",
             Kind::Handback(_) => "unrecorded",
             Kind::Files => "files",
@@ -567,6 +575,7 @@ impl<'a> Broken<'a> {
             session: self.row.session,
             id: self.row.id.clone(),
             kind,
+            of: name.map(str::to_owned),
             steps,
             finished,
             repairs: None,
@@ -806,7 +815,7 @@ impl<'a> Broken<'a> {
             .collect();
         if let Some(why) = unread {
             let what = format!("the jobs of {}: {why}", dir.display());
-            holds.push(hold(Kind::Unsure, &format!("{step}/jobs"), &what));
+            holds.push(hold(Kind::UnreadJob, &format!("{step}/jobs"), &what));
         }
         let lock = dir.join(super::scripted::SCRIPT_LOCK);
         let text = fs::read_to_string(&lock).unwrap_or_default();
@@ -820,7 +829,7 @@ impl<'a> Broken<'a> {
                 Some(true) => holds.push(hold(Kind::Job, "script", &what)),
                 Some(false) => {}
                 None => holds.push(hold(
-                    Kind::Unsure,
+                    Kind::UnreadJob,
                     &format!("{step}/script"),
                     &format!("the scripted command, if it is {what}, whose start is unread"),
                 )),
@@ -1012,6 +1021,7 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
                     session,
                     id: id.clone(),
                     kind: Kind::Files,
+                    of: None,
                     steps: vec![step.to_owned()],
                     finished: Vec::new(),
                     repairs: None,
@@ -1391,7 +1401,7 @@ fn question(holds: &[&Hold], steps: &str) -> String {
 }
 
 fn names(why: &str, hold: &Hold) -> bool {
-    why.starts_with(&format!("Session {} ({}) broke off", hold.session, hold.id))
+    deciding::words(why).starts_with(&format!("Session {} ({}) broke off", hold.session, hold.id))
         && why.contains(&format!("({})", hold.who))
 }
 
@@ -1404,6 +1414,20 @@ pub(super) fn answered_question(
     run: &Run,
     reference: &str,
 ) -> Result<(WaitingRow, Occurrence, String), String> {
+    let (row, asked, words) = answer_to(run, reference)?;
+    let words =
+        words.ok_or_else(|| format!("the operator's answer to {reference} is not recorded"))?;
+    Ok((row, asked, words))
+}
+
+/// [`answered_question`], with no words where the operator has given none.
+///
+/// # Errors
+/// Names a ref that is no listed question, and a record that can't be read.
+fn answer_to(
+    run: &Run,
+    reference: &str,
+) -> Result<(WaitingRow, Occurrence, Option<String>), String> {
     let dir = &loop_of(run).ok_or_else(|| format!("no loop holds an answer to {reference}"))?;
     let row = run
         .waiting()?
@@ -1416,14 +1440,23 @@ pub(super) fn answered_question(
         Some(answer) => Some(answer.words()),
         None => pending(dir, &answered, &asked)?,
     };
-    let words =
-        words.ok_or_else(|| format!("the operator's answer to {reference} is not recorded"))?;
     Ok((row, asked, words))
+}
+
+/// Whether the operator has answered the listed question `reference`.
+///
+/// # Errors
+/// As [`answer_to`]: nobody may act then as if there were none.
+pub(super) fn is_answered(run: &Run, reference: &str) -> Result<bool, String> {
+    if loop_of(run).is_none() {
+        return Ok(false);
+    }
+    Ok(answer_to(run, reference)?.2.is_some())
 }
 
 /// Whether `why` is a [`question`].
 pub(super) fn asks(why: &str) -> bool {
-    why.starts_with("Session ") && why.contains(") broke off, ")
+    withheld_words::broken_session(deciding::words(why)).is_some()
 }
 
 /// Count each agent of `holds` that has been silent for [`SILENT_SECONDS`] as ended, and
@@ -1440,11 +1473,15 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
             .lines()
             .find_map(|line| line.strip_prefix(&key)?.parse().ok());
         let since: i64 = since.unwrap_or(now);
-        if now - since < SILENT_SECONDS {
+        // One that still works with it would lose its clone.
+        let beside = |own: &Hold| {
+            own.kind == Kind::Running && own.steps.iter().any(|step| hold.steps.contains(step))
+        };
+        if now - since < SILENT_SECONDS || holds.iter().any(beside) {
             let _ = writeln!(kept, "{key}{since}");
             continue;
         }
-        leave(run, &hold.steps)?;
+        leave(run, &written_by(run, hold)?)?;
         let why = format!(
             "silent for {} minutes, so it counts as ended",
             (now - since) / 60
@@ -1456,6 +1493,26 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
         write_atomic(&path, &kept)?;
     }
     Ok(lines)
+}
+
+/// The steps in whose clones the silent agent `hold` may write: its own, and of one whose
+/// step nobody knows, each that this run has given to no agent yet.
+fn written_by(run: &Run, hold: &Hold) -> Result<Vec<String>, String> {
+    if let Some(step) = &hold.of {
+        return Ok(vec![step.clone()]);
+    }
+    // The repair of a default branch is no step's.
+    if (hold.repairs.as_deref()).is_some_and(|project| project != ANY_PROJECT) {
+        return Ok(Vec::new());
+    }
+    let mut steps = Vec::new();
+    for step in &hold.steps {
+        let given = last_request(&dir_of(run, step))?.is_some_and(|last| last.given.is_some());
+        if !given {
+            steps.push(step.clone());
+        }
+    }
+    Ok(steps)
 }
 
 /// Move the clones of `steps` aside, whose last agent may write in them without anybody
@@ -1476,7 +1533,7 @@ pub(super) fn leave(run: &Run, steps: &[String]) -> Result<(), String> {
                 let none = "[remote \"origin\"]\n\tpushurl = /dev/null/the-agent-counts-as-ended\n";
                 write_atomic(&config, &format!("{}\n{none}", text.trim_end()))?;
             }
-            let aside = dir.join("clones-left");
+            let aside = dir.join(CLONES_LEFT);
             fs::create_dir_all(&aside).map_err(|error| format!("{}: {error}", aside.display()))?;
             let had = super::file_names(&aside).len();
             let to = aside.join(format!("{}-{}", name.to_string_lossy(), had + 1));
@@ -1664,9 +1721,7 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         );
     }
     let holds = all_holds(&run)?;
-    if !alone {
-        ask(&run, &holds, &mut lines)?;
-    }
+    ask(&run, &holds, alone, &mut lines)?;
     lines.extend(holds.iter().map(Hold::line));
     if holds.is_empty() {
         lines.push("recovered".to_owned());
@@ -1676,14 +1731,17 @@ pub fn recover(args: &RecoverArgs) -> Verb {
 
 /// Ask the operator about each agent of `holds` whose end can't be told, and take back
 /// what is no longer asked.
-fn ask(run: &Run, holds: &[Hold], lines: &mut Vec<String>) -> Result<(), String> {
+///
+/// Where the run decides `alone`, it asks about jobs only: an agent ends by its silence.
+fn ask(run: &Run, holds: &[Hold], alone: bool, lines: &mut Vec<String>) -> Result<(), String> {
     let mut asked: Vec<String> = Vec::new();
     for row in run
         .waiting()?
         .into_iter()
         .filter(|row| row.kind == WaitingKind::Question)
     {
-        if !asks(&row.why) {
+        // What another asked alone is settled where it is asked.
+        if !asks(&row.why) || (alone && !deciding::is_at_wall(&row.why)) {
             continue;
         }
         let left: BTreeSet<String> = holds
@@ -1706,7 +1764,8 @@ fn ask(run: &Run, holds: &[Hold], lines: &mut Vec<String>) -> Result<(), String>
     let mut groups: BTreeMap<&str, Vec<&Hold>> = BTreeMap::new();
     for hold in holds
         .iter()
-        .filter(|hold| hold.kind == Kind::Unsure && !asked.iter().any(|why| names(why, hold)))
+        .filter(|hold| hold.kind == Kind::UnreadJob || (hold.kind == Kind::Unsure && !alone))
+        .filter(|hold| !asked.iter().any(|why| names(why, hold)))
     {
         groups.entry(&hold.id).or_default().push(hold);
     }
@@ -1723,7 +1782,11 @@ fn ask(run: &Run, holds: &[Hold], lines: &mut Vec<String>) -> Result<(), String>
             .map(|step| step.name.clone())
             .filter(|name| of_group.contains(name))
             .collect();
-        let reference = ask_once(run, &steps, &question(&group, &steps.join(", ")))?;
+        let mut question = question(&group, &steps.join(", "));
+        if alone {
+            question = deciding::at_wall("person", &question)?;
+        }
+        let reference = ask_once(run, &steps, &question)?;
         lines.push(format!("asked {reference} {}", steps.join(",")));
     }
     Ok(())

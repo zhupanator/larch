@@ -546,19 +546,20 @@ Under protocol 3 the operator is asked at a wall alone (#10679): what no agent o
 | Place | What happens |
 |---|---|
 | A wall: `login`, `money`, `access`, `approval`, `person`, `order`; a lift, a change of a repository's rule, an untrusted block | It holds its steps and what depends on them, until the operator answers |
-| CI, the forge or a provider is down, `CI never started`, a PR that is queued, a PR or the links of an issue that can't be read | The step pauses, then larch goes on |
+| CI, the forge or a provider is down, `CI never started`, a quota that renews, a PR that is queued, a PR, an access or the links of an issue that can't be read | The step pauses, then larch goes on |
 | Each answer of a reviewer and its stand-in was refused | The work pauses, then it is asked for again. None of it counts as examined |
 | A red default branch after two repairs | The next repair begins after a pause |
 | Nobody knows whether a comment was posted | larch reads the change twice and posts once more, after a pause from the third time on |
 | A PR merged with commits that nobody read, or at another head than the agreed one | The step ends with that in its note. The epic's final review reads it, and until then it counts as open |
+| Nobody can tell whether a job of a broken session still runs | A person is asked: silence says nothing of a job |
 | An agent of a broken session, or one past its time, whose end nobody can tell | After an hour of silence it counts as ended. Its clones are moved to `clones-left` and can't push any more, its late results are refused, and its successor makes a clone of its own |
 | A person closed the issue of an unfinished step | The step is given up while the issue is closed. Nobody opens it again |
-| A skill's stop, a chore that was refused or stopped partway, a PR that its author closed, a record of an earlier larch that is unclear | The step is given up |
 | An issue that can't be adopted | It stays a step, and the hand-back says so |
-| Anything else | `judge question:<q>`: the session decides with `settle-alone` |
+| Anything else: a skill's stop, a chore that was refused or stopped partway, a PR that its author closed, an unclear record, an owner's question | `judge question:<q>`, or the owner's result: the session decides with `settle-alone`, or gives the step up |
+| What larch fails to settle by itself for an hour | The session decides, and is told why it fails |
 
-- **No count ends a question.** The pauses are 10, 20, 40, 60, 120 and then always 240 minutes. A pause holds only its step and what depends on it. Where nothing but pauses is left, the `wait` names `session --rest` with a longer timeout, so the session sleeps for nine minutes a call.
-- **`settle-alone`** writes the decision and its reason as `decided alone <n>: …` into the note of each step that the question holds, and into the hand-back. It counts in the step's `alone:<n>` for the final review. The next question on the same shows the earlier decisions: that is advice, and refuses nothing. It refuses a wall, a question with a recorded answer, and words that the epic can't show. An answer of the operator always comes first.
+- **No count ends a question.** The pauses are 10, 20, 40, 60, 120 and then always 240 minutes. A pause holds only its step and what depends on it. Where nothing but pauses is left, the `wait` names `session --rest` with a longer timeout, so the session sleeps for nine minutes a call. When nothing has got past the pauses for 24 hours, the session ends `blocked` and names what it waited for: the next start goes on from there. The loop's `pauses.tsv` keeps since when each pauses. A stop or a tripwire waits for no pause, and larch settles nothing then.
+- **`settle-alone`** writes the decision and its reason as `decided alone <n>: …` into the note of each step that the question holds, and into the hand-back. It counts in the step's `alone:<n>` for the final review. Where the question holds several steps, each entry names them, and whoever may not read one of them sees no words of it. What was decided of no step is in the loop's file `decided-alone`. The next question on the same shows the earlier decisions: that is advice, and refuses nothing. It refuses a wall, a question with a recorded answer, and words that the epic can't show. An answer of the operator always comes first: larch looks for one under the lock that records answers, and does nothing where the record can't be read.
 - **A step is given up** only where every way left would merge what was refused, count as met what nobody examined, show private words, take another account, raise a limit or widen the epic. A `decision` row, `given up: <why>`, holds it. The rest lands, and the end names it. It is tried again at each start by a person, and at the end, once for each time that another step has ended since.
 - **What stays limited:** the review's rounds, the tripwire, `--limit`, and two broken hand-backs in a row. A host that starts no agent ends the session `next` once for each start by a person, and then `blocked`.
 

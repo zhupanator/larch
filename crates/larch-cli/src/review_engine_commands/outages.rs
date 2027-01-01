@@ -276,16 +276,30 @@ pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -
         format!("{}, in {}", one.told, folder.display())
     });
     format!(
-        "{}{calls} calls: each answer to some work was refused, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
+        "{}{calls}{EACH_REFUSED}, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
         begins(what),
         each.collect::<Vec<_>>().join("; ")
     )
 }
 
+/// What follows the number of calls in a [`question`].
+const EACH_REFUSED: &str = " calls: each answer to some work was refused";
+/// What stands before it.
+const AFTER: &str = " can't go on after ";
+
+/// Whether `why` is a [`question`].
+#[must_use]
+pub fn is_question(why: &str) -> bool {
+    why.split_once(AFTER).is_some_and(|(what, rest)| {
+        let calls = rest.split_once(EACH_REFUSED).map(|(calls, _)| calls);
+        !what.contains(':') && calls.is_some_and(|calls| calls.parse::<usize>().is_ok())
+    })
+}
+
 /// What each [`question`] about `what` begins with.
 #[must_use]
 pub fn begins(what: &str) -> String {
-    format!("{what} can't go on after ")
+    format!("{what}{AFTER}")
 }
 
 /// How many calls the `conversations` had.

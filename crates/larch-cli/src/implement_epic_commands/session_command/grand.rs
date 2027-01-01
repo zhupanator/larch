@@ -327,6 +327,7 @@ impl Driver<'_> {
                 if epic_driver::pauses(self.run, ask, self.pace.now())? {
                     view.pause(
                         &operation.name(),
+                        &format!("{key}:{of}"),
                         "its answers were refused: asked again soon",
                     );
                     return Ok(Some(why.clone()));

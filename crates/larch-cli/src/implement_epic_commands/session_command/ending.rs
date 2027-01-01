@@ -397,7 +397,7 @@ impl Driver<'_> {
             let more = report.len() - most + 1;
             report.truncate(most - 1);
             report.push(format!(
-                "and {more} more in the epic's waiting list and state"
+                "and {more} more in the epic's waiting list and state, and in the run's file `alone`"
             ));
         }
         // The debugger's. A record that can't be read keeps no session from ending.

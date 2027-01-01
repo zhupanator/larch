@@ -1550,8 +1550,10 @@ mod tests {
         };
         step.note = settled.noted(&step.note);
         for n in 0..5 {
-            let entry = deciding::entry(n, "Which?", "the first", "the plan");
-            step.note = with_note(&step.note, &entry);
+            let said = ("Which?", "the first", "the plan");
+            let had = deciding::entries(&step.note);
+            let entry = deciding::entry(had, &format!("(q{n})"), said);
+            step.note = with_note(&step.note, &entry.expect("a new one"));
         }
         assert_eq!(left(&step), ["unread:q3", "alone:5"]);
     }

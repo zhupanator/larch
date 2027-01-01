@@ -11,9 +11,12 @@ use crate::implement_epic_commands::{
     rule_change,
     session_requests::SKILL,
 };
-use larch_core::implement_epic::{
-    handback::short,
-    table::{Step, StepKind, one_line},
+use larch_core::{
+    implement_epic::{
+        handback::short,
+        table::{Step, StepKind, one_line},
+    },
+    shell_quote,
 };
 use std::path::Path;
 
@@ -185,7 +188,19 @@ impl Driver<'_> {
             "why its result is recorded, and asks for a judgment"
         };
         let mut lines = vec![why.to_owned()];
-        lines.extend(kept.lines.iter().map(|line| format!("line {line}")));
+        for line in &kept.lines {
+            lines.push(format!("line {line}"));
+            let asked = line.strip_prefix("escalate question ");
+            let asked = asked.or_else(|| line.starts_with("split unsettled").then_some(line));
+            let Some(asked) = asked else { continue };
+            lines.extend(self.before(std::slice::from_ref(&step.name), asked)?);
+            lines.push(format!(
+                "decide settle-alone --run {} --step {} --asked {} --decision <what> --why <why>",
+                shell_quote(&self.run_dir()),
+                step.name,
+                shell_quote(asked)
+            ));
+        }
         lines.push(format!(
             "then session --run {} --done {name}",
             self.run_argument()

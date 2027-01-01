@@ -1088,6 +1088,22 @@ fn merge_call_failed(failure: &Failure) -> Landing {
     })
 }
 
+/// Whether the reason `why` of a blocked landing passes by itself: the forge has the PR
+/// in its queue, or didn't tell what it was asked.
+pub(super) fn passes(why: &str) -> bool {
+    let why = why.strip_prefix(NO_RESULT).unwrap_or(why);
+    let rest = why.split_once(' ').map_or("", |(_, rest)| rest);
+    rest.starts_with(QUEUED.trim_start())
+        || rest.starts_with(PR_UNREAD.trim_start())
+        || rest.starts_with(UNREAD_AGAIN.trim_start())
+        || (rest.split_once(' ')).is_some_and(|(_, rest)| rest.starts_with(CHANGE_UNREAD))
+}
+
+/// How the reason begins of a landing that left no result.
+pub(super) const NO_RESULT: &str = "its landing has no result: ";
+pub(super) const PR_UNREAD: &str = " can't be read: ";
+const QUEUED: &str = " is queued at ";
+const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
 /// What begins the reason of a landing that the `reviewed` gate blocked, before
@@ -1586,7 +1602,7 @@ impl Lander<'_> {
                 Ok(Some(self.await_queue(attempt).await?))
             }
             MergeResult::Queued => end(format!(
-                "{} is queued at {}, not at {}",
+                "{}{QUEUED}{}, not at {}",
                 sent.pr, sent.head, attempt.agreed
             )),
             MergeResult::Merged { .. } if agreed => {
@@ -1808,7 +1824,7 @@ impl Lander<'_> {
                 &format!("{head} doesn't make the reviewed change"),
             )),
             Err(error) => Some(Landing::Blocked(format!(
-                "{} {head}: its change can't be read: {error}",
+                "{} {head}: {CHANGE_UNREAD}{error}",
                 attempt.pr
             ))),
         }

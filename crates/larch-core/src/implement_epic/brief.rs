@@ -472,28 +472,35 @@ pub fn owner_brief_number(name: &str) -> Option<u32> {
 }
 
 /// Whether a step's `log.md` holds a line other than the operator's
-/// questions and answers (`ask` and `answer`) and what was decided without them.
+/// questions and answers (`ask` and `answer`).
 #[must_use]
 pub fn logged_work(log: &str) -> bool {
     log.lines()
         .filter(|line| !line.trim().is_empty())
-        .any(|line| {
-            let entry = line
-                .strip_prefix("- ")
-                .and_then(|rest| rest.split_once(' '))
-                .and_then(|(_, rest)| rest.split_once(": "));
-            match entry {
-                Some(("ask" | "answer", _)) => false,
-                Some(("escalate", text)) => !text.starts_with("held for "),
-                Some(("note", text)) => {
-                    let withdrawn = text.split_once(" withdrawn: ");
-                    !text.starts_with(super::deciding::ENTRY)
-                        && !withdrawn
-                            .is_some_and(|(of, _)| of.starts_with('q') && !of.contains(' '))
-                }
-                _ => true,
-            }
-        })
+        .any(|line| !matches!(phase_of(line), Some(("ask" | "answer", _))))
+}
+
+/// The phase of a `log.md` line, and its text.
+fn phase_of(line: &str) -> Option<(&str, &str)> {
+    let (_, rest) = line.strip_prefix("- ")?.split_once(' ')?;
+    rest.split_once(": ")
+}
+
+/// A step's `log.md` without what the run decided about it by itself (#10679): that is
+/// no work of an agent.
+#[must_use]
+pub fn undecided(log: &str) -> String {
+    let decided = |line: &str| match phase_of(line) {
+        Some(("escalate", text)) => text.starts_with("held for "),
+        Some(("note", text)) => {
+            let withdrawn = text.split_once(" withdrawn: ");
+            super::deciding::entry_head(text).is_some()
+                || withdrawn.is_some_and(|(of, _)| of.starts_with('q') && !of.contains(' '))
+        }
+        _ => false,
+    };
+    let kept = log.split_inclusive('\n').filter(|line| !decided(line));
+    kept.collect()
 }
 
 /// The highest owner number a step's log and its owner briefs record:
@@ -2214,6 +2221,12 @@ mod tests {
         assert!(logged_work(
             "- t ask: q1 holds s4: why?\n- t start: s4 own\n"
         ));
+        let alone = "- t escalate: held for s4: x\n- t note: q1 withdrawn: x\n- t note: decided alone 1 (q1): \"a\" b. Why: c\n";
+        assert!(logged_work(alone));
+        assert_eq!(
+            undecided(&format!("{alone}- t start: s4 own\n")),
+            "- t start: s4 own\n"
+        );
     }
 
     fn next(text: &str) -> Option<String> {

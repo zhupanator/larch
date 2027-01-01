@@ -447,7 +447,7 @@ impl<'a> Table<'a> {
     /// Refuse `items` unless each says of every claim beside it whether it is one
     /// defect with it, and beyond that speaks only of items that may be the same.
     /// All such lines are named at once: who is refused twice is replaced.
-    fn admit_same(&self, items: &[Position]) -> Result<(), String> {
+    pub(super) fn admit_same(&self, items: &[Position]) -> Result<(), String> {
         let (mut missing, mut unknown) = (Vec::new(), Vec::new());
         for one in items {
             let of = self.of(one)?;

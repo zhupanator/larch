@@ -248,14 +248,19 @@ mod review_engine_discussion_tests {
             Ok(())
         }
 
-        /// What the reviewer's retry is told of its first answer `items`.
+        /// What Astra's retry is told of its first answer `items`.
         fn correction(&self, items: &str) -> String {
+            self.told(ASTRA, items)
+        }
+
+        /// What the retry of `role` is told of its first answer `items`.
+        fn told(&self, role: &str, items: &str) -> String {
             let table = self.table();
-            let request = &table.requests(&party(ASTRA), 1).expect("asked")[0];
+            let request = &table.requests(&party(role), 1).expect("asked")[0];
             let binding = request.text.lines().next().expect("binding");
             let answer =
                 format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>");
-            let refused = table.take(request, (&party(ASTRA), None), &answer);
+            let refused = table.take(request, (&party(role), None), &answer);
             refused.expect_err("refused").correction()
         }
 
@@ -1133,6 +1138,11 @@ mod review_engine_discussion_tests {
             assert!(told.contains(&format!("R1-B{it:03} B099")), "{told}");
         }
         assert!(!told.contains('…'), "{told}");
+        // No other refusal is without a bound.
+        let text = simple("C1-R1-B001", "no defect") + "known: " + &"x".repeat(1000);
+        let told = Talk::grand().told(GRAND, &text);
+        assert!(told.chars().count() < 700, "{told}");
+        assert!(told.contains("no earlier defect"), "{told}");
     }
 
     /// The names that items get are those that a `same as` line is read by.

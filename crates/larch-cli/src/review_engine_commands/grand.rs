@@ -662,6 +662,7 @@ impl Settling<'_> {
         let claims = RecordRef::of(sorted, &write(sorted)?);
         let discussion = Discussion::new(claims, Party::new(DRIVER)?, seats)?;
         let discussion = discussion.knowing(known(earlier)?)?;
+        let discussion = discussion.beside(&self.snapshot.closed);
         let dir = self.keeper.discussion(self.place.round);
         make(&dir)?;
         keep_evidence(&dir, self.material)?;

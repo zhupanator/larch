@@ -25,7 +25,7 @@ use crate::implement_epic_commands::{
         child_review::Stand,
         dispatch::Effects,
     },
-    reviewing, round_files, write_atomic,
+    reviewing, round_files, round_inputs, write_atomic,
 };
 use crate::review_engine_commands::child_rounds::Child;
 use larch_adapters::GixRepository;
@@ -449,7 +449,15 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
         return Ok(());
     }
     let (changes, _) = with_forge(&run.epic(), async |forge, _| {
-        reviewing::current(forge, prs).await
+        let (changes, pace) = reviewing::current(forge, prs).await?;
+        let files = round_inputs::trusted(dir)?;
+        for change in &changes {
+            let foreign = round_inputs::foreign(forge, run, step, dir, &files, change).await?;
+            if let Some(why) = foreign {
+                return Err(why);
+            }
+        }
+        Ok((changes, pace))
     })?;
     let table = run.table()?;
     let row = named_step(&table, step)?;

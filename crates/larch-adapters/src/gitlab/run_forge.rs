@@ -993,6 +993,7 @@ impl<'a> GitLabRunForge<'a> {
                 .and_then(|item| work_item_resolution(&item, &self.lifecycle, open))
         };
         Ok(Issue {
+            members_only: item.members_only(),
             reference: reference.to_owned(),
             title: item.title,
             body: item.description.unwrap_or_default(),
@@ -1002,7 +1003,6 @@ impl<'a> GitLabRunForge<'a> {
             url: item.web_url,
             author: item.author.as_ref().map(account),
             resolution,
-            members_only: item.confidential != Some(false),
         })
     }
 
@@ -2891,6 +2891,7 @@ impl GitLabRunForge<'_> {
             .map(|issue| {
                 let reference = format!("{project_path}#{}", issue.iid);
                 Ok(Issue {
+                    members_only: issue.members_only(),
                     open: is_open_issue(&issue.state, &reference)?,
                     reference,
                     title: issue.title,
@@ -2900,7 +2901,6 @@ impl GitLabRunForge<'_> {
                     url: issue.web_url,
                     author: issue.author.as_ref().map(account),
                     resolution: None,
-                    members_only: issue.confidential != Some(false),
                 })
             })
             .collect()

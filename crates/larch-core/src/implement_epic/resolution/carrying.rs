@@ -115,9 +115,9 @@ impl Operation {
         all
     }
 
-    fn parts(&self) -> Vec<Part<'_>> {
+    fn parts(&self, of: &Series) -> Vec<Part<'_>> {
         if self.choice != Choice::Document {
-            let private = self.targets.iter().any(|it| it.finding.private);
+            let private = of.has_private() || self.targets.iter().any(|it| it.finding.private);
             let all = plans(&self.weighed, self.choice);
             // Nobody may learn from one project's text what the others keep.
             let text = |it: &Plan| format!("{}\n{}", it.title, it.what);
@@ -155,17 +155,22 @@ impl Operation {
         each.collect()
     }
 
-    /// The children that make this operation in `epic`, whose branches stand at
+    /// The children that make this operation of `of` in `epic`, whose branches stand at
     /// `revisions`. The same operation always gives the same ones. `None` when it
     /// changes no project.
     ///
     /// # Errors
     /// A project without a branch.
-    pub fn children(&self, epic: &str, revisions: &[Revision]) -> Result<Option<Handed>, String> {
+    pub fn children(
+        &self,
+        of: &Series,
+        epic: &str,
+        revisions: &[Revision],
+    ) -> Result<Option<Handed>, String> {
         let place = operation(epic, self.number);
         let defect = ItemId::new(&format!("x{}", self.number))?;
         let (mut findings, mut groups) = (Vec::new(), Vec::new());
-        let parts = self.parts();
+        let parts = self.parts(of);
         let numbers: BTreeMap<&str, u32> = parts.iter().map(|it| it.project).zip(1..).collect();
         for (number, part) in (1..).zip(parts) {
             let own = self.targets.iter().filter(|it| it.project == part.project);
@@ -315,8 +320,9 @@ impl Operation {
     }
 
     /// The title and the text of the issue outside the epic that tells `project` of
-    /// the harm of `of`. A reason that is private stays out of it, and with several
-    /// `projects` each one: nobody gave it for one of them.
+    /// the harm of `of`. A reason that is private stays out of it, and each one where a
+    /// defect of `of` is private, or was, or where the project isn't `alone`: then nobody
+    /// said of which one a reason tells.
     ///
     /// # Errors
     /// No note for the project, and a text whose secrets can't be taken out.
@@ -324,7 +330,7 @@ impl Operation {
         &self,
         of: &Series,
         (epic, project): (&str, &str),
-        projects: &[String],
+        alone: bool,
         marker: &str,
     ) -> Result<(String, String), String> {
         let note = self.note(project);
@@ -342,7 +348,7 @@ impl Operation {
             "\n## Why it is left\n\nEvery choice was judged, in this order. Leaving it does less harm than what else can still be done.\n\n"
         );
         // They are in words for the whole epic, and nothing tells of which project.
-        let fits = |it: &str| projects.len() == 1 && !is_private(it, []);
+        let fits = |it: &str| alone && !of.has_private() && !is_private(it, []);
         for (short, whole) in of.lines() {
             let told = if fits(&whole) { whole } else { short };
             let _ = writeln!(text, "- {}", one_line(&told));

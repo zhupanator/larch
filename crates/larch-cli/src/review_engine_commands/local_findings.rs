@@ -25,7 +25,7 @@ use larch_core::{
         claims::Inventory,
         discussion::{Earlier, Given, Sources},
         left::Carried,
-        localizing::{Locals, as_name, request, take},
+        localizing::{Audience, Locals, as_name, request, take},
         position::Positions,
         record::{Fault, RecordRef},
         rounds::disagreements,
@@ -80,8 +80,15 @@ impl Held<'_> {
     fn words(&self, settlement: &Settlement) -> Result<Option<Request>, String> {
         let projects = projects(&self.inventory.revisions)?;
         with(self, &self.given()?, |it| {
-            request(settlement, it, &projects)
+            request(settlement, it, self.audience(&projects))
         })
+    }
+
+    fn audience<'a>(&'a self, projects: &'a [String]) -> Audience<'a> {
+        Audience {
+            projects,
+            closed: &self.discussion.closed,
+        }
     }
 
     /// The findings of the settled round for each project, or what the driver has
@@ -99,7 +106,8 @@ impl Held<'_> {
             return self.requested(LOCALS_REQUEST, &request).map(Told::Word);
         }
         let all = with(self, &self.given()?, |it| {
-            findings(&settlement, it, locals.as_ref(), &self.discussion.earlier)
+            let told = (locals.as_ref(), &self.discussion.closed[..]);
+            findings(&settlement, it, told, &self.discussion.earlier)
         })?;
         for one in &all {
             let name = format!("findings-{}.json", as_name(&one.project));
@@ -147,7 +155,7 @@ impl Held<'_> {
         let request = (self.words(&settlement)?).ok_or("no finding is to be worded")?;
         unchanged(&self.dir.join(LOCALS_REQUEST), &request)?;
         let projects = projects(&self.inventory.revisions)?;
-        let locals = take(&request, &settlement, &projects, answer);
+        let locals = take(&request, &settlement, self.audience(&projects), answer);
         let locals = locals.map_err(|fault| fault.to_string())?;
         let _held = held_in_turn(self.dir)?;
         match load::<Locals>(self.dir, LOCALS, &settlement.place)? {

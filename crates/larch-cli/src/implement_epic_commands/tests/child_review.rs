@@ -1568,6 +1568,70 @@ pub mod child_review_tests {
         assert_eq!(child.machine.panel.reads().len(), 3);
     }
 
+    /// The reviewers can be given an issue that not everyone who reads the PR can read.
+    /// Then the PR has the names of the review's records.
+    #[test]
+    fn a_pr_shows_a_review_only_of_what_its_readers_can_read() {
+        for (kind, public) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, true), (kind, false)])
+        {
+            let n = names(kind);
+            let child = Child::on(kind);
+            let forge = &child.looped.world.forge;
+            forge.add_project(n.lib);
+            let other = format!("{}#9", n.lib);
+            forge.add_issue(&other, "Limits", "Its limits.");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&format!("{}#5", n.app));
+            let body = &mut issue.expect("issue").body;
+            *body += &format!("\n\nIts limits are in {other}.\n");
+            let settings = state.settings.get_mut(n.lib).expect("project");
+            (settings.public_files, settings.public_items) = (public, public);
+            drop(state);
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            (step.name, step.issue) = ("s2".to_owned(), Some(other));
+            (step.mr, step.head) = (Vec::new(), Vec::new());
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let (child, pr) = child.opened(TEXT);
+            child.asked();
+            let said = said(&child, &pr);
+            assert_eq!(said.contains("src/auth.rs:1"), public, "{said}");
+            let names = posted(&child, &pr);
+            let sorted = names.iter().find(|it| it.ends_with("sorted.json"));
+            let withheld = sorted.expect("named").starts_with("withheld:");
+            assert_eq!(withheld, !public, "{names:?}");
+        }
+    }
+
+    /// Nothing is posted on a PR that is another step's.
+    #[test]
+    fn a_review_takes_no_pr_of_another_step() {
+        for kind in KINDS {
+            let child = Child::on(kind);
+            let pr = child.open(TEXT);
+            child.served();
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            (step.name, step.mr) = ("s2".to_owned(), vec![pr.clone()]);
+            step.head = vec![child.head()];
+            table.steps[0].mr.clear();
+            table.steps[0].head.clear();
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let args = ReviewFirstArgs {
+                prs: vec![pr.clone()],
+                ..child.args()
+            };
+            let why = child.first_by(&args, &[]).map(|it| it.lines);
+            let why = why.expect_err("another's");
+            assert!(why.contains("it is step s2's"), "{why}");
+            assert_eq!(said(&child, &pr), "");
+        }
+    }
+
     /// What tells that the step repairs a private finding, if anything does.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum Told {

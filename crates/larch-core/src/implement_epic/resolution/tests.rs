@@ -586,6 +586,55 @@ mod resolution_tests {
         assert!(run.state().account().left[0].private);
     }
 
+    /// What was said of one defect of a series stays with it, also once that one is gone.
+    #[test]
+    fn each_reader_is_told_of_the_defects_that_are_left_alone() {
+        for kept in [false, true] {
+            let mut both = harm("H", &["a"]);
+            both.open.push(open("K"));
+            both.open[1].finding.private = kept;
+            let mut run = Run::new(&[both]);
+            let number = run.choose("h1", Some(Choice::Repair));
+            let mut checked = run.check(number, false, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                "the second page is open".clone_into(&mut conditions[1].why);
+            }
+            run.add(checked);
+            let number = run.choose("h1", Some(Choice::Smaller));
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions[0].done = false;
+            }
+            run.add(checked);
+            let head = Commit::new(&"a".repeat(40)).expect("commit");
+            let read = [Revision {
+                of: "acme~app@main".to_owned(),
+                base: head.clone(),
+                head,
+            }];
+            let number = run.choose("h1", Some(Choice::Off));
+            let series = run.series("h1");
+            let one = series.operations.last().expect("chosen");
+            assert_eq!(one.targets.len(), 1);
+            let made = one.children(&series, "acme/app#7", &read);
+            let made = made.expect("made").expect("some");
+            assert_eq!(made.findings[0].findings[0].private, kept);
+            run.add(run.check(number, false, &[]));
+            run.choose("h1", None);
+            let series = run.series("h1");
+            let one = series.operations.last().expect("chosen");
+            assert_eq!(one.told_in(), [(APP.to_owned(), false)]);
+            let own = ("acme/app#7", APP);
+            let (_, text) = one.issue(&series, own, true, "it").expect("issue");
+            for words in ["the second page is open", "What remains: as it is"] {
+                assert_eq!(text.contains(words), !kept, "{words}: {text}");
+            }
+            assert!(text.contains("operation 1, `repair`: landed and failed"));
+            let (_, text) = one.issue(&series, own, false, "it").expect("issue");
+            assert!(!text.contains("the second page is open"), "{text}");
+        }
+    }
+
     /// A target that still fails becomes private in every project at once, and in its own
     /// series, also when it is what an earlier remedy did.
     #[test]
@@ -921,9 +970,9 @@ mod resolution_tests {
                 number,
                 writes: writes(Err("its child ended".to_owned())),
             });
-            let one = run.series("h1").operations.remove(0);
-            let made = one
-                .children("acme/app#7", &read)
+            let series = run.series("h1");
+            let made = series.operations[0]
+                .children(&series, "acme/app#7", &read)
                 .expect("made")
                 .expect("some");
             assert_eq!(made.findings.len(), if number == 1 { 2 } else { 1 });
@@ -931,7 +980,7 @@ mod resolution_tests {
             if number < 3 {
                 run.add(again);
             } else {
-                assert!(!one.may_go_on());
+                assert!(!series.operations[0].may_go_on());
                 run.refused(again);
             }
         }

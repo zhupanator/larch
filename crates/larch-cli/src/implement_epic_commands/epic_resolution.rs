@@ -1181,7 +1181,7 @@ impl Job<'_> {
                     self.documented(forge, series, operation, &mut carried)
                         .await
                 } else {
-                    self.remedied(forge, operation, &mut carried).await
+                    self.remedied(forge, series, operation, &mut carried).await
                 };
                 // The others go on.
                 if let Err(why) = done {
@@ -1203,11 +1203,11 @@ impl Job<'_> {
     async fn children(
         &self,
         forge: &dyn RunForge,
-        operation: &Operation,
+        (series, operation): (&Series, &Operation),
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
         let steps = steps_of(self.run, operation.number)?;
-        let Some(handed) = operation.children(&self.epic, &self.reviewed())? else {
+        let Some(handed) = operation.children(series, &self.epic, &self.reviewed())? else {
             return Ok(Some(steps));
         };
         if steps.len() > handed.findings.len() {
@@ -1240,6 +1240,7 @@ impl Job<'_> {
     async fn remedied(
         &self,
         forge: &dyn RunForge,
+        series: &Series,
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<(), String> {
@@ -1250,7 +1251,7 @@ impl Job<'_> {
             carried.ready.push((operation.number, Vec::new()));
             return Ok(());
         }
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let merged = self.taken_back(forge, (&steps, false), carried).await?;
@@ -1377,7 +1378,7 @@ impl Job<'_> {
             Some(Ended::Documented(writes)) => &writes[..],
             _ => &[],
         };
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let mut writes: Vec<Write> = Vec::new();
@@ -1517,7 +1518,8 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
+        let alone = self.projects().len() == 1 && self.snapshot.closed.is_empty();
+        let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),

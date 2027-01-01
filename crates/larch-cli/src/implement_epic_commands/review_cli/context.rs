@@ -7,7 +7,7 @@
 //! with its machine, the next call reads them anew.
 
 use super::Files;
-use crate::implement_epic_commands::{Run, locks, read_file};
+use crate::implement_epic_commands::{Run, locks, read_file, round_files::names_in};
 use larch_core::{
     implement_epic::{
         forge::{Comment, FailureKind, Issue, RunForge},
@@ -37,6 +37,27 @@ pub async fn of_round(
         locks::create(&path, &text)?;
     }
     serde_json::from_str(&read_file(&path)?).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The issues beside its own that the reviewers of `step` were given in any round.
+///
+/// # Errors
+/// A record of them that can't be read.
+pub fn others(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let dir = run.step_dir(step)?;
+    let mut all = Vec::new();
+    for name in names_in(&dir)? {
+        if !(name.starts_with("context-") && name.ends_with(".json")) {
+            continue;
+        }
+        let failed = |error| format!("{}: {error}", dir.join(&name).display());
+        let files: Files = serde_json::from_str(&read_file(&dir.join(&name))?).map_err(failed)?;
+        let lists = files.iter().filter(|(name, _)| name == "issues");
+        let lines = lists.flat_map(|(_, list)| list.lines());
+        let given = lines.filter_map(|it| it.strip_prefix("issue-")?.split_once(' '));
+        all.extend(given.map(|(_, reference)| reference.to_owned()));
+    }
+    Ok(all)
 }
 
 async fn read(

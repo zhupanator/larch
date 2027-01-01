@@ -14,6 +14,7 @@ use super::{
     lasting,
     lift_carry::{Bare, target_of},
     one_owner, programs, read_file,
+    readers::reads_review,
     recovering::earlier_dirs,
     red_round, relocating, remainders,
     repair_children::is_kept_private,
@@ -761,7 +762,15 @@ async fn for_readers<'a>(
     agreed: &'a Agreed,
 ) -> Result<Cow<'a, Left>, String> {
     let table = run.table()?;
-    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await? {
+    let prs: Vec<String> = agreed
+        .left
+        .revisions
+        .iter()
+        .map(|it| it.of.clone())
+        .collect();
+    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await?
+        || !reads_review(forge, run, (step, &prs), pr).await?
+    {
         return Ok(Cow::Owned(agreed.left.without_words()));
     }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;

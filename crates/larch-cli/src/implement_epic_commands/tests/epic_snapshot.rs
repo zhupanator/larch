@@ -678,6 +678,48 @@ pub(super) mod epic_snapshot_tests {
         );
     }
 
+    /// An issue of another project is read only where everyone can read it, and the
+    /// snapshot names what not everyone in each project can read.
+    #[test]
+    fn a_snapshot_tells_what_not_everyone_can_read() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let review = Review::landed(kind);
+            let (app, lib) = review.projects();
+            let forge = &review.epic.looped.world.forge;
+            let group = app.split_once('/').expect("a group").0;
+            let (open, closed) = (format!("{group}/open"), format!("{group}/closed"));
+            for project in [&open, &closed] {
+                forge.add_project(project);
+                forge.add_issue(&format!("{project}#9"), "Limits", "Its limits.\n");
+            }
+            let mut state = forge.state();
+            for project in [&closed, lib] {
+                let settings = state.settings.get_mut(project).expect("project");
+                (settings.public_files, settings.public_items) = (false, false);
+            }
+            drop(state);
+            review.issue(&format!("{app}#3"), |it| {
+                it.body = format!("After {open}#9 and {closed}#9.\n");
+            });
+            let lines = review.freeze(1, "");
+            let left = value(&lines, "left-out ");
+            assert!(left.starts_with(&format!("{closed}#9: ")), "{lines:?}");
+            let snapshot = review.snapshot(1);
+            let sources = &snapshot.gathered.sources;
+            let is_read = |name: &str| sources.iter().any(|it| it.reference == name);
+            assert!(is_read(&format!("{open}#9")) && !is_read(&format!("{closed}#9")));
+            assert!(
+                snapshot.closed.contains(&format!("{lib}#4")),
+                "{:?}",
+                snapshot.closed
+            );
+            assert!(!snapshot.closed.contains(&format!("{app}#3")));
+            // Nobody knows who can read a group's epic.
+            let epic = review.epic.run.epic();
+            assert_eq!(snapshot.closed.contains(&epic), epic.contains('&'));
+        }
+    }
+
     /// What somebody else did to a line of the epic is there as context, with its patch.
     #[test]
     fn a_later_edit_of_others_is_frozen_with_its_patch() {

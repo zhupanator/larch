@@ -182,6 +182,7 @@ mod epic_snapshot_tests {
             later: Vec::new(),
             told: Vec::new(),
             touches: Vec::new(),
+            closed: Vec::new(),
             missing: Vec::new(),
         }
     }
@@ -1243,7 +1244,29 @@ After the list.
         };
         assert!(!of(code.clone()).is_about_words());
         code.due.failure = "the PR description is wrong".to_owned();
-        assert!(of(code).is_about_words());
+        assert!(of(code.clone()).is_about_words());
+        // Code can handle such words too.
+        code.due.evidence = evidence.clone();
+        for failure in [
+            "the renderer truncates the PR body",
+            "the merge request's title loses its number",
+            "the generated commit message is empty",
+        ] {
+            code.due.failure = failure.to_owned();
+            assert!(!of(code.clone()).is_about_words(), "{failure}");
+            let why = format!("{failure}\ncode a/app@src/a.rs:3: it cuts\nRequired: all of it");
+            let open = |why: String| Carried {
+                what: Handed::Open(Open {
+                    item: ItemId::new("s1.q3").expect("an item"),
+                    severity: Severity::Blocking,
+                    why,
+                }),
+                ..of(code.clone())
+            };
+            assert!(!open(why).is_about_words(), "{failure}");
+            let why = format!("{failure}\ncontract a/app+3: it says so\nRequired: all of it");
+            assert!(open(why).is_about_words(), "{failure}");
+        }
         let left = Left {
             place: Place {
                 unit: Unit::Child {

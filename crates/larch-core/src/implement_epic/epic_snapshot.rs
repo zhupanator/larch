@@ -33,7 +33,8 @@ use crate::{
         localizing::{MARK, as_name},
         record::Record,
         subject::{
-            Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
+            Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Place, Revision, Unit,
+            distinct, filled,
         },
     },
     text::balanced_fence_line_indices,
@@ -925,11 +926,18 @@ static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 
 impl Carried {
     /// Whether it asks about what a pull request or a commit says of itself. Only the
-    /// failure tells that, as the earlier review put it: not the evidence, nor what the
-    /// author says of a repair.
+    /// failure tells that, as the earlier review put it, and no code or test was shown
+    /// for it: code can handle such words too.
     #[must_use]
     pub fn is_about_words(&self) -> bool {
+        let is_of_code = |kind: &str| ["code", "test"].contains(&kind);
         let asks = match &self.what {
+            Handed::Repair(repair)
+                if (repair.due.evidence.iter())
+                    .any(|it| matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test)) =>
+            {
+                return false;
+            }
             Handed::Named(name) => name.clone(),
             Handed::Repair(repair) => repair.due.failure.clone(),
             Handed::Disagreement(one) => one.about.join("\n"),
@@ -938,6 +946,9 @@ impl Carried {
                 let kinds = ["code", "test", "contract", "run"];
                 let is_evidence =
                     |line: &&str| line.split(' ').next().is_some_and(|it| kinds.contains(&it));
+                if (failure.lines()).any(|it| it.split(' ').next().is_some_and(is_of_code)) {
+                    return false;
+                }
                 let lines: Vec<&str> = failure.lines().filter(|it| !is_evidence(it)).collect();
                 lines.join("\n")
             }
@@ -1460,6 +1471,10 @@ pub struct Snapshot {
     /// In a later cycle, the interfaces that the last one's map has and that
     /// the changes since touch.
     pub touches: Vec<Interface>,
+    /// The sources that not everyone can read in each project that the epic lands in, by
+    /// their references: one whose readers nobody knows is among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     pub missing: Vec<Missing>,
 }
 

@@ -15,6 +15,7 @@ use super::{
         recovering::earlier_dirs,
         review_cli::{ReviewClone, context},
         round_files::write_durable,
+        round_inputs,
     },
     child_requests::Commits,
     dispatch::{Effects, LOCK, START_LOCK, under_way},
@@ -127,7 +128,7 @@ impl Inputs {
 /// `known`.
 ///
 /// # Errors
-/// One that can't be read.
+/// One that can't be read, or that nothing shows to be the step's.
 pub async fn opened(
     forge: &dyn RunForge,
     run: &Run,
@@ -143,12 +144,19 @@ pub async fn opened(
             prs.push(pr.clone());
         }
     }
+    let dir = run.step_dir(&args.step)?;
+    let files = round_inputs::trusted(&dir)?;
     let mut found = Vec::new();
     for pr in prs {
         let change = forge.read_change(&pr).await;
         let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
         if change.state != ChangeState::Open {
             continue;
+        }
+        // The review is posted there before anything else asks whose it is.
+        let foreign = round_inputs::foreign(forge, run, &args.step, &dir, &files, &change).await?;
+        if let Some(why) = foreign {
+            return Err(why);
         }
         let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
         let opened = Opened {

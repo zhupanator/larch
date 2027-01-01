@@ -962,10 +962,16 @@ project. The owner of the posts is
 records are made is in [Protocol 3's
 discussion](../implement-epic.md#protocol-3s-discussion).
 
+Words go only where each reader of the target can already read their source. A
+project, an issue or an epic whose readers the forge doesn't tell counts as
+private, so a group's epic does here.
+
 A project's record holds nothing of another project of the epic. Where there
-are several, no settled text is copied: the driver words each finding anew for
-each project, and a text that names another project or a file of its tree is
-refused. That check reads names. Whether the words give away more is left to the
+are several, or not everyone in the one can read each text that the reviewers
+were given, no settled text is copied: the driver words each finding anew for
+each project. A text that names another project or a file of its tree is
+refused, and so is evidence of any kind that doesn't name its own project. That
+check reads names. Whether the words give away more is left to the
 driver, whom the brief forbids it. A record names the epic, the project's own
 branches and commits, and names of defects such as `C1-R1-B002`, which say
 nothing by themselves.

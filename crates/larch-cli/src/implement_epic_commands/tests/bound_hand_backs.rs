@@ -16,6 +16,7 @@ mod bound_hand_backs_tests {
     use larch_core::implement_epic::{
         advance::HEADINGS,
         forge::ChangeState,
+        handback::recording::digest,
         requests::{Back, Cause, Request},
         skill_step::parse_for,
         table::{Step, StepKind, StepState, WaitingKind},
@@ -105,6 +106,59 @@ mod bound_hand_backs_tests {
             let lines = record(&host, "skill-record", "k").expect("another stop");
             assert!(lines.contains(&"question q2".to_owned()), "{lines:?}");
             assert_eq!(questions(&host), ["q2"]);
+            // One row for each of the two hand-backs, however often they were recorded,
+            // and also where the receipt of the last was never written.
+            let step = host.step_dir("k");
+            let rows = || {
+                let ledger = fs::read_to_string(step.join("handbacks.tsv"));
+                ledger.expect("ledger").lines().count()
+            };
+            assert_eq!(rows(), 3);
+            let receipts = fs::read_to_string(step.join("recorded.tsv")).expect("receipts");
+            let last = digest(&fs::read(step.join("handback.md")).expect("hand-back"));
+            let cut = receipts.find(&last).expect("its receipt");
+            fs::write(step.join("recorded.tsv"), &receipts[..cut]).expect("cut off");
+            record(&host, "skill-record", "k").expect("recorded again");
+            assert_eq!(rows(), 3);
+        }
+    }
+
+    /// A skill's hand-back that is recorded again once its step has another
+    /// request changes nothing of that: neither its slot nor what it settles.
+    #[test]
+    fn a_skills_old_result_leaves_its_successor_at_work() {
+        for kind in KINDS {
+            for old in ["finished: no\nwaiting for: lane 2\n", "finished: yes\n"] {
+                let host = Host::new(kind, &[("a", "-")]);
+                let mut table = host.run.table().expect("table");
+                let mut skill = Step::new("k", StepKind::Skill, None);
+                skill.state = StepState::Doing;
+                skill.note = "skill: release".to_owned();
+                table.steps.push(skill);
+                host.run.save_table(&table).expect("table");
+                let host = host.begun();
+                let first = request(&host, "k", SKILL);
+                write(&host, "k", &first, old);
+                record(&host, "skill-record", "k").expect("recorded");
+                let second = request(&host, "k", SKILL);
+                let mut lists = host.run.lists().expect("lists");
+                lists.running = vec!["k".to_owned()];
+                host.run.save_lists(&lists).expect("lists");
+                let mut table = host.run.table().expect("table");
+                table.get_mut("k").expect("k").state = StepState::Doing;
+                host.run.save_table(&table).expect("table");
+                let lines = record(&host, "skill-record", "k").expect("replay");
+                assert!(lines[0].starts_with("replay k: "), "{lines:?}");
+                assert!(lines[0].contains(&second), "{lines:?}");
+                assert_eq!(host.run.lists().expect("lists").running, ["k"]);
+                assert_eq!(host.run.table().expect("table"), table);
+                let step = host.step_dir("k");
+                let ledger = fs::read_to_string(step.join("handbacks.tsv")).expect("ledger");
+                assert_eq!(ledger.lines().count(), 2, "{ledger}");
+                write(&host, "k", &second, "finished: no\nwaiting for: lane 3\n");
+                record(&host, "skill-record", "k").expect("its own");
+                assert_eq!(settled_request(&host.run, &step), Ok(Some(second)));
+            }
         }
     }
 

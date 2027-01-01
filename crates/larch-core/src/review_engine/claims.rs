@@ -211,6 +211,19 @@ impl Proposal<'_> {
 }
 
 impl Claim {
+    /// Another finder raised it too. One of them is enough to call it `older`, and all
+    /// have to say that it lies `beside` the repairs.
+    fn also(&mut self, older: Option<String>, beside: Option<String>) {
+        self.older = match (self.older.take(), older) {
+            (Some(before), Some(older)) if before != older => Some(format!("{before}\n{older}")),
+            (before, older) => before.or(older),
+        };
+        self.beside = match (self.beside.take(), beside) {
+            (Some(before), Some(beside)) if before != beside => Some(format!("{before}\n{beside}")),
+            (before, beside) => before.and(beside),
+        };
+    }
+
     /// Whether a judge decides it.
     #[must_use]
     pub fn is_new(&self) -> bool {
@@ -401,12 +414,6 @@ fn check_calls(
     })
 }
 
-/// What two finders say of one claim, where they say it in different words.
-fn said_twice(one: &Option<String>, other: &Option<String>) -> Option<String> {
-    let (one, other) = (one.as_ref()?, other.as_ref()?);
-    (one != other).then(|| format!("{one}\n{other}"))
-}
-
 impl Inventory {
     /// The undecided claims of `proposals`, all that the calls `answered` raised
     /// in the round `place`. Those of the same place and the same failure text,
@@ -504,12 +511,7 @@ impl Inventory {
                 if !claim.texts.contains(&text) {
                     claim.texts.push(text);
                 }
-                // One finder is enough to call it older, and all have to call it beside.
-                claim.older = said_twice(&claim.older, &older)
-                    .or(claim.older.take())
-                    .or(older);
-                claim.beside =
-                    said_twice(&claim.beside, &beside).or(claim.beside.take().and(beside));
+                claim.also(older, beside);
                 continue;
             }
             seen.insert(key, claims.len());

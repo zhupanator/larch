@@ -1001,8 +1001,7 @@ pub fn description_file(pr: &str) -> String {
 }
 
 fn source_file(source: &Source) -> String {
-    let name = source.reference.replace(['/', '#', '&', '!'], "~");
-    format!("epic/sources/{name}.md")
+    format!("epic/sources/{}", source.file())
 }
 
 /// The files of [`material`] whose sentences are requirements. An issue that is

@@ -2029,9 +2029,8 @@ impl Driver<'_> {
         Ok(act.filter(|act| !declined.iter().any(|one| one.bars(&act.key))))
     }
 
-    /// The file of the continuation that this session was given and hasn't read, or `None`
-    /// within for the epic's own.
-    fn unread(&self) -> Result<Option<Option<String>>, String> {
+    /// The continuation that this session was given and hasn't read.
+    fn unread(&self) -> Result<Option<Unread>, String> {
         let (session, key) = self.run.session();
         let issued = match loop_of(self.run) {
             Some(dir) => ledger(&dir)?.into_iter().find(|row| row.id == key),
@@ -2041,19 +2040,20 @@ impl Driver<'_> {
             .map(|row| row.continuation)
             .filter(|file| !matches!(file.as_str(), "-" | "epic" | ""));
         let given = session > 1 || file.is_some() || !self.run.read(EPIC_CONTINUATION).is_empty();
-        Ok((given && !self.run.exists(CONTINUATION_READ)).then_some(file))
+        Ok((given && !self.run.exists(CONTINUATION_READ))
+            .then(|| file.map_or(Unread::OfEpic, Unread::File)))
     }
 
     /// The act that has the session read its continuation.
     fn continuation(&self) -> Result<Option<Act>, String> {
-        let Some(file) = self.unread()? else {
+        let Some(unread) = self.unread()? else {
             return Ok(None);
         };
         let run = self.run_argument();
-        let command = file.map_or_else(
+        let command = unread.file().map_or_else(
             || format!("command continuation-read --run {run}"),
             |file| {
-                let file = shell_quote(&file);
+                let file = shell_quote(file);
                 format!("command continuation-read --run {run} --file {file}")
             },
         );
@@ -2976,6 +2976,22 @@ fn subject(key: &str) -> &str {
     of_job
         .or_else(|| Request::named(name).map(|(step, _)| step))
         .unwrap_or(name)
+}
+
+/// A continuation that a session was given.
+enum Unread {
+    OfEpic,
+    /// That of this file.
+    File(String),
+}
+
+impl Unread {
+    fn file(&self) -> Option<&str> {
+        match self {
+            Self::OfEpic => None,
+            Self::File(file) => Some(file),
+        }
+    }
 }
 
 /// Whom the agent of `request` works for, by a name that every session gives it.

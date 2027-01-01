@@ -294,8 +294,8 @@ impl Driver<'_> {
         let file = self.run.dir.join("continue.md");
         let path = file.display().to_string();
         // The entries that the session was given and didn't read are the next one's.
-        if let Some(file) = self.unread()? {
-            let (text, _) = carrying::given(self.run, file.as_deref().map(Path::new))?;
+        if let Some(unread) = self.unread()? {
+            let (text, _) = carrying::given(self.run, unread.file().map(Path::new))?;
             self.run.write(CONTINUED, &text.unwrap_or_default())?;
         }
         // The continuation says what the checkpoint asks for, and the epic has the

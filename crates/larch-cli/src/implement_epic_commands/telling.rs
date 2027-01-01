@@ -11,28 +11,98 @@ use super::{
     deciding_alone::is_operators,
     granting::read_ledger,
     issuing::occurrence,
-    ledger::questions,
     lifting::loop_dir,
     operator_answers::{hold_ledger, lift_begun, pending, running, withdrawn},
     write_atomic,
 };
 use larch_core::implement_epic::{
-    evidence::Evidence, looping::tab_question_line, operator_answers::Answered, protocol,
+    evidence::Evidence,
+    looping::tab_question_line,
+    operator_answers::{Answered, answerable},
+    protocol,
+    records::is_session_key,
     table::WaitingRow,
 };
 use std::path::Path;
 
-/// The loop directory's file of how far each question came: its ref, when it was asked,
-/// one of the two words below and the id of the session that did it.
+/// The loop directory's file of the questions that the operator was asked: the ref, when
+/// it was asked, and the id of the session that told it, or [`AT_END`]. What a session
+/// told holds for that session alone, so the next one tells again what got lost.
 const TOLD: &str = "told-questions.tsv";
-/// Its message was handed over. Only the next session hands it over again.
-const SHOWN: &str = "shown";
-/// Its message was sent, or the session's end asked it.
-const PASSED: &str = "passed";
+/// The last end put it to the operator: no session tells it before its own end.
+const AT_END: &str = "end";
+
+/// A line of [`TOLD`].
+struct Told {
+    reference: String,
+    since: String,
+    by: By,
+}
+
+/// Who told the operator of a question.
+#[derive(PartialEq, Eq)]
+enum By {
+    Session(String),
+    End,
+}
+
+impl Told {
+    fn new(row: &WaitingRow, by: By) -> Self {
+        Self {
+            reference: row.reference.clone(),
+            since: row.since.clone(),
+            by,
+        }
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let [reference, since, by] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
+        let by = match by {
+            AT_END => By::End,
+            id => By::Session(Some(id).filter(|id| is_session_key(id))?.to_owned()),
+        };
+        Some(Self {
+            reference: Some(reference).filter(|it| !it.is_empty())?.to_owned(),
+            since: since.to_owned(),
+            by,
+        })
+    }
+
+    fn line(&self) -> String {
+        let by = match &self.by {
+            By::Session(id) => id,
+            By::End => AT_END,
+        };
+        format!("{}\t{}\t{by}\n", self.reference, self.since)
+    }
+}
+
+/// The lines of the loop in `dir`.
+fn read_told(dir: &Path) -> Result<Vec<Told>, String> {
+    let file = dir.join(TOLD);
+    let text = read_ledger(&file)?;
+    let lines = text.split_inclusive('\n');
+    lines
+        .map(|line| line.strip_suffix('\n').and_then(Told::parse))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("{}: a line of it can't be read", file.display()))
+}
+
+fn write_told(dir: &Path, told: &[Told]) -> Result<(), String> {
+    let text: String = told.iter().map(Told::line).collect();
+    write_atomic(&dir.join(TOLD), &text)
+}
 
 /// Those of `rows`, questions of `run` of the loop in `dir`, that still wait for the
 /// operator's answer. The caller holds the loop's ledger lock.
-fn unanswered(dir: &Path, run: &Run, rows: Vec<WaitingRow>) -> Result<Vec<WaitingRow>, String> {
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn unanswered(
+    dir: &Path,
+    run: &Run,
+    rows: Vec<WaitingRow>,
+) -> Result<Vec<WaitingRow>, String> {
     let answered = Evidence::<Answered>::read(dir)?;
     let mut open = Vec::new();
     for row in rows {
@@ -49,10 +119,10 @@ fn unanswered(dir: &Path, run: &Run, rows: Vec<WaitingRow>) -> Result<Vec<Waitin
 }
 
 /// The questions of `run` that are the operator's, answered or not.
-fn asked(run: &Run) -> Vec<WaitingRow> {
-    let mut rows = questions(Some(&run.dir));
-    rows.retain(|row| is_operators(run, row));
-    rows
+fn asked(run: &Run) -> Result<Vec<WaitingRow>, String> {
+    let mut rows = run.waiting()?;
+    rows.retain(|row| answerable(row.kind) && is_operators(run, row));
+    Ok(rows)
 }
 
 /// The questions of `run` that its loop's driver is to be told of now.
@@ -63,17 +133,12 @@ pub(super) fn due(run: &Run, pace: &Pace) -> Result<Vec<WaitingRow>, String> {
     let Some(dir) = loop_dir(run) else {
         return Ok(Vec::new());
     };
-    let told = read_ledger(&dir.join(TOLD))?;
-    let own = run.session().1;
-    let mut rows = asked(run);
+    let (told, own) = (read_told(&dir)?, By::Session(run.session().1));
+    let mut rows = asked(run)?;
     rows.retain(|row| {
-        let mark = format!("{}\t{}\t", row.reference, row.since);
-        let came = |line: &str| {
-            line.strip_prefix(&mark)
-                .and_then(|rest| rest.split_once('\t'))
-                .is_some_and(|(word, by)| word == PASSED || by == own)
-        };
-        !told.lines().any(came)
+        let is_it = |it: &Told| it.reference == row.reference && it.since == row.since;
+        let holds = |it: &Told| it.by == By::End || it.by == own;
+        !told.iter().any(|it| is_it(it) && holds(it))
     });
     if rows.is_empty() {
         return Ok(rows);
@@ -82,7 +147,7 @@ pub(super) fn due(run: &Run, pace: &Pace) -> Result<Vec<WaitingRow>, String> {
     unanswered(&dir, run, rows)
 }
 
-/// Note that the message of `rows` is handed over.
+/// Note that `run`'s session hands over the message of `rows`.
 ///
 /// # Errors
 /// Names the record when it can't be read or written, or the ledger lock.
@@ -91,62 +156,42 @@ pub(super) fn handed_over(run: &Run, rows: &[WaitingRow], pace: &Pace) -> Result
         return Ok(());
     };
     let _lock = hold_ledger(pace, &dir)?;
-    note(&dir, run, rows, SHOWN)
-}
-
-fn note(dir: &Path, run: &Run, rows: &[WaitingRow], word: &str) -> Result<(), String> {
-    let mut told = read_ledger(&dir.join(TOLD))?;
+    let mut told = read_told(&dir)?;
     let own = run.session().1;
-    for row in rows {
-        told.push_str(&format!(
-            "{}\t{}\t{word}\t{own}\n",
-            row.reference, row.since
-        ));
-    }
-    write_atomic(&dir.join(TOLD), &told)
+    let new = |row| Told::new(row, By::Session(own.clone()));
+    told.extend(rows.iter().map(new));
+    write_told(&dir, &told)
 }
 
-/// Note that the message this session handed over was sent.
+/// Note what the end of `run`'s session put to the operator: its questions if it `asks`,
+/// else nothing, so that the next session tells of what is still open. The caller holds
+/// the ledger lock.
 ///
 /// # Errors
-/// As [`handed_over`].
-pub(super) fn passed(run: &Run, pace: &Pace) -> Result<(), String> {
-    let Some(dir) = loop_dir(run) else {
-        return Ok(());
-    };
-    let _lock = hold_ledger(pace, &dir)?;
-    let told = read_ledger(&dir.join(TOLD))?;
-    let own = run.session().1;
-    let sent = told.replace(
-        &format!("\t{SHOWN}\t{own}\n"),
-        &format!("\t{PASSED}\t{own}\n"),
-    );
-    write_atomic(&dir.join(TOLD), &sent)
-}
-
-/// Note that the end of `run`'s session asked its questions, under the ledger lock that
-/// the caller holds.
-///
-/// # Errors
-/// Names the record when it can't be read or written.
-pub(super) fn asked_at_end(dir: &Path, run: &Run) -> Result<(), String> {
+/// Names a record that can't be read or written.
+pub(super) fn ended(dir: &Path, run: &Run, asks: bool) -> Result<(), String> {
     if !run.protocol().is_ok_and(protocol::drives_session) {
         return Ok(());
     }
-    note(dir, run, &asked(run), PASSED)
+    let rows = if asks { asked(run)? } else { Vec::new() };
+    let told: Vec<Told> = rows.iter().map(|row| Told::new(row, By::End)).collect();
+    write_told(dir, &told)
 }
 
-/// `loop-answer --open`: a line for each question that the running session of the loop in
-/// `dir` waits for, as its end would print it, or `none`.
+/// `loop-answer --open`: a line for each question of `named`, refs with commas between,
+/// that the running session of the loop in `dir` waits for, as its end would print it, or
+/// `none`.
 ///
 /// # Errors
 /// Names a record that can't be read, or the ledger lock.
-pub(super) fn open_lines(dir: &Path, pace: &Pace) -> Result<Vec<String>, String> {
+pub(super) fn open_lines(dir: &Path, named: &str, pace: &Pace) -> Result<Vec<String>, String> {
     let _lock = hold_ledger(pace, dir)?;
     let rows = match running(dir)? {
         Some((_, Some(dir_of_run))) => {
             let run = Run { dir: dir_of_run };
-            unanswered(dir, &run, asked(&run))?
+            let mut rows = asked(&run)?;
+            rows.retain(|row| named.split(',').any(|name| name.trim() == row.reference));
+            unanswered(dir, &run, rows)?
         }
         _ => Vec::new(),
     };

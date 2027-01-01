@@ -867,11 +867,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 367
-root-max-tokens = 7684
-root-max-content-tokens = 7655
+root-max-tokens = 7703
+root-max-content-tokens = 7673
 closure-max-lines = 367
-closure-max-tokens = 7684
-closure-max-content-tokens = 7655
+closure-max-tokens = 7703
+closure-max-content-tokens = 7673
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"

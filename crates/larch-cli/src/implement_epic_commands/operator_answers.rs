@@ -555,42 +555,38 @@ pub(super) fn running(dir: &Path) -> Result<Option<(u32, Option<PathBuf>)>, Stri
 /// and no `asked.tsv`), among the question and person rows of that
 /// session's run. A person row's question is its `why` (#9408).
 fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
-    match running(dir)? {
-        Some((n, run)) => {
-            let run = run.ok_or_else(|| {
-                format!(
-                    "{} asked no question, and session {n} has no run under way to answer one in",
-                    dir.display()
-                )
-            })?;
-            let row = questions(Some(&run))
-                .into_iter()
-                .find(|row| row.reference == reference)
-                .ok_or_else(|| {
-                    format!(
-                        "session {n}'s run asks no {reference}: {}/waiting.tsv has no such question or person row",
-                        run.display()
-                    )
-                })?;
-            Ok(Found {
-                asked: occurrence(dir, Some(&run), &row)?,
-                question: row.why,
-                run: Some(run),
-            })
-        }
-        None => {
-            let rows = parse_asked(&read(dir, ASKED))?;
-            let row = rows
-                .into_iter()
-                .find(|row| row.reference == reference)
-                .ok_or_else(|| format!("the last end asked no {reference}"))?;
-            Ok(Found {
-                asked: occurrence_asked(dir, &row)?,
-                question: row.question,
-                run: None,
-            })
-        }
-    }
+    let Some((n, run)) = running(dir)? else {
+        let rows = parse_asked(&read(dir, ASKED))?;
+        let row = rows
+            .into_iter()
+            .find(|row| row.reference == reference)
+            .ok_or_else(|| format!("the last end asked no {reference}"))?;
+        return Ok(Found {
+            asked: occurrence_asked(dir, &row)?,
+            question: row.question,
+            run: None,
+        });
+    };
+    let run = run.ok_or_else(|| {
+        format!(
+            "{} asked no question, and session {n} has no run under way to answer one in",
+            dir.display()
+        )
+    })?;
+    let row = questions(Some(&run))
+        .into_iter()
+        .find(|row| row.reference == reference)
+        .ok_or_else(|| {
+            format!(
+                "session {n}'s run asks no {reference}: {}/waiting.tsv has no such question or person row",
+                run.display()
+            )
+        })?;
+    Ok(Found {
+        asked: occurrence(dir, Some(&run), &row)?,
+        question: row.why,
+        run: Some(run),
+    })
 }
 
 /// Protocol 2's `loop-answer`: record `answer` verbatim, with the question

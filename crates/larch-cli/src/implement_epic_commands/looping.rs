@@ -918,7 +918,8 @@ pub fn record_answer(
 
 pub fn answer(args: &LoopAnswerArgs) -> Verb {
     let (Some(reference), Some(answer)) = (&args.reference, &args.answer) else {
-        return super::telling::open_lines(&args.dir, &Pace::real()).map(Outcome::ok);
+        let of = args.open.as_deref().unwrap_or_default();
+        return super::telling::open_lines(&args.dir, of, &Pace::real()).map(Outcome::ok);
     };
     Ok(Outcome::ok(record_answer_from(
         &args.dir,

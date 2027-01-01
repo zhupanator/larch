@@ -43,7 +43,7 @@ use larch_core::implement_epic::{
         render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    parse_utc, read_optional,
+    parse_utc, protocol, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars},
     table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for},
@@ -367,7 +367,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
         is_any |= row.is_some();
         if let Some((costs, bad)) = costs {
             let gap = |(_, what): &(String, String)| what.clone();
-            let missing = costs.missing.iter().filter(|(item, _)| item == "-");
+            let missing = costs.missing.iter();
             sessions.push(Charged {
                 key: key.clone(),
                 missing: missing.map(gap).chain(bad).collect(),
@@ -379,8 +379,9 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
     if !is_any {
         return "spend\tnone".to_owned();
     }
-    // A session whose rows are missing may have charged any step, or none.
+    // A row that is missing may be of any step, so nobody can count them.
     let is_whole = sessions.len() == gathered.sessions.len()
+        && sessions.iter().all(|one| one.missing.is_empty())
         && !gathered.faults.iter().any(|fault| fault.unreadable);
     let steps = table.filter(|_| is_whole).map_or_default(|table| {
         let names: Vec<&str> = table.steps.iter().map(|step| step.name.as_str()).collect();
@@ -1488,8 +1489,9 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
 /// Keep the question rows of the session's `run` for the operator's answers
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
-/// `answers.md`. The rows kept.
-fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, String> {
+/// `answers.md`. Those that the operator is still to answer, and whether the next
+/// session can go on with an answer that came too late for this one (#10686).
+fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bool), String> {
     let mut asked = questions(run);
     if let (Some(run), false) = (run, asked.is_empty()) {
         let mut kept = asked_rows(&asked, &run.display().to_string());
@@ -1510,7 +1512,14 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, Str
     // The next session decides by itself what is no wall (#10679).
     let own = run.and_then(|run| Run::open(run).ok());
     asked.retain(|row| own.as_ref().is_none_or(|run| is_operators(run, row)));
-    Ok(asked)
+    let Some(run) = own.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
+        return Ok((asked, false));
+    };
+    let all = asked.len();
+    let open = super::telling::unanswered(dir, &run, asked)?;
+    // An approval that isn't back ends each session before it reads an answer.
+    let goes_on = open.len() < all && run.read_kept(APPROVALS_LEFT)?.trim().is_empty();
+    Ok((open, goes_on))
 }
 
 /// Session `n`'s run, whose questions `loop-end` keeps and `loop-answer`
@@ -2041,10 +2050,7 @@ fn conclude_as(
     if let Some(file) = continuation {
         rows[at].continuation = file;
     }
-    keep_stop(dir, &rows[at], ended.as_deref(), stop)?;
-    if let Some(run) = ended.filter(|_| lines[0].starts_with("ask\t")) {
-        super::telling::asked_at_end(dir, &Run { dir: run })?;
-    }
+    keep_stop(dir, &rows[at], (ended, lines[0].starts_with("ask\t")), stop)?;
     if let Some((_, keep_lines)) = relocated {
         keep_lines(&lines)?;
     }
@@ -2082,19 +2088,23 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
 
 /// Keep why the end of the session `row` stopped a loop that would go on, if
 /// it did. A `blocked` end stopped so, or any after a move, asked none of the
-/// questions of `run`, which are held back for the resumed loop.
+/// questions of `run`, which are held back for the resumed loop. One that `asks` put
+/// them to the operator, and after any other the next session tells of them.
 fn keep_stop(
     dir: &Path,
     row: &LedgerRow,
-    run: Option<&Path>,
+    (run, asks): (Option<PathBuf>, bool),
     stop: Option<&str>,
 ) -> Result<(), String> {
+    if let Some(run) = run.clone() {
+        super::telling::ended(dir, &Run { dir: run }, asks)?;
+    }
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
     };
     let unasked = why == MOVED || row.verdict == SessionVerdict::Blocked.as_str();
     if let (Some(run), true) = (run, unasked) {
-        super::issuing::hold_back(dir, run)?;
+        super::issuing::hold_back(dir, &run)?;
     }
     write_atomic(&dir.join(STOPPED), &format!("{} {why}\n", row.id))
 }
@@ -2107,7 +2117,7 @@ fn verdict_lines(
     dir: &Path,
     handback: &SessionHandback,
     cancel: bool,
-    keep: impl Fn() -> Result<Vec<WaitingRow>, String>,
+    keep: impl Fn() -> Result<(Vec<WaitingRow>, bool), String>,
     left: impl Fn() -> Result<Left, String>,
     resume_line: impl Fn(Left) -> Result<String, String>,
     limit: impl Fn(bool, String) -> Vec<String>,
@@ -2118,10 +2128,7 @@ fn verdict_lines(
         SessionVerdict::Next => {
             let resumed = cancel.then(|| resume_line(left()?)).transpose()?;
             keep()?;
-            lines.push(format!(
-                "start\t{}",
-                handback.continuation.clone().unwrap_or_default()
-            ));
+            lines.push(start(handback));
             lines.extend(resumed);
         }
         SessionVerdict::Done => {
@@ -2130,7 +2137,13 @@ fn verdict_lines(
         }
         SessionVerdict::Blocked => {
             let resumed = resume_line(left()?)?;
-            let asked = keep()?;
+            let (asked, goes_on) = keep()?;
+            if goes_on {
+                // The next session tells the operator of what is still open.
+                lines.push(start(handback));
+                lines.extend(cancel.then_some(resumed));
+                return Ok(lines);
+            }
             if asked.is_empty() {
                 lines.push(format!("stop\tblocked\t{why}"));
             } else {
@@ -2155,6 +2168,12 @@ fn verdict_lines(
         }
     }
     Ok(lines)
+}
+
+/// The line that has the next session go on from `handback`.
+fn start(handback: &SessionHandback) -> String {
+    let file = handback.continuation.as_deref();
+    format!("start\t{}", file.unwrap_or_default())
 }
 
 /// Whether `loop-end`'s `lines` go on to a next session: they start with

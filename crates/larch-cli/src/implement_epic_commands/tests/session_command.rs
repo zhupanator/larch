@@ -1342,6 +1342,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let words = "line a discussion /own/review-1".to_owned();
         assert!(told.contains(&words), "{told:?}");
         assert_eq!(host.next(), "wait -");
+        // While it can't be read, nothing of it is forgotten.
+        let text = fs::read(&older).expect("older");
+        fs::write(&older, [0xff]).expect("damaged");
+        assert_eq!(host.next(), "judge a");
+        fs::write(&older, text).expect("older");
+        assert_eq!(host.next(), "wait -");
         fs::write(&older, "").expect("older");
         assert_eq!(host.next(), "wait -");
     }
@@ -1356,6 +1362,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let head = "word\tkind\tdone\tinput\twords\n";
         fs::write(&words, format!("{head}w1\tword\t-\ti1\tHold b.\n")).expect("word");
         assert_eq!(host.started("a.1", "id-a", "a own"), "judge inbox");
+        assert_eq!(host.next(), "wait -");
+        // While it can't be read, nothing of it is forgotten.
+        let text = fs::read(&words).expect("words");
+        fs::write(&words, "damaged\n").expect("damaged");
+        assert_eq!(host.next(), "judge inbox");
+        fs::write(&words, text).expect("words");
         assert_eq!(host.next(), "wait -");
         // It holds b before it marks the word.
         host.ask("b");

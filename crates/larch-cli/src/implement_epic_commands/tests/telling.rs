@@ -7,7 +7,7 @@ mod telling_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, looping::record_answer, telling::due, waitlist::ask_once,
+        Verb, binding::Pace, looping::record_answer, telling::due, waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -29,10 +29,12 @@ mod telling_tests {
     }
 
     fn open(host: &Host) -> Vec<String> {
+        open_of(host, "q1").expect("open").lines
+    }
+
+    fn open_of(host: &Host, refs: &str) -> Verb {
         let dir = host.looped.dir().display().to_string();
-        verb(&["loop-answer", "--loop", &dir, "--open"])
-            .expect("open")
-            .lines
+        verb(&["loop-answer", "--loop", &dir, "--open", refs])
     }
 
     fn answer(host: &Host, question: &str) {
@@ -100,6 +102,71 @@ mod telling_tests {
         }
     }
 
+    /// An answer that came after the session's last look is asked for no second time, and
+    /// the next session goes on with it. One that an approval which isn't back keeps from
+    /// it goes on with nothing.
+    #[test]
+    fn an_answer_before_the_end_is_not_asked_again() {
+        for (kind, lifted) in KINDS
+            .into_iter()
+            .zip([false, false])
+            .chain([(KINDS[0], true)])
+        {
+            let host = at_work(kind);
+            assert_eq!(host.started("a.1", "id-a", "a own"), MESSAGE);
+            host.agent("id-a", "a own", Says::Ended);
+            host.hand_back_read("a");
+            host.finish("a");
+            let end = host.call(&[]);
+            assert_eq!(end[0], "action end operator", "{end:?}");
+            hands_back(&host, &end);
+            let mut rows = host.run.waiting().expect("rows");
+            rows.push(WaitingRow {
+                reference: "q2".to_owned(),
+                ..rows[0].clone()
+            });
+            if !lifted {
+                // One more is still open.
+                host.run.save_waiting(&rows).expect("rows");
+            }
+            answer(&host, "q1");
+            if lifted {
+                host.run
+                    .write("approvals-left", "left it so\n")
+                    .expect("left");
+            }
+            let ended = host.looped.end();
+            let goes_on = ended[0].starts_with("start\t");
+            assert_eq!(goes_on, !lifted, "{ended:?}");
+            assert!(!ended.iter().any(|line| line.starts_with("question\t")));
+            let answers = fs::read_to_string(host.looped.dir().join("answers.md"));
+            assert!(answers.expect("kept").contains("go ahead"));
+        }
+    }
+
+    /// A later message has the driver show what it names, and nothing that an earlier one
+    /// named.
+    #[test]
+    fn a_later_message_asks_nothing_over_again() {
+        let host = at_work(ForgeKind::GitHub);
+        assert_eq!(host.started("a.1", "id-a", "a own"), MESSAGE);
+        let mut rows = host.run.waiting().expect("rows");
+        rows.push(WaitingRow {
+            reference: "q2".to_owned(),
+            ..rows[0].clone()
+        });
+        host.run.save_waiting(&rows).expect("rows");
+        let lines = host.call(&DONE);
+        assert_eq!(lines[2], "say larch questions of session 1: q2");
+        let second = ASKED.replace("q1", "q2");
+        assert_eq!(open_of(&host, "q2").expect("open").lines, [&*second]);
+        assert_eq!(
+            open_of(&host, "q1,q2").expect("open").lines,
+            [ASKED, &second]
+        );
+        assert_eq!(host.next(), "wait -");
+    }
+
     /// The session agent's reply is the file that the end names.
     fn hands_back(host: &Host, end: &[String]) {
         let file = end.iter().find_map(|line| line.strip_prefix("hand-back "));
@@ -114,17 +181,20 @@ mod telling_tests {
         !due(&host.run, &Pace::fake(0)).expect("read").is_empty()
     }
 
-    /// One whose message failed is told by the next session, and by no call before.
+    /// After an end that didn't ask, the next session tells of what is open, also where
+    /// the message had failed, and no call before does.
     #[test]
-    fn a_message_that_failed_goes_out_in_the_next_session() {
-        let mut host = at_work(ForgeKind::GitHub);
-        assert_eq!(host.started("a.1", "id-a", "a own"), MESSAGE);
+    fn the_next_session_tells_what_no_end_asked() {
         let failed = ["--failed", "notice:questions", "--why", "no such agent"];
-        assert_eq!(host.after(&failed), "wait -");
-        assert!(!telling(&host));
-        verb(&["checkpoint", "--run", &host.dir()]).expect("checkpoint");
-        host.broken_off_quietly(2);
-        assert!(telling(&host));
+        for (kind, answer) in [(KINDS[0], &failed[..]), (KINDS[1], &DONE[..])] {
+            let mut host = at_work(kind);
+            assert_eq!(host.started("a.1", "id-a", "a own"), MESSAGE);
+            assert_eq!(host.after(answer), "wait -");
+            assert!(!telling(&host));
+            verb(&["checkpoint", "--run", &host.dir()]).expect("checkpoint");
+            host.broken_off_quietly(2);
+            assert!(telling(&host));
+        }
     }
 
     /// No message goes out for a question answered or withdrawn before, for one that the
@@ -156,14 +226,28 @@ mod telling_tests {
         assert_eq!(host.next(), "end operator");
     }
 
-    /// What the operator is asked can be read while the record of what was told can't.
+    /// What the operator is asked can be read while the record of what was told can't, and
+    /// a list that can't be read isn't one without questions.
     #[test]
-    fn a_damaged_record_is_no_message() {
+    fn a_damaged_record_is_named() {
         let host = at_work(ForgeKind::GitHub);
         let file = host.looped.dir().join("told-questions.tsv");
-        fs::write(&file, [0xff, b'\n']).expect("damaged");
+        let (since, id) = ("2026-01-01T00:00:00Z", host.run.session().1);
+        for damaged in [
+            "\u{0}\n".to_owned(),
+            format!("q1\t{since}\n"),
+            format!("q1\t{since}\t\n"),
+            format!("q1\t{since}\tseen\n"),
+            format!("q1\t{since}\t{id}"),
+        ] {
+            fs::write(&file, damaged).expect("damaged");
+            let why = due(&host.run, &Pace::fake(0)).expect_err("read");
+            assert!(why.contains("told-questions.tsv"), "{why}");
+        }
         let why = host.refused(&["--started", "a.1", "--agent", "id-a"]);
         assert!(why.contains("told-questions.tsv"), "{why}");
         assert_eq!(open(&host), [ASKED]);
+        host.run.write("waiting.tsv", "damaged\n").expect("damaged");
+        assert!(open_of(&host, "q1").is_err());
     }
 }

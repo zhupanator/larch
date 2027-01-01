@@ -1215,7 +1215,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         assert_eq!(spend(&all, 0), "spend\t9.00\t-\t2.10");
         let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "missing - lost\n");
         let short = [first.clone(), short];
-        assert_eq!(spend(&short, 2), "spend\t9.00\t≥ 2.50\t≥ 1.77");
+        // The lost row may be of a step that no other names.
+        assert_eq!(spend(&short, 2), "spend\t9.00\t-\t-");
+        let least = charged_comment(2, "2.0000", &[("c", "≥ 0.3000")], "");
+        let least = [first.clone(), least];
+        assert_eq!(spend(&least, 2), "spend\t9.00\t2.50\t≥ 1.77");
         let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");
         unread.body = unread.body.replace("table agents", "table other");
         assert_eq!(spend(&[first, unread], 2), "spend\t≥ 7.00\t-\t-");

@@ -2099,10 +2099,10 @@ pub struct LoopAnswerArgs {
     reference: Option<String>,
     #[arg(long, allow_hyphen_values = true, requires = "reference")]
     answer: Option<String>,
-    /// Only print the running session's questions that still wait for an
-    /// answer, as `loop-end` prints them, or `none`.
-    #[arg(long, conflicts_with_all = ["reference", "grant"])]
-    open: bool,
+    /// Only print those of these questions, comma-separated, that the running
+    /// session still waits for, as `loop-end` prints them, or `none`.
+    #[arg(long, conflicts_with_all = ["reference", "answer", "grant"])]
+    open: Option<String>,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
     #[arg(long, value_parser = ["lift", "hold"])]

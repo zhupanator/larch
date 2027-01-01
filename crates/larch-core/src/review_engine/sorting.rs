@@ -466,7 +466,7 @@ pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<
     for line in &lines {
         if let Line::Decided(verdict) = line
             && verdict.decision == Decision::DiscardFalse
-            && !ground.shows(&verdict.evidence).map_err(Fault::new)?
+            && !ground.shows(&verdict.evidence).map_err(Fault::of_content)?
         {
             unfound.push(verdict.id.as_str());
         }
@@ -474,7 +474,7 @@ pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<
     if unfound.is_empty() {
         return Ok(lines);
     }
-    Err(Fault::new(format!(
+    Err(Fault::of_content(format!(
         "{}: `false` names no file and line of the repository that exists, and quotes no sentence of the issue or epic that stands there. Give `path:line`, or quote the sentence in double quotes, where `...` may stand for words left out",
         unfound.join(", ")
     )))
@@ -506,7 +506,7 @@ pub fn read_join(plan: &Plan, open: &[&Group], answer: &str) -> Result<Vec<Twin>
     if together.is_empty() {
         Ok(twins)
     } else {
-        Err(Fault::new(format!(
+        Err(Fault::of_content(format!(
             "{}: one defect would hold two claims of one part, and their judge kept them apart",
             together.join(", ")
         )))

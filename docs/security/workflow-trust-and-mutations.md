@@ -1172,8 +1172,17 @@ land their steps, so they may merge a repair too.
   request blocked, because an administrator's login would bypass the rule.
   An agent of `/implement-epic` names itself with `--repair`. While it has the repair,
   a command with another name or with none is refused, also when who has it can't be
-  read. After an hour of silence another agent gets it, and what was reviewed for the
-  branch before doesn't count any more.
+  read. After an hour of silence another agent gets it, also when the first one was of
+  a session that broke off, and what was reviewed for the branch before doesn't count
+  any more. One rule holds for all that an agent does to the claim, its issues and the
+  merge: the command takes the repair's lock on this machine, then looks whether the
+  agent still has the repair. A replacement takes the same lock, so nothing of the
+  first agent comes after it. An agreement is for the agent that had the review made,
+  and each review writes into a directory of its own.
+- Once the operator has cancelled the epic's run, or while the session hasn't read a
+  hold of theirs, `land` merges nothing. It looks for that at each step and again right
+  before the merge, and takes a pull request that waits in the merge queue out of it.
+  When that can't be read, nothing merges either.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever

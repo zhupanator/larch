@@ -64,6 +64,7 @@ use larch_core::{
     review_engine::{
         call::CallId,
         conversation::Launched,
+        costs::untaken,
         evidence::{parse_unit, unit_name},
         panel::Panel,
         subject::{Digest, LIMIT, Place, SEARCHES, Unit},
@@ -991,6 +992,17 @@ fn called(
     })
 }
 
+/// Say in the log of `step`, or of the cycle that it names, why a reviewer's call brought
+/// no answer that could be taken. Each later attempt has its reason there (#10705).
+pub(super) fn log_untaken(
+    run: &Run,
+    step: &str,
+    (call, why): (&CallId, &str),
+) -> Result<(), String> {
+    let text = untaken(call, why);
+    run.log(step, &timeline::line(&utc_now(), "note", &text))
+}
+
 /// Let `act` call the reviewers of `panel` for the epic's review in `cycle`, each
 /// in the folder of `trees` that it reads.
 ///
@@ -1042,6 +1054,7 @@ pub(super) fn with_calls<T>(
                 now: &utc_now,
                 admit: &|call, launch| launching.admit(call, launch),
                 leave: &|call| launching.leave(call),
+                failed: &|call, why| log_untaken(run, &own, (call, why)),
             },
             lost,
             begin,

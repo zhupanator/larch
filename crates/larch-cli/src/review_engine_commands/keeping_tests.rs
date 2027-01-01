@@ -79,6 +79,7 @@ pub mod review_engine_keeping_tests {
             now: &|| AT.to_owned(),
             admit: &|_, _| Ok(()),
             leave: &|_| (),
+            failed: &|_, _| Ok(()),
         }
     }
 

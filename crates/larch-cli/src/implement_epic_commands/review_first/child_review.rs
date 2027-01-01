@@ -14,6 +14,7 @@ use crate::{
         account::EpicAccount,
         advancing::SLOW_FILE,
         binding::with_forge,
+        epic_driver::log_untaken,
         evidence_gate::{demands_at, unconfirmed},
         named_step,
         programs::programs,
@@ -24,7 +25,7 @@ use crate::{
         confirming::{self, keep_confirmed},
         covering::{Cover, Covered, cover},
         discussing::{Held, Negotiated, Negotiator, SETTLEMENT, Step},
-        driving::{Ledger, Out, counting, keep, text},
+        driving::{Failed, Ledger, Out, counting, keep, text},
         keeping::DESCRIBED,
         repair_check::{self, since},
         searching::{Searched, lines as ended, together},
@@ -109,21 +110,24 @@ impl From<Stand> for Stood {
 type Went = Result<Option<Stand>, String>;
 
 /// Who runs the calls, and at what prices.
-pub(super) struct Books {
+pub(super) struct Books<'r> {
     pub account: EpicAccount,
     key: String,
     run: String,
     prices: PriceTable,
+    failed: Box<Failed<'r>>,
 }
 
-impl Books {
-    pub(super) fn of(round: &Round<'_>) -> Result<Self, String> {
+impl<'r> Books<'r> {
+    pub(super) fn of(round: &Round<'r>) -> Result<Self, String> {
+        let (of, step) = (round.run, round.step);
         let run = (round.run.dir.file_name()).map(|it| it.to_string_lossy().into_owned());
         Ok(Self {
             account: EpicAccount::of(round.run)?,
             key: round.run.session().1,
             run: run.unwrap_or_default(),
             prices: PriceTable::shipped_panel()?,
+            failed: Box::new(move |call, why| log_untaken(of, step, (call, why))),
         })
     }
 
@@ -135,6 +139,7 @@ impl Books {
             now: &utc_now,
             admit,
             leave,
+            failed: &*self.failed,
         }
     }
 }

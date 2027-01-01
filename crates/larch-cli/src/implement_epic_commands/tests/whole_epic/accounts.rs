@@ -14,13 +14,16 @@ mod accounts_tests {
     use larch_core::{
         implement_epic::{
             cost::Amount,
+            cost_table::{Inputs, render},
             forge::Comment,
             records::CostRow,
             requests::{ACTION, counts},
             table::StepState,
         },
         read_optional_text,
-        review_engine::{call::CallId, conversation::Call, costs::ExecutionKey},
+        review_engine::{
+            call::CallId, conversation::Call, costs::ExecutionKey, evidence::unit_name,
+        },
     };
     use serde_json::Value;
     use std::{
@@ -84,6 +87,84 @@ mod accounts_tests {
         all
     }
 
+    /// The cells of the table that begins with the column `first`, by column.
+    fn cells(lines: &[String], first: &str) -> Vec<BTreeMap<String, String>> {
+        let at = lines.iter().position(|it| it.starts_with(first));
+        let at = at.unwrap_or_else(|| panic!("no {first} in {lines:#?}"));
+        let names = lines[at].split("  ").map(str::trim);
+        let names: Vec<&str> = names.filter(|it| !it.is_empty()).collect();
+        let mut from = 0;
+        let starts = names.iter().map(|name| {
+            from += lines[at][from..].find(name).expect("a column");
+            let start = from;
+            from += name.len();
+            start
+        });
+        let starts: Vec<usize> = starts.collect();
+        let rows = lines[at + 1..].iter().take_while(|it| *it != "```");
+        rows.map(|row| {
+            let row: Vec<char> = row.chars().collect();
+            let ends = starts.iter().skip(1).copied().chain([row.len()]);
+            let cell = |(start, end): (usize, usize)| {
+                let end = end.min(row.len());
+                let text: String = row[start.min(end)..end].iter().collect();
+                text.trim().to_owned()
+            };
+            let cells = starts.iter().copied().zip(ends).map(cell);
+            names.iter().map(|it| (*it).to_owned()).zip(cells).collect()
+        })
+        .collect()
+    }
+
+    /// #10705: in the table by step, each row's columns come to its dollars, and the tokens
+    /// by model to those of the table by reviewer. The scripted calls are too small for
+    /// the table's figures, so each counts a hundred or a thousand times.
+    fn the_table_adds_up(mut inputs: Inputs) {
+        for row in inputs.sessions.iter_mut().flat_map(|it| &mut it.rows) {
+            row.cost = (0..100).map(|_| row.cost).sum();
+            for name in ["input", "cache_read", "output"] {
+                if let Some(count) = row.columns.get_mut(name)
+                    && count != "0"
+                    && count != "-"
+                {
+                    count.push_str("000");
+                }
+            }
+        }
+        let lines = render(&inputs);
+        let cents = |text: &str| {
+            let text = text.trim_start_matches(['≥', '?']).replace(['.', '-'], "");
+            text.parse::<u64>().unwrap_or(0)
+        };
+        let mut tokens = [0; 3];
+        let mut add = |text: &str, sign: i64| {
+            for (sum, one) in tokens.iter_mut().zip(text.split('/')) {
+                *sum += sign * one.parse::<i64>().unwrap_or(0);
+            }
+        };
+        let mut is_called = false;
+        for row in cells(&lines, "Step  ") {
+            if row["Step"].is_empty() || row["Kind"].is_empty() {
+                continue;
+            }
+            let by = ["Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other"];
+            let sum: u64 = by.iter().map(|name| cents(&row[*name])).sum();
+            assert_eq!(sum, cents(&row["Dollars"]), "{row:?}");
+            for (name, text) in &row {
+                if name.ends_with(" k in/cached/out") {
+                    is_called |= text.contains('/');
+                    add(text, 1);
+                }
+            }
+        }
+        assert!(is_called, "{lines:#?}");
+        for row in cells(&lines, "Reviewer  ") {
+            add(&row["k in/cached/out"], -1);
+            add(&row["k there in/cached/out"], -1);
+        }
+        assert_eq!(tokens, [0; 3], "{lines:#?}");
+    }
+
     impl Whole {
         /// Check the closed epic.
         pub fn accounts(&self) {
@@ -131,6 +212,34 @@ mod accounts_tests {
             }
             let charged: Amount = rows.iter().map(|it| it.cost).sum();
             assert_eq!(spent.total(), charged, "{spent:?}");
+            self.retries_have_a_reason(&launches);
+            the_table_adds_up(inputs);
+        }
+
+        /// #10705: each later attempt has its reason in the log of its step or cycle.
+        fn retries_have_a_reason(&self, launches: &[ExecutionKey]) {
+            let mut logs = String::new();
+            let runs = self.host.run.dir.parent().expect("the folder of the runs");
+            let runs = fs::read_dir(runs).expect("the runs");
+            for run in runs {
+                let steps = run.expect("a run").path().join("steps");
+                for step in fs::read_dir(steps).into_iter().flatten() {
+                    let log = step.expect("a step").path().join("log.md");
+                    logs += &fs::read_to_string(log).unwrap_or_default();
+                }
+            }
+            for key in launches.iter().filter(|it| it.attempt > 1) {
+                let unit = unit_name(&key.unit);
+                let of = format!(
+                    " {} {}, attempt {}: ",
+                    key.of.round,
+                    key.of.reviewer,
+                    key.attempt - 1
+                );
+                let is_it =
+                    |it: &str| it.contains(&format!(" review: {unit} ")) && it.contains(&of);
+                assert!(logs.lines().any(is_it), "{key} in {logs}");
+            }
         }
 
         /// Item 6 of #9576: the summary counts each defect that the judge of the epic's own

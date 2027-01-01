@@ -8,7 +8,7 @@ use super::{
     call::{CallId, Duty},
     conversation::{Call, Charge, Conversation, End, Execution, State},
     evidence::{AnswerFile, parse_unit, unit_name},
-    panel::{ROLES, Role},
+    panel::{ROLES, Right, Role},
     record::take,
     subject::Unit,
 };
@@ -25,7 +25,10 @@ use crate::{
     },
     reviewer_panel::PanelUsage,
 };
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
@@ -163,6 +166,37 @@ fn key(call: &CallId, launch: u32, run: &str) -> ExecutionKey {
     }
 }
 
+/// What the reviewer of `row` was called for; `None` when it is no launch of one.
+#[must_use]
+pub fn right(row: &CostRow) -> Option<Right> {
+    ExecutionKey::parse(&row.key).map(|key| key.of.duty.right())
+}
+
+/// Each later attempt in `rows`: its review, duty, round and reviewer.
+#[must_use]
+pub fn retried<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<String> {
+    let keys = rows
+        .into_iter()
+        .filter_map(|row| ExecutionKey::parse(&row.key));
+    let again = keys.filter(|key| key.attempt > 1);
+    let named = again.map(|key| work(&key.unit, &key.of));
+    named.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// What a step's log says of `call`, which ended without an answer that could be taken,
+/// named as [`retried`] names it.
+#[must_use]
+pub fn untaken(call: &CallId, why: &str) -> String {
+    let work = work(&call.place.unit, &AnswerFile::of(call));
+    format!("review: {work}, attempt {}: {why}", call.attempt)
+}
+
+/// The review, what its reviewer was called for, the round and the reviewer.
+fn work(unit: &Unit, of: &AnswerFile) -> String {
+    let (unit, duty) = (unit_name(unit), word(of.duty));
+    format!("{unit} {duty} {} {}", of.round, of.reviewer)
+}
+
 /// How the launch ended, as far as anybody knows.
 fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
     let is_last = usize::try_from(launch) == Ok(call.executions.len());
@@ -185,11 +219,8 @@ fn described(key: &ExecutionKey, ended: &str, whole: bool) -> String {
     let stands_for =
         (of.stands_for.as_ref()).map_or_else(String::new, |role| format!(" for {role}"));
     format!(
-        "{} {} {} {}{stands_for} {ended}{}",
-        unit_name(&key.unit),
-        key.duty(),
-        of.round,
-        of.reviewer,
+        "{}{stands_for} {ended}{}",
+        work(&key.unit, of),
         if whole { "" } else { INCOMPLETE }
     )
 }

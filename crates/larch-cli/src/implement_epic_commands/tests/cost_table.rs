@@ -460,7 +460,9 @@ per 1,000 lines, the shared in                                         283.50";
     #[test]
     fn an_unknown_count_is_a_dash_under_protocol_three_alone() {
         for kind in KINDS {
-            for (protocol, want) in [(2, ["1", "0", "0", "0"]), (3, ["1", "-", "0", "-"])] {
+            for (protocol, at, want) in
+                [(2, 11, ["1", "0", "0", "0"]), (3, 13, ["1", "-", "0", "-"])]
+            {
                 let world = fixture(kind, true, false, false);
                 let mut table = world.run.table().expect("table");
                 let row = table.get_mut("s4").expect("s4");
@@ -470,7 +472,7 @@ per 1,000 lines, the shared in                                         283.50";
                 let protocol = format!("{protocol}\n");
                 world.run.write("protocol", &protocol).expect("protocol");
                 let printed = table_lines(&world.run, true).expect("table");
-                assert_eq!(cells(&printed, "s4")[11..15], want, "{protocol}");
+                assert_eq!(cells(&printed, "s4")[at..at + 4], want, "{protocol}");
             }
         }
     }

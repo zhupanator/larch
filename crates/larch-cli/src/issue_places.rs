@@ -249,8 +249,10 @@ mod tests {
             turn.expect("a turn").places.len()
         };
         let had: usize = std::thread::scope(|scope| {
-            let runs = (0..8).map(|n| scope.spawn(move || ask(n.to_string())));
-            let runs: Vec<_> = runs.collect();
+            let mut runs = Vec::new();
+            for n in 0..8 {
+                runs.push(scope.spawn(move || ask(n.to_string())));
+            }
             runs.into_iter().map(|run| run.join().expect("a run")).sum()
         });
         assert_eq!(had, 3);

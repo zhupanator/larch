@@ -325,10 +325,9 @@ mod machine_places_tests {
                 continue;
             }
             here(run);
-            let next = match lines.take() {
-                None => run.0.goes(),
-                Some(had) => run.0.goes_on(had),
-            };
+            let next = lines
+                .take()
+                .map_or_else(|| run.0.goes(), |had| run.0.goes_on(had));
             waited += usize::from(next[1].starts_with("why the machine has no free place"));
             *lines = Some(next);
         }

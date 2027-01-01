@@ -76,8 +76,8 @@ impl Places {
             .into_iter()
             .partition(|entry| entry.asker.of == asker.of);
         self.entries = others;
-        let waits = |entry: &Entry| now - entry.seen < TURN_SECONDS;
-        self.entries.retain(|entry| entry.has || waits(entry));
+        let still_asks = |entry: &Entry| now - entry.seen < TURN_SECONDS;
+        self.entries.retain(|entry| entry.has || still_asks(entry));
         let is_at_work = |work: &Work| at_work.iter().any(|one| one.name == work.name);
         let wants = wants.iter().filter(|work| !is_at_work(work));
         let all = at_work.iter().map(|work| (work, true));

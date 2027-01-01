@@ -393,7 +393,11 @@ mod settling_merged_tests {
             )
             .expect("settled");
             let kept = crate::implement_epic_commands::outcomes::read(&fixture.dir());
-            let kept = kept.expect("read").map_or_else(Vec::new, |kept| kept.lines);
+            let kept = kept.expect("read").map_or_else(Vec::new, |kept| {
+                // As `session --done` takes it.
+                assert_eq!(kept.name, "s1:settle-merged");
+                kept.lines
+            });
             assert_eq!(asked(&kept), usize::from(is_left), "{kept:?}");
             assert_eq!(fixture.run.read_kept("ends-later"), Ok(String::new()));
             if !is_left {

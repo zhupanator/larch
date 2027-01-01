@@ -245,6 +245,9 @@ mod continuation_read_tests {
             put(&s3, rel, "never");
         }
         put(&r2.dir.join("steps/s3"), "kept.md", "own");
+        // A clone left by a silent agent is its own, links and all.
+        std::os::unix::fs::symlink("/nowhere", s3.join("clones-left/reviewer-1-1/link"))
+            .expect("symlink");
         let r3 = run_dir(&root, "r3", EPIC, StepState::Todo);
         put(&r3.dir.join("steps/s3"), "fix.patch", "other");
         let lines = read(

@@ -26,11 +26,13 @@ use larch_core::{
         authority,
         chore::{self, Action, Attempt, BranchFact, Fact},
         ci::CiVerdict,
+        deciding,
         forge::{
             AccessTier, Account, ChangeRequest, ChangeState, Comment, Failure, IssueText, RunForge,
         },
         last_line,
         ops::{ChildStatus, Op},
+        protocol,
         reformat::{self, Command, Recheck, Verdict},
         table::{StepKind, StepState, project_of, reference_parts},
     },
@@ -1580,11 +1582,11 @@ async fn plan_all(
 }
 
 /// Hold a chore step that did nothing this run: a question with `why` and a
-/// line for each action.
+/// line for each action. What `passes` by itself is tried again after a pause.
 fn hold_chore(
     run: &Run,
     name: &str,
-    why: &str,
+    (why, passes): (&str, bool),
     mut lines: Vec<String>,
     done: usize,
 ) -> Result<Outcome, String> {
@@ -1592,6 +1594,11 @@ fn hold_chore(
         "chore refused, this run did nothing{why}: {}",
         lines.join("; ")
     );
+    let why = if passes && protocol::decides_alone(run.protocol()?) {
+        deciding::passing(&format!("{name}: {why}"))
+    } else {
+        why
+    };
     add_question(run, &[name.to_owned()], &why)?;
     lines.push(format!("chore {name} 0 {done}"));
     Ok(Outcome::with_code(lines, 1))
@@ -1637,7 +1644,7 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
                     action.safe_line()
                 )
             });
-            return hold_chore(run, name, &why, lines.collect(), 0);
+            return hold_chore(run, name, (&why, true), lines.collect(), 0);
         }
     };
     let found = chore::done_markers(&comments, name, &actions).into_iter();
@@ -1660,7 +1667,7 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
     };
     let (plans, lines, halted) = plan_all(forge, &actions, &issue, &done, &attempts).await?;
     if halted {
-        return hold_chore(run, name, "", lines, done.len());
+        return hold_chore(run, name, ("", false), lines, done.len());
     }
     let chores = ChoreRun {
         forge,

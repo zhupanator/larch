@@ -6,6 +6,7 @@
 mod split_start_tests {
     use super::super::refusals::refusals_tests::told_once;
     use super::super::{World, lines, names};
+    use crate::implement_epic_commands::bindings::{TEST_NEWEST_PROTOCOL, set_test_var};
     use crate::implement_epic_commands::{Outcome, StepArgs, StepOnlyArgs, splitting, steps};
     use larch_core::implement_epic::{
         forge::{Account, FailureKind, ForgeKind},
@@ -586,6 +587,15 @@ mod split_start_tests {
             [format!(
                 "split unsettled part 2: split.tsv has 2 rows of it, {one}, {two}: remove the wrong ones"
             )]
+        );
+        // Where the run decides alone, the call that keeps the decision is printed too.
+        world.run.write("protocol", "3\n").expect("protocol 3");
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        let stopped = split_start(&world).expect("stopped");
+        assert!(
+            stopped.lines[1].starts_with("decide settle-alone --run "),
+            "{:?}",
+            stopped.lines
         );
 
         for (body, why) in [

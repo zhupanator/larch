@@ -2818,6 +2818,14 @@ fn settle_after(
     settle_reads(run)?;
     let now = utc_now();
     let asks = answerable(row.kind);
+    let read = |now: &WaitingRow| {
+        now.reference == reference
+            && now.kind == row.kind
+            && now.why == row.why
+            && now.since == row.since
+    };
+    let changed =
+        || format!("waiting-settle: `{reference}` changed while it was settled; nothing settled");
     // Under the ledger lock when an answer may settle the row, the state
     // lock is taken second, and the row is read again under it.
     let settle = |answer: Option<&str>,
@@ -2829,21 +2837,16 @@ fn settle_after(
                     "the operator answered {reference}: act on that, and `waiting-settle` it"
                 ));
             }
+            if !run.waiting()?.iter().any(&read) {
+                return Err(changed());
+            }
             first()?;
         }
         let lock = StateLock::take(run, reference)?;
         let mut rows = run.waiting()?;
         let mut parked = settle_reads(run)?;
-        let read = |now: &&WaitingRow| {
-            now.reference == reference
-                && now.kind == row.kind
-                && now.why == row.why
-                && now.since == row.since
-        };
-        if !rows.iter().any(|now| read(&now)) {
-            return Err(format!(
-                "waiting-settle: `{reference}` changed while it was settled; nothing settled"
-            ));
+        if !rows.iter().any(&read) {
+            return Err(changed());
         }
         if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(

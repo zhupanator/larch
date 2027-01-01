@@ -370,6 +370,7 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | Setting | Default | Meaning |
 |---|---|---|
 | `AGENTS` | 12 | steps with an agent at once |
+| `TOTAL` | 10 | protocol 3, inactive until #9577: child issues that all runs of this user on this machine work on at once ([the machine's total](#pacing-the-machines-total)); a whole number above 0 |
 | `TRIPWIRE` | 100 | USD per step: each child issue's and each work's own cost |
 | `TRIPWIRE_STEPS` | 3 | minimum count for each average |
 | `DRIVER_CONTEXT` | 200000 | tokens before the session drains |
@@ -554,11 +555,11 @@ Under protocol 3 the operator is asked at a wall alone (#10679): what no agent o
 | Nobody knows whether a comment was posted | larch reads the change twice and posts once more, after a pause from the third time on |
 | A PR merged with commits that nobody read, or at another head than the agreed one | The step ends with that in its note. The epic's final review reads it, and until then it counts as open |
 | Nobody can tell whether a job of a broken session still runs | A person is asked: silence says nothing of a job |
-| An agent of a broken session, or one past its time, whose end nobody can tell | After an hour of silence it counts as ended. Its clones are moved to `clones-left` and can't push any more, its late results are refused, and its successor makes a clone of its own |
+| An agent of a broken session, or one past its time, whose end nobody can tell | After an hour of silence it counts as ended. Its jobs are stopped, and then its clones are moved to `clones-left` and can't push any more, its late results are refused, and its successor makes a clone of its own |
 | A person closed the issue of an unfinished step | The step is given up while the issue is closed. Nobody opens it again |
 | An issue that can't be adopted | It stays a step, and the hand-back says so |
 | Anything else: a skill's stop, a chore that was refused or stopped partway, a PR that its author closed, an unclear record, an owner's question | `judge question:<q>`, or the owner's result: the session decides with `settle-alone`, or gives the step up |
-| What larch fails to settle by itself for an hour | The session decides, and is told why it fails |
+| What larch fails to settle by itself | It is tried again, each time after twice as long, and keeps back no other question. After an hour the session decides, and is told why it fails |
 
 - **No count ends a question.** The pauses are 10, 20, 40, 60, 120 and then always 240 minutes. A pause holds only its step and what depends on it. Where nothing but pauses is left, the `wait` names `session --rest` with a longer timeout, so the session sleeps for nine minutes a call. When nothing has got past the pauses for 24 hours, the session ends `blocked` and names what it waited for: the next start goes on from there. The loop's `pauses.tsv` keeps since when each pauses. A stop or a tripwire waits for no pause, and larch settles nothing then.
 - **`settle-alone`** writes the decision and its reason as `decided alone <n>: …` into the note of each step that the question holds, and into the hand-back. It counts in the step's `alone:<n>` for the final review. Where the question holds several steps, each entry names them, and whoever may not read one of them sees no words of it. What was decided of no step is in the loop's file `decided-alone`. The next question on the same shows the earlier decisions: that is advice, and refuses nothing. It refuses a wall, a question with a recorded answer, and words that the epic can't show. An answer of the operator always comes first: larch looks for one under the lock that records answers, and does nothing where the record can't be read.
@@ -1219,6 +1220,22 @@ A step the walk reaches in a capped project that is under way uses the lender's 
 **Example.** `Parallel: acme/widgets 1`, and four `acme/widgets` steps in table order: `a`; `b`, blocked by `a`, merging after `c`; `c`; and `u`. The first pass starts `a`, and `c` and `u` wait. Once `a` merged, `b` starts and the others wait. When `b` is `agreed` it waits for `c` to merge, so it lends its place: `c` starts on it, and `u` still waits. `c` lands, then `b`, and only then does `u` start.
 
 A run whose epic has no `Parallel:` line schedules as it did before pacing.
+
+#### Pacing: the machine's total
+
+Inactive until #9577, like protocol 3 itself.
+
+`AGENTS` and a `Parallel:` line limit one run. Under protocol 3, all runs of one user on one machine together also work on at most `TOTAL` child issues at once, 10 by default (#10674). The rules are in `crates/larch-core/src/issue_places.rs`, the file and the proofs in `crates/larch-cli/src/issue_places.rs`.
+
+- **What has a place.** A child issue has one from the start of work on it, as long as an agent or a job of it can use the machine. A step that only waits, for a person, a blocker or a merge elsewhere, has none. The job that lands a step has none either, so a finished step never waits behind unfinished ones. An agent that a landing needs counts like any other. The final review's own calls, the watch over the default branch after a merge and the deletion of old clones don't count.
+- **No free place.** The step stays ready and starts by itself once a place is free. The session goes on with everything else and asks nobody. It says once of each step that the total holds it, and never ends `blocked` for this alone.
+- **Who is next.** Work under way comes first, then the run with the fewest places, then the run that had its last turn longest ago. A step whose run stopped asking a minute ago holds up no other.
+- **Never stopped, never waiting inside.** Work that is under way keeps its place whatever the total says, so a lower total stops nothing. A step asks before anything of it begins, so none holds a place while it waits for one.
+- **A red default branch.** Its repair counts, and never waits. So the count can be above the total for a while.
+- **Giving back.** Nobody has to. Each pass of a session writes its run's places anew from what it sees at work: an open request, or a job that may still run. At its end a session gives back all that has no agent or job.
+- **A run that broke off.** When no place is free, a run that wants one looks at the others'. A place is free again once no job of its step may still run and its agents are proven gone: the process of their session is, or, where nothing was heard of the run for ten minutes, the host's records say that they have ended. What can't be proven stays taken, and the session names the place and the reason.
+- **The file.** The places are in `issue-places/places.json` under `${XDG_STATE_HOME:-$HOME/.local/state}/larch`, which doesn't depend on `TMPDIR`. It is changed under a lock and replaced whole. A file that can't be parsed is made anew, and each run writes its own part again with its next pass. Until then the total may be passed.
+- **One setting.** Each run counts with the total that it was started with, so set it alike for all of them.
 
 ### The scheduler's lines (`next`)
 

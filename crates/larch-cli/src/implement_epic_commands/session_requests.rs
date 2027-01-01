@@ -207,6 +207,11 @@ impl Evidence {
         self.earlier.steps.contains(step)
     }
 
+    /// The steps that an agent or a job of an earlier session may still work on.
+    pub(super) const fn left_at_work(&self) -> &BTreeMap<String, bool> {
+        &self.earlier.at_work
+    }
+
     /// What is known of the agent of `request`: by its id, or without one by
     /// its description and a start since the request was given. An agent of an
     /// earlier session has ended once nothing of that session holds the step.

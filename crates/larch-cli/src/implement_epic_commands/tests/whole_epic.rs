@@ -28,7 +28,7 @@ pub mod whole_epic_tests {
         ImplementEpicCommand, Outcome, Run,
         advancing::{Ports, advance_at},
         binding::Pace,
-        bindings::{set_test_processes, set_test_var, test_processes},
+        bindings::{bgjob_registry_root, set_test_processes, set_test_var, test_processes},
         epic_driver::turn_at,
         epic_snapshot::of_cycle,
         evidence_gate::TEST_DEMANDS,
@@ -154,6 +154,8 @@ pub mod whole_epic_tests {
         /// it runs, and with `after <job>` once it ran and nobody has heard of it: `true`
         /// ends [`Self::goes`] there.
         pub halts: RefCell<Halts>,
+        /// Whether the agent whose start brought the action has yet to end a wait.
+        working: Cell<bool>,
         /// The next merge has the operator cancel while the forge makes it.
         pub cancels: Cell<bool>,
     }
@@ -327,6 +329,7 @@ pub mod whole_epic_tests {
                 jobs: RefCell::default(),
                 waits: Cell::default(),
                 halts: RefCell::new(Box::new(|_| false)),
+                working: Cell::new(false),
                 cancels: Cell::new(false),
             }
         }
@@ -347,8 +350,6 @@ pub mod whole_epic_tests {
 
         /// The same from the action of `lines` on.
         pub fn goes_on(&self, mut lines: Vec<String>) -> Vec<String> {
-            // The agent whose start brought the action, and whose end ends a wait.
-            let mut working = false;
             for _ in 0..200 {
                 println!("{}", lines.join("\n"));
                 let act = lines[0].strip_prefix("action ").expect("an action");
@@ -364,7 +365,9 @@ pub mod whole_epic_tests {
                     "wait" => {
                         self.waits.set(self.waits.get() + 1);
                         let served = self.serves();
-                        let ends = working || served || !self.host.live_jobs().is_empty();
+                        let others = lines[1].starts_with("why the machine has no free place");
+                        let ends = self.working.get() || served || others;
+                        let ends = ends || !self.host.live_jobs().is_empty();
                         assert!(ends, "a wait for nothing: {lines:?}");
                         if !self.runs_jobs() {
                             return lines;
@@ -373,7 +376,7 @@ pub mod whole_epic_tests {
                     // The answer brings the next action.
                     "start" | "wake" => {
                         lines = self.agent(name, &lines);
-                        working = true;
+                        self.working.set(true);
                         continue;
                     }
                     "record" => {
@@ -405,7 +408,7 @@ pub mod whole_epic_tests {
                 lines = self
                     .host
                     .call(&words.iter().map(String::as_str).collect::<Vec<_>>());
-                working = false;
+                self.working.set(false);
             }
             panic!("it never ends: {:?}", self.acts.borrow());
         }
@@ -509,7 +512,7 @@ pub mod whole_epic_tests {
         fn unregistered(&self, name: &str) {
             let (step, job) = name.split_once(':').expect("a job");
             let dir = self.host.step_dir(step).display().to_string();
-            let registry = self.host.looped.scratch().join("registry");
+            let registry = bgjob_registry_root();
             for row in fs::read_dir(registry).expect("the registry") {
                 let row = row.expect("a row").path();
                 let text = fs::read_to_string(&row).unwrap_or_default();

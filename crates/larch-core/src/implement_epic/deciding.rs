@@ -6,6 +6,7 @@
 //! holds it and what depends on it, asks nothing, and the run's end names it.
 
 use super::{
+    is_token,
     lift::note_parts,
     sync::is_any_closed_early_question,
     table::{Step, WaitingKind, WaitingRow, one_line},
@@ -136,7 +137,20 @@ pub fn entry_head(part: &str) -> Option<usize> {
     let rest = part.strip_prefix(ENTRY)?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let at = rest.find(": ").filter(|_| digits > 0)?;
-    Some(ENTRY.len() + at + 2)
+    let of = &rest[digits..at];
+    let is_named = |of: &str| {
+        let (reference, steps) = of.split_once(" of ").unwrap_or((of, "-"));
+        is_token(reference) && steps.split(',').all(|step| step == "-" || is_token(step))
+    };
+    let named = of.strip_prefix(" (").and_then(|of| of.strip_suffix(')'));
+    (of.is_empty() || named.is_some_and(is_named)).then_some(ENTRY.len() + at + 2)
+}
+
+/// Whether the entry `part` is the decision on the question `of`, as [`of_question`] names
+/// it. What its reason quotes says nothing.
+#[must_use]
+pub fn is_entry_of(part: &str, of: &str) -> bool {
+    entry_head(part).is_some_and(|at| part[..at].ends_with(&format!(" {of}: ")))
 }
 
 /// How long the pause after `before` others is, in seconds. They grow, and never end: what
@@ -188,7 +202,7 @@ pub fn entry<'a>(
     let is_there = if of.is_empty() {
         had.last().is_some_and(|last| last.ends_with(&said))
     } else {
-        had.iter().any(|one| one.contains(&format!(" {of}: ")))
+        had.iter().any(|one| is_entry_of(one, of))
     };
     let gap = if of.is_empty() { "" } else { " " };
     (!is_there).then(|| format!("{ENTRY}{}{gap}{of}{said}", had.len() + 1))
@@ -258,6 +272,20 @@ mod tests {
             same[0].ends_with("It is, s1 does it. Why: the plan, 2"),
             "{same:?}"
         );
+    }
+
+    /// What a reason quotes is no decision on another question, and free words that begin
+    /// as an entry are none.
+    #[test]
+    fn only_the_head_of_an_entry_names_its_question() {
+        let said = ("Which?", "one", "See (q2): it is open");
+        let first = entry(std::iter::empty(), "(q1)", said).expect("the first");
+        let had = || std::iter::once(first.as_str());
+        assert!(entry(had(), "(q2)", said).is_some());
+        assert_eq!(entry(had(), "(q1)", said), None);
+        for words in ["1 private client: x", "1 (q1) client: x", "1 (a client): x"] {
+            assert_eq!(entry_head(&format!("{ENTRY}{words}")), None, "{words}");
+        }
     }
 
     #[test]

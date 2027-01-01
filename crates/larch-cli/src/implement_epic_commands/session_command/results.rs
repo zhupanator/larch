@@ -191,7 +191,6 @@ impl Driver<'_> {
         for line in &kept.lines {
             lines.push(format!("line {line}"));
             let asked = line.strip_prefix("escalate question ");
-            let asked = asked.or_else(|| line.starts_with("split unsettled").then_some(line));
             let Some(asked) = asked else { continue };
             lines.extend(self.before(std::slice::from_ref(&step.name), asked)?);
             lines.push(format!(

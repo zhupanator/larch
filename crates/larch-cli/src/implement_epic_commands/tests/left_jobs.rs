@@ -120,6 +120,21 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         Left { processes, pid }
     }
 
+    /// [`leave`], the job running the `implement-epic` verb `verb`.
+    pub fn leave_verb(dir: &Path, registry: &Path, job: &str, verb: &str) -> Left {
+        let processes = processes();
+        let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
+        let pid = processes.start(&tmpdir, OnTerm::Ends);
+        let mut entry = fake_registry_entry(&tmpdir, &resolve_run_id("", &tmpdir, &tmpdir), job);
+        entry.daemon = FakeProcessHost::identity(pid);
+        entry.child = FakeProcessHost::identity(pid);
+        entry.child_allows_exec = true;
+        entry.child.command_signature =
+            format!("/larch/larch bgjob start /larch/larch implement-epic {verb} --run run");
+        write_entry_at(&entry, Some(registry)).expect("registry row");
+        Left { processes, pid }
+    }
+
     /// Register `job` under `dir` with these PIDs of its daemon and its worker.
     fn register(dir: &Path, registry: &Path, job: &str, daemon: i32, worker: i32) {
         let clone = env::current_dir().expect("cwd");

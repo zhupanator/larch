@@ -303,7 +303,7 @@ mod review_engine_tests {
                         record: reference(&positions()),
                         item: item_id("1"),
                     },
-                    choice: Some(chosen_by_two()),
+                    choice: Some(Box::new(chosen_by_two())),
                 },
                 evidence: evidence(),
                 unfiltered: false,
@@ -329,6 +329,7 @@ mod review_engine_tests {
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            described: std::collections::BTreeMap::new(),
             place: check_place(EPIC, 3),
             revisions: inventory().revisions,
             repairs: vec![Repaired {
@@ -681,10 +682,10 @@ mod review_engine_tests {
         let with = |candidates: &[Candidate], chosen: Chosen| {
             let mut record = settlement();
             if let Settled::Repair { choice, .. } = &mut record.items[0].outcome {
-                *choice = Some(Choice {
+                *choice = Some(Box::new(Choice {
                     candidates: candidates.to_vec(),
                     chosen,
-                });
+                }));
             }
             record
         };
@@ -695,9 +696,11 @@ mod review_engine_tests {
         ];
         let infeasible = |why: &str| Chosen::Infeasible {
             why: why.to_owned(),
+            breaks: Vec::new(),
         };
         let written = || Chosen::Written {
             repair: "d".to_owned(),
+            breaks: Vec::new(),
         };
         let good = [
             with(&two, Chosen::Supported { candidate: 0 }),

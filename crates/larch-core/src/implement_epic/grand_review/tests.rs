@@ -111,14 +111,14 @@ mod told_tests {
                         proof: "cut it at every byte".to_owned(),
                         contract: None,
                     })),
-                    choice: Some(Choice {
+                    choice: Some(Box::new(Choice {
                         candidates: vec![Candidate {
                             repair: "keep the tail".to_owned(),
                             supported_by: vec![party("driver"), party("epic-peer")],
                             adequate_to: Vec::new(),
                         }],
                         chosen: Chosen::Supported { candidate: 0 },
-                    }),
+                    })),
                 },
                 evidence: vec![evidence(projects[0])],
                 unfiltered: false,
@@ -221,7 +221,7 @@ mod told_tests {
             } = &mut self.settlement.items[item].outcome
             {
                 *severity = grade;
-                *own = Some(choice);
+                *own = Some(Box::new(choice));
             }
         }
     }
@@ -490,14 +490,20 @@ mod told_tests {
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Written { repair: word },
+                    chosen: Chosen::Written {
+                        repair: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
             |round, word| {
                 let choice = Choice {
                     candidates: Vec::new(),
-                    chosen: Chosen::Infeasible { why: word },
+                    chosen: Chosen::Infeasible {
+                        why: word,
+                        breaks: Vec::new(),
+                    },
                 };
                 round.choose(0, Severity::Blocking, choice);
             },
@@ -908,9 +914,11 @@ mod told_tests {
         };
         let by_driver = Chosen::ByDriver { candidate: 0 };
         let written = Chosen::Written {
+            breaks: Vec::new(),
             repair: "way d".to_owned(),
         };
         let open = Chosen::Infeasible {
+            breaks: Vec::new(),
             why: "the format is fixed".to_owned(),
         };
         for (item, candidates, chosen) in [

@@ -28,8 +28,8 @@ use super::{
     },
     revision::SUPERSEDED,
     session_requests::{
-        Evidence, FAILED_STARTS, RED, SKILL, UNPREPARED, back, count, dir_of, of_any, operation_of,
-        red_project, repaired, requests_of, save, save_operation, unused_briefs,
+        Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count, dir_of, of_any,
+        operation_of, red_project, repaired, requests_of, save, save_operation, unused_briefs,
     },
     steps,
     watching::{self, AgentEnd, mtime, price_now},
@@ -351,7 +351,7 @@ impl Driver<'_> {
 
     /// Whether nothing new may begin: the tripwire, or a session winding down.
     fn stopping(&self) -> bool {
-        halted(self.run) || self.run.exists("draining")
+        halted(self.run) || self.run.drains()
     }
 
     /// Take the host's answer to the last action.
@@ -557,7 +557,13 @@ impl Driver<'_> {
             if view.taken {
                 continue;
             }
-            if let Some(act) = self.choose(&mut view, &verdict.held)? {
+            let chosen = self.choose(&mut view, &verdict.held)?;
+            // The operator can have cancelled since the look. A request that is on
+            // record as given goes out.
+            if !chosen.as_ref().is_some_and(|act| act.kind.begins()) {
+                self.is_the_newest()?;
+            }
+            if let Some(act) = chosen {
                 return self.give(&act, &notes);
             }
             let under_way = view.moving || verdict.waits;
@@ -1238,7 +1244,8 @@ impl Driver<'_> {
         }
         let held = self.red_main(&lines, view)?;
         let table = self.run.table()?;
-        // A project's repair comes before anything else of it starts or lands.
+        // The repair of a project that was red at the run's start comes before
+        // anything else of it starts or lands. Any later one runs beside that.
         let waits = |step: &str| table.get(step).is_some_and(|step| of_any(step, &held));
         view.acts.retain(|act| {
             let step = Request::named(&act.name).map(|(step, _)| step);
@@ -1267,7 +1274,8 @@ impl Driver<'_> {
                     pass.began |= self.begin(words[0], step, view)?;
                 }
                 ["post-merge", step, project, commit, state] => {
-                    let waits = self.post_merge(step, (project, commit), state, view)?;
+                    let known = emergency(&lines, project);
+                    let waits = self.post_merge(step, (project, commit, known), state, view)?;
                     pass.began |= waits.began;
                     pass.owed.push(line.clone());
                     // Its job runs beside everything else, so only an end that
@@ -1482,8 +1490,9 @@ impl Driver<'_> {
     }
 
     /// The projects, in small letters, whose starts and landings wait for the
-    /// repair of their red default branch. Prepares one that isn't under way,
-    /// unless nothing new may begin.
+    /// repair of their red default branch: those that were red at the first look
+    /// of a run that a person started. Prepares each repair that isn't under
+    /// way, unless nothing new may begin.
     fn red_main(&self, lines: &[String], view: &mut View) -> Result<Vec<String>, String> {
         let mut red = Vec::new();
         for line in lines {
@@ -1536,7 +1545,33 @@ impl Driver<'_> {
             view.acts.push(self.begin_act(&request));
             requests.push(request);
         }
-        Ok(held)
+        if lines
+            .iter()
+            .any(|line| line.starts_with("red-main unasked "))
+        {
+            return Ok(Vec::new());
+        }
+        self.since_start(held)
+    }
+
+    /// Those of the projects `red` that have been red since the run's first look.
+    fn since_start(&self, mut red: Vec<String>) -> Result<Vec<String>, String> {
+        if self.run.exists(RED_AT_START) {
+            let first = self.run.read(RED_AT_START);
+            red.retain(|project| first.lines().any(|own| own == project));
+        } else if !self.is_first()? {
+            red.clear();
+        }
+        self.run.write(RED_AT_START, &red.join("\n"))?;
+        Ok(red)
+    }
+
+    /// Whether a person started or resumed the loop with this session.
+    fn is_first(&self) -> Result<bool, String> {
+        let dir = loop_of(self.run);
+        let started = dir.map(|dir| super::ledger::started_by_person(&dir));
+        let started = started.transpose()?.flatten();
+        Ok(started.is_none_or(|id| id == self.run.session().1))
     }
 
     /// What the session does when `line` says that its own process isn't known.
@@ -1884,7 +1919,7 @@ impl Driver<'_> {
         // `advance` itself waits for its owner's end: only its own job counts.
         let held = view.holds.get(step);
         let held = held.is_some_and(|why| line != "advance" || why.starts_with("advance"));
-        if held || halted(self.run) {
+        if held || halted(self.run) || super::ledger::is_cancelled(self.run)? {
             return Ok(false);
         }
         let left = if line == "advance" {
@@ -1991,7 +2026,7 @@ impl Driver<'_> {
     fn post_merge(
         &self,
         step: &str,
-        (project, commit): (&str, &str),
+        (project, commit, known): (&str, &str, Option<String>),
         state: &str,
         view: &mut View,
     ) -> Result<Checking, String> {
@@ -2027,7 +2062,12 @@ impl Driver<'_> {
             failures += usize::from(fails);
         }
         if state == "red" || fails {
-            let act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            if state == "red"
+                && let Some(issues) = known
+            {
+                act.lines.push(format!("emergency {issues}"));
+            }
             // Once the session has looked at a failure, the check is made once more.
             let again =
                 state != "red" && failures < FAILED_STARTS && self.told()?.contains(&act.key);
@@ -2096,6 +2136,7 @@ impl Driver<'_> {
             if act.kind.begins()
                 && let Err(why) = self.given(&act.name)
             {
+                self.is_the_newest()?;
                 // The others get their turn.
                 let (step, _) = Request::named(&act.name).unwrap_or((&act.name, 0));
                 self.unprepared(step, &why, view);
@@ -2176,6 +2217,8 @@ impl Driver<'_> {
         if request.step != RED && cycle_of(&request.step).is_none() {
             self.of_step("deadline", &request.step, &["--ci"])?;
         }
+        // What is on record as given goes out, so it isn't for a cancelled session.
+        self.is_the_newest()?;
         request.given = Some(self.pace.now().max(last));
         save(&dir, &request)?;
         count(
@@ -2291,6 +2334,25 @@ fn job_file(dir: &Path, operation: &Operation, end: &str) -> PathBuf {
 fn chore_done(dir: &Path, operation: &Operation) -> Result<bool, String> {
     let result = super::read_optional_file(&job_file(dir, operation, "result.env"))?;
     Ok(result.lines().any(|line| line == "BGJOB_RC=0"))
+}
+
+/// The emergency issues of the red default branch of `project`, by the `lines` of
+/// `next`. Which of them is about a commit's own failure is not known here.
+fn emergency(lines: &[String], project: &str) -> Option<String> {
+    let mut rows = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("red-main "));
+    let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
+        [own, "mine" | "claimed" | "retrying", issues] if own.eq_ignore_ascii_case(project) => {
+            Some(issues)
+        }
+        _ => None,
+    })?;
+    let issues = issues
+        .split(',')
+        .filter(|issue| issue.parse::<u64>().is_ok());
+    let issues: Vec<_> = issues.map(|issue| format!("{project}#{issue}")).collect();
+    (!issues.is_empty()).then(|| issues.join(","))
 }
 
 /// The one wait for everything under way.

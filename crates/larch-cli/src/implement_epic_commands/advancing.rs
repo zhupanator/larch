@@ -4,6 +4,7 @@
 use super::{
     AdvanceArgs, CiWaitArgs, Outcome, ReviewFirstArgs, RoundPostArgs, Run, StepOnlyArgs,
     TransferArgs, Verb, all_file_names,
+    attempts::own_job,
     binding::with_forge,
     bindings, file_names,
     landing::{CiResult, CiStop, ci_wait_at},
@@ -317,7 +318,7 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
         .filter(|(_, standing)| **standing == Standing::Unrecorded)
         .map(|(step, _)| format!("advanced {step}: run `record --step {step}`"))
         .collect();
-    let ends = run.exists("draining") || run.exists("tripped");
+    let ends = run.drains() || run.exists("tripped");
     let waiting = run.waiting()?;
     let held = scheduler::held(&table, &waiting);
     let wake = i64::try_from(wake).unwrap_or(600);
@@ -429,10 +430,13 @@ pub fn transfer(args: &TransferArgs) -> Verb {
             "a review of step {step} ran already: go on with it"
         ));
     }
-    let (jobs, unread) = live_jobs(dir);
+    let (mut jobs, unread) = live_jobs(dir);
     if let Some(why) = unread {
         return Err(format!("the step's jobs can't be read: {why}"));
     }
+    // The owner may run this in a job of its own (#10646).
+    let own = own_job(dir);
+    jobs.retain(|job| *job != own);
     if !jobs.is_empty() {
         return Err(format!("end these jobs first: {}", jobs.join(", ")));
     }
@@ -709,7 +713,7 @@ const HANDBACK_CHANGED: &str = "its handback.md changed after its record";
 
 /// Why the step may start nothing now.
 fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
-    if run.exists("draining") {
+    if run.drains() {
         return Ok(Some(DRAINS.to_owned()));
     }
     if run.exists("tripped") {

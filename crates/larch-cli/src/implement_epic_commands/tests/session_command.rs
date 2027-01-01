@@ -40,7 +40,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -107,6 +107,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
+        /// The operator cancels right after the next move of a step.
+        cancels: Cell<bool>,
         /// What each next checkpoint fails with, if it does.
         no_checkpoints: RefCell<Vec<Option<&'static str>>>,
     }
@@ -176,6 +178,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 entry: Entry::Green,
                 run: None,
                 commit: None,
+                red_commits: Vec::new(),
+                reds: Vec::new(),
+                unread: None,
                 claim: None,
                 problem: None,
             };
@@ -199,6 +204,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
+                cancels: Cell::default(),
                 no_checkpoints: RefCell::default(),
             }
         }
@@ -287,6 +293,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 ImplementEpicCommand::Checkpoint(_) => {
                     let next = self.no_checkpoints.borrow_mut().pop().flatten();
                     next.map_or_else(|| acted(&self.root, verb), |why| Err(why.to_owned()))
+                }
+                ImplementEpicCommand::Step(_) if self.cancels.take() => {
+                    let done = acted(&self.root, verb);
+                    self.looped.end_as(true).expect("loop-end");
+                    done
                 }
                 verb => acted(&self.root, verb),
             };
@@ -1342,6 +1353,25 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.started("c.1", "id-c", "c own"), "start b.2");
     }
 
+    /// The operator cancels while a start is prepared: it is not given, and begins
+    /// nothing.
+    #[test]
+    fn a_start_prepared_before_a_cancellation_is_not_given() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.cancels.set(true);
+            let refused = host.call_at(&Pace::fake(Host::now()), &[]);
+            let refused = refused
+                .map(|it| (kind, it.lines))
+                .expect_err("a start is given");
+            assert_eq!(refused, "session 1 has ended: nothing was started");
+            assert!(!host.cancels.get(), "no step was started");
+            let made = requests_of(&host.step_dir("a")).expect("requests");
+            assert!(made.len() == 1 && made[0].given.is_none(), "{made:?}");
+            assert_eq!(host.jobs(), Vec::<String>::new());
+        }
+    }
+
     /// The host's records name the agent, though not whether it has ended.
     #[test]
     fn an_agent_whose_end_is_unread_is_no_failed_start() {
@@ -1543,6 +1573,57 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs().len(), 2);
     }
 
+    /// A red landed commit whose branch somebody repairs has its report: the
+    /// emergency issue, and no other is filed.
+    #[test]
+    fn a_red_commit_under_repair_is_told_with_the_emergency_issues() {
+        for (answer, issues) in [("claimed 90,91", Some(["90", "91"])), ("claimed -", None)] {
+            let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
+            let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
+            host.row("a", |step| step.state = StepState::Done);
+            *host.first.borrow_mut() = vec![
+                format!("red-main {app} {answer}"),
+                format!("post-merge a {app} {sha} red"),
+            ];
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge a");
+            // Which of them is of this commit's failure, the session reads.
+            let own = lines
+                .iter()
+                .find_map(|line| line.strip_prefix("emergency "));
+            let named = issues.map(|all| all.map(|issue| format!("{app}#{issue}")).join(","));
+            assert_eq!(own.map(str::to_owned), named, "{lines:?}");
+            assert!(
+                !lines.iter().any(|line| line.contains("--reported")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// A later session of the loop finds the branch red: that holds nothing. One that a
+    /// person started or resumed the loop with does.
+    #[test]
+    fn only_the_first_session_of_a_loop_repairs_before_its_steps() {
+        for (is_first, then) in [(true, "start b.1"), (false, "start a.1")] {
+            let (host, repair) = red();
+            let id = if is_first {
+                host.run.session().1
+            } else {
+                "an-earlier-one".to_owned()
+            };
+            fs::write(host.looped.dir().join("by-person"), id).expect("the mark");
+            assert_eq!(host.next(), "start @red-main.1");
+            assert_eq!(host.started("@red-main.1", "id-r", &repair), then);
+        }
+        // Which of the two can't be told.
+        let (host, _) = red();
+        let mark = host.looped.dir().join("by-person");
+        fs::remove_file(&mark).expect("the mark");
+        fs::create_dir(&mark).expect("no file");
+        let told = host.call_at(&Pace::fake(Host::now()), &[]);
+        assert!(told.err().is_some_and(|why| why.contains("by-person")));
+    }
+
     /// Another run of the same session finds the repair that is at work.
     #[test]
     fn a_repair_of_another_run_of_the_session_is_the_only_one() {
@@ -1582,9 +1663,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(ended.expect("ended").how, How::Withdrawn);
     }
 
-    /// A start prepared before its project turned red leaves its slot.
+    /// Nor does a project that turns red later give one up: its repair needs none.
     #[test]
-    fn a_start_prepared_before_the_red_leaves_its_slot() {
+    fn a_start_prepared_before_a_later_red_keeps_its_slot() {
         let (host, repair) = red();
         set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
         let red = host.first.take();
@@ -1595,8 +1676,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         save(&dir, &cut).expect("cut");
         *host.first.borrow_mut() = red;
         assert_eq!(host.next(), "start @red-main.1");
-        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start b.1");
-        assert_eq!(host.how("a"), [Some(How::Withdrawn)]);
+        assert_eq!(host.started("@red-main.1", "id-r", &repair), "start a.1");
+        assert_eq!(host.how("a"), [None]);
     }
 
     /// The project under repair leaves the only slot to the others.

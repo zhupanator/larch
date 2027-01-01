@@ -377,6 +377,9 @@ pub struct Owing {
     pub left: Vec<Carried>,
     /// The PRs that other operations landed, each with its commits if they are known.
     pub beside: Vec<String>,
+    /// The title and description of each of `prs`, by its reference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub described: BTreeMap<String, String>,
 }
 
 impl Record for Owing {

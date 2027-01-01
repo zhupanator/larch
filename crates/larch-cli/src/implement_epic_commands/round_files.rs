@@ -7,7 +7,9 @@
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
     binding::{is_gitlab, with_forge},
-    bindings, checkpoint, file_names, locks,
+    bindings, checkpoint, file_names,
+    ledger::not_cancelled,
+    locks,
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
     review_first::{prepared_prs, still_prepared},
@@ -836,7 +838,7 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
 /// that counts, its `triage` line. The `posted` or `there` line.
 ///
 /// # Errors
-/// As [`post_once`], and a log not written.
+/// As [`not_cancelled`] and [`post_once`], and a log not written.
 pub(super) async fn posted(
     forge: &dyn RunForge,
     run: &Run,
@@ -854,6 +856,7 @@ pub(super) async fn posted(
         return Err(why.clone().into());
     }
     let here = text.is_ok();
+    not_cancelled(run)?;
     let there = post_once(forge, &to, &context.prs, file, text, what).await?;
     if here && let Some(round) = rounds::triage_round(file) {
         step_log::triaged(run, step, round)?;

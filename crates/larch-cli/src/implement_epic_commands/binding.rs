@@ -8,10 +8,7 @@ use crate::{
     github_service::with_github_service_policy,
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
 };
-use larch_adapters::{
-    github::GitHubRunForge,
-    gitlab::{GitLabRunForge, claim_ref::CLAIMS},
-};
+use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
 use larch_core::{
     EPIC_GROUP_URL_FIELD, EPICS_TABLE, EpicGroup, EpicHomes, GitHubRepositoryRef,
     STORAGE_CONFIG_RELPATH,
@@ -220,7 +217,6 @@ pub fn with_forge<T>(
         with_gitlab_client(&origin, async |client, cancellation| {
             let forge = GitLabRunForge::new(client, config, cancellation)
                 .with_lift_watch(watch)
-                .with_claims(CLAIMS)
                 .with_trees(super::same::first_same);
             operation(&forge, &Pace::real()).await
         })

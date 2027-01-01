@@ -13,7 +13,6 @@ use super::{
     read_optional_file,
     recovering::earlier_dirs,
 };
-use crate::review_engine_commands::records::Records;
 use larch_core::{
     implement_epic::{
         already_done,
@@ -45,11 +44,13 @@ fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
     if all.is_empty() {
         return Ok(None);
     }
-    let read = with_records(run, Records::read)?;
-    let told = all
-        .iter()
-        .filter_map(|it| named(&read.findings, it)?.told.as_ref());
-    Ok(told.flat_map(|it| &it.fell_short).map(|it| it.cycle).max())
+    with_records(run, |records| {
+        let read = records.read()?;
+        let told = all
+            .iter()
+            .filter_map(|it| named(&read.findings, it)?.told.as_ref());
+        Ok(told.flat_map(|it| &it.fell_short).map(|it| it.cycle).max())
+    })
 }
 
 /// Why `step` isn't done `by` that, in words for its owner. `None` where it may be.

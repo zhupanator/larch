@@ -237,10 +237,13 @@ fn unless_moved<T>(read: Result<T, Failure>) -> Result<Option<T>, Failure> {
 }
 
 /// The file of the workflow of `run`, without the ref it was read at. One of
-/// another repository's has that before it.
+/// another repository's has that before it. An `@` may be of the file's name.
 fn run_file(run: &Value) -> String {
     let path = text(run, "path");
-    path.split('@').next().unwrap_or_default().to_owned()
+    let is_file = |name: &str| [".yml", ".yaml"].iter().any(|end| name.ends_with(end));
+    let mut cuts = path.match_indices('@').map(|(at, _)| &path[..at]);
+    let file = cuts.find(|name| is_file(name));
+    file.unwrap_or(&path).to_owned()
 }
 
 /// The bytes of a blob's answer.
@@ -3677,12 +3680,6 @@ impl GitHubRunForge<'_> {
         count
             .map(|count| count > 0)
             .ok_or_else(|| failure(FailureKind::Other, format!("{list} is no list of runs")))
-    }
-
-    async fn red_main(&self, project: &str) -> Result<Option<String>, Failure> {
-        let now = jiff::Timestamp::now().as_second();
-        let main = red_main::GitHubRepair::new(self, project, now);
-        larch_core::red_main::enter::red_run(&main, now).await
     }
 
     async fn update_branch(

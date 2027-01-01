@@ -3,17 +3,19 @@
 #[cfg(test)]
 pub mod child_panel_tests {
     use super::super::{
+        left_jobs::left_jobs_tests::{leave_verb, processes},
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         whole_run::panel::{Call, FakePanel},
     };
+    use crate::bgjob_commands::ENV_JOB;
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_processes, set_test_var},
         programs::set_test_programs,
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
-            dispatch::{Effects, LiveJob, NO_JOB},
+            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB},
             review_first_at,
         },
     };
@@ -114,6 +116,11 @@ pub mod child_panel_tests {
         }
 
         pub fn on(kind: ForgeKind) -> Self {
+            Self::under(kind, &[])
+        }
+
+        /// One whose repository also has the files `rules`, by their names.
+        pub fn under(kind: ForgeKind, rules: &[(&str, &str)]) -> Self {
             let n = names(kind);
             let looped = Loop::new(kind);
             let run = session(&looped, 1);
@@ -128,11 +135,15 @@ pub mod child_panel_tests {
             step.state = StepState::Doing;
             let table = StateTable::new(vec![step]);
             run.save_table(&table).expect("table");
-            Self::changed(kind, Rc::new(looped), run)
+            Self::changed(kind, (Rc::new(looped), run), rules)
         }
 
         /// The change of a run's one step, in its owner's clone.
-        pub fn changed(kind: ForgeKind, looped: Rc<Loop>, run: Run) -> Self {
+        pub fn changed(
+            kind: ForgeKind,
+            (looped, run): (Rc<Loop>, Run),
+            rules: &[(&str, &str)],
+        ) -> Self {
             let n = names(kind);
             let world = &looped.world;
             let at = world.scratch().join("git");
@@ -141,6 +152,9 @@ pub mod child_panel_tests {
             git(&at, &["init", "-q", "-b", "main", "source"]);
             write(&source, "AGENTS.md", "Lose nothing.\n");
             write(&source, "src/auth.rs", "fn login() {}\n");
+            for (name, text) in rules {
+                write(&source, name, text);
+            }
             commit(&source, "The start");
             let served = at.join("served.git").display().to_string();
             git(
@@ -302,7 +316,7 @@ pub mod child_panel_tests {
         }
 
         /// The PR's title and description are `text` now.
-        fn reword(&self, pr: &str, text: &str) {
+        pub fn reword(&self, pr: &str, text: &str) {
             let (title, description) = text.split_once("\n\n").expect("a text");
             let mut state = self.looped.world.forge.state();
             let change = state.changes.get_mut(pr).expect("pr");
@@ -609,6 +623,62 @@ pub mod child_panel_tests {
         // The copy of the commits is one of the step's clones, and no record.
         assert!(!child.step_dir().join("review-1/commits").exists());
         assert!(child.step_dir().join("clones/review-commits-1").is_dir());
+    }
+
+    /// An owner may run the command as a background job of its own, which is then one of
+    /// the step's live jobs (#10646). Another such job is still waited for.
+    #[test]
+    fn a_call_in_a_job_waits_for_another_and_never_for_itself() {
+        let child = Child::new();
+        let (dir, registry) = (child.step_dir(), child.looped.world.scratch().join("jobs"));
+        fs::create_dir_all(&registry).expect("registry");
+        let root = registry.display().to_string();
+        set_test_var(larch_core::ENV_BGJOB_REGISTRY_ROOT, &root);
+        let leave = |job: &str| leave_verb(&dir, &registry, job, "review-first");
+        let (other, _own) = (leave("review-first-1"), leave("review-first-2"));
+        let own = fs::canonicalize(&dir).expect("dir").join("review-first-2");
+        set_test_var(ENV_JOB, &own.display().to_string());
+
+        let jobs = processes();
+        let first = || {
+            // The jobs run in the fake processes alone, and the step's locks don't.
+            set_test_processes(Some(jobs.clone()));
+            let live = (EFFECTS.live)(&dir).expect("the step's jobs");
+            set_test_processes(None);
+            child.first_by(&child.args(), &live).expect("review-first")
+        };
+        let waits = first();
+        assert!(has(&waits, "wait review-first-1\t"), "{:?}", waits.lines);
+        let itself = |line: &String| line.contains("review-first-2");
+        assert!(!waits.lines.iter().any(itself), "{:?}", waits.lines);
+        assert!(child.jobs.borrow().is_empty());
+
+        drop(other);
+        let starts = first();
+        assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
+        assert!(!starts.lines.iter().any(itself), "{:?}", starts.lines);
+    }
+
+    /// The owner's job may have a name like the ones that the command gives (#10646): it
+    /// takes that number, and is no earlier job whose end is told.
+    #[test]
+    fn a_call_in_a_job_of_its_own_names_is_not_told_as_ended() {
+        let child = Child::new();
+        let jobs = child.step_dir().join("bgjob");
+        fs::create_dir_all(&jobs).expect("jobs");
+        fs::write(jobs.join("first-1-1.stdout.log"), "").expect("log");
+        let own = child.step_dir().join("first-1-1");
+        set_test_var(ENV_JOB, &own.display().to_string());
+        let starts = child.first();
+        assert!(has(&starts, "STARTED first-1-2"), "{:?}", starts.lines);
+
+        // Another's end is still told.
+        fs::write(jobs.join("first-1-2.stdout.log"), "").expect("log");
+        fs::write(jobs.join("first-1-3.stdout.log"), "").expect("log");
+        let own = child.step_dir().join("first-1-3");
+        set_test_var(ENV_JOB, &own.display().to_string());
+        let told = child.first();
+        assert!(has(&told, "ended first-1-2 -"), "{:?}", told.lines);
     }
 
     /// A PR from a fork is its clone's, and no branch of the same name in the

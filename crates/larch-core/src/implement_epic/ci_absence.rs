@@ -343,6 +343,31 @@ pub fn applies(text: &str, event: Event, subject: Subject<'_>) -> Applies {
     }
 }
 
+/// Whether a merge into `branch` starts the workflow file `text`, itself or by
+/// another run. A filter by path keeps it from some merges alone.
+#[must_use]
+pub fn after_merge(text: &str, branch: &str) -> bool {
+    after_run(text) || after_push(text, branch)
+}
+
+/// Whether a push to `branch` can start the workflow file `text`.
+#[must_use]
+pub fn after_push(text: &str, branch: &str) -> bool {
+    let subject = Subject {
+        target: branch,
+        branch,
+        activity: Activity::Unknown,
+        files: &[],
+    };
+    applies(text, Event::Push, subject) != Applies::No
+}
+
+/// Whether the workflow file `text` can start after the run of another one.
+#[must_use]
+pub fn after_run(text: &str) -> bool {
+    triggers(text).is_none_or(|events| events.contains_key("workflow_run"))
+}
+
 /// `text`, which may hold names a PR's author chose, with no control
 /// characters: it is printed on lines others read.
 fn printable(text: &str) -> String {
@@ -562,6 +587,34 @@ impl Evidence {
 mod tests {
     use super::*;
     use crate::implement_epic::ci::{self, Check, CheckState, Conclusion};
+
+    #[test]
+    fn a_merge_starts_what_a_push_or_a_run_after_it_starts() {
+        for (text, by_merge, by_run) in [
+            ("on: push\n", true, false),
+            (
+                "on:\n  push:\n    branches: [main]\n    paths: [src/**]\n",
+                true,
+                false,
+            ),
+            ("on:\n  push:\n    branches: [release]\n", false, false),
+            ("on:\n  push:\n    tags: ['v*']\n", false, false),
+            (
+                "on:\n  schedule:\n    - cron: '0 1 * * *'\n  workflow_dispatch:\n",
+                false,
+                false,
+            ),
+            ("on:\n  workflow_run:\n    workflows: [A]\n", true, true),
+            // One that this reader can't tell may be started by it.
+            ("on: &anchor\n", true, true),
+        ] {
+            assert_eq!(
+                (after_merge(text, "main"), after_run(text)),
+                (by_merge, by_run),
+                "{text}"
+            );
+        }
+    }
 
     fn says(text: &str, event: Event, files: &[&str]) -> Applies {
         says_after(Activity::Unknown, text, event, files)

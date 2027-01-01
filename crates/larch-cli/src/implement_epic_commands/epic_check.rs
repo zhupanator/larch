@@ -21,6 +21,7 @@ use super::{
     programs::programs,
     progress, read_optional_file, relocating, repair_children,
     review_cli::ReviewClone,
+    review_first::child_inputs::description,
     write_atomic,
 };
 use crate::review_engine_commands::{
@@ -542,6 +543,7 @@ impl Known {
             owed: Vec::new(),
             prs: late.to_vec(),
             left: Vec::new(),
+            described: BTreeMap::new(),
             place,
         };
         let landed = landings(run)?;
@@ -555,6 +557,7 @@ impl Known {
                 works.push((step.as_str(), pr.as_str()));
             }
             subject.left = left(run, &self.table, &landed, &works)?;
+            subject.described = described(run, &subject.prs)?;
             return Ok(subject);
         };
         for step in self.review().repairs(cycle) {
@@ -590,6 +593,7 @@ impl Known {
         let works = subject.repairs.iter();
         let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
         subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
+        subject.described = described(run, subject.repairs.iter().flat_map(|it| &it.prs))?;
         Ok(subject)
     }
 
@@ -624,6 +628,25 @@ pub(super) fn left(
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));
     Ok(all)
+}
+
+/// The title and description of each of `prs`, by its reference.
+///
+/// # Errors
+/// One that can't be read.
+pub(super) fn described<'a>(
+    run: &Run,
+    prs: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeMap<String, String>, String> {
+    with_forge(&run.epic(), async |forge, _| {
+        let mut all = BTreeMap::new();
+        for pr in prs {
+            let change = forge.read_change(pr).await;
+            let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+            all.insert(pr.clone(), description(&change.title, &change.description));
+        }
+        Ok(all)
+    })
 }
 
 /// The paths that `prs` of `step` changed, by the frozen trees.
@@ -861,6 +884,7 @@ impl Ready {
             map: &self.map,
             changes: &self.frozen.changes,
             trees: &self.frozen.trees,
+            described: &self.subject.described,
         };
         let of = unit_name(&place.unit);
         let tell = |all: &[Question]| {

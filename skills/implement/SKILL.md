@@ -198,7 +198,7 @@ Run **before Step 0** after `TARGET_ISSUE_NUMBER` is known and flag mutex checks
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter --skill implement
 ```
 
-On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before item 1. On `claimed`, `retrying` or `refused`, say in one line that it is red, with `RED_MAIN_ISSUES`, and go on. Otherwise just go on.
+On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before item 1. On `claimed`, `retrying` or `refused`, say in one line that it is red, with `RED_MAIN_ISSUES`. Say too what `RED_MAIN_UNREAD` says can't be read. Then go on.
 
 1. **Mechanical Preflight helper (items 1-3)** — `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight` is the sole mechanical Preflight surface for admission, issue fetch, plan extraction, force missing/malformed fallback composition, and zero-review provenance refusal (`panel-init-failed`, `panel-skipped`, `rounds_completed: 0`). Invoke it through the verified larch entrypoint:
    ```bash

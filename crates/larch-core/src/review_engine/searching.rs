@@ -134,8 +134,19 @@ pub struct Material<'a> {
 /// [`Material::holds`] of a child.
 pub const A_CLONE: &str = "Your working directory is a clone after the change.";
 
+/// The rule files whose entries bind a change like explicit requirements: a broken
+/// one is a defect by itself.
+pub const ARCHITECTURE: [&str; 2] = [crate::INVARIANTS_FILENAME, crate::GUIDELINES_FILENAME];
+
+/// Whether the rule file `path` is one of [`ARCHITECTURE`], in whatever directory.
+#[must_use]
+pub fn is_architecture(path: &str) -> bool {
+    ARCHITECTURE.contains(&path.rsplit('/').next().unwrap_or(path))
+}
+
 /// Where a rule file stands beside the brief.
-fn staged(path: &str) -> String {
+#[must_use]
+pub fn staged(path: &str) -> String {
     format!("rules/{path}")
 }
 

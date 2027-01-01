@@ -102,7 +102,7 @@ Run this first of all. A refused argument ends `/design` before anything is clai
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter --skill design
 ```
 
-On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before Step 0a. `/design` never merges, so never add `--may-merge`. On `claimed`, `retrying` or `refused`, say in one line that the default branch is red, with `RED_MAIN_ISSUES` if there are any, and go on. Otherwise just go on.
+On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before Step 0a. `/design` never merges, so never add `--may-merge`. On `claimed`, `retrying` or `refused`, say in one line that it is red, with `RED_MAIN_ISSUES`. Say too what `RED_MAIN_UNREAD` says can't be read. Then go on.
 
 ### 0-pre: Public argv validation (before session setup)
 

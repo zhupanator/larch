@@ -14,6 +14,7 @@ use crate::{
     bgjob_commands::{entries_left_under, start_output},
     implement_epic_commands::{
         CloneArgs, ReviewPanelArgs, all_file_names,
+        attempts::own_job,
         binding::with_forge,
         bindings,
         clone::clone_verb,
@@ -75,7 +76,7 @@ type Start<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, Strin
 pub struct Effects<'a> {
     /// Start the job `name` with the command's words: its `STARTED` line.
     pub start: Start<'a>,
-    /// The step's jobs that may still run.
+    /// The step's jobs that may still run, without the one that the call is in.
     pub live: &'a dyn Fn(&Path) -> Result<Vec<LiveJob>, String>,
     pub clone: &'a dyn Fn(&CloneArgs) -> Verb,
     /// Run the panel, calling none of the reviewers named.
@@ -155,7 +156,10 @@ pub(in crate::implement_epic_commands) fn start_step_job(
 
 fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
-    let live = jobs.into_iter().map(|entry| LiveJob {
+    // A call that waited for the job it runs in would wait for itself (#10646).
+    let own = own_job(dir);
+    let others = jobs.into_iter().filter(|entry| entry.step != own);
+    let live = others.map(|entry| LiveJob {
         verb: entry_epic_verb(&entry).map(str::to_owned),
         name: entry.step,
     });
@@ -182,12 +186,17 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
     name.strip_prefix(&format!("first-{round}-"))?.parse().ok()
 }
 
-/// The newest job of round `round` that ever started, by its files.
-pub(super) fn newest_job(dir: &Path, round: u32) -> Result<Option<u32>, String> {
-    Ok(job_files(dir)?
-        .iter()
-        .filter_map(|name| job_number(name.split('.').next()?, round))
-        .max())
+/// The newest job of round `round` that ever started, by its files, and the number
+/// of the next. The job that the call is in only takes its number (#10646).
+pub(super) fn newest_job(dir: &Path, round: u32) -> Result<(Option<u32>, u32), String> {
+    let files = job_files(dir)?;
+    let numbers = || {
+        let names = files.iter().filter_map(|name| name.split('.').next());
+        names.filter_map(|name| job_number(name, round))
+    };
+    let own = job_number(&own_job(dir), round);
+    let newest = numbers().filter(|number| Some(*number) != own).max();
+    Ok((newest, numbers().max().map_or(1, |number| number + 1)))
 }
 
 /// The names of the files that the jobs of the step directory `dir` left.
@@ -544,7 +553,7 @@ pub(super) fn launch(
     let took = standing(dir, step, round)?;
     let held = unsettled(dir, &files, round, &took)?.uncertain;
     spend(prepared, &held, &files)?;
-    let newest = newest_job(dir, round)?;
+    let (newest, next) = newest_job(dir, round)?;
     if prepared.args.spent.is_empty()
         && let Some(number) = newest
         && let Some(told) = tell(dir, &format!("first-{round}-{number}"))?
@@ -562,7 +571,7 @@ pub(super) fn launch(
         lines.extend(left.into_iter().map(|one| uncertain_line(prepared, one)));
         return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
     }
-    let job = format!("first-{round}-{}", newest.map_or(1, |number| number + 1));
+    let job = format!("first-{round}-{next}");
     lines.push(
         (effects.start)(dir, &job, &command(prepared), BUDGET_SECONDS)?
             .trim_end()

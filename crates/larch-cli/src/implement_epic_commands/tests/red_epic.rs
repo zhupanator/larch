@@ -44,6 +44,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         collections::BTreeSet,
         fs,
         os::unix::process::parent_id,
+        path::{Path, PathBuf},
         pin::pin,
         process::id,
         sync::{Arc, Mutex},
@@ -600,7 +601,13 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         };
         let first = agent(0);
         let asked = |words: &[&str], repair: &str| {
-            let line = [&["red-main"], words, &["--repo", app, "--repair", repair]].concat();
+            let named = ["--repo", app, "--repair", repair];
+            let named = if repair.is_empty() {
+                &named[..2]
+            } else {
+                &named
+            };
+            let line = [&["red-main"], words, named].concat();
             let text = told(&Line::try_parse_from(line).expect("a command").command);
             text.lines().next().expect("a line").to_owned()
         };
@@ -631,16 +638,27 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let text = || branch.state(|own| own.claim.as_ref().map(|own| own.text.clone()));
         let stored = text();
         let land = ["land", "--change", "5", "--may-merge"];
-        for (words, answer) in [
-            (&ENTER[..], "RED_MAIN=claimed"),
-            (&["review", "--change", "5"], "RED_MAIN_REVIEW=not-mine"),
-            (&land, "RED_MAIN_LAND=not-mine"),
-            (&["give-up"], "RED_MAIN_CLAIM=not-mine"),
+        let second = agent(1);
+        for (words, key, answer) in [
+            (&ENTER[..], "RED_MAIN", "claimed"),
+            (&["review", "--change", "5"], "RED_MAIN_REVIEW", "not-mine"),
+            (&land, "RED_MAIN_LAND", "not-mine"),
+            (&["give-up"], "RED_MAIN_CLAIM", "not-mine"),
         ] {
-            assert_eq!(asked(words, &first), answer);
+            // By its name, by none and by one that nobody has.
+            for repair in [&first, "", "another"] {
+                assert_eq!(asked(words, repair), format!("{key}={answer}"));
+            }
+            // Who has the repair can't be read: then nobody acts.
+            let file = having(&second);
+            fs::write(&file, [0xff]).expect("damaged");
+            for repair in [&first, &second] {
+                assert_eq!(asked(words, repair), format!("{key}=unknown"));
+            }
+            fs::write(&file, &second).expect("whole again");
         }
         assert_eq!(text(), stored);
-        assert_eq!(asked(&ENTER, &agent(1)), "RED_MAIN=mine");
+        assert_eq!(asked(&ENTER, &second), "RED_MAIN=mine");
 
         // The first one wakes up, and holds nothing.
         whole.host.agent("id-red", &described, Says::Working);
@@ -655,6 +673,39 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         whole.finishes();
         assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    /// The file that says that the agent `repair` has the repair.
+    fn having(repair: &str) -> PathBuf {
+        let all = larch_state_dir().expect("a state").join("red-main");
+        let entries = |dir: &Path| {
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.map(|entry| entry.path()).collect::<Vec<_>>()
+        };
+        let sessions = entries(&all).into_iter().flat_map(|dir| entries(&dir));
+        let mut files = sessions.map(|dir| dir.join("agent"));
+        let own = |file: &PathBuf| fs::read_to_string(file).is_ok_and(|text| text == repair);
+        files.find(own).expect("its file")
+    }
+
+    /// The silent agent is of an earlier run of the same session (#10695).
+    #[test]
+    fn a_silent_repair_of_the_sessions_run_before_is_made_anew() {
+        let kind = ForgeKind::GitHub;
+        let (mut whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
+        whole.host.agent("id-red", &described, Says::Quiet);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let before = red_dir(&whole.host.run);
+        let (n, id) = whole.host.run.session();
+        let again = Host::loaded(&whole.host.looped, (n, &id), 3, None);
+        whole.in_session(again);
+        assert_ne!(red_dir(&whole.host.run), before);
+        assert_eq!(whole.goes()[0], "action wait -");
+        let pace = Pace::fake(Host::now() + 61 * 60);
+        let lines = whole.host.call_at(&pace, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action start @red-main.1", "{lines:?}");
+        let first = requests_of(&before).expect("the repairs").remove(0);
+        assert!(!first.is_open());
     }
 
     #[test]

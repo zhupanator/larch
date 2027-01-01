@@ -1172,6 +1172,25 @@ pub(super) fn own_agents(run: &Run) -> Result<Vec<SessionAgent>, String> {
     Broken::read(run, &dir, own)?.agents()
 }
 
+/// The runs that this run's own session made before it; none for a run of no loop.
+///
+/// # Errors
+/// As [`earlier_dirs`].
+pub(super) fn own_runs_before(run: &Run) -> Result<Vec<PathBuf>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Vec::new());
+    };
+    let own =
+        fs::canonicalize(&run.dir).map_err(|error| format!("{}: {error}", run.dir.display()))?;
+    let (session, id) = run.session();
+    let mut runs = session_runs(&dir, &run.epic(), session, &id)?;
+    let at = runs
+        .iter()
+        .position(|old| fs::canonicalize(old).is_ok_and(|old| old == own));
+    runs.truncate(at.unwrap_or(runs.len()));
+    Ok(runs)
+}
+
 /// The directory of `step` in each run of the loop made before this one, of an
 /// earlier session or of its own; none for a run of no loop. A later run may
 /// have a newer owner of the step at work.

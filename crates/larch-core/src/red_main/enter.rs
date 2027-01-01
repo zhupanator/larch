@@ -193,7 +193,8 @@ pub struct Entered {
 }
 
 impl Entered {
-    fn new(entry: Entry, run: Option<&WorkflowRun>, claim: Option<Claim>) -> Self {
+    #[must_use]
+    pub fn new(entry: Entry, run: Option<&WorkflowRun>, claim: Option<Claim>) -> Self {
         let is_checks = |run: &&WorkflowRun| run.workflow_name == CHECKS;
         let commit = run.filter(is_checks).map(|run| run.head_sha.clone());
         Self {

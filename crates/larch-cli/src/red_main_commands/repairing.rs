@@ -26,6 +26,7 @@ const REVIEW_SECONDS: u64 = 20 * 60;
 const MAX_ROUNDS: u32 = 5;
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 const REVIEW_FILE: &str = "review.json";
+const REVIEW_NOT_MINE: &str = "RED_MAIN_REVIEW=not-mine\n";
 
 #[derive(Args)]
 pub struct ReviewArguments {
@@ -96,13 +97,17 @@ fn now() -> i64 {
 
 pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
     let place = Place::of(arguments.repo.as_deref())?;
-    let (_, token) = Sessions::open(&place)?;
+    let (sessions, token) = Sessions::open(&place)?;
     let own = Own {
         token: &token,
         now: now(),
         waited: 0,
     };
-    let left = place.ask(own.now, async |repair| give_up(repair, own).await)?;
+    let left = if sessions.serves(&token, arguments.repair.as_deref())? {
+        place.ask(own.now, async |repair| give_up(repair, own).await)?
+    } else {
+        None
+    };
     let word = if left.is_some() {
         "given-up"
     } else {
@@ -114,13 +119,18 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
 pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
     let place = Place::of(arguments.repo.as_deref())?;
     let (sessions, token) = Sessions::open(&place)?;
+    let repair = arguments.repair.as_deref();
     let reviewed = sessions.reviewed(&token);
     let number = arguments.change;
-    if !(reviewed.agreed && reviewed.change == number) {
+    if sessions.serves(&token, repair)? && !(reviewed.agreed && reviewed.change == number) {
         return Ok("RED_MAIN_LAND=unreviewed\n".to_owned());
     }
     let begin = Instant::now();
     loop {
+        // Another agent may have it since the last look.
+        if !sessions.serves(&token, repair)? {
+            return Ok(landed(&Landing::NotMine));
+        }
         let waited = begin.elapsed().as_secs();
         let is_last = waited >= arguments.wait_seconds;
         let own = Own {
@@ -160,6 +170,10 @@ fn landed(landing: &Landing) -> String {
 pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     let place = Place::of(arguments.repo.as_deref())?;
     let (sessions, token) = Sessions::open(&place)?;
+    let repair = arguments.repair.as_deref();
+    if !sessions.serves(&token, repair)? {
+        return Ok(REVIEW_NOT_MINE.to_owned());
+    }
     let number = arguments.change;
     let own = Own {
         token: &token,
@@ -171,7 +185,7 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
         Ok((claim, repair.look(number, None).await?))
     })?;
     let (Some(claim), look) = read else {
-        return Ok("RED_MAIN_REVIEW=not-mine\n".to_owned());
+        return Ok(REVIEW_NOT_MINE.to_owned());
     };
     check_change(&claim, number, &look)?;
     let ChangeNow::Open { head } = look.now else {
@@ -229,10 +243,8 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
         rounds,
         agreed,
     };
-    if let Some(repair) = &arguments.repair
-        && sessions.is_replaced(&token, repair)?
-    {
-        return Ok("RED_MAIN_REVIEW=not-mine\n".to_owned());
+    if !sessions.serves(&token, repair)? {
+        return Ok(REVIEW_NOT_MINE.to_owned());
     }
     sessions.keep_reviewed(&token, &reviewed)?;
     Ok(format!(

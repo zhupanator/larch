@@ -37,7 +37,7 @@ use super::{
     steps,
     watching::{self, AgentEnd, mtime, price_now},
 };
-use crate::red_main_commands::replace_agent_for_epic;
+use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
 use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
@@ -553,6 +553,10 @@ impl Driver<'_> {
         }
         self.off_the_list(&request.step)?;
         request.end(self.pace.now(), how, &one_line(why));
+        if request.step == RED {
+            let project = red_project(request);
+            take_from_agent(&project, self.is_gitlab(), &repair_id(request))?;
+        }
         if how == How::Withdrawn && request.step == RED {
             // First: a stop in between withdraws it again.
             forget_try(self.run, request.number)?;
@@ -856,37 +860,19 @@ impl Driver<'_> {
     /// Judge the repairs of a red default branch that the host was given: its
     /// agent hands nothing back, so its end is all of its result.
     fn repairs(&self, evidence: &Evidence, view: &mut View) -> Result<(), String> {
-        let dir = self.dir(RED);
-        for mut request in requests_of(&dir)? {
-            if !request.is_open() || request.given.is_none() {
-                continue;
-            }
-            self.acknowledge(&dir, &mut request, evidence)?;
-            let name = format!("red-main:{}", red_project(&request));
-            let seen = evidence.seen(&request);
-            match request.stands(&seen, Back::Read) {
-                Stands::Done => {
-                    request.end(self.pace.now(), How::Result, "-");
-                    save(&dir, &request)?;
-                }
-                Stands::Unconfirmed => {
-                    view.stop(&name, "its repair may have started");
-                    view.acts.push(self.confirm_act(&request));
-                }
-                _ => match self.replaces(&dir, &mut request, &seen) {
-                    Ok(true) => {}
-                    Ok(false) => view.hold(&name, "its repair is at work"),
-                    Err(why) => {
-                        let why = format!("its agent fell silent, and keeps the repair yet: {why}");
-                        view.hold(&name, &why);
-                    }
-                },
+        // `start-run` may have made another run of this session since.
+        let runs = recovering::own_runs_before(self.run)?;
+        let mut dirs: Vec<PathBuf> = runs.iter().map(|dir| dir.join("red-main")).collect();
+        dirs.push(self.dir(RED));
+        let mut known = Vec::new();
+        for dir in &dirs {
+            for mut request in requests_of(dir)? {
+                self.repair(dir, &mut request, evidence, view)?;
+                known.extend(request.agent_id().map(str::to_owned));
             }
         }
-        // `start-run` may have made another run of this session since.
-        let requests = requests_of(&dir)?;
         for (project, agent) in evidence.red_agents() {
-            if requests.iter().all(|own| own.agent_id() != Some(&agent)) {
+            if !known.contains(&agent) {
                 view.hold(&format!("red-main:{project}"), "its repair is at work");
                 view.red.push(project);
             }
@@ -898,6 +884,54 @@ impl Driver<'_> {
             view.red.push(project.clone());
         }
         Ok(())
+    }
+
+    fn repair(
+        &self,
+        dir: &Path,
+        request: &mut Request,
+        evidence: &Evidence,
+        view: &mut View,
+    ) -> Result<(), String> {
+        if !request.is_open() || request.given.is_none() {
+            return Ok(());
+        }
+        self.acknowledge(dir, request, evidence)?;
+        let is_of_run = dir == self.dir(RED);
+        let project = red_project(request);
+        let name = format!("red-main:{project}");
+        let seen = evidence.seen(request);
+        match request.stands(&seen, Back::Read) {
+            Stands::Done => {
+                take_from_agent(&project, self.is_gitlab(), &repair_id(request))?;
+                request.end(self.pace.now(), How::Result, "-");
+                return save(dir, request);
+            }
+            Stands::Unconfirmed if is_of_run => {
+                view.stop(&name, "its repair may have started");
+                view.acts.push(self.confirm_act(request));
+                return Ok(());
+            }
+            // Nobody can confirm a start of a run that is over.
+            Stands::Unconfirmed => return Ok(()),
+            _ => {}
+        }
+        match self.replaces(dir, request, &seen) {
+            Ok(true) => return Ok(()),
+            Ok(false) => view.hold(&name, "its repair is at work"),
+            Err(why) => {
+                let why = format!("its agent fell silent, and keeps the repair yet: {why}");
+                view.hold(&name, &why);
+            }
+        }
+        if !is_of_run {
+            view.red.push(project);
+        }
+        Ok(())
+    }
+
+    fn is_gitlab(&self) -> bool {
+        super::binding::is_gitlab(&self.run.epic())
     }
 
     /// Whether the agent of the repair `request` has been silent for so long that it
@@ -920,9 +954,8 @@ impl Driver<'_> {
         if now - since < recovering::SILENT_SECONDS {
             return Ok(false);
         }
-        let is_gitlab = super::binding::is_gitlab(&self.run.epic());
         let project = red_project(request);
-        if !replace_agent_for_epic(&project, is_gitlab, &repair_id(request))? {
+        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
             return Err("the merge that it asked for hasn't ended".to_owned());
         }
         recovering::count_ended(self.run, &who)?;
@@ -1878,6 +1911,7 @@ impl Driver<'_> {
             let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
             request.launch = Some(launch);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            give_to_agent(project, self.is_gitlab(), &repair_id(&request))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_act(&request));
             requests.push(request);

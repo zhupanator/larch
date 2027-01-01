@@ -14,7 +14,7 @@ use super::{
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
-    epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
+    epic_snapshot::{self, TREES, clones, left_by, mapped, messages, tree},
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
     programs::programs,
@@ -40,7 +40,7 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Pinned, Snapshot, TreePath, carried_by,
             map::{Interface, Map},
-            renamed,
+            renamed, tree_name,
         },
         forge::RunForge,
         going_on::{self, Action, Course, Late, Repaired, boundaries, check_place, late_place},
@@ -550,6 +550,11 @@ impl Known {
             }
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.described = described(run, &subject.prs)?;
+            with_messages(
+                &mut subject.described,
+                self.last.as_ref(),
+                (&landed, frozen),
+            )?;
             return Ok(subject);
         };
         for step in self.review().repairs(cycle) {
@@ -581,6 +586,11 @@ impl Known {
         subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         // A repair can lie in what another PR says of itself.
         subject.described = described(run, landed.landings.iter().map(|it| &it.pr))?;
+        with_messages(
+            &mut subject.described,
+            self.last.as_ref(),
+            (&landed, frozen),
+        )?;
         Ok(subject)
     }
 
@@ -615,6 +625,43 @@ pub(super) fn left(
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));
     Ok(all)
+}
+
+/// Add to each of `described` the messages of its commits, as the trees in `frozen`
+/// have them, but for the PRs whose messages `snapshot` has.
+///
+/// # Errors
+/// A tree that is not as it was made.
+pub(super) fn with_messages(
+    described: &mut BTreeMap<String, String>,
+    snapshot: Option<&Snapshot>,
+    (landed, frozen): (&Landed, &Frozen),
+) -> Result<(), String> {
+    let known = snapshot.map_or(&[][..], |it| &it.told);
+    in_git(|| {
+        for (pr, text) in described {
+            let Some(landing) = landed.get(pr) else {
+                continue;
+            };
+            if known.iter().any(|it| it.pr == *pr) {
+                continue;
+            }
+            let of = tree_name(landing.project(), &landing.branch);
+            let bare = match frozen.revisions.iter().find(|it| it.of == of) {
+                Some(it) => Some(frozen_tree(frozen, landing.project(), it)?),
+                None => None,
+            };
+            text.push_str(&messages(landing, bare.as_ref()));
+        }
+        Ok(())
+    })
+}
+
+/// The tree of `revision` in `frozen`, which is there already.
+fn frozen_tree(frozen: &Frozen, project: &str, revision: &Revision) -> Result<Bare, String> {
+    let made = Err("the tree is not as it was made");
+    let to = frozen.trees.join(&revision.of);
+    Bare::checked_out((made, project), &to, revision.head.as_str())
 }
 
 /// The title and description of each of `prs`, by its reference.
@@ -658,16 +705,12 @@ pub(super) fn touched(
             return Err(format!("nobody knows the commits of {}", landing.pr));
         }
         let project = landing.project();
-        let of = larch_core::implement_epic::epic_snapshot::tree_name(project, &landing.branch);
+        let of = tree_name(project, &landing.branch);
         let revision = frozen.revisions.iter().find(|it| it.of == of);
-        let head = revision
-            .ok_or_else(|| format!("{of} was not read"))?
-            .head
-            .as_str();
-        let made = Err("the tree is not as it was made");
-        let bare = Bare::checked_out((made, project), &frozen.trees.join(&of), head)?;
+        let revision = revision.ok_or_else(|| format!("{of} was not read"))?;
+        let bare = frozen_tree(frozen, project, revision)?;
         let git = BareGit::open(&bare)?;
-        let change = Change::of(&git, (landed, landing), step, "", head)?;
+        let change = Change::of(&git, (landed, landing), step, "", revision.head.as_str())?;
         all.extend(change.paths.into_iter().map(|it| it.path));
     }
     Ok(all)

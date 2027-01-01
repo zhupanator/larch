@@ -417,19 +417,17 @@ impl BareGit<'_> {
     pub(super) fn messages(&self, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
         let commits = self
             .repository
-            .walk_commits_range(&self.id(from)?, &self.id(to)?, OWN_LIMIT)
+            .commit_messages(Some(&self.id(from)?), &self.id(to)?, OWN_LIMIT)
             .map_err(text)?;
         if commits.len() >= OWN_LIMIT {
             return Err(format!("{from}..{to} has {OWN_LIMIT} commits or more"));
         }
-        let message = |id: &larch_core::ObjectId| {
-            let object = self.repository.object(id).map_err(text)?;
-            let object = object.ok_or_else(|| format!("{} can't be read", id.to_hex()))?;
-            let data = String::from_utf8_lossy(&object.data);
-            let told = data.split_once("\n\n").map_or("", |(_, told)| told);
-            Ok((id.to_hex(), told.trim_end().to_owned()))
-        };
-        commits.iter().map(|it| message(&it.id)).collect()
+        let commits = commits.into_iter();
+        let commits = commits.map(|(id, told)| {
+            let told = String::from_utf8_lossy(&told).into_owned();
+            (id.to_hex(), told)
+        });
+        Ok(commits.collect())
     }
 
     fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {

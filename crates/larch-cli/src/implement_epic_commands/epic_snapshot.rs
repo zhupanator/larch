@@ -613,7 +613,7 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
 }
 
 /// The messages of the commits that `landing` brought, as the tree `bare` has them.
-fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
+pub(super) fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
     let all = match (&landing.within, landing.range(), bare) {
         (Some(outer), ..) => return format!("\n\n# Its commits came with {outer}\n"),
         (None, Some((before, last)), Some(bare)) => {
@@ -622,9 +622,13 @@ fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
         _ => Err("nobody knows them".to_owned()),
     };
     match all {
-        Ok(all) => (all.iter())
-            .map(|(id, text)| format!("\n\n# Commit {id}\n\n{text}\n"))
-            .collect(),
+        Ok(all) => {
+            let mut told = String::new();
+            for (id, text) in all {
+                let _ = write!(told, "\n\n# Commit {id}\n\n{text}\n");
+            }
+            told
+        }
         Err(why) => format!("\n\n# Its commits can't be read: {why}\n"),
     }
 }
@@ -633,6 +637,16 @@ pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
     let [first, last] = criterion.lines;
     let lines = body.lines().skip(first - 1).take(last + 1 - first);
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Add to `carried` what the last cycle `left`. An item of it can be there already:
+/// once the commits of its landing are known, its review is read anew.
+pub(super) fn and_left(carried: &mut Vec<Carried>, left: &[Carried]) {
+    for one in left {
+        if !carried.iter().any(|it| it.id == one.id) {
+            carried.push(one.clone());
+        }
+    }
 }
 
 /// One freeze of a cycle.
@@ -959,7 +973,7 @@ impl Freeze<'_> {
         let rest = std::mem::take(&mut read.carried).into_iter();
         let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
         all.carried.extend(rest);
-        all.carried.extend(self.left.iter().cloned());
+        and_left(&mut all.carried, &self.left);
         found_wrong(&mut all.carried, &self.harms);
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();

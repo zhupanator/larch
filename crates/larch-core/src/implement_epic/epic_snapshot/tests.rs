@@ -1257,4 +1257,25 @@ After the list.
         };
         assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
     }
+
+    #[test]
+    fn only_an_item_about_a_prs_words_is_about_words() {
+        for (fact, is_it) in [
+            ("The description of the pull request hides it", true),
+            ("The merge request's title says another thing", true),
+            ("The PR description names the finding", true),
+            ("The commit message names no issue", true),
+            ("The description of a product is cut off", false),
+            ("The pull request loses an order", false),
+            ("The prose of the title is wrong", false),
+        ] {
+            let item = Carried {
+                id: ItemId::new("s1.q3").expect("an item"),
+                step: None,
+                what: Handed::Named(fact.to_owned()),
+                demands: None,
+            };
+            assert_eq!(item.is_about_words(), is_it, "{fact}");
+        }
+    }
 }

@@ -689,6 +689,22 @@ impl GixRepository {
         exclude: Option<&ObjectId>,
         include: &ObjectId,
     ) -> Result<Vec<Vec<u8>>, RepositoryError> {
+        let all = self.commit_messages(exclude, include, usize::MAX)?;
+        Ok(all.into_iter().map(|(_, message)| message).collect())
+    }
+
+    /// As [`Self::commit_messages_range`], each with its commit, and `limit` of them
+    /// at most.
+    ///
+    /// # Errors
+    /// Returns a typed hash, missing-object, object-type, or repository read
+    /// failure.
+    pub fn commit_messages(
+        &self,
+        exclude: Option<&ObjectId>,
+        include: &ObjectId,
+        limit: usize,
+    ) -> Result<Vec<(ObjectId, Vec<u8>)>, RepositoryError> {
         let repository = self.local()?;
         let start = gix_id(include, repository.object_hash())?;
         let mut walk = repository.rev_walk([start]);
@@ -699,17 +715,15 @@ impl GixRepository {
             .all()
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
         let mut messages = Vec::new();
-        for info in walk {
+        for info in walk.take(limit) {
             let info = info.map_err(|_| error(RepositoryErrorKind::MissingObject))?;
             let commit = repository
                 .find_commit(info.id)
                 .map_err(|_| error(RepositoryErrorKind::MissingObject))?;
-            messages.push(
-                commit
-                    .message_raw()
-                    .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
-                    .to_vec(),
-            );
+            let message = commit
+                .message_raw()
+                .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+            messages.push((object_id(&info.id), message.to_vec()));
         }
         Ok(messages)
     }

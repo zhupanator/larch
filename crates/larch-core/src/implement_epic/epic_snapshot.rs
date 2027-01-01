@@ -910,6 +910,22 @@ pub struct Carried {
     pub demands: Option<Vec<Demand>>,
 }
 
+impl Carried {
+    /// Whether it speaks of what a pull request or a commit says of itself. Only the
+    /// words of an earlier review tell that, and never those of a pull request.
+    #[must_use]
+    pub fn is_about_words(&self) -> bool {
+        let facts = self.what.facts().join("\n").to_lowercase();
+        let words: BTreeSet<&str> = facts.split(|it: char| !it.is_alphanumeric()).collect();
+        let any = |all: &[&str]| all.iter().any(|it| words.contains(it));
+        let is_request = ["pull request", "merge request"]
+            .iter()
+            .any(|it| facts.contains(it));
+        facts.contains("commit message")
+            || ((is_request || any(&["pr", "mr"])) && any(&["description", "title"]))
+    }
+}
+
 /// A criterion by what it says, wherever it stands in its source.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

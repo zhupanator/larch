@@ -652,10 +652,18 @@ mod broken_epic_tests {
     /// reviewer that has it reads both and answers it at once.
     fn about_a_description(kind: ForgeKind) {
         let plot = Plot {
+            finds: vec![found(
+                "s1",
+                "The description of the pull request names no order",
+                "lib/s1.ex:1",
+            )],
+            fails: vec!["s1"],
+            unchecked: true,
             told: &["Build s1\n\nIt works.", "# Commit ", "Merge it"],
             ..Plot::default()
         };
-        let whole = handed_on(kind, plot);
+        let steps = [("s1", names(kind).app, "")];
+        let whole = Whole::answered("broken_epic", kind, &steps, plot);
         whole.goes_to_its_end();
         let frozen = of_cycle(&whole.host.run, 1).expect("read").expect("whole");
         assert_eq!(frozen.0.gathered.carried.len(), 1);
@@ -696,12 +704,11 @@ mod broken_epic_tests {
         let summary = summary.expect("the summary");
         let named = format!("- item {unseen}: ");
         assert!(summary.contains(&named), "{summary}");
-        let state = whole.host.looped.world.forge.state();
-        let epic = &state.issues[whole.host.looped.epic];
-        let mut posted = epic.comments.iter().map(|it| &it.body);
-        assert!(!posted.any(|it| it.contains(&named)));
-        let mut posted = epic.comments.iter().map(|it| &it.body);
-        assert!(posted.any(|it| it.contains("Nobody could examine 1 obligation")));
+        let epic = whole.host.looped.epic;
+        let comments = (whole.host.looped.world.forge.state().issues[epic].comments).clone();
+        assert!(!comments.iter().any(|it| it.body.contains(&named)));
+        let count = "Nobody could examine 1 obligation";
+        assert!(comments.iter().any(|it| it.body.contains(count)));
     }
 
     #[test]
@@ -712,6 +719,31 @@ mod broken_epic_tests {
     #[test]
     fn an_item_that_nobody_sees_stays_open_by_name_on_gitlab() {
         stays_open(&handed_on(ForgeKind::GitLab, unseen()));
+    }
+
+    /// That the negotiators saw it met on one cycle's trees says nothing of the next
+    /// cycle's: there it is discussed anew, and stays open by name.
+    #[test]
+    fn what_was_met_in_a_cycle_is_open_again_when_the_next_does_not_see_it() {
+        let plot = Plot {
+            finds: vec![found("1-1", "Every order is lost", "lib/s1.ex:1")],
+            unseen: Some("The requirement `"),
+            met: Some("1"),
+            ..Plot::default()
+        };
+        let steps = [("s1", names(ForgeKind::GitHub).app, "")];
+        let whole = Whole::answered("broken_epic", ForgeKind::GitHub, &steps, plot);
+        whole.goes_to_its_end();
+        // The way to repair the defect takes a second exchange.
+        whole.did(&[
+            ("position 1-1 ", 4),
+            ("position 1-2 ", 0),
+            ("position 2-1 ", 2),
+            ("search 3-1 ", 0),
+        ]);
+        let summary = fs::read_to_string(whole.host.run.dir.join("summary.md"));
+        let summary = summary.expect("the summary");
+        assert!(summary.contains("\n- requirement "), "{summary}");
     }
 
     fn unseen() -> Plot {

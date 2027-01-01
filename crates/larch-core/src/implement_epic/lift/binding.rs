@@ -739,6 +739,7 @@ impl Lifting<'_, '_> {
         if (run.signalled)() {
             return Err(INTERRUPTED.into());
         }
+        (request.may_send)()?;
         let merge = request.merge;
         Ok(run
             .forge

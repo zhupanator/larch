@@ -8,7 +8,9 @@ mod readers_tests {
         ImplementEpicCommand, Run, StartRunArgs,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::{checkpoint, start_run},
-        landed, readers, steps, waitlist,
+        landed,
+        ledger::list_of_epic,
+        readers, steps, waitlist,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
@@ -223,6 +225,10 @@ mod readers_tests {
                 let world = world(kind, protocol, Some(false));
                 let run = first(&world);
                 write(&world, &run);
+                // As a loop's run keeps it.
+                run.write("epic.md", &body(&world)).expect("epic");
+                let rows = list_of_epic(&run.dir).expect("rows");
+                assert_eq!(rows, run.waiting().expect("rows"));
                 let (next, said) = start(&world, "here", 2, protocol);
                 assert!(
                     !said.iter().any(|line| line.starts_with("words-missing")),

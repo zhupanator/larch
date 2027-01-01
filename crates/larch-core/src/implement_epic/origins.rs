@@ -24,6 +24,8 @@ pub const REPORTS: &str = "reports.tsv";
 const INPUTS_HEADER: &str = "input\tref\trun";
 const WORDS_HEADER: &str = "word\tkind\tdone\tinput\twords";
 const REPORTS_HEADER: &str = "report\tagent\tfrom\tbrief\trun\tdone";
+/// The kind of a word that is a hold.
+pub const HOLD: &str = "hold";
 /// The `ref` cell of an input taken as a hold, and what a grant's starts
 /// with. Each holds a space, so neither is a question's ref.
 const HOLD_TAKEN: &str = "hold all";

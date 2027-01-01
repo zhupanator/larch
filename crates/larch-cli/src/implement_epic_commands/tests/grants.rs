@@ -14,6 +14,7 @@ mod grants_tests {
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
         granting::{end_all, end_all_from, give, give_from},
+        holding::unread,
         looping::{end_loop, loop_dir, record_answer, record_answer_from},
         origins::read_inbox,
         steps::{waiting_add, waiting_settle},
@@ -722,10 +723,9 @@ mod grants_tests {
     }
 
     /// Acceptance 5 and 6: between sessions a grant appears in the answers
-    /// file; `loop-hold` ends every open grant, writing `#### hold` only
-    /// when it ended one.
+    /// file; `loop-hold` ends every open grant, and its words reach the inbox.
     #[test]
-    fn between_sessions_grants_and_holds_reach_the_answers_file() {
+    fn between_sessions_grants_and_holds_reach_the_session() {
         for kind in KINDS {
             let (looped, run) = running(kind);
             assert_eq!(hold(&looped, "hold everything"), ["ended none"]);
@@ -743,18 +743,26 @@ mod grants_tests {
             );
             assert!(text.contains("#### grant g2\n"), "{text}");
             assert_eq!(hold(&looped, "stop lifting"), ["ended g1", "ended g2"]);
-            let text = file(&answers);
-            assert!(
-                text.ends_with("#### hold\n\nInput: typed stop lifting\n\nWords: stop lifting\n\n"),
-                "{text}"
-            );
+            assert_eq!(file(&answers), text);
             assert!(
                 grants(&looped)
                     .iter()
                     .all(|grant| grant.by == "loop-hold typed stop lifting")
             );
-            assert_eq!(hold(&looped, "again"), ["ended none"]);
-            assert_eq!(file(&answers), text);
+            // The next session has it, and until that session has read it, it stops merges.
+            let id = value(&looped.start(), "id").to_owned();
+            let own = Run::open(&looped.run(2, &id)).expect("run");
+            let inbox = |done: &[&str]| {
+                let done: Vec<String> = done.iter().map(|id| (*id).to_owned()).collect();
+                read_inbox(&own, &done, &Pace::fake(0)).expect("inbox")
+            };
+            let word = "word\tw2\thold\tstop lifting";
+            assert!(inbox(&["w1"]).contains(&word.to_owned()));
+            let why = "the session hasn't read the operator's hold w2";
+            let dir = looped.dir();
+            assert_eq!(unread(&dir), Ok(Some(why.to_owned())));
+            inbox(&["w2"]);
+            assert_eq!(unread(&dir), Ok(None));
         }
     }
 
@@ -824,16 +832,15 @@ mod grants_tests {
     fn held(looped: &Loop) -> (usize, Vec<bool>) {
         let dir = looped.dir();
         let words = file(&dir.join("words.tsv"));
-        let answers = file(&dir.join("answers.md"));
         (
-            words.matches("\thold it all\n").count() + answers.matches("#### hold\n").count(),
+            words.matches("\thold it all\n").count(),
             grants(looped).iter().map(Grant::open).collect(),
         )
     }
 
     /// Cut [`hold_all`] after its write `cut`, checking that each message
-    /// says only what is so. `kept` is the file its words go to.
-    fn cut_hold_after(looped: &Loop, cut: &str, kept: &str, granted: bool) {
+    /// says only what is so.
+    fn cut_hold_after(looped: &Loop, cut: &str, granted: bool) {
         let dir = looped.dir();
         let ended = if granted {
             "; ended: g1"
@@ -850,7 +857,7 @@ mod grants_tests {
             return;
         }
         let says = format!("{ended}; the words are not kept: run it again");
-        hold_failing(&dir, kept, &says);
+        hold_failing(&dir, "words.tsv", &says);
         assert_eq!(held(looped), (0, vec![false; usize::from(granted)]));
         if cut == "words" {
             let says = format!("{ended}; the words are kept, but");
@@ -882,9 +889,7 @@ mod grants_tests {
             if !mid {
                 end_session(&looped, 1, "next", &run);
             }
-            let between = !mid && granted;
-            let kept = if between { "answers.md" } else { "words.tsv" };
-            cut_hold_after(&looped, cut, kept, granted);
+            cut_hold_after(&looped, cut, granted);
             again(&looped, app(kind)).expect("a later grant");
             // A retry that can't read a ledger claims nothing.
             let ledger = file(&dir.join(GRANTS));
@@ -921,16 +926,10 @@ mod grants_tests {
                 end_session(&looped, 1, "next", &run);
             } else {
                 looped.start();
-                assert!(file(&dir.join("answers-2.md")).contains("#### hold\n"));
             }
             assert_eq!(hold_all(&dir), Ok(vec!["ended g1".to_owned()]));
-            assert!(!file(&dir.join("answers.md")).contains("#### hold"));
             let words = file(&dir.join("words.tsv"));
-            assert_eq!(
-                words.matches("\thold it all\n").count(),
-                usize::from(mid),
-                "{words}"
-            );
+            assert_eq!(words.matches("\thold it all\n").count(), 1, "{words}");
         }
     }
 

@@ -490,7 +490,9 @@ mod late_ci_tests {
         let starts = |line: &String| line.starts_with("start ") || line.starts_with("land ");
         assert!(!next.iter().any(starts), "{next:?}");
 
-        // Other evidence at the same head asks for an owner again.
+        // Other evidence at the same head asks for an owner again, once the question
+        // is answered.
+        std::fs::remove_file(world.run.dir.join("waiting.tsv")).expect("settled");
         let other = Expected::Checks("an earlier head had the check lint".to_owned());
         without_checks(&world, &pr, other);
         agree(&head());

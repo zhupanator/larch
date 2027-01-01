@@ -465,13 +465,18 @@ pub fn lift_suffix(pr: &str, head: &str) -> String {
 /// [`not_carried_suffix`].
 #[must_use]
 pub fn asks_lift(why: &str) -> bool {
-    let bound = why.rsplit_once(" (lift ");
-    let bound = bound.and_then(|(_, bound)| bound.split_once(')'));
-    bound.is_some_and(|(bound, rest)| {
-        bound.split(' ').count() == 3
-            && bound.contains(" at ")
-            && (rest.is_empty() || rest.starts_with("; not carried from "))
-    })
+    lift_asked(why).is_some()
+}
+
+/// The PR whose lift the question `why` [asks for](asks_lift).
+#[must_use]
+pub fn lift_asked(why: &str) -> Option<&str> {
+    let (_, bound) = why.rsplit_once(" (lift ")?;
+    let (bound, rest) = bound.split_once(')')?;
+    let (pr, head) = bound.split_once(" at ")?;
+    let is_bound = !pr.contains(' ') && !head.contains(' ');
+    let ends = rest.is_empty() || rest.starts_with("; not carried from ");
+    (is_bound && ends).then_some(pr)
 }
 
 /// The why suffix of a question asked again after a conflict round's carry

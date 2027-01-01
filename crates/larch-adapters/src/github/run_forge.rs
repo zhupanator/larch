@@ -4012,6 +4012,16 @@ impl GitHubRunForge<'_> {
         self.enqueue_read(&value, head, false).await
     }
 
+    async fn dequeue(&self, change: &str) -> Result<(), Failure> {
+        let (repository, number) = parts(change)?;
+        let at = route(&repository, &format!("pulls/{number}"));
+        let value = self.get(&at).await?;
+        let mutation =
+            "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{state}}}";
+        let variables = json!({"id": text(&value, "node_id")});
+        self.graphql(mutation, variables).await.map(drop)
+    }
+
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
         let (repository, number) = parts(change)?;
         let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){mergeQueueEntry{state}}}}";

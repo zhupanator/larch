@@ -325,7 +325,7 @@ impl Driver<'_> {
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
             if let Some((why, ask)) = held.zip(stand.ask.as_ref()) {
-                if epic_driver::waits_for_answer(self.run, dir, of, &stand, ask)? {
+                if epic_driver::waits_for_answer(self.run, dir, of, (&stand, ask))? {
                     return Ok(Some(why.clone()));
                 }
             } else if held.is_some() || !ended {
@@ -378,7 +378,7 @@ impl Driver<'_> {
             let stand = standing(self.run, dir, &of)?.unwrap_or_default();
             let own = mtime(&dir.join(epic_driver::stand_file(&of))) >= Some(operation.started);
             if let Some(ask) = stand.ask.as_ref().filter(|_| own)
-                && epic_driver::waits_for_answer(self.run, dir, &of, &stand, ask)?
+                && epic_driver::waits_for_answer(self.run, dir, &of, (&stand, ask))?
             {
                 return Ok(true);
             }

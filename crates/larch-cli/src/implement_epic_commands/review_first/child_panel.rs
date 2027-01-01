@@ -42,7 +42,7 @@ use crate::{
         child_rounds::Child,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
-        outages::{GivenUp, given_up, question, told},
+        outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
         sorting::Launcher,
     },
@@ -166,15 +166,23 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
     Ok(inputs.is_some_and(|it| it.is_whole()))
 }
 
+/// What waits for the reviewers of `step`.
+fn what(step: &str) -> String {
+    format!("the review of step {step}")
+}
+
 /// Record, where the kept `handback` of `step` asks the operator about what its review gave
 /// up, that it does: what goes on after that has the answer.
 ///
 /// # Errors
 /// A record that can't be read or written.
 pub fn asked_operator(run: &Run, step: &str, handback: &str) -> Result<(), String> {
+    if !handback.contains(&begins(&what(step))) {
+        return Ok(());
+    }
     let round = Round::of(run, step)?;
     let all = round.given_up()?;
-    let asks = !all.is_empty() && handback.contains(&one_line(&question(&round.what(), &all)));
+    let asks = !all.is_empty() && handback.contains(&one_line(&round.question(&all)?));
     if asks { told(&all) } else { Ok(()) }
 }
 
@@ -328,7 +336,14 @@ impl<'a> Round<'a> {
 
     /// The review in words, for the operator.
     fn what(&self) -> String {
-        format!("the review of step {}", self.step)
+        what(self.step)
+    }
+
+    /// The operator's question about what was given up, `all`.
+    fn question(&self, all: &[GivenUp]) -> Result<String, String> {
+        let root = self.root();
+        let calls = calls_in(&self.keeper(&root).conversations()?)?;
+        Ok(question(&self.what(), (&root, calls), all))
     }
 
     /// Whether the work of `call` holds the review. It goes on without a proposer.
@@ -344,7 +359,7 @@ impl<'a> Round<'a> {
         }
         let all = self.given_up()?;
         Ok(if all.iter().any(|it| !it.goes_on) {
-            Stand::Refused(question(&self.what(), &all))
+            Stand::Refused(self.question(&all)?)
         } else {
             stand
         })

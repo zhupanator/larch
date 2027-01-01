@@ -12,10 +12,7 @@
 //! attempts, at once. After that the work is given up until a person has answered, or
 //! another run begins.
 
-use super::{
-    driving::{CONVERSATION, change, written},
-    keeping::REVIEWS,
-};
+use super::driving::{CONVERSATION, change, written};
 use jiff::Timestamp;
 use larch_core::{
     implement_epic::parse_utc,
@@ -25,7 +22,7 @@ use larch_core::{
         subject::Party,
     },
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The time to the first look at who is back. After it each wait is as long as the
 /// outage has lasted, up to the longest.
@@ -38,10 +35,6 @@ const NAP_SECONDS: u64 = 5;
 
 /// Told who is out, and since when.
 type Tell<'a> = dyn Fn(&[Party], &str) -> Result<(), String> + 'a;
-
-/// How many reasons for a refusal the operator's question has, and how long one may be.
-const REASONS: usize = 3;
-const REASON_CHARS: usize = 160;
 
 /// How a job waits for its reviewers.
 pub struct Waits<'a> {
@@ -77,7 +70,10 @@ impl Waits<'_> {
         let began = (self.now)();
         let mut told = None;
         // One that a job before waited for is tried at once.
-        self.each(|conversation| {
+        // One that can't be read is told by the work that needs it, and stops no other here.
+        let all = (self.conversations)()?.into_iter();
+        let all = all.filter(|dir| written::<Conversation>(&dir.join(CONVERSATION)).is_ok());
+        each(all, |conversation| {
             conversation.renew();
             conversation.take_up(self.run, self.holds);
         })?;
@@ -119,7 +115,7 @@ impl Waits<'_> {
                 stirred = (self.stirs)()?;
             }
             if !stirred {
-                self.each(Conversation::renew)?;
+                each((self.conversations)()?, Conversation::renew)?;
             }
         }
     }
@@ -128,7 +124,9 @@ impl Waits<'_> {
     /// Whether there is one.
     fn ask_again(&self) -> Result<bool, String> {
         let mut any = false;
-        self.each(|conversation| any |= conversation.ask_again(self.holds))?;
+        each((self.conversations)()?, |conversation| {
+            any |= conversation.ask_again(self.holds);
+        })?;
         Ok(any)
     }
 
@@ -156,14 +154,14 @@ impl Waits<'_> {
         who.dedup();
         Ok(since.map(|since| (who, since)))
     }
+}
 
-    /// Change each conversation. One that can't be read is told by the work that needs it,
-    /// and stops no other one here. A change that can't be kept ends the job.
-    fn each(&self, mut act: impl FnMut(&mut Conversation)) -> Result<(), String> {
-        let all = (self.conversations)()?.into_iter();
-        let mut read = all.filter(|dir| written::<Conversation>(&dir.join(CONVERSATION)).is_ok());
-        read.try_for_each(|dir| change(&dir, &mut act))
-    }
+/// Change the conversation in each of `all`.
+fn each(
+    all: impl IntoIterator<Item = PathBuf>,
+    mut act: impl FnMut(&mut Conversation),
+) -> Result<(), String> {
+    all.into_iter().try_for_each(|dir| change(&dir, &mut act))
 }
 
 /// What was given up in one conversation.
@@ -199,7 +197,7 @@ pub fn given_up(
             let (work, who) = (work_of(&one.call), one.call.reviewer.as_str());
             match works.iter_mut().find(|it| it.0 == work) {
                 Some((_, all, _)) => all.push(who),
-                None => works.push((work, vec![who], shortened(&conversation.reasons(&one.call)))),
+                None => works.push((work, vec![who], causes(&conversation.reasons(&one.call)))),
             }
         }
         if !works.is_empty() {
@@ -233,20 +231,25 @@ fn work_of(call: &CallId) -> String {
     format!("{what} (round {}{part})", call.place.round)
 }
 
-/// The first [`REASONS`] of `reasons`, each cut to [`REASON_CHARS`].
-fn shortened(reasons: &[&str]) -> String {
-    let cut = |why: &&str| {
-        let mut text: String = why.chars().take(REASON_CHARS).collect();
-        if text.len() < why.len() {
-            text.push('…');
-        }
-        text
-    };
-    let mut shown: Vec<String> = reasons.iter().take(REASONS).map(cut).collect();
-    if reasons.len() > REASONS {
-        shown.push(format!("and {} more", reasons.len() - REASONS));
+/// What is wrong with the refused answers, by the checks' `reasons`. Each can have a name that
+/// the reviewer wrote, and the epic shows the question, so no word of them is in it.
+fn causes(reasons: &[&str]) -> String {
+    const FORM: [&str; 4] = [
+        "no markers: ",
+        "an empty answer between the markers",
+        "no heads line: ",
+        "the first line is not ",
+    ];
+    let of_form = |why: &&&str| FORM.iter().any(|begins| why.starts_with(begins));
+    let of_form = reasons.iter().filter(of_form).count();
+    let mut causes = Vec::new();
+    if of_form > 0 {
+        causes.push("no answer in the form asked for");
     }
-    shown.join("; ")
+    if of_form < reasons.len() {
+        causes.push("an entry that the checks of its content refuse");
+    }
+    causes.join(", and ")
 }
 
 /// Record that the operator was asked about each of `all`, and that what comes next has
@@ -258,17 +261,51 @@ pub fn told(all: &[GivenUp]) -> Result<(), String> {
     (all.iter()).try_for_each(|one| change(&one.dir, Conversation::told))
 }
 
-/// The question for the operator about `all`, in the work `what`. It can be shown on the
-/// epic: it quotes no answer, and names the folder from [`REVIEWS`] on, since a whole path
-/// is left out there.
+/// What the words of a [`question`] begin with, up to and with this, names its occasion.
+const OCCASION: &str = " calls";
+
+/// The question for the operator about `all`, in the work `what`, whose conversations are in
+/// the folder `reviews` and had `calls` calls. That number tells it from one about the same
+/// work after more attempts. It can be shown on the epic: it quotes no answer, and names a
+/// folder from that of the reviews on, since a whole path is left out there.
 #[must_use]
-pub fn question(what: &str, all: &[GivenUp]) -> String {
+pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -> String {
+    let above = reviews.parent().unwrap_or(reviews);
     let each = all.iter().map(|one| {
-        let from = one.dir.iter().skip_while(|part| *part != REVIEWS);
-        format!("{}, in {}", one.told, from.collect::<PathBuf>().display())
+        let folder = one
+            .dir
+            .strip_prefix(above)
+            .unwrap_or_else(|_| Path::new("-"));
+        format!("{}, in {}", one.told, folder.display())
     });
     format!(
-        "{what} can't go on: each answer was refused, also after new attempts: {}. That folder has the answers. Once this is answered, they are asked again.",
+        "{}{calls}{OCCASION}: each answer to some work was refused, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
+        begins(what),
         each.collect::<Vec<_>>().join("; ")
     )
+}
+
+/// What each [`question`] about `what` begins with.
+#[must_use]
+pub fn begins(what: &str) -> String {
+    format!("{what} can't go on after ")
+}
+
+/// The part of the question `ask` that names its occasion.
+#[must_use]
+pub fn occasion(ask: &str) -> &str {
+    ask.find(OCCASION)
+        .map_or(ask, |at| &ask[..at + OCCASION.len()])
+}
+
+/// How many calls the `conversations` had.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn calls_in(conversations: &[PathBuf]) -> Result<usize, String> {
+    let calls = conversations.iter().map(|dir| {
+        let kept = written::<Conversation>(&dir.join(CONVERSATION))?;
+        Ok(kept.map_or(0, |kept| kept.calls.len()))
+    });
+    calls.sum()
 }

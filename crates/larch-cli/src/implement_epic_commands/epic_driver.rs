@@ -37,7 +37,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
-        outages::{given_up, question, told},
+        outages::{calls_in, given_up, occasion, question, told},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -605,17 +605,20 @@ pub(super) fn through_outages(
             let kept = standing(run, dir, of)?;
             now.questions = kept.map_or_else(Vec::new, |it| it.questions);
         } else if now.outage {
-            let all = given_up(every_conversation(&reviews)?, &name_of(run), &|_| true)?;
-            now.ask = (!all.is_empty()).then(|| question(what, &all));
+            let conversations = every_conversation(&reviews)?;
+            let calls = calls_in(&conversations)?;
+            let all = given_up(conversations, &name_of(run), &|_| true)?;
+            now.ask = (!all.is_empty()).then(|| question(what, (&reviews, calls), &all));
         }
         Ok(now)
     });
     left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
 }
 
-/// Whether the work `of` of the cycle in `dir`, which ended with the question `ask`, still
-/// waits for the operator. It is asked here, once. With the row gone the next job asks for
-/// the work again.
+/// Whether the work `of` of the cycle in `dir`, whose standing `stand` has the question `ask`,
+/// still waits for the operator. It is asked here, once, and a row that left the list without
+/// an answer is put back. With the answer the next job asks for the work again, and the
+/// question is over.
 ///
 /// # Errors
 /// A record that can't be read or written.
@@ -623,21 +626,29 @@ pub(super) fn waits_for_answer(
     run: &Run,
     dir: &Path,
     of: &str,
-    stand: &Standing,
-    ask: &str,
+    (stand, ask): (&Standing, &str),
 ) -> Result<bool, String> {
-    let Some(reference) = &stand.asked else {
-        let mut now = stand.clone();
-        now.asked = Some(super::waitlist::ask_once(run, &[], ask)?);
-        keep(run, dir, of, now)?;
-        return Ok(true);
-    };
-    if run.waiting()?.iter().any(|row| row.reference == *reference) {
+    let lock = super::recording::StateLock::take(run, "session")?;
+    let asked = super::waitlist::ask_stop(
+        run,
+        &lock,
+        &[],
+        (occasion(ask), ask),
+        super::waitlist::is_answered,
+    )?;
+    drop(lock);
+    if !asked.starts_with("resolved ") {
         return Ok(true);
     }
     let reviews = epic_snapshot::folder(run).join(REVIEWS);
-    let all = given_up(every_conversation(&reviews)?, &name_of(run), &|_| true)?;
-    told(&all)?;
+    told(&given_up(
+        every_conversation(&reviews)?,
+        &name_of(run),
+        &|_| true,
+    )?)?;
+    let mut over = stand.clone();
+    (over.ask, over.held) = (None, None);
+    keep(run, dir, of, over)?;
     Ok(false)
 }
 

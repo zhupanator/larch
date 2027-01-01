@@ -670,7 +670,11 @@ pub mod child_panel_tests {
         assert!(has(&child.first(), "STARTED first-1-"));
         mumble(&child);
         assert_eq!(child.job().code, 0);
-        assert_eq!(question(&child), asked);
+        // The number of calls tells it from the one before.
+        let again = question(&child);
+        assert_ne!(again, asked);
+        let last = |ask: &str| ask.split_once(" calls: ").expect("calls").1.to_owned();
+        assert_eq!(last(&again), last(&asked));
         child.next_session();
         assert!(has(&child.first(), "STARTED first-1-"));
     }
@@ -1016,6 +1020,9 @@ pub mod child_panel_tests {
                 fs::write(name, "{").expect("damage");
             }
         }
+        // What asks the operator for something else has nothing to record there.
+        let handed = "escalate: infra a record can't be read";
+        assert_eq!(asked_operator(&child.run, "s1", handed), Ok(()));
         let after = child.first();
         for ended in [after, child.job()] {
             assert_ne!(ended.code, 0);

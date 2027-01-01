@@ -4,6 +4,7 @@
 pub(super) mod epic_check_tests {
     use super::super::{
         block_on, epic_snapshot::epic_snapshot_tests::Review as Landed, landed::landed_tests::Epic,
+        session_command::session_command_tests::operator_answers,
     };
     use crate::{
         implement_epic_commands::{
@@ -361,7 +362,7 @@ pub(super) mod epic_check_tests {
             let stand = standing(run, &dir(run, 1), of).expect("read").expect("one");
             let ask = stand.ask.expect("a question");
             for said in [
-                &format!("{of} of cycle 1 of the epic's final review can't go on"),
+                &format!("{of} of cycle 1 of the epic's final review can't go on after "),
                 "epic-generic and epic-generic-substitute (refused: ",
                 "in reviews/",
             ] {
@@ -373,13 +374,13 @@ pub(super) mod epic_check_tests {
             let place = dir(run, 1);
             for _ in 0..2 {
                 let stand = standing(run, &place, of).expect("read").expect("one");
-                let waits = waits_for_answer(run, &place, of, &stand, &ask);
+                let waits = waits_for_answer(run, &place, of, (&stand, &ask));
                 assert_eq!(waits, Ok(true));
                 assert_eq!(run.waiting().expect("rows").len(), 1);
             }
-            run.save_waiting(&[]).expect("settled");
+            operator_answers(run, &self.epic.looped);
             let stand = standing(run, &place, of).expect("read").expect("one");
-            let waits = waits_for_answer(run, &place, of, &stand, &ask);
+            let waits = waits_for_answer(run, &place, of, (&stand, &ask));
             assert_eq!(waits, Ok(false));
             let told = run.read_kept("anomalies.md").expect("anomalies");
             assert!(!told.contains("reviewers out since "), "{told}");

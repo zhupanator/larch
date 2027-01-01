@@ -4,7 +4,7 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
         keeping_tests::review_engine_keeping_tests::ledger,
-        outages::{Waits, given_up},
+        outages::{GivenUp, Waits, given_up, occasion, question},
     };
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
@@ -707,6 +707,38 @@ mod review_engine_covering_tests {
             child.waits(&work, 9, &[&[]]).0.map(drop),
         ] {
             assert!(failed.is_err_and(|why| why.contains(CONVERSATION)));
+        }
+    }
+
+    /// The epic shows the question, so it has no word that the reviewer wrote, and no folder
+    /// above that of the reviews.
+    #[test]
+    fn the_question_has_no_private_word() {
+        let (child, work) = (Child::new(), call(ROLE, 1, Duty::Check));
+        let refused: &[Does] = &[Does::Mumbles; 4];
+        child
+            .waits(&work, 0, &[refused, refused, &[]])
+            .0
+            .expect("gone on");
+        let path = child.dir.path().join(CONVERSATION);
+        let text = fs::read_to_string(&path).expect("kept");
+        let own = "D1: no earlier defect private-name was shown";
+        assert!(text.contains("it is empty"));
+        fs::write(&path, text.replace("it is empty", own)).expect("changed");
+        let all = given_up(vec![child.dir.path().to_owned()], "run-1", &|_| true);
+        let all: Vec<GivenUp> = (all.expect("read").into_iter())
+            .map(|one| GivenUp {
+                dir: "/home/reviews/customer/run/reviews/s1/generic".into(),
+                ..one
+            })
+            .collect();
+        let reviews = Path::new("/home/reviews/customer/run/reviews");
+        let ask = question("the review", (reviews, 8), &all);
+        assert_eq!(occasion(&ask), "the review can't go on after 8 calls");
+        assert!(ask.contains("an entry that the checks of its content refuse"));
+        assert!(ask.contains("in reviews/s1/generic."), "{ask}");
+        for private in ["private-name", "customer"] {
+            assert!(!ask.contains(private), "{ask}");
         }
     }
 

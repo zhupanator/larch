@@ -9,7 +9,9 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
+        session_command::session_command_tests::{
+            Host, KINDS, operator_answers, parsed, root, verb,
+        },
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
@@ -19,7 +21,6 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         bindings::{set_test_processes, test_processes},
         carrying::carry_step,
         evidence_gate::TEST_DEMANDS,
-        looping::record_answer,
         outage::Waiting,
         remainders::place,
         review_first::{
@@ -1068,10 +1069,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         assert_eq!(whole.child.machine.panel.reads().len(), reads);
         let rows = whole.host.run.waiting().expect("rows");
         assert_eq!(rows[0].holds, ["s1"]);
-        let (of, loop_dir) = (&rows[0].reference, whole.host.looped.dir());
-        let words = format!("answer {of}: ask them again");
-        record_answer(&loop_dir, of, &words, None, &Pace::fake(0)).expect("the answer");
-        verb(&["waiting-settle", "--run", &run, "--reference", of]).expect("settled");
+        operator_answers(&whole.host.run, &whole.host.looped);
         // The answer reaches the owner, as any other does, and the review goes on.
         let wake = whole.host.next();
         let (id, description) = whole.owner.get();
@@ -1111,34 +1109,41 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
     /// #10657: the same at the positions, which the owner has answered meanwhile, and at
     /// the check of its repair. The owner's answers give nobody new attempts.
+    fn refused_positions_and_checks(kind: ForgeKind) {
+        let whole = Whole::new(kind);
+        let reads = || whole.child.machine.panel.reads().len();
+        whole.child.found();
+        mumble(&whole, 4);
+        let pr = whole.opened();
+        let next = whole.on();
+        assert!(next.starts_with("wake "), "{next}");
+        whole.owner_answers(&next, &pr);
+        let next = whole.on();
+        let asked = reads();
+        let agrees = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        whole.child.says("codex", &agrees);
+        asks_the_operator(&whole, &next);
+        let next = whole.on();
+        assert_eq!(reads(), asked + 1);
+        assert!(next.starts_with("wake "), "{next}");
+        mumble(&whole, 4);
+        whole.owner_answers(&next, &pr);
+        let next = whole.on();
+        assert_eq!(reads(), asked + 1 + 8);
+        asks_the_operator(&whole, &next);
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(told(&whole), 0);
+    }
+
     #[test]
-    fn refused_positions_and_checks_end_in_a_question() {
-        for kind in KINDS {
-            let whole = Whole::new(kind);
-            let reads = || whole.child.machine.panel.reads().len();
-            whole.child.found();
-            mumble(&whole, 4);
-            let pr = whole.opened();
-            let next = whole.on();
-            assert!(next.starts_with("wake "), "{next}");
-            whole.owner_answers(&next, &pr);
-            let next = whole.on();
-            let asked = reads();
-            let agrees = format!("## {ITEM}. repair blocking\n{REPAIR}");
-            whole.child.says("codex", &agrees);
-            asks_the_operator(&whole, &next);
-            let next = whole.on();
-            assert_eq!(reads(), asked + 1);
-            assert!(next.starts_with("wake "), "{next}");
-            mumble(&whole, 4);
-            whole.owner_answers(&next, &pr);
-            let next = whole.on();
-            assert_eq!(reads(), asked + 1 + 8);
-            asks_the_operator(&whole, &next);
-            assert_eq!(whole.on(), "judge s1");
-            assert_eq!(whole.state(), StepState::Merged);
-            assert_eq!(told(&whole), 0);
-        }
+    fn refused_positions_and_checks_end_in_a_question_on_github() {
+        refused_positions_and_checks(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn refused_positions_and_checks_end_in_a_question_on_gitlab() {
+        refused_positions_and_checks(ForgeKind::GitLab);
     }
 
     /// #10608: a job that stopped between the two notices leaves the missing one alone to

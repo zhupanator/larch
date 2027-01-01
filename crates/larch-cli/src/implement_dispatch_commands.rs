@@ -7,27 +7,28 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use larch_adapters::{
     GixRepository, SystemProcessIdentityHost,
-    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_claimed_slot},
+    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_abandoned_entry},
 };
 use larch_core::{
     CHECKS_TERMINAL_ACTIONS, ChildEnvironment, CommentPolicy, DuplicateInputPolicy,
     DuplicatePolicy, ExternalProgram, KvDocument, LarchProgram, ParseOptions, ProcessError,
     ProcessErrorKind, ProcessIdentityHost, ProcessOutput, ProcessRequest, ProcessStatus,
-    RecoveryPorcelainInputs, RegistryRow, SlotLock, StatusOptions, bgjob_dir,
-    compute_recovery_paths, ensure_under,
+    RecoveryPorcelainInputs, RegistryRow, StatusOptions, bgjob_dir, compute_recovery_paths,
+    ensure_under,
     implement::{
         ChecksIdentityError, ChecksInputIdentity, checks_run_relevant_args,
         classify_completed_result, classify_live_seed, identities_match, parse_porcelain_z,
         session_repo_root, sha256_file,
     },
-    job_is_gone, owner_pid_candidate, private_atomic_write, read_for_at, resolve_run_id,
-    resolve_step_and_budget, resolve_tmpdir_path, result_env_path, validate_merge_result_env,
-    write_bytes_atomic,
+    is_same_job, job_is_gone, owner_pid_candidate, private_atomic_write, read_entry, read_for_at,
+    resolve_run_id, resolve_step_and_budget, resolve_tmpdir_path, result_env_path,
+    validate_merge_result_env, write_bytes_atomic,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -831,7 +832,7 @@ pub fn prepare_checks_rejoin(
     identity: &LaunchIdentity,
 ) -> Result<(), String> {
     // A unit test has no home, and so no registry of its own.
-    let root = cfg!(test).then(|| env::temp_dir().join("registry"));
+    let root = cfg!(test).then(|| tmpdir.join("registry"));
     let found = read_for_at(tmpdir, step, None, root.as_deref()).map_err(|e| e.to_string())?;
     let host = SystemProcessIdentityHost::new();
     prepare_rejoin_of(&host, found, tmpdir, step, merge_env, identity)
@@ -880,9 +881,18 @@ fn prepare_rejoin_of(
             context: "checks-daemon-dead",
             until: None,
         };
-        // Another recovery of the job may have the slot: wait for its end.
-        let slot = SlotLock::acquire(&registry).map_err(|e| e.to_string())?;
-        match recover_claimed_slot(host, &slot, entry, request) {
+        let mut outcome = recover_abandoned_entry(host, &registry, entry, request);
+        // Another recovery of the job has the slot: wait as long as the adapter may.
+        let is_replaced = || read_entry(&registry).is_some_and(|now| !is_same_job(&now, entry));
+        let waits_since = Instant::now();
+        while outcome == BgjobRecoveryOutcome::Busy
+            && !is_replaced()
+            && waits_since.elapsed() < ADAPT_TIMEOUT
+        {
+            thread::sleep(Duration::from_millis(100));
+            outcome = recover_abandoned_entry(host, &registry, entry, request);
+        }
+        match outcome {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}
             BgjobRecoveryOutcome::Busy => return Err("checks job is being recovered".into()),
             BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {

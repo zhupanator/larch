@@ -9,7 +9,7 @@ use super::{
     covering::Covered,
     driving::{answered, load, save, text},
     grand::{Discovered, Discovering, Held},
-    searching::{Asked, Ends, Searched, first_call, one, rule_files, together},
+    searching::{Asked, Ends, RULE_FILES, Searched, first_call, named_files, one, together},
     sorting::{Begin, at_once},
 };
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
@@ -29,7 +29,7 @@ use larch_core::{
         left::Gap,
         material::PrChange,
         record::write,
-        searching::{Material, StillFails, collect_with, is_architecture, staged},
+        searching::{ARCHITECTURE, Material, StillFails, collect_with, is_architecture, staged},
         subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
@@ -351,10 +351,13 @@ fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>
             ..it.clone()
         })
         .collect();
-    let mut rules = rules_at(given.trees, &after, &changed)?;
-    rules.retain(|(name, _)| !is_architecture(name));
-    let found = rules_at(given.trees, &found, &changed)?;
-    rules.extend(found.into_iter().filter(|(name, _)| is_architecture(name)));
+    let mut rules = rules_at(given.trees, &found, &changed, &ARCHITECTURE)?;
+    let known: BTreeSet<String> = rules.iter().map(|(name, _)| name.clone()).collect();
+    let ordinary = RULE_FILES.into_iter().filter(|name| !is_architecture(name));
+    let ordinary: Vec<&str> = ordinary.collect();
+    // One of them can import an architecture file.
+    let others = rules_at(given.trees, &after, &changed, &ordinary)?.into_iter();
+    rules.extend(others.filter(|(name, _)| !known.contains(name)));
     Ok(rules)
 }
 
@@ -374,12 +377,13 @@ fn by_tree(
     changed
 }
 
-/// The rule files above the `changed` paths of each tree in the folder `trees`, at the
-/// base of its revision, under the name of the tree.
+/// The rule files called `names` above the `changed` paths of each tree in the folder
+/// `trees`, at the base of its revision, under the name of the tree.
 fn rules_at(
     trees: &Path,
     revisions: &[Revision],
     changed: &BTreeMap<String, BTreeSet<String>>,
+    names: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
     let runner = programs();
     let mut rules = Vec::new();
@@ -389,7 +393,7 @@ fn rules_at(
             continue;
         };
         let clone = ReviewClone::new(&trees.join(tree), &runner);
-        let own = rule_files(&clone, revision, changed)?;
+        let own = named_files(&clone, revision, changed, names)?;
         rules.extend((own.into_iter()).map(|(name, text)| (format!("{tree}/{name}"), text)));
     }
     Ok(rules)
@@ -416,7 +420,7 @@ pub fn add_architecture(
     } else {
         since.iter().map(|it| it.now.clone()).collect()
     };
-    let rules = rules_at(trees, &revisions, &changed)?.into_iter();
+    let rules = rules_at(trees, &revisions, &changed, &ARCHITECTURE)?.into_iter();
     let rules = rules.filter(|(name, _)| is_architecture(name));
     material.extend(rules.map(|(name, text)| (staged(&name), text)));
     Ok(())

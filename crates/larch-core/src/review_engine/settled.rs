@@ -6,7 +6,7 @@
 use super::{
     position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
-    searching::is_architecture,
+    searching::{ARCHITECTURE, is_architecture},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
         filled,
@@ -39,6 +39,16 @@ pub struct Choices {
     pub positions: Vec<RecordRef>,
     pub by: Party,
     pub items: Vec<Chose>,
+}
+
+impl Choices {
+    /// The architecture entries that the lead rules a repair out by.
+    pub fn broken(&self) -> impl Iterator<Item = &Broken> {
+        self.items.iter().flat_map(|it| match &it.chosen {
+            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => breaks.as_slice(),
+            Chosen::Supported { .. } | Chosen::ByDriver { .. } => &[],
+        })
+    }
 }
 
 /// The lead's choice for one item.
@@ -111,7 +121,7 @@ pub enum Settled {
         condition: Wording,
         /// The repair chosen, where negotiators choose one (contract 18). None
         /// in a child's review, whose owner chooses.
-        choice: Option<Choice>,
+        choice: Option<Box<Choice>>,
     },
     /// The evidence refutes it.
     Refuted,
@@ -151,19 +161,29 @@ pub enum Chosen {
     Supported { candidate: usize },
     /// None had two supporters: the driver chose among the adequate ones.
     ByDriver { candidate: usize },
-    /// None was adequate: the driver wrote this one. For each candidate `breaks` names
-    /// the architecture entry that rules it out, as `<number> <file>:<line>: <why>`.
+    /// None was adequate: the driver wrote this one. `breaks` rules out each candidate
+    /// that somebody calls adequate all the same.
     Written {
         repair: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        breaks: Vec<String>,
+        breaks: Vec<Broken>,
     },
     /// None was adequate, as above, and none is possible: the defect stays open.
     Infeasible {
         why: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        breaks: Vec<String>,
+        breaks: Vec<Broken>,
     },
+}
+
+/// The architecture entry that a candidate breaks, by its file and line.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Broken {
+    pub candidate: usize,
+    pub file: String,
+    pub line: usize,
+    pub why: String,
 }
 
 impl Choice {
@@ -189,7 +209,9 @@ impl Choice {
             Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => {
                 wanted.is_none()
                     && breaks.len() == candidates.len()
-                    && (1..).zip(breaks).all(|(number, it)| rules_out(number, it))
+                    && (0..)
+                        .zip(breaks)
+                        .all(|(at, it)| it.candidate == at && it.is_whole())
             }
         }
     }
@@ -239,14 +261,29 @@ impl Choice {
     }
 }
 
-/// Whether `line` says which architecture entry the candidate `number` breaks.
-fn rules_out(number: usize, line: &str) -> bool {
-    let entry = line.strip_prefix(&format!("{number} "));
-    let mut parts = entry.unwrap_or_default().splitn(3, ':').map(str::trim);
-    let (file, at, why) = (parts.next(), parts.next(), parts.next());
-    file.is_some_and(is_architecture)
-        && at.is_some_and(|it| it.parse::<usize>().is_ok_and(|it| it > 0))
-        && why.is_some_and(|it| !it.is_empty())
+impl Broken {
+    /// Read `<number> <file>:<line>: <why>`, where the number is from 1.
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (number, entry) = text.split_once(' ')?;
+        // A directory's name can have a colon.
+        let ends = ARCHITECTURE.iter().filter_map(|name| {
+            let at = entry.find(&format!("{name}:"))?;
+            Some(at + name.len())
+        });
+        let (file, rest) = entry.split_at(ends.min()?);
+        let (line, why) = rest.strip_prefix(':')?.split_once(':')?;
+        let one = Self {
+            candidate: number.parse::<usize>().ok()?.checked_sub(1)?,
+            file: file.trim().to_owned(),
+            line: line.trim().parse().ok()?,
+            why: why.trim().to_owned(),
+        };
+        one.is_whole().then_some(one)
+    }
+
+    fn is_whole(&self) -> bool {
+        is_architecture(&self.file) && self.line > 0 && !self.why.trim().is_empty()
+    }
 }
 
 /// Positions that stayed apart to the end.

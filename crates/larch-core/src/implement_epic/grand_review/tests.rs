@@ -108,14 +108,14 @@ mod told_tests {
                         proof: "cut it at every byte".to_owned(),
                         contract: None,
                     })),
-                    choice: Some(Choice {
+                    choice: Some(Box::new(Choice {
                         candidates: vec![Candidate {
                             repair: "keep the tail".to_owned(),
                             supported_by: vec![party("driver"), party("epic-peer")],
                             adequate_to: Vec::new(),
                         }],
                         chosen: Chosen::Supported { candidate: 0 },
-                    }),
+                    })),
                 },
                 evidence: vec![evidence(projects[0])],
                 unfiltered: false,
@@ -218,7 +218,7 @@ mod told_tests {
             } = &mut self.settlement.items[item].outcome
             {
                 *severity = grade;
-                *own = Some(choice);
+                *own = Some(Box::new(choice));
             }
         }
     }

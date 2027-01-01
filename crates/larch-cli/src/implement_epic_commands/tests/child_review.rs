@@ -33,7 +33,7 @@ pub mod child_review_tests {
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
-        sync::{Arc, atomic::Ordering},
+        sync::{Arc, Mutex, atomic::Ordering},
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
@@ -435,7 +435,6 @@ pub mod child_review_tests {
             let head = child.head();
             let answer = repaired(ITEM, &head);
             child.answers(&asks.id, &answer).expect("taken");
-            let to_check = head.clone();
             (child.machine.panel).answer_by(move |_, stage| {
                 let note = fs::read_to_string(stage.join("note.md")).expect("the note");
                 let done = if is_excused(&note) {
@@ -444,7 +443,7 @@ pub mod child_review_tests {
                     "not done"
                 };
                 Some(marked(&format!(
-                    "heads: {to_check}\n## {ITEM}. {done}: its name\nnew: 0"
+                    "heads: {head}\n## {ITEM}. {done}: its name\nnew: 0"
                 )))
             });
             assert_eq!(child.job().code, 0);
@@ -1189,10 +1188,9 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
-    /// The judge of a later round is cut off, and another machine goes on: the claims
-    /// follow from the check, which isn't asked again.
-    #[test]
-    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+    /// A child whose second round was checked, with a new finding, and whose judge was
+    /// cut off.
+    fn cut_off_after_the_check() -> (Child, String) {
         let (child, pr) = Child::begun();
         let (_, first) = child.asked();
         let repair = child.settled(&first);
@@ -1211,8 +1209,45 @@ pub mod child_review_tests {
             names.iter().any(|it| it == "at:review-2/sorting.json"),
             "{names:?}"
         );
+        (child, pr)
+    }
+
+    /// #10626: the judge reads the description that the checker of its round had, also
+    /// where the next session goes on and the PR says something else by then.
+    #[test]
+    fn the_next_session_judges_by_the_description_that_was_checked() {
+        let (mut child, pr) = cut_off_after_the_check();
+        child.reword(&pr, "Another title\n\nAnother description.\n");
+        child.next_session();
+        let open = child.first();
+        child.spent(&open);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let own = Arc::clone(&seen);
+        (child.machine.panel).answer_by(move |_, stage| {
+            let read = |name: &str| fs::read_to_string(stage.join(name)).expect(name);
+            *own.lock().expect("one judge") = read("pr-1.md") + "|" + &read("round-2/pr-1.md");
+            Some("B001 | KEEP | harm | src/auth.rs:1 holds it".to_owned())
+        });
+        assert_eq!(child.job().code, 0);
+        let seen = seen.lock().expect("one judge").clone();
+        let (first, second) = seen.split_once('|').expect("both");
+        assert_eq!(first, second);
+    }
+
+    /// The judge of a later round is cut off, and another machine goes on: the claims
+    /// follow from the check, which isn't asked again. It counts only while the PR says
+    /// what the checker read.
+    #[test]
+    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+        let (child, pr) = cut_off_after_the_check();
         let asked = child.machine.panel.reads().len();
         moves_away(&child);
+        child.reword(&pr, "Another title\n\nAnother description.\n");
+        let refused = child.first_by(&child.args(), &[]);
+        let why = refused.expect_err("another description");
+        assert!(why.contains("another title or description"), "{why}");
+        assert_eq!(child.machine.panel.reads().len(), asked);
+        child.reword(&pr, TEXT);
         let again = child.first();
         assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
         child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 holds it");

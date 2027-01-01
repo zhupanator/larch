@@ -624,10 +624,11 @@ pub fn rules_since(inputs: &Inputs, since: &[PrChange]) -> Result<Vec<(String, S
             .collect();
         for (path, text) in rule_files(&copy, &stood, &touched)? {
             let own = format!("change-{number}/{path}");
-            if has(&path, &text) || has(&own, &text) {
+            // Alone it has no `change-1/`, and a directory can have that name.
+            let is_alone = inputs.fixed.changes.len() == 1;
+            if has(&path, &text) || !is_alone && has(&own, &text) {
                 continue;
             }
-            let is_alone = inputs.fixed.changes.len() == 1;
             all.push((if is_alone { path } else { own }, text));
         }
     }

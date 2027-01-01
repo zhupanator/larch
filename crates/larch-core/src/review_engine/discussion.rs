@@ -948,7 +948,7 @@ impl<'a> Table<'a> {
                 Settled::Repair {
                     severity,
                     condition,
-                    choice: self.choice(joint, &sides),
+                    choice: self.choice(joint, &sides).map(Box::new),
                 }
             }
             (Scope::File, severity @ Some(_)) => Settled::File { severity },

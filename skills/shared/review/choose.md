@@ -37,7 +37,7 @@ Give each item one heading and nothing that doesn't apply:
 - `## C1-R1-B001. written`, with a line `repair: <what is changed, and where>`: only where nobody named one. Write the smallest that meets the settled condition.
 - `## C1-R1-B001. infeasible: <why>`: only where nobody named one, and none is possible. The defect stays open with that reason.
 
-Where each repair that stands below an item breaks such an entry, you may write one or call it infeasible all the same. Then add a line for each of them, in their order: `breaks: 1 <the entry's file>:<line>: <how that repair breaks it>`.
+Where each repair that stands below an item breaks such an entry, you may write one or call it infeasible all the same. Then add a line for each of them, in their order: `breaks: 1 <the entry's file, by its path below rules/>:<line>: <how that repair breaks it>`.
 
 End with your answer between the two marker lines. Copy the request's first line:
 

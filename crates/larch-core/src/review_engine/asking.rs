@@ -17,7 +17,7 @@ use super::{
     },
     posted::public,
     repairs::piece,
-    settled::{Candidate, Choices, Chose, Chosen, Settled},
+    settled::{Broken, Candidate, Choices, Chose, Chosen, Settled},
     subject::{ClaimId, ClaimRef, Digest, Evidence, ItemId, Party, Severity},
 };
 use crate::{
@@ -309,7 +309,16 @@ impl Table<'_> {
             for (label, _) in fields.0.iter().filter(|(label, _)| !takes(label)) {
                 faults.push(format!("{id} takes no `{label}:` line as it stands"));
             }
-            let breaks: Vec<String> = fields.all("breaks").map(str::to_owned).collect();
+            let mut breaks = Vec::new();
+            for line in fields.all("breaks") {
+                match Broken::parse(line) {
+                    Some(one) => breaks.push(one),
+                    None => faults.push(format!(
+                        "{id}: {} is no `<number> <architecture file>:<line>: <why>`",
+                        quoted(line)
+                    )),
+                }
+            }
             let chosen = if written {
                 let repair = fields.needed("repair", id.as_str(), &mut faults);
                 if refers(&repair) {

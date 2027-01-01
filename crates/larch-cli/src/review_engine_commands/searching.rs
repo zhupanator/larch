@@ -292,7 +292,7 @@ fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
 
 /// The names of the files that hold a repository's rules, at its top and in the
 /// directories of what changed.
-const RULE_FILES: [&str; 5] = [
+pub const RULE_FILES: [&str; 5] = [
     "AGENTS.md",
     "CLAUDE.md",
     "CONTRIBUTING.md",
@@ -315,6 +315,19 @@ pub fn rule_files(
     revision: &Revision,
     changed: &BTreeSet<String>,
 ) -> Result<Vec<(String, String)>, String> {
+    named_files(clone, revision, changed, &RULE_FILES)
+}
+
+/// As [`rule_files`], of the files called `names` and what they import alone.
+///
+/// # Errors
+/// As [`rule_files`].
+pub fn named_files(
+    clone: &ReviewClone<'_>,
+    revision: &Revision,
+    changed: &BTreeSet<String>,
+    names: &[&str],
+) -> Result<Vec<(String, String)>, String> {
     let base = revision.base.as_str();
     let failed =
         |error: &dyn std::fmt::Display| format!("cannot read the rules at {base}: {error}");
@@ -328,7 +341,7 @@ pub fn rule_files(
         directories.extend(ends);
     }
     let mut due: Vec<String> = (directories.iter())
-        .flat_map(|directory| RULE_FILES.map(|name| format!("{directory}{name}")))
+        .flat_map(|directory| names.iter().map(move |name| format!("{directory}{name}")))
         .rev()
         .collect();
     let mut seen = BTreeSet::new();

@@ -333,6 +333,8 @@ After the list.
         let body = "## Acceptance\n\n1. As a/app#9 says.\n".to_owned();
         old.gathered.sources[1] = Source::new(Role::Child, "a/app#2", "", "Title", body);
         old.criteria = criteria(&old.gathered.sources);
+        let told = "As a/app#9 says.";
+        told.clone_into(&mut old.gathered.changes[0].description);
         let moves = [("a/app", "b/mid"), ("b/mid", "b/new")];
         let moves = moves.map(|(from, to)| (from.to_owned(), to.to_owned()));
         let now = renamed(&old, &moves).expect("a snapshot");
@@ -341,6 +343,7 @@ After the list.
         assert_eq!(now.revisions[0].tree(), "b~new@main");
         assert_eq!(now.revisions[1], old.revisions[1]);
         assert_eq!(now.gathered.changes[0].pr, "b/new#11");
+        assert_eq!(now.gathered.changes[0].description, told);
         let first = now.paths().into_keys().next().cloned();
         assert_eq!(first, Some(path("a~lib@main/lib.go")));
         let bodies = |it: &Snapshot| -> Vec<String> {

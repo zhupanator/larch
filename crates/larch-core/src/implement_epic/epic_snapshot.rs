@@ -1201,8 +1201,10 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
             // An interface's name is its own.
             let is_interface = all.contains_key("producers");
             let as_read = |key: &str| {
-                matches!(key, "title" | "body" | "url" | "why" | "text" | "branch")
-                    || matches!(key, "requirement" | "reason" | "none")
+                matches!(
+                    key,
+                    "title" | "body" | "url" | "why" | "text" | "branch" | "description"
+                ) || matches!(key, "requirement" | "reason" | "none")
                     || is_interface && key == "name"
             };
             let all = all.iter_mut().filter(|(key, _)| !as_read(key));

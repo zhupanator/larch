@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub mod review_engine_grand_tests {
     use super::super::{
+        discussing::EVIDENCE,
         driving::{Brought, Ledger, Out, written},
         grand::{
             Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
@@ -855,8 +856,11 @@ pub mod review_engine_grand_tests {
                 brought(Ran::Answered, own)
             }
         };
-        let stand = epic.goes((&[], ledger()), &alone, &says);
-        assert_eq!(asked(&stand.expect("a stand")).0, "positions-1");
+        let stand = (epic.goes((&[], ledger()), &alone, &says)).expect("a stand");
+        let (name, file) = asked(&stand);
+        assert_eq!(name, "positions-1");
+        // So has the driver.
+        has_them(&file.with_file_name(EVIDENCE));
         assert_eq!(*negotiators.lock().expect("a count"), 2);
     }
 

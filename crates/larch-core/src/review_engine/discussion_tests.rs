@@ -1488,19 +1488,23 @@ mod review_engine_discussion_tests {
         }
         // Behavior 6 of #10626: the driver may turn all of them down, each for the
         // architecture entry that it breaks.
-        let rule =
-            |number| format!("breaks: {number} x/ARCHITECTURAL_INVARIANTS.md:3: it loses one\n");
+        let rule = |number| {
+            format!("breaks: {number} db:old/ARCHITECTURAL_INVARIANTS.md:3: it loses one: b\n")
+        };
         let each = rule(1) + &rule(2) + &rule(3);
-        for lines in [
-            rule(1) + &rule(2),
-            rule(1) + &rule(3) + &rule(2),
-            each.replace("INVARIANTS", "NOTES"),
-            each.replace(":3:", ":0:"),
-            each.replace(" it loses one", ""),
+        for (lines, why) in [
+            (rule(1) + &rule(2), "rules out each, in their order"),
+            (
+                rule(1) + &rule(3) + &rule(2),
+                "rules out each, in their order",
+            ),
+            (each.replace("INVARIANTS", "NOTES"), "<architecture file>"),
+            (each.replace(":3:", ":0:"), "<architecture file>"),
+            (each.replace(" it loses one: b", ""), "<architecture file>"),
         ] {
             let refused = talk.chosen(&format!("{DEFECT}. written\nrepair: way d\n{lines}"));
-            let why = refused.expect_err("not each is ruled out");
-            assert!(why.contains("rules out each, in their order"), "{why}");
+            let refused = refused.expect_err("not each is ruled out");
+            assert!(refused.contains(why), "{refused}");
         }
         assert!(talk.chosen(&format!("{DEFECT}. as 1\n{each}")).is_err());
         let own = talk.chosen(&format!("{DEFECT}. written\nrepair: way d\n{each}"));

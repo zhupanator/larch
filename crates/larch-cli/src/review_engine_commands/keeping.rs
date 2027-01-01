@@ -59,12 +59,15 @@ pub const REVIEWS: &str = "reviews";
 /// The record of a round's inputs, in the round's directory.
 pub const INPUTS: &str = "inputs.json";
 
+/// The digest of what each pull request said of itself when the check of the next round began.
+pub const DESCRIBED: &str = "descriptions.json";
+
 /// What the review's pull request is known to have: a digest for each file's name.
 const POSTED: &str = "posted.json";
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 6] = [INPUTS, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
+const OF_ROUND: [&str; 7] = [INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
 
 /// Where the evidence of one review is.
 pub struct Keeper<'a> {
@@ -469,7 +472,10 @@ impl Keeper<'_> {
         if settings.public_files {
             let silent = |file: &Posted| {
                 let of_calls = file.name.starts_with("conversation-");
-                of_calls || [INPUTS, PLAN].iter().any(|name| file.name.ends_with(name))
+                of_calls
+                    || [INPUTS, DESCRIBED, PLAN]
+                        .iter()
+                        .any(|name| file.name.ends_with(name))
             };
             files = for_everyone(files, &silent)?;
         }

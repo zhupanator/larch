@@ -25,6 +25,7 @@ use crate::{
         covering::{Cover, Covered, cover},
         discussing::{Held, Negotiated, Negotiator, SETTLEMENT, Step},
         driving::{Ledger, Out, counting, keep, text},
+        keeping::DESCRIBED,
         repair_check::{self, since},
         searching::{Searched, lines as ended, together},
         sorting::{self, Sorted, Trees},
@@ -46,10 +47,10 @@ use larch_core::{
         rounds::Next,
         searching::{collect, staged},
         sorting::{Material as SortMaterial, PART_TOKENS},
-        subject::{Assignment, Commit, Party, Place, Revision},
+        subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::fs;
+use std::{collections::BTreeMap, fs};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -169,7 +170,7 @@ impl Round<'_> {
                 Next::Settle { round } => {
                     let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
                     let claims = claims.ok_or("nothing is to be settled")?;
-                    let review = self.texts(&child, inputs, round)?;
+                    let review = self.texts(&child, inputs, (round, round))?;
                     let stood = self.settled(claims, &review, hands, worked)?;
                     if stood.is_some() {
                         return Ok(stood.unwrap_or_else(|| Stand::Asks.into()));
@@ -255,12 +256,12 @@ impl Round<'_> {
 
     /// The whole material of round `round`, by the paths beside a brief: what the
     /// first round read, and of each later one what was asked, what changed, and what
-    /// the PRs' descriptions said then.
+    /// the PRs' descriptions said then. The round `judged` is the one that works.
     fn texts(
         &self,
         child: &Child,
         inputs: &Inputs,
-        round: u8,
+        (round, judged): (u8, u8),
     ) -> Result<Vec<(String, String)>, String> {
         let [mut files, rules] = inputs.texts()?;
         files.extend((rules.into_iter()).map(|(path, text)| (staged(&path), text)));
@@ -268,7 +269,7 @@ impl Round<'_> {
             let repairs = repairs_before(child, of)?;
             files.push((format!("round-{of}/asked.md"), asked(&repairs.due)));
             files.push((format!("round-{of}/answers.md"), repairs.text()));
-            let told = self.described(inputs, of)?.into_iter();
+            let told = self.described(inputs, of, of == judged)?.into_iter();
             files.extend(told.map(|(name, text)| (format!("round-{of}/{name}"), text)));
             let changes = Self::changed(child, inputs, of)?;
             add_rules(&mut files, inputs, &changes)?;
@@ -280,26 +281,60 @@ impl Round<'_> {
     }
 
     /// The title and description of each PR as they stood when the check of round
-    /// `round` began: a repair can change them too.
-    fn described(&self, inputs: &Inputs, round: u8) -> Result<Vec<(String, String)>, String> {
+    /// `round` began: a repair can change them too. They are among the review's records,
+    /// whose digests go with them to another machine: there the PRs are read again.
+    ///
+    /// # Errors
+    /// One that `is_judged` now and that nobody has as it was. Of an earlier round it is
+    /// left out.
+    fn described(
+        &self,
+        inputs: &Inputs,
+        round: u8,
+        is_judged: bool,
+    ) -> Result<Vec<(String, String)>, String> {
+        // Beside the repairs that open the round: its own folder says that it was read.
+        let dir = folder(&self.dir, round - 1);
+        let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", dir.display());
+        let known: Option<BTreeMap<String, Digest>> = text(&dir.join(DESCRIBED))?
+            .map(|it| serde_json::from_str(&it))
+            .transpose()
+            .map_err(|error| failed(&error))?;
         let mut all = Vec::new();
+        let mut now = BTreeMap::new();
         for (number, change) in (1..).zip(&inputs.fixed.changes) {
             let Some(pr) = &change.pr else {
                 continue;
             };
-            let kept = format!("pr-{round}-{number}.md");
-            let told = if let Some(told) = text(&self.dir.join(&kept))? {
+            let name = format!("pr-{number}.md");
+            let was = known.as_ref().and_then(|it| it.get(pr));
+            let is_same = |it: &String| was.is_none_or(|was| Digest::of(it) == *was);
+            let kept = text(&dir.join(&name))?.filter(|_| was.is_some());
+            let told = if let Some(told) = kept.filter(is_same) {
                 told
             } else {
-                let now = with_forge(&self.run.epic(), async |forge, _| {
+                let read = with_forge(&self.run.epic(), async |forge, _| {
                     let now = forge.read_change(pr).await;
                     now.map_err(|error| format!("cannot read {pr}: {error}"))
                 })?;
-                let told = description(&now.title, &now.description);
-                keep(&self.dir, &kept, told.as_bytes())?;
+                let told = description(&read.title, &read.description);
+                if !is_same(&told) {
+                    if is_judged {
+                        return Err(format!(
+                            "{pr}: round {round} was begun with another title or description, which this machine doesn't have. Give the PR those again, or go on where the round was begun"
+                        ));
+                    }
+                    continue;
+                }
+                keep(&dir, &name, told.as_bytes())?;
                 told
             };
-            all.push((format!("pr-{number}.md"), told));
+            now.insert(pr.clone(), Digest::of(&told));
+            all.push((name, told));
+        }
+        if known.is_none() {
+            let now = serde_json::to_string_pretty(&now).map_err(|error| failed(&error))?;
+            keep(&dir, DESCRIBED, format!("{now}\n").as_bytes())?;
         }
         Ok(all)
     }
@@ -383,12 +418,12 @@ impl Round<'_> {
     fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
         let repairs = repairs_before(child, round)?;
         let changes = Self::changed(child, inputs, round)?;
-        let mut review = self.texts(child, inputs, round - 1)?;
+        let mut review = self.texts(child, inputs, (round - 1, round))?;
         add_rules(&mut review, inputs, &changes)?;
         let before: Vec<Inventory> = (child.rounds().iter())
             .filter_map(|it| it.claims.clone())
             .collect();
-        let descriptions = self.described(inputs, round)?;
+        let descriptions = self.described(inputs, round, true)?;
         let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
         note.push_str(&self.told(round)?);
         let call = self.call(round, Duty::Check)?;
@@ -444,7 +479,7 @@ impl Round<'_> {
     fn sorted(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
         let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
         let claims = claims.ok_or("nothing is to be sorted")?;
-        let files = self.texts(child, inputs, round)?;
+        let files = self.texts(child, inputs, (round, round))?;
         let spec: Vec<&str> = (files.iter())
             .map(|(name, _)| name.as_str())
             .filter(|name| is_requirement(name))

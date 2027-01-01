@@ -303,7 +303,7 @@ mod review_engine_tests {
                         record: reference(&positions()),
                         item: item_id("1"),
                     },
-                    choice: Some(chosen_by_two()),
+                    choice: Some(Box::new(chosen_by_two())),
                 },
                 evidence: evidence(),
                 unfiltered: false,
@@ -682,10 +682,10 @@ mod review_engine_tests {
         let with = |candidates: &[Candidate], chosen: Chosen| {
             let mut record = settlement();
             if let Settled::Repair { choice, .. } = &mut record.items[0].outcome {
-                *choice = Some(Choice {
+                *choice = Some(Box::new(Choice {
                     candidates: candidates.to_vec(),
                     chosen,
-                });
+                }));
             }
             record
         };

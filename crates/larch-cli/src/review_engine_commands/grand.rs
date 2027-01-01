@@ -11,7 +11,7 @@
 
 use super::{
     discovering::add_architecture,
-    discussing::{Held as Discussed, Negotiated, Negotiator, Step},
+    discussing::{Held as Discussed, Negotiated, Negotiator, Step, keep_evidence},
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
     local_findings::{Past, Told, known, past},
@@ -651,6 +651,7 @@ impl Settling<'_> {
         let discussion = discussion.knowing(known(earlier)?)?;
         let dir = self.keeper.discussion(self.place.round);
         make(&dir)?;
+        keep_evidence(&dir, self.material)?;
         Discussed::open(&dir, discussion, sorted).map(drop)
     }
 
@@ -991,9 +992,12 @@ pub fn material(snapshot: &Snapshot, map: &Map) -> Result<Vec<(String, String)>,
     Ok(files)
 }
 
+/// Where the files of [`description_file`] are.
+pub const DESCRIPTIONS: &str = "epic/changes/";
+
 /// The file with the title and description of `pr`.
 pub fn description_file(pr: &str) -> String {
-    format!("epic/changes/{}.md", file_name(pr))
+    format!("{DESCRIPTIONS}{}.md", file_name(pr))
 }
 
 fn source_file(source: &Source) -> String {

@@ -2342,7 +2342,8 @@ impl Driver<'_> {
             return Ok(false);
         }
         if own_merge::settled(self.run, step, self.pace)? {
-            return Ok(true);
+            view.taken = true;
+            return Ok(false);
         }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
@@ -2605,15 +2606,10 @@ impl Driver<'_> {
         if held || halted(self.run) || super::ledger::is_cancelled(self.run)? {
             return Ok(false);
         }
-        if line == "land" {
-            match own_merge::settled(self.run, step, self.pace) {
-                Ok(false) => {}
-                Ok(true) => return Ok(true),
-                Err(why) => {
-                    self.unprepared(step, &why, view);
-                    return Ok(false);
-                }
-            }
+        // What can't be read here, the landing finds out for itself.
+        if line == "land" && own_merge::settled(self.run, step, self.pace).unwrap_or(false) {
+            view.taken = true;
+            return Ok(false);
         }
         let left = if line == "advance" {
             left_by(&dir, step)?

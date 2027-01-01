@@ -177,6 +177,20 @@ mod lost_private_tests {
         a_merge_is_settled_as_reviewed(ForgeKind::GitLab);
     }
 
+    /// A step that was reviewed, and whose agreement wasn't recorded either.
+    #[test]
+    fn a_merge_ends_a_reviewed_step_from_review() {
+        let (mut whole, step) = merges_unrecorded(ForgeKind::GitHub);
+        whole.loses_its_folder("second", false);
+        whole.host.row(&step, |row| row.state = StepState::Review);
+        let run = &whole.host.run;
+        assert_eq!(own_merge::settled(run, &step, &Pace::fake(0)), Ok(true));
+        let row = run.table().expect("table");
+        let row = row.get(&step).expect("the repair");
+        assert_eq!((row.state, row.review), (StepState::Merged, Review::Agreed));
+        assert_eq!(unreviewed::of(row).count(), 0, "{}", row.note);
+    }
+
     /// An owner at work on the step `a`, whose PR is `state` on the forge.
     fn at_work(kind: ForgeKind, state: StepState, merged: ChangeState) -> (Host, String) {
         let host = Host::new(kind, &[("a", "")]).begun();

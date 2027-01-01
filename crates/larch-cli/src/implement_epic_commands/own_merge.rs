@@ -111,11 +111,12 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
             }
         })
     })?;
+    let (dir, merged) = (run.step_dir(name)?, format!("{name}:merged"));
     match found {
         Found::Other => return Ok(false),
         Found::Agreed => {}
         Found::Read(lines) => {
-            outcomes::add(&run.step_dir(name)?, &format!("{name}:merged"), &lines)?;
+            outcomes::add(&dir, &merged, &lines)?;
         }
         Found::Unread => {
             if step.state == StepState::Agreed {
@@ -123,6 +124,10 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
             }
             settle_later(run, name, pace)?;
         }
+    }
+    // A result, also one that asks nothing, has the next checkpoint write the state.
+    if !outcomes::waits(&dir)? {
+        outcomes::keep(&dir, &merged, &[])?;
     }
     Ok(true)
 }

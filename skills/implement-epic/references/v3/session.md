@@ -94,7 +94,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. Where it asked the operator whether agents have stopped, `recover --handle <handle> --confirmed <q>` goes only with a recorded answer that says so of every one.
 
-**`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` line of a `wait` asks nothing, nor does an `outside` line: something outside the epic blocks that step, and larch looks again by itself.
+**`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` or `outside` line of a `wait` asks nothing.
 
 - `after <n> repairs`: larch gave up. Do its `command` and `write` lines, and ask the operator in a question row with `--holds -`, an alert by its number alone.
 - `nobody looks whether a default branch is red`: run the `then` line with what stands before `session`, and begin each later call so. When it comes again all the same, log an `anomaly`.

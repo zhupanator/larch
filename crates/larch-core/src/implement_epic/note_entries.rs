@@ -45,8 +45,10 @@ pub fn is_entry(part: &str) -> bool {
 }
 
 /// Whether `part` of a note is a record of one step's, or begins as one: nothing that
-/// a note of several steps may say. The `parts` of a split are told from a person's
-/// `parts missing` by what stands before them alone.
+/// a note of several steps may say.
+///
+/// The `parts` of a split are told from a person's `parts missing` by what stands
+/// before them alone.
 #[must_use]
 pub fn is_like_one(part: &str) -> bool {
     let begins = [
@@ -74,12 +76,19 @@ pub fn words(note: &str, left: &str) -> String {
 }
 
 /// [`words`] of the note of `step` in `table`. What a shared note says is never a
-/// record of the step's, whatever its form.
+/// record of the step's: where it went with one, it stands at the end on its own.
 #[must_use]
 pub fn words_of(table: &StateTable, step: &Step, left: &str) -> String {
-    let own = words(&table.shared.cell(step), left);
-    // A note that can't be made whole is as its cell is, and its step is held.
-    table.shared.expand(&own).map_or(own, |(note, _)| note)
+    let own = words(&step.note, left);
+    let whole = |text: &str| format!("{NOTE_SEPARATOR}{text}{NOTE_SEPARATOR}");
+    let shared = step
+        .shared
+        .iter()
+        .filter_map(|name| table.shared.text(name).ok());
+    let hidden = shared.filter(|text| !whole(&own).contains(&whole(text)));
+    let all = std::iter::once(own.as_str()).chain(hidden);
+    let all: Vec<&str> = all.filter(|text| !text.is_empty()).collect();
+    all.join(NOTE_SEPARATOR)
 }
 
 /// What is new and what is gone in `now`, the [`words`] of a note, since they were
@@ -115,20 +124,37 @@ mod tests {
     use super::*;
     use crate::implement_epic::{shared_notes::define, table::StepKind};
 
-    #[test]
-    fn what_a_shared_note_says_is_words_in_any_form() {
-        let digest = "1a".repeat(32);
+    /// The words of the note `cell`, whose shared note `it` says `text`.
+    fn said(cell: &str, text: &str) -> String {
         let mut table = StateTable::new(vec![Step::new("s1", StepKind::Issue, None)]);
         table.protocol = 2;
-        define(&mut table, "which", "rounds").expect("shared");
-        let own = format!("counts unknown: |which| ; review left review-remainder-2.md:{digest}");
+        define(&mut table, "it", text).expect("shared");
         let shared = table.shared.clone();
-        shared.open(&mut table.steps[0], own);
-        assert!(table.steps[0].note.starts_with("counts unknown: rounds ; "));
-        assert_eq!(
-            words_of(&table, &table.steps[0], ""),
-            "counts unknown: rounds"
+        shared.open(&mut table.steps[0], cell.to_owned());
+        assert_eq!(table.steps[0].note_fault, None);
+        words_of(&table, &table.steps[0], "")
+    }
+
+    #[test]
+    fn what_a_shared_note_says_is_words_in_any_form() {
+        assert_eq!(said("counts unknown: |it|", "rounds"), "rounds");
+        assert_eq!(said("own ; |it| ; more", "a rule"), "own ; a rule ; more");
+        let owed = format!("post-merge unknown o/r {} |it|", "1a".repeat(20));
+        let told = |text| said(&owed, text);
+        assert_ne!(
+            told("timeout ; check login"),
+            told("timeout ; check logout")
         );
+        // A record that holds the words of a shared note is a record all the same.
+        let left = |round: &str, digest: &str| {
+            let digest = digest.repeat(32);
+            said(
+                &format!("|it| left review-remainder-{round}.md:{digest}"),
+                "review",
+            )
+        };
+        assert_eq!(left("2", "1a"), "review");
+        assert_eq!(left("3", "2b"), "review");
     }
 
     #[test]

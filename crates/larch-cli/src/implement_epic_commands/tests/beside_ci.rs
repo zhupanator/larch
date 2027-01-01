@@ -410,6 +410,13 @@ mod beside_ci_tests {
             "{why}"
         );
 
+        // Green in between, and red again under the same id and page.
+        red_round::keep_passed(&child.step_dir(), &pr, &head).expect("kept");
+        handed(&child, &pr, "round 1 check");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a new repair");
+        child.answers(id, left).expect("taken");
+
         let rerun = Check {
             job: "docs-2".to_owned(),
             ..check("docs", Conclusion::Failure)

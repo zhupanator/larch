@@ -7,6 +7,7 @@ mod red_round_tests {
         binding::set_test_forge,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checks::{self, ChecksArgs},
+        evidence_gate::{failures, keep_red},
         red_round,
         round_files::round_post,
     };
@@ -124,6 +125,16 @@ mod red_round_tests {
                 pr,
                 dir,
             }
+        }
+
+        /// The PR is that of a step in review.
+        fn in_review(&self) {
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", self.project)));
+            step.state = StepState::Review;
+            step.mr = vec![self.pr.clone()];
+            step.head = vec![RED.to_owned()];
+            let table = StateTable::new(vec![step]);
+            self.world.run.save_table(&table).expect("table");
         }
 
         /// The PR is at `head`, whose CI is `checks`.
@@ -523,6 +534,94 @@ mod red_round_tests {
         }
     }
 
+    /// Read the run at `RED` as the answer to its request does, and give the newest round.
+    fn settled(red: &Red) -> RedRound {
+        let (forge, pace) = (red.world.dyn_forge(), &red.world.pace);
+        let of = (&red.world.run, "s1");
+        block_on(red_round::ended((forge, pace), of, (&red.pr, RED))).expect("read");
+        let last = (1..9).rfind(|n| red.dir.join(format!("red-{n}.json")).exists());
+        red.record(last.expect("a round"))
+    }
+
+    fn jobs_of(red: &RedRound) -> Vec<&str> {
+        red.jobs.iter().map(|job| &*job.name).collect()
+    }
+
+    /// A status and a job whose page says nothing keep their ids over a rerun.
+    #[test]
+    fn a_rerun_with_other_failures_is_a_round_of_its_own() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            red.in_review();
+            let bare = |check: Check| Check {
+                url: String::new(),
+                ..check
+            };
+            let skipped = CheckState::Done(Conclusion::Skipped);
+            let both = [
+                failed(11, "a"),
+                failed(12, "b"),
+                bare(job(13, "c", skipped)),
+            ];
+            red.at(RED, both.to_vec());
+            assert_eq!(settled(&red).round, 1);
+            assert_eq!(settled(&red).round, 1, "the same run");
+            red.at(RED, vec![failed(12, "b")]);
+            let second = settled(&red);
+            assert_eq!((second.round, jobs_of(&second)), (2, vec!["ci/b"]));
+            red.at(RED, vec![failed(12, "b"), bare(failed(14, "d"))]);
+            let third = settled(&red);
+            assert_eq!((third.round, jobs_of(&third)), (3, vec!["ci/b", "ci/d"]));
+            // What failed in the first run alone is no result of this one.
+            red.at(RED, both.to_vec());
+            assert_eq!(settled(&red).round, 4);
+            // A status that was green since posts under the same id and page.
+            red_round::keep_passed(&red.dir, &red.pr, RED).expect("kept");
+            assert_eq!(settled(&red).round, 5);
+            assert_eq!(settled(&red).round, 5, "the same run");
+        }
+    }
+
+    /// A bridge keeps its id and page when its pipeline runs again.
+    #[test]
+    fn other_failures_below_the_same_bridge_are_a_round_of_their_own() {
+        let red = Red::new(ForgeKind::GitLab);
+        let page = format!("https://forge.test/{}/-/pipelines/90", red.project);
+        red.in_review();
+        red.at(RED, vec![failed(11, "own")]);
+        let below = |id, name| {
+            let own = BelowBridge {
+                bridge: "11".to_owned(),
+                checks: Some(vec![failed(id, name)]),
+            };
+            let mut state = red.world.forge.state();
+            state.checks_below.insert(page.clone(), vec![own]);
+        };
+        below(31, "child-unit");
+        assert_eq!(jobs_of(&settled(&red)), ["ci/child-unit"]);
+        assert_eq!(settled(&red).round, 1, "the same run");
+        below(32, "child-lint");
+        let second = settled(&red);
+        assert_eq!((second.round, jobs_of(&second)), (2, vec!["ci/child-lint"]));
+    }
+
+    /// A landing prints a job's name as one word, and the owner is asked once.
+    #[test]
+    fn a_landing_and_a_red_round_give_a_job_one_name() {
+        let red = Red::new(ForgeKind::GitHub);
+        let names = || -> Vec<String> {
+            let found = failures(&red.dir, &[RED]).expect("read");
+            found.into_iter().map(|one| one.name).collect()
+        };
+        let output = format!("head {} {RED}\nred {} failed -\n", red.pr, red.pr);
+        let findings = "## 1. blocking: the job ci/Unit_tests failed\n";
+        keep_red(&red.dir, 1, &output, findings).expect("kept");
+        assert_eq!(names(), ["ci/Unit_tests"]);
+        red.at(RED, vec![failed(11, "Unit tests")]);
+        red.red(2, RED);
+        assert_eq!(names(), ["ci/Unit tests"; 2]);
+    }
+
     #[test]
     fn child_pipelines_that_cannot_be_read_are_named() {
         let red = Red::new(ForgeKind::GitLab);
@@ -590,12 +689,7 @@ mod red_round_tests {
     fn the_findings_of_a_red_run_are_posted_redacted() {
         for kind in FORGES {
             let red = Red::new(kind);
-            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", red.project)));
-            step.state = StepState::Review;
-            step.mr = vec![red.pr.clone()];
-            step.head = vec![RED.to_owned()];
-            let table = StateTable::new(vec![step]);
-            red.world.run.save_table(&table).expect("table");
+            red.in_review();
             let secret = format!("ghp_{}", "a1B2".repeat(9));
             red.at(RED, vec![failed(11, "unit"), failed(12, "odd")]);
             let all: Vec<_> = (0..30)

@@ -174,6 +174,10 @@ pub struct RedRound {
     pub repeats: Vec<Unchecked>,
     /// The jobs that have yet to end.
     pub running: Vec<Unchecked>,
+    /// The id and the page of each failed check of the run, by which it is known again.
+    /// An older record has none, and is that of no run.
+    #[serde(default)]
+    pub failed: BTreeSet<(String, String)>,
     pub unchecked: Vec<Unchecked>,
     /// The jobs that nobody had seen end when a push replaced the head.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -272,6 +276,14 @@ pub fn wanted<'a>(
     })
 }
 
+/// The id and the page of each of `checks` that failed.
+fn failed_in(checks: &[Check]) -> BTreeSet<(String, String)> {
+    let failed = checks.iter().filter(|check| check.failed());
+    failed
+        .map(|check| (check.job.clone(), clean(&check.url)))
+        .collect()
+}
+
 fn repeats(check: &Check) -> bool {
     check.infra.as_deref() == Some(NEEDS_FAILED)
 }
@@ -300,6 +312,13 @@ pub fn name_of(check: &Check) -> String {
         format!("{}/{}", check.workflow, check.name)
     };
     one_line(&clean(&name))
+}
+
+/// Whether `label`, a job's name in one word as [`Check::label`] has it, is that of the
+/// job `name`.
+#[must_use]
+pub fn is_label(label: &str, name: &str) -> bool {
+    word(name) == label
 }
 
 impl Steps {
@@ -441,6 +460,12 @@ impl Job {
             later.steps.failed.iter().all(hidden)
         }
     }
+
+    /// Whether `fault` of `later` is of a step that the forge says never ran here, so that
+    /// no fault of this job is the same one.
+    fn never_ran(&self, later: &Self, fault: &Fault) -> bool {
+        later.steps.failed.contains(&fault.step) && self.steps.unrun.contains(&fault.step)
+    }
 }
 
 impl Fault {
@@ -510,6 +535,7 @@ impl RedRound {
             stopped: Vec::new(),
             repeats: Vec::new(),
             running: Vec::new(),
+            failed: failed_in(look.checks),
             unchecked: Vec::new(),
             early: last.map_or_else(BTreeSet::new, |last| last.early.clone()),
             repair: None,
@@ -520,6 +546,13 @@ impl RedRound {
             awaits |= check.running() && awaited(check, waited);
             let stopped = stopped(check, look.fetch_changed);
             round.add(check, logs.get(&check.job), kept, stopped);
+        }
+        // A look may miss a job for a while, and one that isn't seen to end may fail yet.
+        let names: BTreeSet<String> = look.checks.iter().map(name_of).collect();
+        let known = last.into_iter().flat_map(|last| &last.running);
+        for gone in known.filter(|job| !names.contains(&job.name)) {
+            awaits = true;
+            round.running.push(gone.clone());
         }
         if !look.checks.iter().any(Check::failed) {
             return Err(format!(
@@ -656,6 +689,9 @@ impl RedRound {
             let before = |(at, fault): (usize, &Fault)| {
                 let held = |of| earlier.iter().rev().find_map(|it| it.held(job, at, of));
                 let hidden = missed || old.is_some_and(|old| old.hid(job, fault));
+                if old.is_some_and(|old| old.never_ran(job, fault)) {
+                    return Some(first);
+                }
                 last.held(job, at, own)
                     .or_else(|| hidden.then_some(first))
                     .or_else(|| held(own))
@@ -742,19 +778,11 @@ impl RedRound {
         ))
     }
 
-    /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
-    /// the same head has jobs of its own. A wait prints an id as one word, so two that
-    /// differ in white space alone are told apart by their pages.
+    /// Whether the failed ones of `checks` are those of this round, each and no other. A
+    /// rerun at the same head may repeat some of them alone.
     #[must_use]
-    pub fn has(&self, failed: &[(String, String)]) -> bool {
-        let others = self.repeats.iter().chain(&self.unchecked);
-        let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
-        failed.iter().all(|(id, url)| {
-            let url = clean(url);
-            let is =
-                |job: &Job| word(&job.id) == word(id) && (job.url.is_empty() || job.url == url);
-            self.logged().any(is) || pages.contains(&url.as_str())
-        })
+    pub fn is_of_run(&self, checks: &[Check]) -> bool {
+        self.failed == failed_in(checks)
     }
 
     /// The faults by what one repair may end, the largest group first, behind the
@@ -887,8 +915,11 @@ impl RedRound {
         for round in rounds {
             let mut own: BTreeSet<(String, usize)> = BTreeSet::new();
             for group in round.groups() {
-                let faults = (1..).zip(&group.faults);
-                let of = faults.filter(|(_, (job, _))| Cause::job(&job.name) == *cause);
+                // A log that isn't read in full is the one fault of its group.
+                let unread = group.unread.iter().map(|(job, _)| *job);
+                let jobs = group.faults.iter().map(|(job, _)| *job).chain(unread);
+                let of = (1..).zip(jobs);
+                let of = of.filter(|(_, job)| Cause::job(&job.name) == *cause);
                 own.extend(of.map(|(number, _)| (group.name.clone(), number)));
             }
             let Some(repair) = &mut round.repair else {
@@ -1008,7 +1039,7 @@ impl RedRound {
                 }
             }
             if let Some((job, part)) = group.unread {
-                let _ = writeln!(text, "- {}{}", one_line(&job.url), said(job.before));
+                let _ = writeln!(text, "- f1 {}{}", one_line(&job.url), said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }
@@ -1050,7 +1081,7 @@ impl RedRound {
             }
             if let Some((job, part)) = group.unread {
                 let url = shortened(&one_line(&job.url), SHOWN_URL);
-                let _ = writeln!(text, "- {url}{}", said(job.before));
+                let _ = writeln!(text, "- f1 {url}{}", said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }

@@ -433,25 +433,34 @@ pub(super) fn has_passed(dir: &Path, red: &RedRound) -> Result<bool, String> {
     Ok(rounds.any(|round| round.parse().is_ok_and(|last: u32| red.round <= last)))
 }
 
-/// The newest round of the red run of `subject` at `head` with the jobs `failed`, each its
-/// id and its page, where one has it. One that ended isn't that of a run in which a job
-/// `runs` again.
+/// The newest round at the head of `red` where it is of the run that the forge shows now.
+/// One before a green run isn't, nor is one that ended and has other failed jobs or one
+/// that runs again.
 ///
 /// # Errors
-/// Names a record that can't be read.
-pub(super) fn round_of(
+/// Names a record or a run that can't be read.
+async fn round_of(
+    (forge, pace): (&dyn RunForge, &Pace),
     dir: &Path,
-    (subject, head): (&str, &str),
-    (failed, runs): (&[(String, String)], bool),
+    red: &Red<'_>,
 ) -> Result<Option<u32>, String> {
-    let is = |red: &RedRound| match red.end {
-        _ if red.is_of(subject, head).is_err() => false,
-        End::Open => true,
-        End::All => !runs && red.has(failed),
-        End::Limit => red.has(failed),
+    let subject = red.subject();
+    let known = all(dir)?.into_iter().rev();
+    let newest = { known }.find(|it| it.is_of(&subject, red.head).is_ok());
+    let Some(round) = newest else {
+        return Ok(None);
     };
-    let found = all(dir)?.into_iter().rev().find(is);
-    Ok(found.map(|red| red.round))
+    if has_passed(dir, &round)? {
+        return Ok(None);
+    }
+    if round.end != End::Open {
+        let now = red.look(forge, pace, pace.now() + READ_SECONDS).await?;
+        let runs = round.end == End::All && now.checks.iter().any(Check::running);
+        if now.checks.iter().any(Check::failed) && (runs || !round.is_of_run(&now.checks)) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(round.round))
 }
 
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it
@@ -578,39 +587,35 @@ pub(super) fn answered(
 /// [`round_of`], or a new one.
 ///
 /// # Errors
-/// Names a record that can't be read or written.
-pub(super) fn reserved(
-    run: &Run,
-    step: &str,
-    subject: (&str, &str),
-    failed: (&[(String, String)], bool),
+/// As [`round_of`], and a record that can't be written.
+pub(super) async fn reserved(
+    at: (&dyn RunForge, &Pace),
+    (run, step): (&Run, &str),
+    red: &Red<'_>,
 ) -> Result<u32, String> {
-    if let Some(round) = round_of(&run.step_dir(step)?, subject, failed)? {
+    if let Some(round) = round_of(at, &run.step_dir(step)?, red).await? {
         return Ok(round);
     }
     round_files::reserve_kept(run, step, None, &[], |_| Ok(()))
 }
 
-/// The id and the page of each of `checks` of `pr` at `head` that failed. Empty where
-/// only the infrastructure did, and the change can't have made it.
+/// Whether one of `checks` of `pr` at `head` failed, and not for the infrastructure alone
+/// where the change can't have made that.
 ///
 /// # Errors
 /// A change that can't be read.
-pub(super) async fn own_failures(
+pub(super) async fn has_own_failure(
     forge: &dyn RunForge,
     (pr, head): (&str, &str),
     checks: &[Check],
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<bool, String> {
     if ci::is_all_infra(checks) && checks.iter().any(Check::failed) {
         let change = forge.read_change(pr).await;
         let base = change.map_err(|error| error.to_string())?.base;
         let own = project_of(pr).unwrap_or_default();
-        if !fetch_changed(forge, own, &base, head, checks).await {
-            return Ok(Vec::new());
-        }
+        return Ok(fetch_changed(forge, own, &base, head, checks).await);
     }
-    let failed = checks.iter().filter(|it| it.failed());
-    Ok(failed.map(|it| (it.job.clone(), it.url.clone())).collect())
+    Ok(checks.iter().any(Check::failed))
 }
 
 /// Read the red run of `pr` at `head`, which a repair replaces, to its end, whether or
@@ -644,8 +649,7 @@ pub(super) async fn ended(
         .find(|it| it.is_of(pr, head).is_ok());
     let now = change_run(forge, (pace, end), (pr, head), &change).await?;
     let checks = now.map_or_else(Vec::new, |it| it.checks);
-    let failed = own_failures(forge, (pr, head), &checks).await?;
-    if failed.is_empty() {
+    if !has_own_failure(forge, (pr, head), &checks).await? {
         // For a while the forge may not tell whose CI it shows, or show no job yet.
         let has_ended = |name: &str| {
             let own = checks.iter().find(|it| name_of(it) == name);
@@ -660,11 +664,11 @@ pub(super) async fn ended(
     }
     let running = checks.iter().filter(|it| it.running());
     let mut unseen: BTreeSet<String> = running.map(name_of).collect();
-    let round = reserved(run, step, (pr, head), (&failed, !unseen.is_empty()))?;
     let of = Red {
         replaced,
         ..Red::waited(pr, head, false)
     };
+    let round = reserved((forge, pace), (run, step), &of).await?;
     red(forge, pace, &dir, round, &of).await?;
     let mut now = read(&dir, round)?.ok_or_else(|| format!("red round {round} is gone"))?;
     if replaced {

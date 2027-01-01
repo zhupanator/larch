@@ -369,19 +369,6 @@ mod red_round_tests {
         assert_eq!(all_before(&new), [Some(Before::FirstResult(1))]);
     }
 
-    /// A wait prints a job's id as one word.
-    #[test]
-    fn a_failed_job_is_known_as_a_wait_prints_it() {
-        let own = [fault(FaultKind::Test, "", "t", "boom")];
-        let id = "status-integration tests";
-        let red = round((1, HEAD), &[check(id, FAILED)], &logs(&[(id, &own)]), &[]);
-        let has = |id: &str, url: &str| red.has(&[(id.to_owned(), url.to_owned())]);
-        let url = "https://ci/status-integration tests";
-        assert!(has(id, url) && has("status-integration_tests", url));
-        assert!(!has("status-integration_tests", "https://ci/other"));
-        assert!(!has("status-build", url));
-    }
-
     #[test]
     fn a_wait_that_reached_its_limit_closes_the_round_at_once() {
         let checks = [check("1", FAILED), check("2", CheckState::Running)];
@@ -621,6 +608,104 @@ mod red_round_tests {
         assert!(told.ends_with(end), "{told}");
         let mut ended = round((1, HEAD), &checks[..1], &logs, &[]);
         assert!(!ended.went_on(HEAD) && ended.repair.is_none());
+    }
+
+    /// The round of `checks` at `HEAD` after the record `last`, `now` seconds later.
+    fn again(checks: &[Check], last: &RedRound, now: i64) -> RedRound {
+        let look = Look {
+            round: 1,
+            subject: "a/b#1",
+            head: HEAD,
+            url: "",
+            checks,
+            fetch_changed: false,
+            waited_out: false,
+            now,
+        };
+        RedRound::read(&look, &BTreeMap::new(), Some(last), &[]).expect("a red")
+    }
+
+    #[test]
+    fn a_job_that_was_seen_running_holds_the_round_until_its_end_is_seen() {
+        let checks = [check("1", FAILED), check("2", CheckState::Running)];
+        let first = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
+        let gone = again(&checks[..1], &first, 9);
+        assert_eq!((gone.end, &*gone.still_to_end()), (End::Open, "job-2"));
+        let still = again(&checks[..1], &gone, 99);
+        assert_eq!(still.running.len(), 1, "{:?}", still.running);
+        let late = i64::try_from(limits::CI_LIMIT_SECONDS).expect("a limit");
+        assert_eq!(again(&checks[..1], &still, late).end, End::Limit);
+        let ended = again(&[check("1", FAILED), check("2", FAILED)], &still, 99);
+        assert_eq!((ended.end, ended.running.len()), (End::All, 0));
+    }
+
+    #[test]
+    fn a_step_that_never_ran_has_a_first_result_for_a_test_of_a_known_name() {
+        use StepEnd::{Failed, NotRun, Passed};
+        let checks = [check("1", FAILED)];
+        let read = |step: &str, list: &[(&str, StepEnd)]| {
+            let own = [fault(FaultKind::Test, step, "login", "boom")];
+            let mut logs = logs(&[("1", &own)]);
+            logs.get_mut("1").expect("job").steps = steps(list);
+            logs
+        };
+        let old = read("linux", &[("linux", Failed), ("windows", NotRun)]);
+        let old = round((1, HEAD), &checks, &old, &[]);
+        for (step, list, before) in [
+            (
+                "windows",
+                [("linux", Passed), ("windows", Failed)],
+                Before::FirstResult(1),
+            ),
+            (
+                "linux",
+                [("linux", Failed), ("windows", NotRun)],
+                Before::RepairFailed(1),
+            ),
+            (
+                "linux",
+                [("linux", Failed), ("windows", Failed)],
+                Before::RepairFailed(1),
+            ),
+        ] {
+            let mut old = old.clone();
+            old.repair_at(NEXT);
+            let now = round((2, NEXT), &checks, &read(step, &list), &[old]);
+            assert_eq!(all_before(&now), [Some(before)], "{step} {list:?}");
+        }
+    }
+
+    /// One of two steps whose logs larch can't read is repaired, and the other is left.
+    #[test]
+    fn a_part_that_is_not_read_is_left_by_its_number_too() {
+        let part = |step: &str| ci_faults::UnreadStep {
+            step: step.to_owned(),
+            why: format!("larch doesn't know the form of {step}"),
+            end: Vec::new(),
+            whole: String::new(),
+            cut: false,
+        };
+        let checks = [check("1", FAILED), check("2", FAILED)];
+        let mut logs = logs(&[("1", &[]), ("2", &[])]);
+        for (job, parts) in [("1", &["cook", "bake"][..]), ("2", &["boil"])] {
+            let Log::Read(found) = &mut logs.get_mut(job).expect("job").log else {
+                panic!("a log");
+            };
+            found.unread = parts.iter().map(|step| part(step)).collect();
+        }
+        let mut red = round((1, HEAD), &checks, &logs, &[]);
+        for text in [red.full(), red.short("red-1.md")] {
+            assert_eq!(text.matches("- f1 https://ci/1").count(), 2, "{text}");
+        }
+        for strange in ["r1-g2 f2: later", "r1-g3 f1: later"] {
+            let refused = answer(&mut red.clone(), "job-1", &fixed(Some(strange)));
+            assert!(refused.is_err(), "{strange}");
+        }
+        let left = fixed(Some("r1-g2 f1: it needs #12"));
+        answer(&mut red, "job-1", &left).expect("answered");
+        let kept = &red.repair.expect("a repair").left;
+        let only = BTreeMap::from([("r1-g2".to_owned(), BTreeSet::from([1]))]);
+        assert_eq!(*kept, only);
     }
 
     #[test]

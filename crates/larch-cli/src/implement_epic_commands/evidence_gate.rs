@@ -39,7 +39,7 @@ use larch_core::{
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
         last_line, read_optional,
-        red_round::End,
+        red_round::{End, is_label},
         remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
@@ -1196,8 +1196,12 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             .iter()
             .filter(|_| heads.contains(&red.head.as_str()))
         {
+            // The landing has the name in one word. An answer goes by the red round's.
+            let known = { found.iter() }
+                .find(|it| it.head == red.head && is_label(name, &it.name))
+                .map(|it| it.name.clone());
             found.push(Fault {
-                name: name.clone(),
+                name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
                 told: format!("a landing met it, and `findings-{number}.md` tells of it"),
                 url: String::new(),

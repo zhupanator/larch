@@ -81,15 +81,6 @@ fn review_args(run: &Run, step: &str, prs: &[String]) -> ReviewFirstArgs {
     }
 }
 
-/// The id and the page of each job that a wait's `lines` call failed.
-fn failed_in(lines: &[String]) -> Vec<(String, String)> {
-    let failed = lines.iter().filter_map(|line| line.strip_prefix("failed "));
-    let parts = failed.filter_map(|line| Some((line.split_once(' ')?.0, line.rsplit_once(' ')?.1)));
-    parts
-        .map(|(id, url)| (id.to_owned(), url.to_owned()))
-        .collect()
-}
-
 /// Keep the jobs that CI showed to be slow for the review's next check. No search
 /// starts again for them.
 fn keep_slow(dir: &Path, lines: &[String]) -> Result<(), String> {
@@ -238,16 +229,12 @@ impl Operation<'_> {
             },
             CiVerdict::Red => {
                 let step = self.kept.transfer.step.clone();
-                let round = red_round::reserved(
-                    self.run,
-                    &step,
-                    (&pr, &head),
-                    (&failed_in(&result.lines), false),
-                )?;
-                let dir = self.dir;
+                let (run, dir) = (self.run, self.dir);
                 let red = Red::waited(&pr, &head, result.waited_out);
-                let outcome = with_forge(&self.run.epic(), async |forge, pace| {
-                    red_round::red(forge, pace, dir, round, &red).await
+                let (round, outcome) = with_forge(&run.epic(), async |forge, pace| {
+                    let round = red_round::reserved((forge, pace), (run, &step), &red).await?;
+                    let outcome = red_round::red(forge, pace, dir, round, &red).await?;
+                    Ok((round, outcome))
                 })?;
                 let last = outcome.lines.first().map_or("", String::as_str);
                 match (outcome.code, last.strip_prefix("infra ")) {
@@ -588,23 +575,25 @@ fn ci_now(
         }
         return Ok(None);
     }
-    let jobs = with_forge(&run.epic(), async |forge, _| {
-        red_round::own_failures(forge, (pr, head), &checks).await
+    let is_own = with_forge(&run.epic(), async |forge, _| {
+        red_round::has_own_failure(forge, (pr, head), &checks).await
     })?;
     let failed = failed
         .iter()
         .map(|it| it.label())
         .collect::<Vec<_>>()
         .join(", ");
-    if jobs.is_empty() {
+    if !is_own {
         // `advance` has them run again, and only what they show then counts.
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed for the infrastructure, which is no repair of yours"
         )));
     }
-    let round = red_round::reserved(run, step, (pr, head), (&jobs, running > 0))?;
-    let outcome = with_forge(&run.epic(), async |forge, pace| {
-        red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
+    let (round, outcome) = with_forge(&run.epic(), async |forge, pace| {
+        let red = Red::waited(pr, head, false);
+        let round = red_round::reserved((forge, pace), (run, step), &red).await?;
+        let outcome = red_round::red(forge, pace, dir, round, &red).await?;
+        Ok((round, outcome))
     })?;
     if running > 0 {
         return Ok(Some(format!(

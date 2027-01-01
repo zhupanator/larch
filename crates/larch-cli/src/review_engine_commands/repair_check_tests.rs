@@ -930,7 +930,9 @@ mod review_engine_repair_check_tests {
             fs::create_dir_all(step.join("review-1")).expect("a round");
             let repairs = write(&first.repairs).expect("text");
             fs::write(step.join("review-1/repairs-1.json"), &repairs).expect("repairs");
-            let posted = runtime.block_on(mine.post_all(&forge, TARGET, &step, Shown::ToReaders));
+            let keep = |_: &str| Ok(());
+            let posted = mine.post_all(&forge, TARGET, &step, Shown::ToReaders, &keep);
+            let posted = runtime.block_on(posted);
             assert_eq!(posted, Ok(()));
 
             let theirs = keeper(there.path());

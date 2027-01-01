@@ -1086,29 +1086,36 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     /// #10657: each answer of those who may review is refused. They are asked twice as
     /// often as for one fault and then no more before a pause is over. That gives new
     /// attempts, and the child lands.
+    fn refused_searches(kind: ForgeKind) {
+        let whole = Whole::new(kind);
+        let head = whole.child.head();
+        mumble(&whole, 4);
+        whole.child.finds_nothing("sonnet", &head);
+        whole.opened();
+        pauses(&whole);
+        assert_eq!(whole.child.machine.panel.reads().len(), 8 + 1);
+        whole.child.finds_nothing("codex", &head);
+        // So does a confirmation.
+        mumble(&whole, 4);
+        goes_on(&whole);
+        pauses(&whole);
+        assert_eq!(whole.child.machine.panel.reads().len(), 9 + 1 + 8);
+        whole.confirms();
+        goes_on(&whole);
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(whole.turns(), ["start s1.1", "wake s1.2", "wake s1.3"]);
+        assert_eq!(told(&whole), 0);
+    }
+
     #[test]
-    fn refused_searches_end_in_a_pause() {
-        for kind in KINDS {
-            let whole = Whole::new(kind);
-            let head = whole.child.head();
-            mumble(&whole, 4);
-            whole.child.finds_nothing("sonnet", &head);
-            whole.opened();
-            pauses(&whole);
-            assert_eq!(whole.child.machine.panel.reads().len(), 8 + 1);
-            whole.child.finds_nothing("codex", &head);
-            // So does a confirmation.
-            mumble(&whole, 4);
-            goes_on(&whole);
-            pauses(&whole);
-            assert_eq!(whole.child.machine.panel.reads().len(), 9 + 1 + 8);
-            whole.confirms();
-            goes_on(&whole);
-            assert_eq!(whole.on(), "judge s1");
-            assert_eq!(whole.state(), StepState::Merged);
-            assert_eq!(whole.turns(), ["start s1.1", "wake s1.2", "wake s1.3"]);
-            assert_eq!(told(&whole), 0);
-        }
+    fn refused_searches_end_in_a_pause_on_github() {
+        refused_searches(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn refused_searches_end_in_a_pause_on_gitlab() {
+        refused_searches(ForgeKind::GitLab);
     }
 
     /// #10657: the same at the positions, which the owner has answered meanwhile, and at

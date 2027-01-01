@@ -5,7 +5,7 @@ use larch_core::{
     COMPLETED,
     forge::LIST_PAGE_SIZES,
     implement_epic::{ci::Conclusion, parse_utc},
-    settled_status,
+    settled_status, unknown_result,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -59,6 +59,14 @@ fn stated(entry: &Value, more: &[&str]) -> Result<(), &'static str> {
         COMPLETED => is_known.then_some(()).ok_or("conclusion"),
         _ => Err("status"),
     }
+}
+
+/// What a check run's conclusion is, when larch doesn't know it or it ended without one.
+pub fn unknown_conclusion(check: &Value) -> Option<String> {
+    let word = text(check, "conclusion");
+    let is_open = word.is_empty() && text(check, "status") != COMPLETED;
+    (!is_open && Conclusion::parse(&word).is_none())
+        .then(|| unknown_result("check", &text(check, "name"), "conclusion", &word))
 }
 
 /// A workflow run's state: its status, and once completed its conclusion.

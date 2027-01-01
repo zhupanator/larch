@@ -3,6 +3,7 @@
 //! checks that other providers report for the branch's commits.
 
 use super::{
+    super::ci_pages::unknown_conclusion,
     super::{JudgedRuns, encode_path_segment, other_checks, run_file, status_check},
     GitHubRepair, failure, repository, route, settled, text,
 };
@@ -20,6 +21,7 @@ use larch_core::{
         enter::{Checked, PushRun, Reach},
         main_state, result, shown,
     },
+    unknown_result,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,7 +84,7 @@ struct Commit {
     statuses: Vec<Check>,
     suites: Vec<Suite>,
     /// Why not all its checks are known.
-    unread: Option<&'static str>,
+    unread: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +151,15 @@ fn commit(row: &Value) -> Commit {
             .then_some("has more check suites than GitHub lists at once"),
         _ => Some("shows no readable checks"),
     };
+    let unknown = || {
+        let all = statuses.unwrap_or_default().iter();
+        let mut all = all.map(|row| (text(row, "context"), text(row, "state")));
+        let known = ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"];
+        let (name, word) = all.find(|(_, word)| !known.contains(&word.as_str()))?;
+        let why = unknown_result("commit status", &name, "state", &word);
+        Some(format!("has an unreadable result ({why})"))
+    };
+    let unread = unread.map(str::to_owned).or_else(unknown);
     Commit {
         id: text(row, "oid"),
         statuses: statuses.unwrap_or_default().iter().map(status).collect(),
@@ -307,7 +318,7 @@ impl GitHubRepair<'_> {
         branch.unread = next.map(|id| {
             format!("the checks of {id}, an earlier commit of the default branch, can't be read")
         });
-        let why = |commit: &Commit| Some((commit.id.clone(), commit.unread?));
+        let why = |commit: &Commit| Some((commit.id.clone(), commit.unread.clone()?));
         if let Some((id, why)) = branch.commits.iter().find_map(why) {
             branch.unread = Some(format!("{id} {why}, so not all were read"));
         }
@@ -605,14 +616,18 @@ impl GitHubRepair<'_> {
                         continue;
                     }
                     known.has_own |= is_actions;
-                    runs.push(settled(
+                    let run = settled(
                         &json!({"id": row.get("databaseId"), "name": row.get("name"),
                         "status": text(row, "status").to_lowercase(),
                         "conclusion": text(row, "conclusion").to_lowercase(),
                         "started_at": row.get("startedAt"),
                         "completed_at": row.get("completedAt"),
                         "html_url": page, "app": app}),
-                    ));
+                    );
+                    if let Some(why) = unknown_conclusion(&run) {
+                        unread.get_or_insert(why);
+                    }
+                    runs.push(run);
                 }
             }
         }

@@ -1564,9 +1564,11 @@ pub fn post_merge_look(
     elapsed: u64,
     base_requires_checks: bool,
 ) -> Look {
+    // One that is listed as missing was read to the end, and has no result.
+    let ended = |check: &Check| matches!(check.state, CheckState::Done(_) | CheckState::Missing);
     let open = checks
         .iter()
-        .any(|check| new_jobs.contains(&check.job) && !matches!(check.state, CheckState::Done(_)));
+        .any(|check| new_jobs.contains(&check.job) && !ended(check));
     if open
         || new_jobs
             .iter()
@@ -2718,6 +2720,21 @@ mod tests {
         assert_eq!(
             post_merge_look(&[], &none, &retried, true, true, 0, false),
             Look::Wait(Unsettled::RetriedOpen)
+        );
+        // One that never shows its end holds up no known failure.
+        again.state = CheckState::Missing;
+        let broken = check("unit", CheckState::Done(Conclusion::Failure));
+        assert_eq!(
+            post_merge_look(
+                &[again.clone(), broken],
+                &none,
+                &retried,
+                true,
+                true,
+                0,
+                false
+            ),
+            Look::Final(CiVerdict::Red)
         );
         // A pipeline still failed with no failed job after a retry is waited for.
         again.state = CheckState::Done(Conclusion::Success);

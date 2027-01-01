@@ -698,10 +698,20 @@ async fn read_main(
             workflows.push(&own.run.workflow_name);
         }
     }
+    let mut endless = None;
     for workflow in workflows {
         let own = runs.iter().map(|own| &own.run);
         let own = own.filter(|run| run.workflow_name == workflow);
-        match read_workflow(forge, own.cloned().collect(), claim.is_some(), purpose).await? {
+        let read = read_workflow(forge, own.cloned().collect(), claim.is_some(), purpose).await;
+        let read = match read {
+            // What another workflow says of its own failures stands without it.
+            Err(failure) if failure.kind == FailureKind::Contradicted => {
+                endless.get_or_insert(failure);
+                continue;
+            }
+            read => read?,
+        };
+        match read {
             None => return Ok(None),
             Some(Read::NoRuns) => {}
             Some(Read::Unknown) => {
@@ -751,6 +761,15 @@ async fn read_main(
         BranchState::Nothing => is_unknown |= is_named,
     }
     is_unknown |= is_open && greens.is_empty();
+    let unread = match endless {
+        // Nothing is green or unknown by the others alone.
+        Some(failure) if reds.is_empty() => return Err(failure),
+        Some(failure) => Some(match unread {
+            Some(more) => format!("{}; {more}", failure.detail),
+            None => failure.detail,
+        }),
+        None => unread,
+    };
     if !reds.is_empty() {
         reds.sort_by_key(|red| red.keys.is_none());
         return Ok(Some((Read::Red(reds), unread)));

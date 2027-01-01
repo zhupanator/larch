@@ -33,8 +33,11 @@ use std::{collections::BTreeSet, fmt::Write as _};
 pub const HELD: &str = "withheld";
 /// What stands for free words where no session reads them back.
 pub const WITHHELD: &str = "words withheld";
-/// The plan's What of such a step.
+/// The plan's What of a step in a project that they can't all read.
 pub const WHAT: &str = "withheld: not everyone who reads this epic can read the step's project";
+/// That of a step in a project they can all read. It claims nothing, since the words are
+/// withheld too where nobody can tell whether the subject is private.
+pub const WHAT_PRIVATE: &str = "withheld: what this step is about is, or may be, private";
 /// What the issue of an anomaly says in place of its words.
 pub const ANOMALY: &str = "Not everyone who reads this repository can read each project of the run. The words are in the run's own `anomalies.md`.";
 /// The characters of an id.
@@ -61,6 +64,8 @@ pub struct Hidden {
     closed: BTreeSet<String>,
     /// The steps whose landings are told as those in a closed project are.
     private: BTreeSet<String>,
+    /// The steps in a project that the epic's readers can't all read.
+    elsewhere: BTreeSet<String>,
 }
 
 impl Hidden {
@@ -93,7 +98,16 @@ impl Hidden {
     #[must_use]
     pub fn with_private(mut self, steps: BTreeSet<String>) -> Self {
         self.any |= !steps.is_empty();
+        self.shown.retain(|step| !steps.contains(step));
         self.private = steps;
+        self
+    }
+
+    /// The same where the projects of `steps` aren't ones that the epic's readers can all
+    /// read.
+    #[must_use]
+    pub fn with_closed(mut self, steps: BTreeSet<String>) -> Self {
+        self.elsewhere = steps;
         self
     }
 
@@ -107,6 +121,16 @@ impl Hidden {
     #[must_use]
     pub fn is(&self, step: &str) -> bool {
         self.any && !self.shown.contains(step)
+    }
+
+    /// What the plan says in place of the words of `step`, and why.
+    #[must_use]
+    pub fn why(&self, step: &str) -> &'static str {
+        if self.elsewhere.contains(step) {
+            WHAT
+        } else {
+            WHAT_PRIVATE
+        }
     }
 
     /// Whether what a waiting row or a line holding `holds` says of `reference`

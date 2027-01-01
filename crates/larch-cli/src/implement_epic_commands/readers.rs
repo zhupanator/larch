@@ -37,6 +37,9 @@ pub(super) struct Readers<'a> {
     epic: String,
     home: Option<String>,
     asked: BTreeMap<String, bool>,
+    /// Issues that the forge knows nothing of, as they aren't filed yet, and whether each
+    /// repairs a finding that is kept private.
+    pub(super) unfiled: BTreeMap<String, bool>,
 }
 
 impl<'a> Readers<'a> {
@@ -52,6 +55,7 @@ impl<'a> Readers<'a> {
             epic,
             home,
             asked: BTreeMap::new(),
+            unfiled: BTreeMap::new(),
         }
     }
 
@@ -80,7 +84,10 @@ impl<'a> Readers<'a> {
     /// Whether they can read `reference`, an issue or a PR whose project they
     /// can: GitLab can keep one issue to the project's members.
     async fn reads_item(&mut self, reference: &str) -> bool {
-        if self.forge.kind() != ForgeKind::GitLab || !is_issue_ref(reference) {
+        if self.forge.kind() != ForgeKind::GitLab
+            || !is_issue_ref(reference)
+            || self.unfiled.contains_key(reference)
+        {
             return true;
         }
         if let Some(open) = self.asked.get(reference) {
@@ -143,14 +150,17 @@ impl<'a> Readers<'a> {
             }
         }
         let mut steps = Vec::new();
-        let mut kept = BTreeSet::new();
+        let (mut kept, mut of_closed) = (BTreeSet::new(), BTreeSet::new());
         let files = run.map_or_else(|| Ok(BTreeSet::new()), private_steps);
         for step in &state.table.steps {
             let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
             let names_project = !projects_of(own.iter().copied()).is_empty();
             let unread = self.closed(own).await;
             // Nobody is to read what is said of a private finding's repair.
+            let new = step.issue.as_ref().and_then(|it| self.unfiled.get(it));
             let private = match &files {
+                // Where the files can't be read, its words are withheld once it is filed.
+                _ if new.is_some() => Ok(new == Some(&true) || files.is_err()),
                 Ok(files) => {
                     let of = (self.epic.as_str(), run, files);
                     is_one_kept_private(self.forge, of, (&state.table, step)).await
@@ -170,6 +180,10 @@ impl<'a> Readers<'a> {
             // A skill's work can be in any project that a step started in.
             let elsewhere =
                 works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
+            // Of a closed project `unread` has the name too, and of a closed issue none.
+            if elsewhere || unread.iter().any(|it| project_of(it).is_none()) {
+                of_closed.insert(step.name.clone());
+            }
             steps.push((
                 step.name.as_str(),
                 (names_project || elsewhere || private)
@@ -177,7 +191,9 @@ impl<'a> Readers<'a> {
             ));
             closed.extend(unread);
         }
-        Hidden::of(steps, closed).with_private(kept)
+        Hidden::of(steps, closed)
+            .with_private(kept)
+            .with_closed(of_closed)
     }
 }
 

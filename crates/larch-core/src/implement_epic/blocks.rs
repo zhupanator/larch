@@ -21,6 +21,7 @@ use super::table::{
     parse_moved_for, parse_waiting_for, reference_step, render_found_for, render_moved,
     render_waiting,
 };
+use super::withheld_words::{WHAT, WHAT_PRIVATE};
 use crate::{DescriptionWriter, check_shared_description_write, without_epic_proposal};
 use std::collections::BTreeMap;
 use std::{fmt::Write as _, num::NonZeroU8};
@@ -684,7 +685,8 @@ pub fn known_what(body: &str) -> BTreeMap<String, String> {
     plan.map_or_default(|text| parse_plan(&text))
         .into_iter()
         .filter(|row| {
-            !row.what.ends_with(NO_TITLE.trim_start()) && row.what != super::withheld_words::WHAT
+            !row.what.ends_with(NO_TITLE.trim_start())
+                && ![WHAT, WHAT_PRIVATE].contains(&row.what.as_str())
         })
         .map(|row| (row.step, row.what))
         .collect()

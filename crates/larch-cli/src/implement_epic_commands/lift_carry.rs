@@ -321,6 +321,13 @@ impl Bare {
     }
 }
 
+/// Whether the clone at `dir` stands at `head`, on no branch. git says so once it has
+/// checked out all of it.
+pub(super) fn is_detached_at(dir: &Path, head: &str) -> bool {
+    let at = fs::read_to_string(dir.join(".git/HEAD"));
+    at.is_ok_and(|at| at.trim_end() == head)
+}
+
 /// Whether the clone at `dir` has `head` checked out, whole and unchanged.
 fn is_as_made(dir: &Path, head: &str) -> bool {
     let Ok(repository) = GixRepository::open(dir) else {

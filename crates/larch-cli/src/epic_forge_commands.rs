@@ -33,7 +33,7 @@ use crate::{
     },
     github_repository_resolution::{RemoteRepoResult, repository_ref, resolve_remote_repo},
     github_service::{ServiceFailure, with_github_service_policy},
-    gitlab_service::{current_gitlab_origin, with_gitlab_client},
+    gitlab_service::{current_gitlab_origin, known_open, with_gitlab_client},
     issue_mutation_support::authorization_request,
     issue_wire_commands::named_block_mutation_request,
 };
@@ -58,7 +58,7 @@ use larch_core::{
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
-        GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
+        GitLabProjectPath, GitLabReference, parse_iid,
     },
     has_implement_epic_marker, has_proposal_token, opens_larch_marker, prepare_gitlab_proposal,
     redact, refuse_marked_blocked_leaf, render_proposal,
@@ -760,15 +760,20 @@ struct LiveGitLabHost<'a> {
 }
 
 impl LiveGitLabHost<'_> {
-    fn project_issue(issue: larch_core::gitlab::GitLabIssue) -> ProjectIssue {
-        ProjectIssue {
+    fn project_issue(
+        &self,
+        issue: larch_core::gitlab::GitLabIssue,
+    ) -> Result<ProjectIssue, String> {
+        let name = format!("{}#{}", self.project, issue.iid);
+        let open = known_open(issue.state.is_open_issue(), &name, issue.state.as_wire())?;
+        Ok(ProjectIssue {
             iid: issue.iid,
             id: issue.id,
             title: issue.title,
             body: issue.description.unwrap_or_default(),
-            open: issue.state != GitLabState::Closed,
+            open,
             url: issue.web_url,
-        }
+        })
     }
 }
 

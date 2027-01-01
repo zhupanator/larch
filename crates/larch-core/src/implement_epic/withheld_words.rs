@@ -19,7 +19,7 @@ use super::{
     records::parse_anomalies,
     reports::SkillSteps,
     shared_notes, sync,
-    table::{is_issue_ref, reference_parts},
+    table::{WaitingKind, WaitingRow, is_issue_ref, reference_parts},
     timeline::{Form as _, PHASES_2, Start, Text, parse},
     unreviewed,
     waiting::question_number,
@@ -340,6 +340,64 @@ pub fn marks_in(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `text` for somebody who is to act on it (#10678): instead of each mark it says that
+/// only `whose` has its words, with what of them larch acts on. A mark alone would ask
+/// for what nobody there can read.
+#[must_use]
+pub fn told(text: &str, whose: &str) -> String {
+    let mut told = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('[') {
+        let (before, from) = rest.split_at(at);
+        told.push_str(before);
+        let length = if let Some((length, _)) = mark_at(from) {
+            let inner = &from[1..length - 1];
+            let (what, _) = inner.split_once(" withheld ").unwrap_or_default();
+            // Of free words larch names what it acts on.
+            let acted = inner.split_once(": ").map_or("", |(_, acted)| acted);
+            let stop = if acted.is_empty() { "" } else { ": " };
+            let _ = write!(
+                told,
+                "(withheld: only {whose} has these {what}{stop}{acted})"
+            );
+            length
+        } else {
+            told.push('[');
+            1
+        };
+        rest = &from[length..];
+    }
+    told + rest
+}
+
+/// [`told`] for a note, which doesn't say who wrote it.
+#[must_use]
+pub fn told_note(note: &str) -> String {
+    told(
+        note,
+        "the machine of the run that wrote them, which the epic doesn't name,",
+    )
+}
+
+/// Why `row` waits, as [`told`] says it. What a person has to do is in the issue of their
+/// step, which the row is named after, and for a step without one in the epic's own text.
+#[must_use]
+pub fn told_why(row: &WaitingRow) -> String {
+    let whose = format!("the machine of the run that asked at {}", row.since);
+    let why = told(&row.why, &whose);
+    if row.kind == WaitingKind::Person && !marks_in(&row.why).is_empty() {
+        let step = &row.reference;
+        return format!("do what step {step} is for, as its issue says, or else the epic {why}");
+    }
+    why
+}
+
+/// Whether `row` is a question that nobody here can read: it can't be put to the operator.
+#[must_use]
+pub fn is_unreadable(row: &WaitingRow) -> bool {
+    row.kind == WaitingKind::Question && !marks_in(&row.why).is_empty()
+}
+
 /// `state` as the epic shows it.
 #[must_use]
 pub fn published(state: &DurableState, hidden: &Hidden, marks: &Marks) -> DurableState {
@@ -465,7 +523,7 @@ pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String 
                 deciding::steps_of(said).any(|step| hidden.is(step))
             }
             "note" => {
-                let (reference, _) = said.split_once(" withdrawn: ")?;
+                let reference = super::waiting::withdrawn_in(said)?;
                 asked.contains(reference) || held.contains(reference)
             }
             "escalate" => {
@@ -936,6 +994,24 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// A mark says nothing to who reads it, so it is told whose the words are.
+    #[test]
+    fn whose_the_words_are_is_told_in_place_of_a_mark() {
+        let note = marks().note("holds: s1 ; secret, commits kept");
+        assert_eq!(
+            told(&note, "a run"),
+            "holds: s1 ; (withheld: only a run has these words: commits kept)"
+        );
+        let note = marks().note("reformat paths: a.rs, b.rs");
+        assert_eq!(
+            told(&note, "a run"),
+            "reformat paths: (withheld: only a run has these 2 paths)"
+        );
+        for text in ["", "[x] of [words withheld it]", "é [ü"] {
+            assert_eq!(told(text, "a run"), text);
+        }
     }
 
     #[test]

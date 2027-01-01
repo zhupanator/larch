@@ -75,8 +75,16 @@ enum Way {
 }
 
 fn way(row: &WaitingRow) -> Way {
+    match way_of(row) {
+        // The operator can't read it either: the session finds out what it was about.
+        Way::Wall if withheld_words::is_unreadable(row) => Way::Judge,
+        way => way,
+    }
+}
+
+fn way_of(row: &WaitingRow) -> Way {
     let why = row.why.as_str();
-    // Words that this machine lacks can't be judged here.
+    // Nobody can tell what only a mark is left of: it may be one.
     if deciding::is_at_wall(why) || withheld_words::is_mark(why.trim()) {
         Way::Wall
     } else if skill_step::is_stop(why) {
@@ -113,20 +121,21 @@ fn is_pause(why: &str) -> bool {
         || authority::passes(why)
 }
 
-/// Whether the question `row` is the operator's.
+/// Whether the question `row` is the operator's: the session settles none of these. One
+/// without words it finds out about, and takes back.
 pub(super) fn is_wall(row: &WaitingRow) -> bool {
-    matches!(way(row), Way::Wall)
+    matches!(way_of(row), Way::Wall)
 }
 
 /// Whether `row`, a question or person row of `run`, waits for the operator: the run
 /// decides by itself what is no wall.
 pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
     row.kind != WaitingKind::Question
-        || is_wall(row)
+        || (is_wall(row) && !withheld_words::is_unreadable(row))
         || !run.protocol().is_ok_and(protocol::decides_alone)
 }
 
-/// The questions of `run` that are no wall, and that the operator hasn't answered.
+/// The questions of `run` that are no wall, or that nobody here can read, and that the operator hasn't answered.
 ///
 /// # Errors
 /// The list, or the record of the answers, can't be read: nobody knows then whether there
@@ -134,7 +143,9 @@ pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
 fn open(run: &Run) -> Result<Vec<WaitingRow>, String> {
     let mut rows = Vec::new();
     for row in run.waiting()? {
-        if row.kind == WaitingKind::Question && !is_wall(&row) && !is_answered(run, &row.reference)?
+        if row.kind == WaitingKind::Question
+            && (!is_wall(&row) || withheld_words::is_unreadable(&row))
+            && !is_answered(run, &row.reference)?
         {
             rows.push(row);
         }
@@ -726,7 +737,7 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
             if is_wall(&row) {
                 return Err(refused(format!(
                     "{reference} waits for the operator: {}",
-                    row.why
+                    withheld_words::told_why(&row)
                 )));
             }
             Some(row)

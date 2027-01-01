@@ -59,6 +59,7 @@ use larch_core::{
         timeline, utc_now,
         waiting::person_holds,
         watch::{Event, look},
+        withheld_words,
     },
     issue_places::Asker,
     review_engine::subject::Digest,
@@ -1525,17 +1526,47 @@ impl Driver<'_> {
             row.reference
         );
         let mut lines = vec![
-            format!("why {}", one_line(&row.why)),
+            format!("why {}", one_line(&withheld_words::told_why(row))),
             format!("holds {}", steps::dashed(&row.holds)),
         ];
+        if withheld_words::is_unreadable(row) {
+            lines.push(format!("words-lost {}", self.asked_by(row)));
+        }
         lines.extend(fails.map(|why| format!("larch tries to settle it, and fails: {why}")));
         lines.extend(self.before(&row.holds, &row.why)?);
-        lines.extend([
-            format!("decide {call} --decision <what> --why <why>"),
-            format!("or, where no safe way is left, {call} --give-up --why <why>"),
-        ]);
+        if withheld_words::is_unreadable(row) {
+            let run = shell_quote(&self.run_dir());
+            lines.extend([
+                "find out whether its cause still holds".to_owned(),
+                format!(
+                    "where that is a wall, ask anew first: waiting-add --run {run} --kind question --wall <wall> --holds {} --why <why>",
+                    steps::dashed(&row.holds)
+                ),
+                format!(
+                    "then take it back: waiting-settle --run {run} --reference {} --withdrawn <why>",
+                    row.reference
+                ),
+            ]);
+        }
+        if !deciding_alone::is_wall(row) {
+            lines.extend([
+                format!("decide {call} --decision <what> --why <why>"),
+                format!("or, where no safe way is left, {call} --give-up --why <why>"),
+            ]);
+        }
         let name = format!("{QUESTION}{}", row.reference);
         Ok(Act::new(Kind::Judge, &name, &row.since, lines))
+    }
+
+    /// Which session asked the question `row`, whose words this machine lacks (#10678).
+    fn asked_by(&self, row: &WaitingRow) -> String {
+        match super::checkpoint::asker_of(&self.run.epic(), row) {
+            Ok(Some((key, true))) => format!("session {key} asked it"),
+            Ok(Some((key, false))) => {
+                format!("the last session known to have begun by then is {key}")
+            }
+            _ => "nobody can tell which session asked it".to_owned(),
+        }
     }
 
     /// Tell the loop's driver that the operator is asked `rows`, none of whose words leave
@@ -2934,7 +2965,7 @@ fn due(
 fn holds(table: &StateTable, step: &Step, waiting: &[WaitingRow]) -> Vec<String> {
     let rows = waiting.iter().filter(|row| row.holds.contains(&step.name));
     let rows = rows.map(|row| {
-        let why = one_line(&row.why);
+        let why = one_line(&withheld_words::told_why(row));
         format!("{} {}: {why}", row.kind.as_str(), row.reference)
     });
     let persons = table.steps.iter().filter(|other| {

@@ -176,7 +176,9 @@ mod gitlab_issue_mutation_tests {
                         json!({ "id": id, "title": title })
                     })
                     .collect();
-                widgets.push(json!({ "type": "LABELS", "labels": { "nodes": nodes } }));
+                widgets.push(json!({ "type": "LABELS", "labels": {
+                    "pageInfo": { "hasNextPage": false }, "nodes": nodes,
+                } }));
             }
             let mark = if item.kind == "Epic" { '&' } else { '#' };
             json!({

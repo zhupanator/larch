@@ -1,0 +1,514 @@
+//! Epics whose loop loses its temporary folder (#10677, #10678), by the harness of
+//! [`super::whole_epic`]: what the epic needs is in larch's state directory.
+#[cfg(test)]
+mod lasting_tests {
+    use super::super::{
+        grand_driver::grand_driver_tests::freeze,
+        names,
+        session_command::session_command_tests::{Host, verb},
+        whole_epic::whole_epic_tests::{Find, Plot, Whole, found},
+    };
+    use crate::implement_epic_commands::{
+        binding::Pace, epic_snapshot, lasting, looping::record_answer, readers,
+    };
+    use larch_core::implement_epic::{forge::ForgeKind, ledger::loop_key, relocation::RELOCATIONS};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt as _, symlink},
+        path::{Path, PathBuf},
+    };
+
+    const WORDS: &str = "May the hushed name be told?";
+    /// The loops' temporary folders after the first one.
+    const FOLDERS: [&str; 4] = ["second", "third", "fourth", "fifth"];
+
+    impl Whole {
+        /// The session breaks off, the machine loses the loop's temporary folder, and with
+        /// `all` what larch's state directory has of the epic too. A new loop has the epic.
+        fn loses_its_folder(&mut self, next: &'static str, all: bool) {
+            let n = self.host.run.session().0;
+            self.ends();
+            self.forgets(all);
+            self.host.looped.folder.set(next);
+            (self.host.run, self.handle) = Host::handed(&self.host.looped, n + 1, None);
+        }
+
+        fn forgets(&self, all: bool) {
+            let place = lasting::of(&self.host.run).expect("a lasting place");
+            fs::remove_dir_all(self.host.looped.scratch()).expect("the scratch");
+            if all {
+                fs::remove_dir_all(place).expect("the records");
+            }
+        }
+
+        /// All that the forge shows, or showed at any time.
+        fn public(&self) -> String {
+            let forge = &self.host.looped.world.forge;
+            let issues = format!("{:?}", forge.state().issues);
+            let changes = format!("{:?}", forge.state().changes);
+            [issues, changes, forge.state().written.join("\n")].concat()
+        }
+
+        /// The operator answers the question `q`, and the next session goes on with that.
+        fn is_answered(&mut self, q: &str) {
+            let (dir, said) = (self.host.looped.dir(), format!("answer {q}: yes"));
+            record_answer(&dir, q, &said, None, &Pace::fake(0)).expect("the answer");
+            self.follows();
+            let run = self.host.dir();
+            verb(&["waiting-settle", "--run", &run, "--reference", q]).expect("settled");
+            let lines = self.goes();
+            assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+            self.closes();
+            self.costs_add_up();
+            assert!(!self.public().contains("hushed"));
+        }
+    }
+
+    /// The folder goes four times: while the driver is asked for the map, before the second
+    /// cycle, while a check's question is open, and in the third cycle, which reads the
+    /// snapshot of the second. Each time the review goes on where it was, with its code in
+    /// the new folder, and nothing is done or charged twice.
+    fn the_review_goes_on(kind: ForgeKind) {
+        let plot = Plot {
+            finds: vec![
+                found("1-1", "Every order is lost", "lib/s1.ex:1"),
+                found("1-1", "Every orderly page is lost", "lib/shop.ex:2"),
+                found("1-1", "Every ordered list is lost", "lib/s1.ex:3"),
+                found("2-1", "The order of the library is lost", "lib/s1.ex:2"),
+                Find {
+                    reach: "beside: data: lib/shop.ex:1 drops it",
+                    ..found(
+                        "@repairs-2",
+                        "Every order is lost on both sides",
+                        "lib/shop.ex:1",
+                    )
+                },
+            ],
+            ..Plot::default()
+        };
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, plot);
+        whole.stops_at("action start @cycle-1.1");
+        let of_user = fs::metadata(lasting::of(&whole.host.run).expect("a place"));
+        assert_eq!(
+            of_user.expect("a folder").permissions().mode() & 0o777,
+            0o700
+        );
+        for (number, next) in [
+            "@cycle-2:epic-snapshot-1",
+            "after @cycle-2:grand-check-1",
+            "@cycle-3:grand-check-1",
+            "action end phase-done",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            whole.loses_its_folder(FOLDERS[number], false);
+            // The records are apart from the folder, and the trees are in it.
+            let cycle = epic_snapshot::cycle_dir(&whole.host.run, 1);
+            assert!(!cycle.starts_with(whole.host.looped.scratch()));
+            let trees = epic_snapshot::trees(&whole.host.run, &cycle);
+            assert!(trees.starts_with(whole.host.looped.scratch()));
+            whole.stops_at(next);
+        }
+        whole.closes();
+        // What a session spent after its last priced checkpoint went with the folder when it
+        // broke off: #10696 has those charges counted.
+        assert!(whole.charged_once() <= whole.machine.panel.reads().len());
+        whole.did(&[
+            ("search s1 ", 2),
+            ("search 1-1 ", 7),
+            ("sort 1-1 ", 1),
+            ("check @repairs-1 ", 2),
+            ("search 2-1 ", 7),
+            ("check @repairs-2 ", 2),
+            ("search 3-1 ", 0),
+            ("check @repairs-3 ", 2),
+        ]);
+    }
+
+    #[test]
+    fn a_review_outlives_the_folder_of_its_loop_on_github() {
+        the_review_goes_on(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_review_outlives_the_folder_of_its_loop_on_gitlab() {
+        the_review_goes_on(ForgeKind::GitLab);
+    }
+
+    /// An epic with one child, in a project that not all its readers can read, and a
+    /// question about it that the session asked and nobody has answered.
+    fn asked(kind: ForgeKind) -> Whole {
+        let lib = names(kind).lib;
+        let whole = Whole::answered("lasting", kind, &[("s1", lib, "")], Plot::default());
+        let forge = &whole.host.looped.world.forge;
+        let mut state = forge.state();
+        state
+            .settings
+            .get_mut(lib)
+            .expect("the project")
+            .public_files = false;
+        drop(state);
+        let run = whole.host.dir();
+        let ask = [
+            "waiting-add",
+            "--run",
+            &run,
+            "--kind",
+            "question",
+            "--wall",
+            "order",
+        ];
+        verb(&[&ask[..], &["--holds", "s1", "--why", WORDS]].concat()).expect("asked");
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        assert!(whole.public().contains("[words withheld "));
+        whole
+    }
+
+    fn the_operator_reads_the_words(kind: ForgeKind) {
+        let mut whole = asked(kind);
+        whole.loses_its_folder(FOLDERS[0], false);
+        whole.goes();
+        let ended = whole.ends();
+        assert!(
+            ended[1].ends_with(&format!("\ts1\tWall (order): {WORDS}")),
+            "{ended:?}"
+        );
+        whole.is_answered("q1");
+    }
+
+    #[test]
+    fn a_question_has_its_words_after_a_new_start_on_github() {
+        the_operator_reads_the_words(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_question_has_its_words_after_a_new_start_on_gitlab() {
+        the_operator_reads_the_words(ForgeKind::GitLab);
+    }
+
+    /// Nobody is asked what nobody can read, also when the session ends over it, and it
+    /// can't be answered. The session takes the question back.
+    fn the_session_takes_it_back(kind: ForgeKind) -> Whole {
+        let mut whole = asked(kind);
+        let (_, key) = whole.host.run.session();
+        whole.loses_its_folder(FOLDERS[0], true);
+        for _ in 0..2 {
+            let lines = whole.stops_at("action judge question:q1").join("\n");
+            assert!(!lines.contains("[words withheld"), "{lines}");
+            assert!(lines.contains("(withheld: only the machine of the run that asked"));
+            let asker = format!("words-lost session {key} asked it");
+            assert!(lines.contains(&asker), "{asker}: {lines}");
+        }
+        // It may be a wall still, so the session decides nothing about it.
+        let run = whole.host.dir();
+        let alone = ["settle-alone", "--run", &run, "--question", "q1"];
+        for how in [&["--decision", "yes"][..], &["--give-up"]] {
+            let refused = verb(&[&alone[..], how, &["--why", "why"]].concat());
+            let why = refused.expect_err("a wall");
+            assert!(why.contains("waits for the operator"), "{why}");
+        }
+        let dir = whole.host.looped.dir();
+        let refused = record_answer(&dir, "q1", "answer q1: yes", None, &Pace::fake(0));
+        assert!(refused.expect_err("nobody read it").contains("asks no q1"));
+        let ended = whole.ends();
+        assert!(!ended.iter().any(|it| it.contains("q1")), "{ended:?}");
+        whole.follows();
+        whole.stops_at("action judge question:q1");
+        whole
+    }
+
+    /// As the lines of the question say.
+    fn withdraws(whole: &Whole) {
+        let run = whole.host.dir();
+        let settle = ["waiting-settle", "--run", &run, "--reference", "q1"];
+        verb(&[&settle[..], &["--withdrawn", "gone"]].concat()).expect("taken back");
+    }
+
+    fn it_was_about_nothing(kind: ForgeKind) {
+        let whole = the_session_takes_it_back(kind);
+        withdraws(&whole);
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        whole.closes();
+        whole.costs_add_up();
+        assert!(!whole.public().contains("hushed"));
+    }
+
+    #[test]
+    fn a_question_without_words_is_taken_back_on_github() {
+        it_was_about_nothing(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_question_without_words_is_taken_back_on_gitlab() {
+        it_was_about_nothing(ForgeKind::GitLab);
+    }
+
+    /// The operator is needed all the same: the session asks in words of its own.
+    fn it_is_asked_anew(kind: ForgeKind) {
+        const ANEW: &str = "May the name be told, hushed or not?";
+        let mut whole = the_session_takes_it_back(kind);
+        let run = whole.host.dir();
+        let ask = [
+            "waiting-add",
+            "--run",
+            &run,
+            "--kind",
+            "question",
+            "--wall",
+            "order",
+        ];
+        verb(&[&ask[..], &["--holds", "s1", "--why", ANEW]].concat()).expect("asked");
+        withdraws(&whole);
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        let ended = whole.ends();
+        assert!(
+            ended[1].ends_with(&format!("\ts1\tWall (order): {ANEW}")),
+            "{ended:?}"
+        );
+        whole.is_answered("q2");
+    }
+
+    #[test]
+    fn a_question_without_words_is_asked_anew_on_github() {
+        it_is_asked_anew(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_question_without_words_is_asked_anew_on_gitlab() {
+        it_is_asked_anew(ForgeKind::GitLab);
+    }
+
+    /// A loop that an earlier larch began keeps its records where they are. What a done
+    /// epic left goes a month later, and that of any other stays.
+    #[test]
+    fn records_stay_where_they_are_until_the_epic_is_long_done() {
+        const DAY: i64 = 24 * 60 * 60;
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (dir, place) = (host.looped.dir(), lasting::of(&host.run).expect("a place"));
+        let key = loop_key("forge.test", host.looped.epic);
+        lasting::done(&dir, 1_000).expect("done");
+        assert_eq!(lasting::sweep(1_000 + 30 * DAY), [""; 0]);
+        assert!(place.is_dir());
+        // It goes on after all.
+        lasting::begin(&dir, &key).expect("begun");
+        assert_eq!(lasting::sweep(1_000 + 31 * DAY), [""; 0]);
+        assert!(place.is_dir());
+        lasting::done(&dir, 1_000).expect("done");
+        assert_eq!(lasting::sweep(1_000 + 31 * DAY), [""; 0]);
+        assert!(!place.exists() && place.parent().expect("the epic's").is_dir());
+        let older: PathBuf = host.looped.scratch().join("older");
+        fs::create_dir_all(epic_snapshot::in_loop(&older)).expect("records");
+        lasting::begin(&older, "older").expect("begun");
+        assert_eq!(lasting::of_loop(&older), None);
+    }
+    /// A closed epic whose loop is gone gets its mark too. A removal that was cut short is
+    /// finished. What a link leads to, and a folder that is no epic's, stays.
+    #[test]
+    fn nothing_but_a_done_epics_records_goes() {
+        const DAY: i64 = 24 * 60 * 60;
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let place = lasting::of(&host.run).expect("a place");
+        let epic = place.parent().expect("the epic's");
+        let state = epic.parent().expect("the state");
+        let key = loop_key("forge.test", host.looped.epic);
+        fs::remove_dir_all(host.looped.scratch()).expect("the scratch");
+        lasting::closed(&key, 1_000).expect("marked");
+        // The first time counts.
+        lasting::closed(&key, 1_000 + 20 * DAY).expect("marked");
+        let apart = host.looped.world.scratch().join("apart");
+        let other = state.join("other");
+        for dir in [&apart, &other] {
+            fs::create_dir_all(dir.join("records")).expect("records");
+            fs::write(dir.join("records/done"), "1\n").expect("a mark");
+        }
+        symlink(&apart, state.join("0".repeat(32))).expect("a link");
+        let left = epic.join("records-removed");
+        fs::create_dir_all(&left).expect("what is left");
+        assert_eq!(lasting::sweep(1_000 + 30 * DAY), [""; 0]);
+        assert!(!left.exists() && place.is_dir());
+        assert_eq!(lasting::sweep(1_000 + 31 * DAY), [""; 0]);
+        assert!(!place.exists());
+        assert!(apart.join("records/done").is_file() && other.join("records/done").is_file());
+    }
+
+    /// An epic that somebody closed by hand, whose loop is gone: the next start marks its
+    /// records, unless a newer larch wrote them.
+    #[test]
+    fn the_start_of_a_closed_epic_marks_its_records() {
+        let whole = asked(ForgeKind::GitHub);
+        let done = lasting::of(&whole.host.run).expect("a place").join("done");
+        whole.ends();
+        let looped = &whole.host.looped;
+        fs::remove_dir_all(looped.scratch()).expect("the scratch");
+        fs::create_dir_all(looped.scratch()).expect("a new one");
+        let set = |from: &str, to: &str| {
+            let mut state = looped.world.forge.state();
+            let epic = state.issues.get_mut(looped.epic).expect("the epic");
+            epic.open = false;
+            assert!(epic.body.contains(from), "{}", epic.body);
+            epic.body = epic.body.replace(from, to);
+            drop(state);
+        };
+        let starts = || looped.start_limited(&looped.scratch(), None, &[], None, None);
+        set("Protocol: 3", "Protocol: 99");
+        starts().expect_err("a newer larch's");
+        assert!(!done.exists());
+        set("Protocol: 99", "Protocol: 3");
+        let why = starts().expect_err("it is closed");
+        assert!(why.contains("is closed"), "{why}");
+        assert!(done.is_file());
+    }
+
+    /// What an earlier larch asked at the end of a loop with a mark for its words.
+    #[test]
+    fn a_saved_question_without_words_takes_no_answer() {
+        let whole = asked(ForgeKind::GitHub);
+        whole.ends();
+        let public = whole.public();
+        let at = public.find("[words withheld ").expect("a mark");
+        let mark = &public[at..=at + public[at..].find(']').expect("its end")];
+        let dir = whole.host.looped.dir();
+        let file = dir.join("asked.tsv");
+        let saved = fs::read_to_string(&file).expect("the saved rows");
+        let saved = saved.replace(WORDS, mark);
+        assert!(
+            saved.contains(mark) && saved.contains("\tquestion\n"),
+            "{saved}"
+        );
+        let answers = || record_answer(&dir, "q1", "answer q1: yes", None, &Pace::fake(0));
+        fs::write(&file, &saved).expect("without words");
+        let why = answers().expect_err("nobody read it");
+        assert!(why.contains("aren't on this machine"), "{why}");
+        // A person's task can have such a name, and is done with an answer.
+        fs::write(&file, saved.replace("\tquestion\n", "\tperson\n")).expect("a task");
+        let refused = answers().err().unwrap_or_default();
+        assert!(!refused.contains("aren't on this machine"), "{refused}");
+    }
+
+    /// The loop's file names the epic's own place, and nothing else is taken for it.
+    #[test]
+    fn a_damaged_name_of_the_place_is_refused() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (dir, place) = (host.looped.dir(), lasting::of(&host.run).expect("a place"));
+        let key = loop_key("forge.test", host.looped.epic);
+        let other = place.with_file_name("other").display().to_string();
+        let of_other = place.parent().and_then(Path::parent).expect("the state");
+        let of_other = of_other.join("0".repeat(32)).join("records");
+        for text in ["", "records", &other, &of_other.display().to_string()] {
+            fs::write(dir.join("lasting"), format!("{text}\n")).expect("damaged");
+            let why = lasting::begin(&dir, &key).expect_err(text);
+            assert!(why.contains("doesn't name the records"), "{why}");
+        }
+        fs::write(dir.join("lasting"), "").expect("damaged");
+        let why = epic_snapshot::of_cycle(&host.run, 1).expect_err("no record is lost");
+        assert!(why.contains("lasting"), "{why}");
+        fs::write(dir.join("lasting"), format!("{}\n", place.display())).expect("put right");
+        fs::set_permissions(&place, fs::Permissions::from_mode(0o755)).expect("open");
+        lasting::begin(&dir, &key).expect("begun");
+        let mode = fs::metadata(&place)
+            .expect("the place")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// A link in the place of a folder of the epic leads to what isn't larch's: a loop that
+    /// starts there neither goes on nor changes it.
+    #[test]
+    fn a_link_in_the_place_of_the_records_is_refused() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (dir, place) = (host.looped.dir(), lasting::of(&host.run).expect("a place"));
+        let key = loop_key("forge.test", host.looped.epic);
+        let apart = host.looped.world.scratch().join("apart");
+        fs::create_dir_all(apart.join("records")).expect("another's");
+        for it in [&apart, &apart.join("records")] {
+            fs::set_permissions(it, fs::Permissions::from_mode(0o755)).expect("open");
+        }
+        fs::remove_file(dir.join("lasting")).expect("a loop that names no place");
+        let epic = place.parent().expect("the epic's");
+        for (link, to) in [
+            (place.as_path(), apart.join("records")),
+            (epic, apart.clone()),
+        ] {
+            fs::remove_dir_all(link).expect("the real one");
+            symlink(&to, link).expect("a link");
+            for refused in [lasting::begin(&dir, &key), lasting::closed(&key, 1)] {
+                let why = refused.expect_err("a link");
+                assert!(why.contains("is no folder"), "{why}");
+            }
+            fs::remove_file(link).expect("the link");
+            fs::create_dir(link).expect("a real one");
+        }
+        for it in [&apart, &apart.join("records")] {
+            let mode = fs::metadata(it).expect("another's").permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        assert_eq!(
+            fs::read_dir(apart.join("records")).expect("read").count(),
+            0
+        );
+    }
+
+    /// A loop goes on after another one that knows more changes of name, and gets them.
+    #[test]
+    fn the_longer_history_of_names_wins() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (dir, place) = (host.looped.dir(), lasting::of(&host.run).expect("a place"));
+        let key = loop_key("forge.test", host.looped.epic);
+        let line = |from: &str, to: &str| format!("/a\t{from}\t{to}\t7\tdone\n");
+        let (one, two) = (line("a/old", "a/new"), line("a/new", "a/newer"));
+        let both = format!("{one}{two}");
+        let file = |at: &Path| at.join(RELOCATIONS);
+        for (own, lasts) in [(&one, &both), (&both, &one), (&both, &both)] {
+            fs::write(file(&dir), own).expect("own");
+            fs::write(file(&place), lasts).expect("lasting");
+            lasting::begin(&dir, &key).expect("begun");
+            for at in [&dir, &place] {
+                assert_eq!(fs::read_to_string(file(at)).expect("read"), both);
+            }
+        }
+        // The same names of another repository are another change.
+        for other in [line("a/old", "a/else"), both.replace("\t7\t", "\t8\t")] {
+            fs::write(file(&dir), other).expect("own");
+            let why = lasting::begin(&dir, &key).expect_err("they contradict each other");
+            assert!(why.contains("other changes of name"), "{why}");
+        }
+    }
+
+    /// A record of words that can't be read is no lost one: it stays beside the next.
+    #[test]
+    fn a_damaged_record_of_words_is_kept() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let words = lasting::words(&host.run).dir;
+        fs::create_dir_all(&words).expect("a folder");
+        let file = words.join(readers::PUBLISHED);
+        let aside = words.join(format!("{}.damaged", readers::PUBLISHED));
+        for cut in ["[[\"cut", ""] {
+            fs::write(&file, cut).expect("damaged");
+            readers::confirmed(&host.run, "").expect("confirmed");
+            assert_eq!(fs::read_to_string(&aside).expect("kept"), cut);
+        }
+    }
+
+    /// A tree that git has not checked out whole, or at another commit, doesn't count.
+    #[test]
+    fn a_tree_counts_once_it_is_at_its_commit() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (snapshot, _) = freeze(&host);
+        assert!(epic_snapshot::is_frozen(&host.run, 1).expect("read"));
+        let cycle = epic_snapshot::cycle_dir(&host.run, 1);
+        let tree = snapshot.revisions[0].tree();
+        let head = epic_snapshot::trees(&host.run, &cycle)
+            .join(tree)
+            .join(".git/HEAD");
+        for text in ["ref: refs/heads/main\n", ""] {
+            fs::write(&head, text).expect("another head");
+            assert!(!epic_snapshot::is_frozen(&host.run, 1).expect("read"));
+        }
+    }
+}

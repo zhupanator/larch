@@ -6,6 +6,7 @@ pub(super) mod epic_snapshot_tests {
     use crate::implement_epic_commands::{
         epic_check::{Frozen, with_messages},
         epic_snapshot::{self, and_left, folder},
+        lifting::loop_dir,
         programs::set_test_programs,
     };
     use crate::review_engine_commands::grand::judged_map;
@@ -227,7 +228,7 @@ pub(super) mod epic_snapshot_tests {
         fn mapped(&self, cycle: u8, judged: &str) -> Map {
             let (dir, snapshot) = (self.dir(cycle), self.snapshot(cycle));
             let id = Digest::of(&record::write(&snapshot).expect("a snapshot"));
-            let map = judged_map(judged, &snapshot, &id, &dir.join("trees")).expect("a map");
+            let map = judged_map(judged, &snapshot, &id, &self.trees(cycle)).expect("a map");
             let text = record::write(&map).expect("a map");
             fs::write(dir.join("map.json"), text).expect("map");
             map
@@ -271,7 +272,7 @@ pub(super) mod epic_snapshot_tests {
                 .expect("a record");
             }
             let line = format!("/loops/old\t{old}\t{app}\t7\tdone\n");
-            let shared = folder.parent().expect("the loop");
+            let shared = loop_dir(run).expect("the loop");
             fs::write(shared.join("relocations.tsv"), line).expect("a move");
             fs::remove_file(dir.join("said.txt")).expect("said");
             let lines = self.freeze(1, "");
@@ -280,7 +281,12 @@ pub(super) mod epic_snapshot_tests {
                 "is lost: no said.txt"
             );
             assert_eq!(value(&lines, "snapshot "), format!("{id} complete"));
-            assert!(dir.join("trees").join(tree_name(old, "main")).is_dir());
+            assert!(self.trees(1).join(tree_name(old, "main")).is_dir());
+        }
+
+        fn trees(&self, cycle: u8) -> PathBuf {
+            let run = &self.epic.run;
+            epic_snapshot::trees(run, &epic_snapshot::cycle_dir(run, cycle))
         }
 
         fn break_off(&self, project: &str) {
@@ -331,7 +337,6 @@ pub(super) mod epic_snapshot_tests {
             "snapshot.json",
             "sources",
             "to-judge.json",
-            "trees",
         ];
         assert_eq!(names, expected);
 
@@ -363,7 +368,7 @@ pub(super) mod epic_snapshot_tests {
         // The branches move on, and the clones are gone.
         epic.on_main(app, "other", &[("a.txt", "z\n")]);
         let dir = review.dir(1);
-        fs::remove_dir_all(dir.join("trees")).expect("trees");
+        fs::remove_dir_all(review.trees(1)).expect("trees");
         fs::remove_dir_all(dir.join("changes")).expect("patches");
         let questions = dir.join("to-judge.json");
         let asked = fs::read_to_string(&questions).expect("questions");
@@ -373,15 +378,23 @@ pub(super) mod epic_snapshot_tests {
         assert_eq!(review.snapshot(1), snapshot);
         assert_eq!(fs::read_to_string(&questions).expect("again"), asked);
         for (tree, head) in trees.iter().zip([&at_app, &at_lib]) {
-            let there = git(&dir.join("trees").join(tree), &["rev-parse", "HEAD"]);
+            let there = git(&review.trees(1).join(tree), &["rev-parse", "HEAD"]);
             assert_eq!(there, *head);
         }
         let file = format!("{}+12.patch", app.replace('/', "~"));
         let patch = fs::read_to_string(dir.join("changes").join(file)).expect("a patch");
         assert!(patch.contains("\n+e2"), "{patch}");
 
+        // One that broke off on its branch, at that very commit, is made again.
+        let broken = review.trees(1).join(&trees[0]).join(".git");
+        fs::write(broken.join("refs/heads/main"), format!("{at_app}\n")).expect("a branch");
+        fs::write(broken.join("HEAD"), "ref: refs/heads/main\n").expect("on it");
+        assert!(!epic_snapshot::is_frozen(&epic.run, 1).expect("read"));
+        review.freeze(1, "");
+        assert!(epic_snapshot::is_frozen(&epic.run, 1).expect("read"));
+
         // What can't be made again is named, and the id is the same.
-        fs::remove_dir_all(dir.join("trees").join(&trees[1])).expect("tree");
+        fs::remove_dir_all(review.trees(1).join(&trees[1])).expect("tree");
         review.break_off(lib);
         let lines = review.freeze(1, "");
         assert!(value(&lines, "missing ").starts_with(&format!("{lib} main: ")));

@@ -562,6 +562,16 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
             .into_iter()
             .find(|row| row.reference == reference)
             .ok_or_else(|| format!("the last end asked no {reference}"))?;
+        // An earlier larch asked also what nobody here can read (#10678).
+        let asks = row.kind.map_or_else(
+            || larch_core::implement_epic::waiting::question_number(reference).is_some(),
+            |kind| kind == larch_core::implement_epic::table::WaitingKind::Question,
+        );
+        if asks && !larch_core::implement_epic::withheld_words::marks_in(&row.question).is_empty() {
+            return Err(format!(
+                "the words of {reference} aren't on this machine: the next session settles it"
+            ));
+        }
         return Ok(Found {
             asked: occurrence_asked(dir, &row)?,
             question: row.question,

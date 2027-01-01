@@ -11,8 +11,8 @@ use super::{
     binding::{epic_host, with_forge},
     epic_check,
     evidence_gate::with_words,
-    landed,
-    lift_carry::{Bare, BareGit},
+    landed, lasting,
+    lift_carry::{Bare, BareGit, is_detached_at},
     lifting::loop_dir,
     programs::programs,
     recording::{RecordLock, StateLock},
@@ -84,14 +84,32 @@ const SNAPSHOT: &str = "snapshot.json";
 const SNAPSHOT_ID: &str = "snapshot.id";
 /// The lines of the freeze.
 const SAID: &str = "said.txt";
-pub(super) const TREES: &str = "trees";
+const TREES: &str = "trees";
 /// Beside the cycles: what the landings brought so far.
 const GROWN: &str = "grown.json";
 
-/// Where the records of the epic's review are.
+/// Where the records of the epic's review are: in the place that outlasts the loop, or
+/// with those of a loop that names none.
 pub(super) fn folder(run: &Run) -> PathBuf {
-    let shared = loop_dir(run).unwrap_or_else(|| run.dir.clone());
-    shared.join("epic-review")
+    let shared = lasting::of(run).or_else(|| loop_dir(run));
+    in_loop(&shared.unwrap_or_else(|| run.dir.clone()))
+}
+
+/// The folder of the review's records in `dir`.
+pub(super) fn in_loop(dir: &Path) -> PathBuf {
+    dir.join("epic-review")
+}
+
+/// Where the frozen trees for `dir`, a folder of the epic's review, are checked out. git
+/// makes them again, and a reviewer works in them, so they stay in the loop's temporary
+/// directory: Claude Code reads what the folders above its own hold for it, and those of
+/// larch's state directory are the user's.
+pub(super) fn trees(run: &Run, dir: &Path) -> PathBuf {
+    let apart = lasting::of(run).and_then(|_| {
+        let of = dir.strip_prefix(folder(run)).ok()?;
+        Some(loop_dir(run)?.join("epic-trees").join(of))
+    });
+    apart.unwrap_or_else(|| dir.join(TREES))
 }
 
 /// Let `act` have the records of the epic's review, by the names of today.
@@ -188,12 +206,15 @@ pub(super) fn searched(run: &Run, cycle: u8) -> u8 {
     }
 }
 
-/// Whether the snapshot that the work of `cycle` reads is there, whole.
+/// Whether the snapshot that the work of `cycle` reads is there, whole, with its trees.
 ///
 /// # Errors
 /// As [`of_cycle`].
 pub(super) fn is_frozen(run: &Run, cycle: u8) -> Result<bool, String> {
-    Ok(of_cycle(run, searched(run, cycle))?.is_some())
+    let cycle = searched(run, cycle);
+    let trees = trees(run, &cycle_dir(run, cycle));
+    let has = |it: &Pinned| is_detached_at(&trees.join(it.tree()), it.head.as_str());
+    Ok(of_cycle(run, cycle)?.is_some_and(|(snapshot, _)| snapshot.revisions.iter().all(has)))
 }
 
 /// The whole snapshot of `cycle` with its map, the one that its reviewers read, both
@@ -378,6 +399,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
     at.check()?;
     let dir = cycle_dir(&run, args.cycle);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let trees = trees(&run, &dir);
     let _lock = RecordLock::take(dir.join("lock"), "snapshot", &args.cycle.to_string())?;
     let moves = relocating::moves(&run)?;
     let mut earlier = Vec::new();
@@ -410,7 +432,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             let projects = snapshot.revisions.iter().map(|it| it.project.as_str());
             Ok(clones(forge, projects, &moves).await)
         })?;
-        let missing = landed::in_git(|| again(&dir, snapshot, &clones))?;
+        let missing = landed::in_git(|| again((&dir, &trees), snapshot, &clones))?;
         if !dir.join(TO_JUDGE).exists() {
             ask(&dir, snapshot, id)?;
         }
@@ -427,10 +449,9 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             item.demands = renamed(&item.demands, &moves)?;
         }
     }
-    let folder = folder(&run);
     let records = Records {
-        folder: &folder,
-        root: &folder.join(REVIEWS),
+        folder: &folder(&run),
+        root: &folder(&run).join(REVIEWS),
         moves: &moves,
         epic: &epic,
     };
@@ -455,6 +476,7 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         table: run.table()?,
         at,
         dir: &dir,
+        trees: &trees,
         earlier: &earlier,
         interfaces,
         pinned: known.transpose()?,
@@ -557,13 +579,17 @@ pub(super) async fn clones<'a>(
 }
 
 /// The frozen tree of `pinned` beneath `dir`, there already or made.
-pub(super) fn tree(dir: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
+pub(super) fn tree(trees: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bare, String> {
     let (url, project) = match clones.get(&pinned.project) {
         Some(Ok((url, now))) => (Ok(url.as_str()), now.as_str()),
         Some(Err(why)) => (Err(why.as_str()), pinned.project.as_str()),
         None => (Err("its settings were not read"), pinned.project.as_str()),
     };
-    let to = dir.join(TREES).join(pinned.tree());
+    let to = trees.join(pinned.tree());
+    // One that broke off on its branch is made again: see `is_frozen`.
+    if to.exists() && !is_detached_at(&to, pinned.head.as_str()) {
+        fs::remove_dir_all(&to).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
     Bare::checked_out((url, project), &to, pinned.head.as_str())
 }
 
@@ -584,10 +610,14 @@ fn target_name(pinned: &Pinned) -> String {
 
 /// Make the trees and the reading files of `snapshot` again, and name what of its
 /// evidence is gone.
-fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing>, String> {
+fn again(
+    (dir, trees): (&Path, &Path),
+    snapshot: &Snapshot,
+    clones: &Clones,
+) -> Result<Vec<Missing>, String> {
     let mut gone = Vec::new();
     for pinned in &snapshot.revisions {
-        let bare = match tree(dir, pinned, clones) {
+        let bare = match tree(trees, pinned, clones) {
             Ok(bare) => bare,
             Err(why) => {
                 gone.push(missing(target_name(pinned), why));
@@ -602,7 +632,7 @@ fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing
                 gone.push(missing(&change.pr, why));
             }
         }
-        gone.extend(patches(dir, snapshot, (pinned, &git), true)?);
+        gone.extend(patches((dir, trees), snapshot, (pinned, &git), true)?);
     }
     texts(dir, snapshot)?;
     Ok(gone)
@@ -612,14 +642,14 @@ fn again(dir: &Path, snapshot: &Snapshot, clones: &Clones) -> Result<Vec<Missing
 /// `pinned`; with `keep` only those that are not there. Gives those that git can't
 /// show.
 fn patches(
-    dir: &Path,
+    (dir, trees): (&Path, &Path),
     snapshot: &Snapshot,
     (pinned, git): (&Pinned, &BareGit<'_>),
     keep: bool,
 ) -> Result<Vec<Missing>, String> {
     let name = pinned.tree();
     let runner = programs();
-    let clone = ReviewClone::new(&dir.join(TREES).join(&name), &runner);
+    let clone = ReviewClone::new(&trees.join(&name), &runner);
     let runtime = larch_adapters::runtime::LarchRuntime::new().map_err(|it| it.to_string())?;
     let mut gone = Vec::new();
     let mut write = |file: String, what: &str, from: &str, to: &str| {
@@ -709,6 +739,7 @@ struct Freeze<'a> {
     table: StateTable,
     at: Place,
     dir: &'a Path,
+    trees: &'a Path,
     earlier: &'a [Snapshot],
     /// By name, those of the earlier cycles' maps.
     interfaces: BTreeMap<String, Interface>,
@@ -1010,7 +1041,7 @@ impl Freeze<'_> {
     fn complete(&self, mut read: Read) -> Result<(Snapshot, Vec<String>, Vec<Missing>), String> {
         let mut trees = Trees::new();
         for pinned in &read.revisions {
-            match tree(self.dir, pinned, &read.clones) {
+            match tree(self.trees, pinned, &read.clones) {
                 Ok(bare) => drop(trees.insert(pinned.tree(), bare)),
                 Err(why) => read.missing.push(missing(target_name(pinned), why)),
             }
@@ -1069,7 +1100,12 @@ impl Freeze<'_> {
         for pinned in &snapshot.revisions {
             if let Some(bare) = trees.get(&pinned.tree()) {
                 let git = BareGit::open(bare)?;
-                gone.extend(patches(self.dir, &snapshot, (pinned, &git), false)?);
+                gone.extend(patches(
+                    (self.dir, self.trees),
+                    &snapshot,
+                    (pinned, &git),
+                    false,
+                )?);
             }
         }
         texts(self.dir, &snapshot)?;

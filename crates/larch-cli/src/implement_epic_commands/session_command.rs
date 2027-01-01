@@ -29,8 +29,9 @@ use super::{
     },
     revision::SUPERSEDED,
     session_requests::{
-        Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count, dir_of, of_any,
-        operation_of, red_project, repaired, requests_of, save, save_operation, unused_briefs,
+        ANY_PROJECT, Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count,
+        dir_of, of_any, operation_of, red_project, repaired, requests_of, save, save_operation,
+        unused_briefs,
     },
     steps,
     watching::{self, AgentEnd, mtime, price_now},
@@ -187,7 +188,8 @@ struct View {
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
     broken: BTreeMap<String, String>,
-    /// The projects that an agent of no request of this run repairs.
+    /// The projects, or [`ANY_PROJECT`], that an agent of no request of this run repairs,
+    /// or may.
     red: Vec<String>,
     /// The steps whose next request can't be prepared or given.
     failed: Vec<String>,
@@ -747,6 +749,17 @@ impl Driver<'_> {
                 view.hold(&format!("red-main:{project}"), "its repair is at work");
                 view.red.push(project);
             }
+        }
+        for (project, is_at_work) in evidence.repaired_before() {
+            let name = format!("red-main:{project}");
+            let why = "an agent of an earlier session may still repair it";
+            // What nobody can tell, the operator is asked about, which no wait ends.
+            if *is_at_work {
+                view.hold(&name, why);
+            } else {
+                view.stop(&name, why);
+            }
+            view.red.push(project.clone());
         }
         Ok(())
     }
@@ -1557,6 +1570,11 @@ impl Driver<'_> {
         let dir = self.dir(RED);
         let mut requests = requests_of(&dir)?;
         let mut held = view.red.clone();
+        let may_be_repaired = |project: &String| {
+            view.red
+                .iter()
+                .any(|own| own == project || own == ANY_PROJECT)
+        };
         for request in requests.iter_mut().filter(|request| request.is_open()) {
             let key = red_project(request);
             if request.given.is_none() {
@@ -1573,9 +1591,7 @@ impl Driver<'_> {
             if held.contains(&key) {
                 continue;
             }
-            if recovering::may_repair(self.run)? {
-                let why = "an agent of an earlier session may still repair it";
-                view.hold(&format!("red-main:{key}"), why);
+            if may_be_repaired(&key) {
                 held.push(key);
                 continue;
             }

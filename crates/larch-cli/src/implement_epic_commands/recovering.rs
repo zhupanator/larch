@@ -22,7 +22,9 @@ use super::{
     operator_answers::pending,
     replying::{jobs_of_drivers, modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::{dir_of, last_request, never_given, requests_of},
+    session_requests::{
+        ANY_PROJECT, dir_of, last_request, never_given, project_repaired, requests_of,
+    },
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
@@ -100,8 +102,8 @@ struct Hold {
     steps: Vec<String>,
     /// The finished ones, held against `clean` alone.
     finished: Vec<String>,
-    /// Whether it may act on anything, since no step is known to be its own.
-    any: bool,
+    /// The project, or [`ANY_PROJECT`], whose red default branch it may repair.
+    repairs: Option<String>,
     /// The agent's file stem, or the job's name.
     who: String,
     what: String,
@@ -556,7 +558,7 @@ impl<'a> Broken<'a> {
             kind,
             steps,
             finished,
-            any: name.is_none(),
+            repairs: None,
             who: who.to_owned(),
             what: one_line(what),
             old: None,
@@ -623,7 +625,10 @@ impl<'a> Broken<'a> {
             Err(why) => {
                 let who = format!("session-{}", self.row.session);
                 let what = format!("it and every agent it started: {why}");
-                return Ok(vec![self.hold(Kind::Unsure, None, &who, &what)]);
+                return Ok(vec![Hold {
+                    repairs: Some(ANY_PROJECT.to_owned()),
+                    ..self.hold(Kind::Unsure, None, &who, &what)
+                }]);
             }
         };
         let (_, own) = self.run.session();
@@ -645,7 +650,10 @@ impl<'a> Broken<'a> {
             };
             let what = format!("`{}` {why}", agent.chain[0]);
             let step = self.step_of(&agent.chain);
-            holds.push(self.hold(kind, step.as_deref(), &agent.stem, &what));
+            holds.push(Hold {
+                repairs: project_repaired(agent),
+                ..self.hold(kind, step.as_deref(), &agent.stem, &what)
+            });
         }
         holds.extend(self.lost_starts(&agents, each_brief)?);
         Ok(holds)
@@ -995,7 +1003,7 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
                     kind: Kind::Files,
                     steps: vec![step.to_owned()],
                     finished: Vec::new(),
-                    any: false,
+                    repairs: None,
                     who: files,
                     what: one_line(&what),
                     old: Some(old.clone()),
@@ -1042,7 +1050,9 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
         holds.extend(left_by(run, &dir, &row)?);
     }
     holds.extend(taken_before(run, &dir)?);
-    holds.retain(|hold| !hold.steps.is_empty() || !hold.finished.is_empty());
+    holds.retain(|hold| {
+        !hold.steps.is_empty() || !hold.finished.is_empty() || hold.repairs.is_some()
+    });
     Ok(holds)
 }
 
@@ -1233,14 +1243,27 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
     Ok((steps, holds.iter().map(Hold::line).collect()))
 }
 
-/// Whether an agent of an earlier session may still repair a red default branch: such
-/// an agent has no step.
-///
+/// What of earlier sessions may still act.
+pub(super) struct Earlier {
+    /// The steps, as [`held`] gives them.
+    pub steps: BTreeSet<String>,
+    /// The projects, or [`ANY_PROJECT`], whose red default branch an agent may still
+    /// repair, each with whether it is surely at work.
+    pub repairs: BTreeMap<String, bool>,
+}
+
 /// # Errors
 /// As [`held`].
-pub(super) fn may_repair(run: &Run) -> Result<bool, String> {
+pub(super) fn of_earlier(run: &Run) -> Result<Earlier, String> {
     let holds = all_holds(run)?;
-    Ok(holds.iter().any(|hold| hold.any && hold.kind.agent()))
+    let mut repairs = BTreeMap::new();
+    for hold in &holds {
+        if let Some(project) = &hold.repairs {
+            *repairs.entry(project.clone()).or_default() |= hold.kind == Kind::Running;
+        }
+    }
+    let steps = holds.into_iter().flat_map(|hold| hold.steps).collect();
+    Ok(Earlier { steps, repairs })
 }
 
 /// The `recovering` lines `start-run` prints, or why they can't be read.

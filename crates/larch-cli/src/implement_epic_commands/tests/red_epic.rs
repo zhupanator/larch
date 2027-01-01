@@ -13,6 +13,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             binding::Pace,
             bindings::{larch_state_dir, set_test_var},
             ledger::LEDGER,
+            session_requests::{red_dir, requests_of},
         },
         red_main_commands::{
             RedMainCommand, TEST_REAL_PROCESSES, TEST_REPAIRS, agree, enter_for_epic, told,
@@ -22,9 +23,11 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     use larch_core::{
         ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, ProcessBirthIdentity, RecordedProcessIdentity,
         WorkflowRun,
+        env::XDG_STATE_HOME,
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
             forge::{DefaultCi, ForgeKind, RunFuture},
+            requests::How,
         },
         red_main::{
             checks::{judge, of_pipeline},
@@ -453,7 +456,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     #[test]
     fn the_commands_of_a_repair_know_who_lives() {
         let home = tempfile::tempdir().expect("a directory");
-        set_test_var("XDG_STATE_HOME", &home.path().display().to_string());
+        set_test_var(XDG_STATE_HOME, &home.path().display().to_string());
         TEST_REAL_PROCESSES.set(true);
         let branch = DefaultBranch::new(ForgeKind::GitHub, true);
         answers(&branch);
@@ -504,6 +507,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             ends(parent_id());
             branch.repaired();
             assert!(branch.state(|own| own.claim.is_some()));
+            session_of(id());
             called_by(&whole, i32::try_from(id()).expect("a process"));
             *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
             assert_eq!(whole.goes()[0], "action start s1.1");
@@ -512,31 +516,100 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         }
     }
 
-    /// The session breaks off while its repair is under way. The next one waits for that
-    /// agent, and starts no second.
-    fn a_repair_outlives_its_session(kind: ForgeKind) {
-        let app = names(kind).app;
-        let mut whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
+    /// A session that gave its repair to the host, whose agent works on `id-red`.
+    fn repairing(kind: ForgeKind, steps: &[(&str, &str, &str)]) -> (Whole, DefaultBranch, String) {
+        let whole = Whole::new(kind, steps, Plot::default());
         let branch = DefaultBranch::new(kind, true);
         answers(&branch);
         called_by(&whole, FAKE_DAEMON_PID);
-        let halts = |it: &str| it.starts_with("action start ") || it == "action wait -";
+        let halts = |it: &str| {
+            let halts = ["action start ", "action wait ", "action end "];
+            halts.iter().any(|halt| it.starts_with(halt))
+        };
         *whole.halts.borrow_mut() = Box::new(halts);
         assert_eq!(whole.goes()[0], "action start @red-main.1");
-        let described = format!("red-main {app}");
+        (whole, branch, format!("red-main {}", names(kind).app))
+    }
+
+    const GIVEN: [&str; 4] = ["--started", "@red-main.1", "--agent", "id-red"];
+
+    /// The session breaks off while its repair is under way. The next one waits for that
+    /// agent, whatever the branch says, and starts no second.
+    fn a_repair_outlives_its_session(kind: ForgeKind) {
+        // A step may have the name by which a repair is described.
+        let (mut whole, branch, described) = repairing(kind, &[("red-main", names(kind).app, "")]);
         whole.host.agent("id-red", &described, Says::Working);
-        let words = ["--started", "@red-main.1", "--agent", "id-red"];
-        assert_eq!(whole.host.after(&words), "wait -");
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
 
         whole.takes_over();
-        let lines = whole.goes();
-        assert_eq!(lines[0], "action wait -", "{lines:?}");
-        assert!(!whole.host.run.dir.join("red-main").exists());
+        let waits = format!(
+            "outstanding {} an agent of an earlier session may still repair it",
+            described.replace(' ', ":")
+        );
+        for is_repaired in [false, true] {
+            if is_repaired {
+                branch.repaired();
+            }
+            let lines = whole.goes();
+            assert_eq!(lines[0], "action wait -", "{lines:?}");
+            assert!(lines.contains(&waits), "{lines:?}");
+            assert!(!whole.host.run.dir.join("red-main").exists());
+        }
 
-        branch.repaired();
         whole.host.agent("id-red", &described, Says::Ended);
-        assert_eq!(whole.goes()[0], "action start s1.1");
+        assert_eq!(whole.goes()[0], "action start red-main.1");
         assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    /// The repair's agent of a session that broke off fell silent, so nobody can tell
+    /// whether it has ended: no other starts, and the operator is asked.
+    #[test]
+    fn a_repair_that_may_have_ended_is_asked_about() {
+        let kind = ForgeKind::GitHub;
+        let (mut whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
+        whole.host.agent("id-red", &described, Says::Quiet);
+        whole.host.call(&GIVEN);
+        whole.takes_over();
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end operator", "{lines:?}");
+        assert!(!whole.host.run.dir.join("red-main").exists());
+    }
+
+    /// The state of the issue (#10666): all steps are finished and the epic's review is
+    /// due when a session first sees that the branch is red.
+    #[test]
+    fn a_red_branch_is_repaired_beside_the_last_review() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let app = names(kind).app;
+            let mut whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
+            let branch = DefaultBranch::new(kind, false);
+            answers(&branch);
+            TEST_REAL_PROCESSES.set(true);
+            called_by(&whole, i32::try_from(id()).expect("a process"));
+            *whole.halts.borrow_mut() = Box::new(|it| it.contains("epic-snapshot-"));
+            whole.goes();
+            let table = whole.host.run.table().expect("the steps");
+            assert!(table.steps.iter().all(|step| step.state.is_finished()));
+            branch.merges(true);
+            whole.takes_over();
+
+            *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start @red-main."));
+            assert_eq!(whole.goes()[0], "action start @red-main.1");
+            let described = format!("red-main {app}");
+            whole.host.agent("id-red", &described, Says::Working);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            whole.waits.set(whole.waits.get() + 1);
+            branch.repaired();
+            whole.host.agent("id-red", &described, Says::Ended);
+            assert_eq!(whole.goes()[0], "action end phase-done");
+            let ended = requests_of(&red_dir(&whole.host.run)).expect("the requests");
+            let ended = ended
+                .iter()
+                .map(|own| own.ended.as_ref().map(|end| end.how));
+            assert_eq!(ended.collect::<Vec<_>>(), [Some(How::Result)]);
+            whole.finishes();
+            assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+        }
     }
 
     #[test]
@@ -639,7 +712,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let whole = Whole::answered("red_epic", kind, &steps, Plot::default());
         let branch = DefaultBranch::new(kind, false);
         answers(&branch);
-        called_by(&whole, FAKE_DAEMON_PID);
+        TEST_REAL_PROCESSES.set(true);
+        called_by(&whole, i32::try_from(id()).expect("a process"));
         let (own, plot) = (branch.clone(), whole.plot.clone());
         *whole.halts.borrow_mut() = Box::new(move |it| {
             if it.starts_with("after s1:") && has_landed(&plot, "s1") && !own.state(|own| own.red) {

@@ -767,7 +767,7 @@ impl Table<'_> {
         let positions = self.record((by, stands_for), request.exchange, items);
         // A list of names alone. What else is refused can hold the answer's text.
         self.admit_same(&positions.items).map_err(Fault::whole)?;
-        self.admit(&positions).map_err(Fault::new)?;
+        self.admit(&positions).map_err(Fault::of_content)?;
         public(&positions)
     }
 

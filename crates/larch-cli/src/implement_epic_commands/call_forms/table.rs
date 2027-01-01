@@ -95,6 +95,10 @@ pub const FORMS: &[(&[Role], &str)] = &[
         &[Session],
         "session --run <run> --failed <request> --why <what-the-host-answered>",
     ),
+    (
+        &[Session],
+        "session --run <run> --declined <action> --call <verb-or-tool> --why <what-the-host-answered> [--word <w-or-q>] [--holds <steps>]",
+    ),
     (&[Session], "session --run <run> --done <result>"),
     (&[Session], "session --run <run> --host wakes|waits"),
     (

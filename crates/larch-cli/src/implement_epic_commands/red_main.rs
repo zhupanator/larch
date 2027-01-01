@@ -2,8 +2,13 @@
 //! project's other steps where the run finds it so at its start (#10622).
 
 use super::{
-    Outcome, Run, Verb, binding::is_gitlab, deciding_alone, read_optional_file,
-    recovering::loop_of, steps::log_anomaly, waitlist::add_row, write_atomic,
+    Outcome, Run, Verb,
+    binding::is_gitlab,
+    deciding_alone, read_optional_file,
+    recovering::{loop_of, run_name},
+    steps::log_anomaly,
+    waitlist::add_row,
+    write_atomic,
 };
 use crate::red_main_commands::issues;
 use larch_core::{
@@ -358,11 +363,11 @@ pub(super) fn next_waits(
         let mut names = gave_up.lines().filter_map(|line| line.split(' ').next());
         names.any(|own| own == name)
     };
-    let last = least.iter().max_by_key(|it| it.ended);
-    let is_given_up = last.is_some_and(|it| is_given_up(&it.name));
+    let newest = least.iter().max_by_key(|it| it.ended);
+    let is_given_up = newest.is_some_and(|it| is_given_up(&it.name));
     let count = least.len();
     let pause = deciding::pause(count.saturating_sub(MOST_TRIES));
-    let ended = last.and_then(|it| it.ended).unwrap_or(now);
+    let ended = newest.and_then(|it| it.ended).unwrap_or(now);
     if now >= ended + pause || !(is_given_up || count >= MOST_TRIES) {
         return Ok(None);
     }
@@ -442,7 +447,7 @@ pub(super) fn forget_try(run: &Run, number: u32) -> Result<(), String> {
 
 /// A request's name that no other run of the loop has: a session can have two runs.
 fn name_of(run: &Run, number: u32) -> String {
-    let own = run.dir.file_name().unwrap_or_default().to_string_lossy();
+    let own = run_name(&run.dir);
     format!("{}/{number}", own.replace(char::is_whitespace, "_"))
 }
 

@@ -501,7 +501,8 @@ fn taken(dir: &Path) -> Result<Vec<Taken>, String> {
         .collect())
 }
 
-fn run_name(run: &Path) -> String {
+/// What a run is called: its directory's name.
+pub(super) fn run_name(run: &Path) -> String {
     let name = run.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }

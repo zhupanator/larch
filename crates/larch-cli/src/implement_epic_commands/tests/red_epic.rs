@@ -82,7 +82,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         /// The merge queue has it.
         is_queued: bool,
         /// It owes a person's approval.
-        is_owed: bool,
+        /// How many approvals it owes.
+        owed: usize,
     }
 
     /// A forge that answers `red-main` about it.
@@ -341,11 +342,11 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         }
 
         fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
-            done(self.state(|own| own.is_owed))
+            done(self.state(|own| own.owed > 0))
         }
 
         fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
-            if self.state(|own| own.is_owed) {
+            if self.state(|own| own.owed > 0) {
                 return done(Merge::Refused("a review is required".to_owned()));
             }
             self.merges(false);
@@ -814,7 +815,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!(whole.host.after(&GIVEN), "wait -");
         let first = named(&whole, 0);
         let head = commit(900);
-        branch.state(|own| (own.change, own.is_owed) = (Some(head.clone()), true));
+        branch.state(|own| (own.change, own.owed) = (Some(head.clone()), 1));
         agree(app, 5, &head);
         assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
         whole.host.agent("id-red", &described, Says::Ended);
@@ -827,7 +828,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
         let row = ("approval".to_owned(), format!("{app}{separator}5"), vec![]);
         assert_eq!(whole.host.next(), "start s1.1");
-        assert_eq!(asked(), [row.clone()]);
+        assert_eq!(asked(), std::slice::from_ref(&row));
         assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
         assert_eq!(whole.host.next(), "wait -");
         assert_eq!(asked(), [row]);
@@ -836,7 +837,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             1
         );
 
-        branch.state(|own| own.is_owed = false);
+        branch.state(|own| own.owed = 0);
         let lines = whole.host.call(&[]);
         let begins = |it: &String| it.starts_with("action start @red-main.2");
         assert!(lines.iter().any(begins), "{lines:?}");

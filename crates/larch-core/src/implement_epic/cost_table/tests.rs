@@ -286,8 +286,8 @@ mod cost_table_tests {
         assert_eq!(work[22..], ["-", "-", "-", "9/8/7"]);
         // The judge's row of the other table is the sum of its two launches.
         assert_eq!(
-            cells("child-judge  ")[3..8],
-            ["2", "1", "0", "29/77/4", "0.34"]
+            cells("child-judge  ")[3..9],
+            ["2", "1", "0", "0", "29/77/4", "0.34"]
         );
         assert!(lines.contains(&SHARED_HAS.to_owned()));
         assert_eq!(

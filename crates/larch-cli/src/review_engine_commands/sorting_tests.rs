@@ -513,7 +513,9 @@ mod review_engine_sorting_tests {
             let round = Round::child(1);
             let sorted = round.done(&|_, brief| {
                 if brief.contains("It could not be taken: B001: `false` names no file") {
-                    all(brief, "DISCARD | false | src/a.rs:1 guards it")
+                    // #10722: in its conversation it gets the fault, not the work again.
+                    assert!(!brief.contains("# Claims") && !brief.contains("# Subject"));
+                    says("B001 | DISCARD | false | src/a.rs:1 guards it")
                 } else {
                     all(brief, &format!("DISCARD | false | {bad}"))
                 }

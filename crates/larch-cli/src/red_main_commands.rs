@@ -13,6 +13,7 @@ use crate::{
     implement_epic_commands::{
         binding::lift_watch,
         bindings::{self, larch_state_dir},
+        holding,
     },
 };
 use clap::{Args, Subcommand, ValueEnum};
@@ -27,7 +28,7 @@ use larch_core::{
     RecordedProcessIdentity,
     gitlab::GitLabLifecycleConfig,
     implement_epic::forge::Failure,
-    private_atomic_write, read_live_process_identity,
+    machine_room, private_atomic_write, read_live_process_identity,
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
         enter::{Entered, Entry, RepairForge, Reported, enter, is_green},
@@ -42,13 +43,18 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The attempts of runs that this machine has dealt with.
 const REPORTED_FILE: &str = "reported.json";
 /// Stands for the agent of a repair while it was taken from one and no other has it.
 const NOBODY: &str = "-";
+/// How long a command waits for another one of the same repair. One step takes less.
+#[cfg(not(test))]
+const LOCK_WAIT: Duration = Duration::from_mins(2);
+#[cfg(test)]
+const LOCK_WAIT: Duration = Duration::from_millis(100);
 /// Between two looks of a wait.
 const WAIT_SECONDS: u64 = 60;
 /// The most failures that the answer names.
@@ -166,13 +172,19 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
     enter_at(&place, SkillArgument::ImplementEpic, true)
 }
 
-/// Give the repair of `project` to the agent that names itself `repair`. No command of
-/// another one is answered as the owner's from now on.
+/// Give the repair of `project` to the agent of the run in `run` that names itself
+/// `repair`. No command of another one is answered as the owner's from now on.
 ///
 /// # Errors
 /// The session's file can't be written.
-pub fn give_to_agent(project: &str, is_gitlab: bool, repair: &str) -> Result<(), String> {
+pub fn give_to_agent(
+    project: &str,
+    is_gitlab: bool,
+    repair: &str,
+    run: &Path,
+) -> Result<(), String> {
     let (sessions, token) = Sessions::open(&Place::for_epic(project, is_gitlab)?)?;
+    sessions.keep_run(&token, run)?;
     sessions.give_to(&token, repair)
 }
 
@@ -185,16 +197,12 @@ pub fn take_from_agent(project: &str, is_gitlab: bool, repair: &str) -> Result<(
     sessions.take_from(&token, repair)
 }
 
-/// Take the repair of `project` from its agent `repair`, which fell silent, and have it
-/// made anew. Whether that is done; else a merge that it asked for is waited for.
+/// Take the repair of `project` from its agent, which fell silent, and have it made
+/// anew. Whether that is done; else a merge that it asked for is waited for.
 ///
 /// # Errors
 /// Why nothing is known, or the session's file can't be written.
-pub fn replace_agent_for_epic(
-    project: &str,
-    is_gitlab: bool,
-    repair: &str,
-) -> Result<bool, String> {
+pub fn replace_agent_for_epic(project: &str, is_gitlab: bool) -> Result<bool, String> {
     let place = Place::for_epic(project, is_gitlab)?;
     let (sessions, token) = Sessions::open(&place)?;
     let own = Own {
@@ -202,13 +210,18 @@ pub fn replace_agent_for_epic(
         now: jiff::Timestamp::now().as_second(),
         waited: 0,
     };
+    let _alone = sessions.alone(&token)?;
+    let first = sessions.agent(&token)?;
     // First: it never gets to know the new branch, also after a stop in between.
     sessions.give_to(&token, NOBODY)?;
     let is_done = place.ask(own.now, async |forge| {
         replace_agent(forge, forge, own).await
     });
     if is_done != Ok(true) {
-        sessions.give_to(&token, repair)?;
+        match first {
+            Some(first) => sessions.give_to(&token, &first)?,
+            None => sessions.take_from(&token, NOBODY)?,
+        }
     }
     is_done
 }
@@ -261,10 +274,10 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     if repair.is_none() && !matches!(arguments.skill, SkillArgument::ImplementEpic) {
         sessions.take_from(&token, NOBODY)?;
     }
-    if !sessions.serves(&token, repair)? {
-        return Ok(Entered::new(Entry::Claimed, None, None));
-    }
-    enter_at(&place, arguments.skill, arguments.may_merge)
+    let entered = sessions.as_agent(&token, repair, || {
+        enter_at(&place, arguments.skill, arguments.may_merge)
+    })?;
+    Ok(entered.unwrap_or_else(|| Entered::new(Entry::Claimed, None, None)))
 }
 
 #[cfg(test)]
@@ -582,11 +595,69 @@ impl Sessions {
         Ok(self.agent(token)?.as_deref() == repair)
     }
 
+    /// Let the caller that names itself `repair` do `act` on the repair of the session
+    /// with `token`; `None`, and nothing done, when it has the repair no more. All that an
+    /// agent does to the claim, its issues and the merge goes through here, and so does
+    /// its replacement: so nothing of the first agent comes after the next has begun.
+    fn as_agent<T>(
+        &self,
+        token: &str,
+        repair: Option<&str>,
+        act: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let _alone = self.alone(token)?;
+        if !self.serves(token, repair)? {
+            return Ok(None);
+        }
+        act().map(Some)
+    }
+
+    /// The lock under which one caller at a time acts on the repair of the session with
+    /// `token`. It ends with its process.
+    fn alone(&self, token: &str) -> Result<fs::File, String> {
+        let directory = self.directory.join(format!("{token}.d"));
+        make_private(&directory)?;
+        let begin = Instant::now();
+        loop {
+            if let Some(lock) = machine_room::try_lock(&directory.join("lock"))? {
+                return Ok(lock);
+            }
+            if begin.elapsed() >= LOCK_WAIT {
+                return Err("another command of the repair is still at work".to_owned());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn give_to(&self, token: &str, repair: &str) -> Result<(), String> {
         let directory = self.directory.join(format!("{token}.d"));
         make_private(&directory)?;
         private_atomic_write(&self.agent_file(token), repair, &directory)
             .map_err(|error| error.to_string())
+    }
+
+    /// The file with the directory of the run whose agent has the repair.
+    fn run_file(&self, token: &str) -> PathBuf {
+        self.directory.join(format!("{token}.d")).join("run")
+    }
+
+    fn keep_run(&self, token: &str, run: &Path) -> Result<(), String> {
+        let directory = self.directory.join(format!("{token}.d"));
+        make_private(&directory)?;
+        let run = run.to_str().ok_or("the run's directory is no text")?;
+        private_atomic_write(&self.run_file(token), run, &directory)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Why the run whose agent has the repair lets nothing merge now. A repair of no run
+    /// has nobody who could stop it so.
+    fn stopped(&self, token: &str, repair: Option<&str>) -> Result<Option<String>, String> {
+        if repair.is_none() {
+            return Ok(None);
+        }
+        let run = fs::read_to_string(self.run_file(token))
+            .map_err(|error| format!("the run of the repair can't be read: {error}"))?;
+        holding::stops(Path::new(&run))
     }
 
     /// Take the repair from `repair`, if it has it.
@@ -623,6 +694,25 @@ mod tests {
     use std::{
         cell::Cell, collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, time::Duration,
     };
+
+    /// While a command of the agent is at work, the repair can't be taken from it, and one
+    /// that comes later does nothing.
+    #[test]
+    fn one_agent_at_a_time_acts_on_a_repair() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("red-main/r"),
+        };
+        sessions.give_to("t", "first").expect("given");
+        let during = sessions.as_agent("t", Some("first"), || Ok(sessions.alone("t").is_err()));
+        assert_eq!(during, Ok(Some(true)));
+        sessions.alone("t").expect("free again");
+        sessions.give_to("t", "second").expect("given");
+        let late = sessions.as_agent("t", Some("first"), || -> Result<(), String> {
+            panic!("the first one has it no more")
+        });
+        assert_eq!(late, Ok(None));
+    }
 
     #[test]
     fn a_session_keeps_its_token_until_its_process_ends() {

@@ -36,7 +36,7 @@ use super::{
     remainders,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
     reviewing, round_files, round_inputs,
-    steps::{keep_next_phase, mark_handed_back, note_once, question_reads},
+    steps::{keep_next_phase, mark_handed_back, merged_as, note_once, question_reads},
     unfinished::{self, Identity},
     write_atomic,
 };
@@ -687,13 +687,7 @@ async fn shown_merged(
     }
     let mut commits = Vec::new();
     for change in &changes {
-        let commit = change.merge_commit.clone();
-        commits.push(commit.filter(|sha| is_full_sha(sha)).ok_or_else(|| {
-            Stop::Failed(format!(
-                "the forge names no full merge commit of {} yet",
-                change.reference
-            ))
-        })?);
+        commits.push(merged_as(change).map_err(Stop::Failed)?.1);
     }
     handback.owner.merged = commits;
     if recording::merged_elsewhere(handback).is_some() {

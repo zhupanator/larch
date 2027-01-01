@@ -1107,8 +1107,14 @@ impl Restored {
         self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
     }
 
-    /// Take one that is no answer. Its name has its digest.
+    /// Take one that is no answer. Its name is one that [`RecordRef::file`] can give, and
+    /// has its digest.
     fn record(&mut self, one: &Held<'_>) -> Result<(), String> {
+        let is_own = |it: u8| it.is_ascii_lowercase() || it.is_ascii_digit() || it == b'-';
+        let stem = one.name.strip_suffix(".md").unwrap_or_default();
+        if stem.is_empty() || !stem.bytes().all(is_own) {
+            return Err("larch writes no such name".to_owned());
+        }
         let text = one.text.clone()?;
         if !one.name.ends_with(&format!("-{}.md", short(&text))) {
             return Err("its text is not the one that its name tells".to_owned());

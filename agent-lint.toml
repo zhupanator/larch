@@ -948,12 +948,16 @@ roots = [
   "agents/epic-session.md",
   "skills/implement-epic/references/v3/session.md",
 ]
+conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
 root-max-lines = 202
 root-max-tokens = 5013
 root-max-content-tokens = 4998
 closure-max-lines = 202
 closure-max-tokens = 5013
 closure-max-content-tokens = 4998
+conditional-max-lines = 16
+conditional-max-tokens = 500
+conditional-max-content-tokens = 498
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner-3"

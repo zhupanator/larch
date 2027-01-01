@@ -2316,7 +2316,11 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     if whole && let Some((begins, question)) = handback.stop() {
         let holds = std::slice::from_ref(&args.step);
         lines.push(super::waitlist::ask_stop(
-            &run, &lock, holds, &begins, &question,
+            &run,
+            &lock,
+            holds,
+            (&begins, &question),
+            super::waitlist::resolved,
         )?);
     }
     let row = handback.row(&skill_agent(&dir, &args.step));

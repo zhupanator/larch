@@ -217,7 +217,8 @@ pub(super) fn ask_once_locked(
 /// Ask the question of a skill step's stop once (#9740), and say which it is:
 /// `question <q>` while it is open, `resolved <q>` once it is settled. Its
 /// words begin with `begins`, which names the stop, so a hand-back recorded
-/// again finds it. Another stop gets the next number of the epic.
+/// again finds it. Another stop gets the next number of the epic. `settled` says
+/// whether one that isn't listed is settled: else it is listed again.
 ///
 /// # Errors
 /// As [`add_row_locked`].
@@ -225,8 +226,8 @@ pub(super) fn ask_stop(
     run: &Run,
     lock: &StateLock,
     holds: &[String],
-    begins: &str,
-    question: &str,
+    (begins, question): (&str, &str),
+    settled: impl Fn(&Run, &Path, &WaitingRow) -> Result<bool, String>,
 ) -> Result<String, String> {
     let of_stop = |row: &WaitingRow| {
         row.kind == WaitingKind::Question && row.holds == holds && row.why.starts_with(begins)
@@ -245,7 +246,7 @@ pub(super) fn ask_stop(
     let row = match (listed, issued) {
         (Some(row), _) => row,
         (None, Some((dir, row))) => {
-            if resolved(run, &dir, &row)? {
+            if settled(run, &dir, &row)? {
                 return Ok(format!("resolved {}", row.reference));
             }
             // Issued, and cut short before it was listed.
@@ -266,11 +267,17 @@ pub(super) fn ask_stop(
 /// Whether the question `row` of the loop at `dir` was settled: its log has the
 /// answer, which a settle writes before the row leaves the list, or the
 /// operator's answer to it was used in another run.
-fn resolved(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
+pub(super) fn resolved(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
     let step = row.holds.first().map_or("-", String::as_str);
     if waiting::answered_since(&log_text(run, step)?, &row.since, &row.reference) {
         return Ok(true);
     }
+    is_answered(run, dir, row)
+}
+
+/// Whether the operator's own answer to the question `row` of the loop at `dir` was used.
+/// A question that was withdrawn has none.
+pub(super) fn is_answered(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
     let asked = occurrence(dir, Some(&run.dir), row)?;
     let answers = Evidence::<Answered>::read(dir)?;
     Ok(answers.last(&asked).is_some_and(|answer| !answer.open()))

@@ -3,6 +3,7 @@
 //! here does only what an action's lines say. What owners, the driver and the
 //! reviewers judge is played, and every job runs as its own words say.
 mod accounts;
+mod debugged;
 mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {

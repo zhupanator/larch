@@ -541,7 +541,7 @@ mod review_engine_repair_check_tests {
             );
             Ok(brought(THREAD, says('c', "new: 0"), 110))
         });
-        assert_eq!(ended, Ok(Ended::Failed("not judged: 7b-1".to_owned())));
+        assert_eq!(ended, Ok(Ended::Refused("not judged: 7b-1".to_owned())));
         assert_eq!(reviewer.launched(), 2);
         assert_eq!(
             reviewer.check((&first, &id, "a"), Some(&nth(&id, 2)), &never),
@@ -598,7 +598,7 @@ mod review_engine_repair_check_tests {
                 let ended = reviewer.check((&first, &id, "a"), None, &|_, _| {
                     Ok(brought(THREAD, says('c', "new: 0"), 120))
                 });
-                assert_eq!(ended, Ok(Ended::Failed("not judged: 7b-1".to_owned())));
+                assert_eq!(ended, Ok(Ended::Refused("not judged: 7b-1".to_owned())));
                 let left = if failed_before { 1 } else { 2 };
                 assert_eq!(reviewer.launched() - launched, left);
                 assert_eq!(charged(&reviewer.conversation()).0, 120);

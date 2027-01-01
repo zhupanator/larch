@@ -257,8 +257,8 @@ pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String>
     for item in &escalate {
         match item.split_whitespace().next().unwrap_or("") {
             "disputed" => return Err(DISPUTED.to_owned()),
-            // Protocol 3's alone: the `session` command asks the operator (#9558).
-            "rule" if short.is_some() => {}
+            // Protocol 3's alone: the `session` command asks the operator (#9558, #10699).
+            "rule" | "declined" if short.is_some() => {}
             kind if !ESCALATION_KINDS.contains(&kind) => {
                 return Err(format!("unknown escalation kind `{kind}`"));
             }

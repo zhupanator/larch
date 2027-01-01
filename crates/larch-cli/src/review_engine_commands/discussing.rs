@@ -122,6 +122,8 @@ fn of_request(mut brought: Brought, stage: &Path, request: &Request) -> Brought 
     if brought.ran == Ran::Answered
         && let Err(why) = unchanged(&stage.join(REQUEST), request)
     {
+        // Its kind first, as `Ran::Failed` has it: a log tells no path.
+        let why = format!("its request was changed: {why}");
         brought.ran = Ran::Failed { why };
     }
     brought

@@ -257,6 +257,7 @@ pub(super) async fn inputs(
         all,
         own: own.clone(),
         started: started.clone(),
+        by_duty: protocol::names_reviewers(run.protocol()?),
         ..Inputs::default()
     };
     if let Scope::Since { first, counted } = scope {

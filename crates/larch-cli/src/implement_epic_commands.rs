@@ -30,6 +30,7 @@ mod cost_table;
 mod debugging;
 mod deciding;
 mod deciding_alone;
+mod declined;
 mod ending_by_word;
 mod epic_check;
 mod epic_driver;
@@ -793,9 +794,21 @@ pub struct SessionArgs {
     /// The request whose Agent call made no agent.
     #[arg(long, requires = "why", conflicts_with = "done")]
     failed: Option<String>,
-    /// What the host answered to that call.
-    #[arg(long, requires = "failed")]
+    /// What the host answered to that call, or to the declined one.
+    #[arg(long)]
     why: Option<String>,
+    /// The action that a call was for which the host, or a person, declined.
+    #[arg(long, requires_all = ["why", "call"], conflicts_with_all = ["started", "failed", "done", "host"])]
+    declined: Option<String>,
+    /// That call: the verb or the tool, without its arguments.
+    #[arg(long, requires = "declined")]
+    call: Option<String>,
+    /// The line of the inbox that it was about, by its id.
+    #[arg(long, requires = "declined")]
+    word: Option<String>,
+    /// The steps that can't go on without the call, or that the line's words forbid.
+    #[arg(long, requires = "declined")]
+    holds: Option<String>,
     /// The job whose result is recorded.
     #[arg(long)]
     done: Option<String>,

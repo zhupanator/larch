@@ -112,12 +112,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         /// The lines that `next` has first, as of a red default branch.
         pub first: RefCell<Vec<String>>,
         /// What the next move of a step, and the next start of a job, fail with.
-        no_move: RefCell<Option<&'static str>>,
+        pub no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
         /// The operator cancels right after the next move of a step.
         cancels: Cell<bool>,
         /// What each next checkpoint fails with, if it does.
-        no_checkpoints: RefCell<Vec<Option<&'static str>>>,
+        pub no_checkpoints: RefCell<Vec<Option<&'static str>>>,
     }
 
     /// A project on the fake forge, with the branch that a first start reads.
@@ -1465,7 +1465,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(owner_of(&requests).expect("owner").1, "id-a");
     }
 
-    fn agreed(host: &Host, step: &str) {
+    pub(in crate::implement_epic_commands) fn agreed(host: &Host, step: &str) {
         let n = names(ForgeKind::GitHub);
         host.row(step, |step| {
             step.state = StepState::Agreed;
@@ -1501,7 +1501,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     /// A session on a project whose default branch is red, `a` of it and `b` of
     /// another project.
-    fn red() -> (Host, String) {
+    pub(in crate::implement_epic_commands) fn red() -> (Host, String) {
         let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
         let app = names(ForgeKind::GitHub).app;
         project(&host.looped, "a/other");

@@ -238,6 +238,7 @@ mod own_closes_tests {
             operation: "close".to_owned(),
             step: "s3".to_owned(),
             argument: None,
+            answer: None,
         }));
         let last = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
         assert!(!last.iter().any(|line| line.contains(&s(3))), "{last:?}");

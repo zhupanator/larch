@@ -489,4 +489,86 @@ mod audit_epic_forge_tests {
             assert_eq!(parse("5"), ExitCode::FAILURE);
         });
     }
+
+    /// An answer with no state, or none that larch knows, is unread: `/audit-epic`
+    /// takes the issue or epic neither for open nor for closed (#10703).
+    #[test]
+    fn the_live_host_refuses_an_item_it_cannot_read() {
+        type Spoil = fn(&mut serde_json::Value);
+        let cases: [(Spoil, &str, &str); 2] = [
+            (
+                |item| item["state"] = "archived".into(),
+                "g/p#1 is in the unknown state \"archived\"",
+                "g&2 is in the unknown state \"archived\"",
+            ),
+            (
+                |item| drop(item.as_object_mut().expect("item").remove("state")),
+                "missing field `state`",
+                "GitLab returned an invalid work item",
+            ),
+        ];
+        for (spoil, issue_why, epic_why) in cases {
+            let mut tracker = IssueTracker::with_open_issues(2);
+            tracker.issues.get_mut(&1).expect("issue").spoil = Some(spoil);
+            let item = tracker.issues.get_mut(&2).expect("epic");
+            (item.epic, item.spoil) = (true, Some(spoil));
+            let served = serve_gitlab(tracker).expect("tracker");
+            with_test_gitlab(origin(), served.stub.base_url(), || {
+                let outcome = on_gitlab(&origin(), async |host| {
+                    let epic = EpicRef::GitLab {
+                        group: GitLabNamespacePath::parse("g").expect("group"),
+                        iid: 2,
+                    };
+                    let refusals = [
+                        (host.issue(&issue(1)).await.expect_err("issue"), issue_why),
+                        (host.epic(&epic).await.expect_err("epic"), epic_why),
+                        (
+                            host.newest_open_issues().await.expect_err("newest"),
+                            "state",
+                        ),
+                    ];
+                    for (refusal, why) in refusals {
+                        assert!(refusal.contains(why), "{refusal}");
+                    }
+                    Ok(())
+                });
+                assert_eq!(outcome, Ok(()));
+            });
+        }
+    }
+
+    /// The dependency guard reads the target's labels, so an answer without them, or
+    /// with a part of them, is no target (#10703).
+    #[test]
+    fn a_dependency_target_without_all_its_labels_is_refused() {
+        type Spoil = fn(&mut serde_json::Value);
+        let cases: [(Spoil, &str); 2] = [
+            (
+                |item| drop(item.as_object_mut().expect("item").remove("labels")),
+                "missing field `labels`",
+            ),
+            (
+                |item| {
+                    if item.get("widgets").is_some() {
+                        item["widgets"][1]["labels"]["pageInfo"]["hasNextPage"] = true.into();
+                    }
+                },
+                "cannot read g/p#1's lifecycle: invalid-read-back",
+            ),
+        ];
+        for (spoil, why) in cases {
+            let mut tracker = IssueTracker::with_open_issues(1);
+            tracker.issues.get_mut(&1).expect("issue").spoil = Some(spoil);
+            let served = serve_gitlab(tracker).expect("tracker");
+            with_test_gitlab(origin(), served.stub.base_url(), || {
+                let outcome = on_gitlab(&origin(), async |host| {
+                    let refusal = host.dependency_target(&issue(1)).await.err();
+                    let refusal = refusal.expect("unread target");
+                    assert!(refusal.contains(why), "{refusal}");
+                    Ok(())
+                });
+                assert_eq!(outcome, Ok(()));
+            });
+        }
+    }
 }

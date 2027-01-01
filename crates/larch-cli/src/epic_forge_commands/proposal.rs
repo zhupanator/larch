@@ -157,11 +157,12 @@ impl LiveGitLabHost<'_> {
 
 impl ProposalHost for LiveGitLabHost<'_> {
     async fn issue(&self, iid: u64) -> Result<ProjectIssue, String> {
-        self.client
+        let issue = self
+            .client
             .issue(self.project, iid, self.cancellation)
             .await
-            .map(Self::project_issue)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.project_issue(issue)
     }
 
     async fn comments(&self, epic: &EpicRef) -> Result<PartComments, Refusal> {
@@ -189,8 +190,13 @@ impl ProposalHost for LiveGitLabHost<'_> {
             .recent_issues(self.project, limit, self.cancellation)
             .await
             .map_err(|error| Refusal::with_detail(INCOMPLETE, error.to_string()))?;
+        let issues: Result<_, String> = page
+            .issues
+            .into_iter()
+            .map(|issue| self.project_issue(issue))
+            .collect();
         Ok(IssueWindow {
-            issues: page.issues.into_iter().map(Self::project_issue).collect(),
+            issues: issues.map_err(|detail| Refusal::with_detail(INCOMPLETE, detail))?,
             truncated: page.truncated,
         })
     }

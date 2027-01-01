@@ -20,6 +20,7 @@ use super::{
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
     blocks::{self, parts},
+    ended_by_word,
     evidence::{Checked, Evidence},
     grants::answer_by,
     holder,
@@ -27,7 +28,7 @@ use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
         ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
-        parse_asked, says_accept_unread, shown_as,
+        parse_asked, says_accept_unread, says_end_step, shown_as,
     },
     origins::Input,
     table::WaitingRow,
@@ -561,6 +562,16 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
             .into_iter()
             .find(|row| row.reference == reference)
             .ok_or_else(|| format!("the last end asked no {reference}"))?;
+        // An earlier larch asked also what nobody here can read (#10678).
+        let asks = row.kind.map_or_else(
+            || larch_core::implement_epic::waiting::question_number(reference).is_some(),
+            |kind| kind == larch_core::implement_epic::table::WaitingKind::Question,
+        );
+        if asks && !larch_core::implement_epic::withheld_words::marks_in(&row.question).is_empty() {
+            return Err(format!(
+                "the words of {reference} aren't on this machine: the next session settles it"
+            ));
+        }
         return Ok(Found {
             asked: occurrence_asked(dir, &row)?,
             question: row.question,
@@ -704,8 +715,9 @@ pub fn record(
 }
 
 /// The `inputs` that may accept the merge a `question` of `settle-merged`
-/// states (#10275): the operator must have seen those very facts, and nothing
-/// around them. `None` when `answer`, read as a settle reads it, accepts none.
+/// states (#10275), or end the step it asks to end (#10700): the operator must have
+/// seen those very facts, and nothing around them. `None` when `answer`, read as a
+/// settle reads it, does neither.
 ///
 /// # Errors
 /// Says how to ask, when no input was given to exactly that.
@@ -715,7 +727,10 @@ fn shown_facts(
     question: &str,
     answer: &str,
 ) -> Result<Option<Vec<Input>>, String> {
-    if unreviewed::asks_of(question).is_none() || !says_accept_unread(&cell_text(answer)) {
+    let answer = cell_text(answer);
+    let accepts = unreviewed::asks_of(question).is_some() && says_accept_unread(&answer);
+    let ends = ended_by_word::asks_of(question).is_some() && says_end_step(&answer);
+    if !accepts && !ends {
         return Ok(None);
     }
     let alone = |input: &&Input| {

@@ -16,11 +16,11 @@ mod relocating_tests {
         account::EpicAccount,
         approvals::approvals_restore,
         attempts::land,
-        binding::Pace,
-        bindings::set_test_var,
+        binding::{Pace, epic_host},
+        bindings::{self, set_test_var},
         checkpoint::checkpoint_verb,
         granting::give,
-        installation,
+        installation, lasting,
         ledger::{self, ledger},
         locks, looping, moving,
         programs::set_test_programs,
@@ -41,7 +41,7 @@ mod relocating_tests {
         },
         landing::{SentMerge, lock_line},
         last_line,
-        ledger::ledger_running,
+        ledger::{ledger_running, loop_key, state_name},
         lift::disk,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
@@ -58,6 +58,16 @@ mod relocating_tests {
     const CONTINUATION: &str =
         "#### Where the run stands\nPR a/app#8.\n#### First\nx\n#### Instructions\nx\n";
     const PROSE: &str = "It moved from a/app once.\n";
+
+    fn key(epic: &str) -> String {
+        loop_key(&epic_host(epic).expect("its host"), epic)
+    }
+
+    /// The folder of `epic` in larch's state directory.
+    fn epic_dir(epic: &str) -> PathBuf {
+        let all = bindings::state_dir().expect("the state directory");
+        all.join(state_name(&key(epic)))
+    }
 
     /// A loop whose only session a move stopped, and what it left.
     struct Stopped {
@@ -323,6 +333,60 @@ mod relocating_tests {
                 dry_run: false,
             };
             relocate(&args, &Pace::fake(0)).map(|outcome| lines(Ok(outcome)))
+        }
+
+        /// Before the repository of a step is another's: the histories of its changes of
+        /// name are compared first, and no refusal changes one. Where they are, and what
+        /// the longer one says.
+        fn histories_come_first(
+            &self,
+            (path, open, ledger): (&Path, &str, &str),
+        ) -> ([PathBuf; 2], String) {
+            // Another loop recorded more since: both agree before anything changes.
+            lasting::begin(&self.old, &key(self.looped.epic)).expect("a lasting place");
+            let words = lasting::all_words(&self.old).expect("the words' place");
+            let histories = [self.old.as_path(), words.parent().expect("the place")];
+            let [own, lasts] =
+                histories.map(|dir| dir.join(larch_core::implement_epic::relocation::RELOCATIONS));
+            let line = |to: &str| format!("/a\ta/old\t{to}\t7\tdone\n");
+            fs::write(&own, line("a/else")).expect("own");
+            fs::write(&lasts, line("a/new")).expect("lasting");
+            let was = self.looped.world.forge.state().issues[self.looped.epic]
+                .body
+                .clone();
+            let why = self
+                .relocate_step("b/lib", "c/lib")
+                .expect_err("other changes");
+            assert!(why.contains("other changes of name"), "{why}");
+            let round = fs::read_to_string(self.run.join("steps/1/round-1"));
+            assert_eq!(round.expect("round"), "x\tb/lib!8\n");
+            assert_eq!(
+                self.looped.world.forge.state().issues[self.looped.epic].body,
+                was
+            );
+            // No refusal changes either of them: here a session that isn't concluded, and a
+            // loop that names the place of another epic.
+            fs::remove_file(&own).expect("one that knows less");
+            fs::write(path, open).expect("ledger");
+            let why = self.relocate_step("b/lib", "c/lib").expect_err("open");
+            assert!(why.contains("is not concluded"), "{why}");
+            assert!(!own.exists());
+            fs::write(path, ledger).expect("ledger");
+            let state = histories[1]
+                .parent()
+                .and_then(Path::parent)
+                .expect("the state");
+            let other = state.join("0".repeat(32)).join("records");
+            fs::create_dir_all(&other).expect("another epic's");
+            let named = fs::read_to_string(self.old.join("lasting")).expect("the name");
+            fs::write(self.old.join("lasting"), other.display().to_string()).expect("damaged");
+            fs::write(&own, line("a/new")).expect("own");
+            let why = self.relocate_step("b/lib", "c/lib").expect_err("another's");
+            assert!(why.contains("doesn't name the records"), "{why}");
+            assert_eq!(fs::read_dir(&other).expect("another's").count(), 0);
+            fs::write(self.old.join("lasting"), named).expect("put right");
+            fs::remove_file(&own).expect("one that knows less");
+            ([own, lasts], line("a/new"))
         }
 
         fn body(&self) -> String {
@@ -628,6 +692,10 @@ mod relocating_tests {
                 file.modified().expect("time")
             };
             let before = written();
+            lasting::begin(&stopped.old, &key(old)).expect("a lasting place");
+            let words = lasting::all_words(&stopped.old).expect("the words' place");
+            fs::create_dir_all(words.join("a-run")).expect("words");
+            fs::write(words.join("a-run/as-published.json"), "[]").expect("words");
             set_test_break(Some(writes));
             let broken = stopped.relocate("new/r", false);
             set_test_break(None);
@@ -670,6 +738,14 @@ mod relocating_tests {
             let now = account(&epic);
             now.check(&under("home")).expect_err("another account");
             now.check(&under("work")).expect("its own");
+            let run = Run {
+                dir: stopped.run.clone(),
+            };
+            let place = lasting::of(&run).expect("a place");
+            assert_eq!(place.parent(), Some(&*epic_dir(&epic)), "after {writes}");
+            let words = place.join("words/a-run/as-published.json");
+            assert!(words.exists(), "after {writes}");
+            assert!(!epic_dir(old).join("records").exists(), "after {writes}");
             // Nothing is left under the old name.
             account(old).check(&under("home")).expect("no record");
             if whole {
@@ -1044,10 +1120,10 @@ mod relocating_tests {
         let ledger = fs::read_to_string(&path).expect("ledger");
         let open = ledger.replace("\tblocked\ta reason", "\t-\t-");
         assert_ne!(open, ledger);
-        fs::write(&path, open).expect("ledger");
+        fs::write(&path, &open).expect("ledger");
         let why = stopped.relocate_step("b/lib", "c/lib").expect_err("open");
         assert!(why.contains("is not concluded"), "{why}");
-        fs::write(&path, ledger).expect("ledger");
+        fs::write(&path, &ledger).expect("ledger");
         // `a/app` still answers, so what is open there is settled first.
         for (name, words) in [
             ("merge-sent.tsv", "the merge sent for a/app#8, of step 1,"),
@@ -1063,7 +1139,13 @@ mod relocating_tests {
         }
         let account = EpicAccount::of_epic(stopped.looped.epic).expect("record");
         account.bind(&under("work")).expect("bound");
+        let (histories, had) = stopped.histories_come_first((&path, &open, &ledger));
         let told = stopped.relocate_step("b/lib", "c/lib").expect("relocated");
+        for path in &histories {
+            let history = fs::read_to_string(path).expect("a history");
+            assert!(history.starts_with(&had), "{history}");
+            assert_eq!(history.lines().count(), 2);
+        }
         account.check(&under("home")).expect_err("it stays");
         assert_eq!(told[0], "relocate\tb/lib\tc/lib");
         assert!(stopped.old.exists());

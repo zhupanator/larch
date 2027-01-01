@@ -88,6 +88,7 @@ mod child_issues_tests {
             operation: operation.to_owned(),
             step: name.to_owned(),
             argument: argument.map(str::to_owned),
+            answer: None,
         })
     }
 

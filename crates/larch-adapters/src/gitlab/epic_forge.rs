@@ -108,7 +108,7 @@ impl<'a> GitLabEpicForge<'a> {
         let labels: Vec<String> = labels.iter().map(|label| label.title.clone()).collect();
         if state.is_managed()
             || is_protected_dependency_target(
-                item.state == GitLabWorkItemState::Open,
+                item_state(&item.state, leaf)? == ItemState::Open,
                 &labels,
                 &item.title,
                 body,
@@ -476,10 +476,10 @@ fn item_state(
     state: &GitLabWorkItemState,
     item: &impl std::fmt::Display,
 ) -> Result<ItemState, EpicForgeError> {
-    match state {
-        GitLabWorkItemState::Open => Ok(ItemState::Open),
-        GitLabWorkItemState::Closed => Ok(ItemState::Closed),
-        GitLabWorkItemState::Other(state) => Err(unknown_state(item, state)),
+    match state.is_open() {
+        Some(true) => Ok(ItemState::Open),
+        Some(false) => Ok(ItemState::Closed),
+        None => Err(unknown_state(item, state.as_wire())),
     }
 }
 

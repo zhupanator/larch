@@ -7,6 +7,7 @@ mod accounts_tests {
         implement_epic_commands::{
             binding::with_forge,
             cost_table::{Scope, inputs, spent},
+            lasting,
             ledger::{RUN_TSV, read_pairs},
         },
         review_engine_commands::driving::CONVERSATION,
@@ -184,7 +185,12 @@ mod accounts_tests {
         /// Item 6 of #9576: each launch of a reviewer is charged once, whichever
         /// session made it, an attempt after a failed one is another, and the phases of the
         /// epic come to what all was charged.
-        fn costs_add_up(&self) {
+        pub fn costs_add_up(&self) {
+            assert_eq!(self.charged_once(), self.machine.panel.reads().len());
+        }
+
+        /// How many launches are charged, each of them once.
+        pub fn charged_once(&self) -> usize {
             let run = &self.host.run;
             let table = run.table().expect("table");
             let (inputs, spent) = with_forge(&run.epic(), async |forge, _| {
@@ -197,11 +203,6 @@ mod accounts_tests {
             let launches: Vec<ExecutionKey> = rows.iter().filter_map(of).collect();
             let named: Vec<String> = launches.iter().map(ToString::to_string).collect();
             each_once("charged", &named);
-            assert_eq!(
-                launches.len(),
-                self.machine.panel.reads().len(),
-                "{named:#?}"
-            );
             // An attempt has one launch, and the attempts of a duty follow each other.
             let mut duties: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for key in &launches {
@@ -217,6 +218,7 @@ mod accounts_tests {
             assert_eq!(spent.total(), charged, "{spent:?}");
             self.retries_have_a_reason(&launches);
             the_table_adds_up(inputs);
+            launches.len()
         }
 
         /// #10705: each later attempt has its reason in the log of its step or cycle.
@@ -331,6 +333,7 @@ mod accounts_tests {
         fn answered_calls(&self) -> BTreeSet<CallId> {
             let mut answered = BTreeSet::new();
             let mut dirs = vec![self.host.looped.scratch()];
+            dirs.extend(lasting::of(&self.host.run));
             while let Some(dir) = dirs.pop() {
                 for one in fs::read_dir(&dir).expect("a folder") {
                     let at = one.expect("one").path();

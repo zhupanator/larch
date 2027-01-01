@@ -9,6 +9,7 @@ use super::{
     call::{CallId, Duty},
     claims::{Claim, Group, Inventory, Outcome, Same, Sorting},
     decision::{Decision, Line, Route, Twin, read_lines, read_twins},
+    material::AGAIN,
     panel::Setup,
     record::{Record, RecordRef},
     searching::{is_architecture, staged},
@@ -353,7 +354,7 @@ fn brief(instruction: &str, subject: &str, claims: &str, refused: Option<&str>) 
     if let Some(why) = refused {
         let _ = write!(
             text,
-            "\n# Your last answer\n\nIt could not be taken: {why}. Give the whole answer again.\n"
+            "\n# Your last answer\n\nIt could not be taken: {why}. {AGAIN}\n"
         );
     }
     text

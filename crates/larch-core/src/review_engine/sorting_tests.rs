@@ -278,6 +278,49 @@ mod review_engine_sorting_tests {
             let told = read(3, &answer).expect_err(line);
             assert!(told.contains(why), "{line}: {told}");
         }
+        // #10722: what the judge writes before or behind its lines costs no call.
+        for (before, behind) in [
+            (
+                "<!-- -->BEGIN and END markers aren't defined in the brief, so this is the answer in the line format it specifies.\n\n",
+                "",
+            ),
+            (
+                "<!-- The brief names no markers; it asks for one line per claim. -->\n",
+                "",
+            ),
+            (
+                "<<<ANSWER\n",
+                "\nANSWER>>>The brief doesn't define any answer markers, so I chose the `<<<ANSWER` and `ANSWER>>>` lines myself. I ran no tests.",
+            ),
+        ] {
+            let answer = format!("{before}{good}{behind}");
+            assert_eq!(read(3, &answer), read(3, good), "{answer}");
+            for (cut, why) in [
+                (good.replace("\nB003", "\n\nAnd then:\nB003"), " is no "),
+                (good.replace("B003 | DISCARD", "B003 | DROP"), " is no "),
+                (good.replace("B003 |", "B002 |"), "B002 is decided twice"),
+                (good.replace("B003 |", "B009 |"), "decides a claim"),
+                (
+                    good.replace("\nB003 | DISCARD | minor | x", ""),
+                    "B003 is not",
+                ),
+            ] {
+                let told = read(3, &format!("{before}{cut}{behind}")).expect_err(&cut);
+                assert!(told.contains(why), "{cut}: {told}");
+            }
+        }
+        // Text that could be meant as a decision is none of that.
+        for odd in [
+            "B003 | DISCARD | minor",
+            "- B001 | KEEP | harm | x",
+            "B003 matters after all.",
+            "B9 was not there.",
+            "The last one: KEEP.",
+        ] {
+            for answer in [format!("{odd}\n{good}"), format!("{good}\n{odd}")] {
+                assert!(read(3, &answer).is_err(), "{answer}");
+            }
+        }
         let chain = "B001 | KEEP | harm | x\nB002 | SAME | B001 | x\nB003 | SAME | B002 | x";
         assert!(read(3, chain).is_err_and(|why| why.contains("B003 is the SAME")));
         assert!(read(1, "").is_err());
@@ -464,7 +507,22 @@ mod review_engine_sorting_tests {
             let told = read_join(&plan, &open, answer).expect_err(answer);
             assert!(told.to_string().contains("kept them apart"), "{told}");
         }
-        assert!(read_join(&plan, &open, "B003 | SAME | B002 | x").is_ok());
+        let one = "B003 | SAME | B002 | x";
+        assert!(read_join(&plan, &open, one).is_ok_and(|twins| twins.len() == 1));
+        // #10722: text around the lines costs no call, and decides nothing.
+        let around = format!("<!-- no markers -->\n{one}\n\nI ran no tests.");
+        assert!(read_join(&plan, &open, &around).is_ok_and(|twins| twins.len() == 1));
+        let none = "No two of them are one defect:\nnone";
+        assert!(read_join(&plan, &open, none).is_ok_and(|twins| twins.is_empty()));
+        for odd in [
+            "No two of them are one defect.".to_owned(),
+            "none\nB003 may be B002.".to_owned(),
+            format!("none\n{one}"),
+            format!("{one}\nB001 | SAME | B003"),
+            format!("B001 | SAME | B003 | x\nand\n{one}"),
+        ] {
+            assert!(read_join(&plan, &open, &odd).is_err(), "{odd}");
+        }
         let brief = &join_files(&inventory, (&plan, &open), &MATERIAL, None)[0].1;
         assert!(brief.contains("- B001, B002\n- B003\n"), "{brief}");
     }

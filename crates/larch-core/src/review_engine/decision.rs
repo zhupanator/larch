@@ -117,7 +117,8 @@ fn verdict(line: &str, subject: Subject) -> Option<Verdict> {
 }
 
 /// Read a judge's whole answer: exactly one valid line for each of `ids`, in
-/// their order, and no other. Blank lines are skipped.
+/// their order, and between them no other. Blank lines are skipped, and so is
+/// text [`around`] them.
 ///
 /// # Errors
 /// Every fault, `; `-separated. An answer with any fault decides nothing.
@@ -168,6 +169,41 @@ fn bare(answer: &str) -> String {
         .join("\n")
 }
 
+/// The lines of `answer` from its first row to its last one, each with its
+/// number, and those around them that could be a row or speak of a decision.
+/// What else a judge writes before or behind its rows costs no second call: it
+/// decides nothing, and stays in the reply on disk.
+fn around<'a>(
+    answer: &'a str,
+    ids: &[&str],
+    is_row: impl Fn(&str) -> bool,
+) -> Vec<(usize, &'a str)> {
+    let lines: Vec<(usize, &str)> = (1..).zip(answer.lines()).collect();
+    let rows = || lines.iter().filter(|(_, line)| is_row(line));
+    let (first, last) = (rows().next(), rows().next_back());
+    let (Some(&(first, _)), Some(&(last, _))) = (first, last) else {
+        return lines;
+    };
+    lines
+        .into_iter()
+        .filter(|(number, line)| (first..=last).contains(number) || may_decide(line, ids))
+        .collect()
+}
+
+/// Whether a line that is no row could be meant as one, or say something of a
+/// claim: it has a cell, a word of a decision or a claim's name.
+fn may_decide(line: &str, ids: &[&str]) -> bool {
+    let is_name = |word: &str| {
+        word.strip_prefix('B')
+            .is_some_and(|number| number.starts_with(|first: char| first.is_ascii_digit()))
+    };
+    line.contains('|')
+        || ids.iter().any(|id| line.contains(id))
+        || line
+            .split(|it: char| !it.is_alphanumeric())
+            .any(|word| matches!(word, "KEEP" | "FILE" | "DISCARD" | "SAME") || is_name(word))
+}
+
 /// Read an answer about the new claims of a change that may name duplicates: one
 /// line for each of `ids`, in their order. Each `SAME` names a claim of the
 /// same answer that holds a decision.
@@ -207,13 +243,18 @@ pub fn read_lines(ids: &[&str], answer: &str) -> Result<Vec<Line>, String> {
 }
 
 /// Read an answer that only names duplicates among `ids`: a `SAME` line for each
-/// claim that another one holds, or the line `none`.
+/// claim that another one holds, or the line `none`. Text [`around`] them is
+/// skipped.
 ///
 /// # Errors
 /// Every fault, `; `-separated.
 pub fn read_twins(ids: &[&str], answer: &str) -> Result<Vec<Twin>, String> {
     let answer = bare(answer);
-    let given: Vec<&str> = answer.lines().filter(|line| !line.is_empty()).collect();
+    let is_row = |line: &str| line == "none" || same(line).is_some();
+    let given: Vec<&str> = (around(&answer, ids, is_row).into_iter())
+        .map(|(_, line)| line)
+        .filter(|line| !line.is_empty())
+        .collect();
     if given == ["none"] {
         return Ok(Vec::new());
     }
@@ -271,7 +312,8 @@ impl About for Line {
     }
 }
 
-/// Exactly one line that `parse` takes for each of `ids`, in their order.
+/// Exactly one line that `parse` takes for each of `ids`, in their order, text
+/// [`around`] them skipped.
 fn read<T: About>(
     ids: &[&str],
     answer: &str,
@@ -280,11 +322,10 @@ fn read<T: About>(
 ) -> Result<Vec<T>, String> {
     let mut faults = Vec::new();
     let mut given: BTreeMap<String, T> = BTreeMap::new();
-    for (at, line) in answer.lines().enumerate() {
+    for (number, line) in around(answer, ids, |line| parse(line).is_some()) {
         if line.trim().is_empty() {
             continue;
         }
-        let number = at + 1;
         match parse(line) {
             None => faults.push(format!("line {number} is no {form}")),
             Some(one) if !ids.contains(&one.id()) => {

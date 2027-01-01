@@ -131,6 +131,9 @@ pub(super) struct Read<'a> {
 /// For a session that finds the review's material in `review/`.
 pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.";
 
+/// What follows the fault of a refused answer: no second look at all the rest.
+pub(super) const AGAIN: &str = "Where you still have that answer, correct only this, and judge nothing else again. Give the whole answer.";
+
 /// What a reviewer is told of its session and of what it reads, and why its
 /// last answer was `refused`.
 pub(super) fn session(launch: &Launch, read: &Read<'_>, refused: Option<&str>) -> String {
@@ -154,10 +157,7 @@ pub(super) fn session(launch: &Launch, read: &Read<'_>, refused: Option<&str>) -
     };
     text.push_str(&earlier(launch));
     if let Some(why) = refused {
-        let _ = writeln!(
-            text,
-            "\nYour last answer could not be read: {why}. Give the whole answer again."
-        );
+        let _ = writeln!(text, "\nYour last answer could not be read: {why}. {AGAIN}");
     }
     text
 }

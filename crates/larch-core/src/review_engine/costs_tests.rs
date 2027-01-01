@@ -200,7 +200,7 @@ mod review_engine_costs_tests {
         assert_eq!(
             data.expect("its row")[1..],
             [
-                "data", "search", "2", "0", "0", "3000/0/0", "3.00", "0", "0/0/0"
+                "data", "search", "2", "0", "0", "0", "3000/0/0", "3.00", "0", "0/0/0"
             ]
         );
     }
@@ -411,12 +411,12 @@ mod review_engine_costs_tests {
         let kept = kept_trip_record(&trip.lines).expect("kept");
         assert!(kept.contains("kind review"), "{kept}");
         let table = table(&recorded(&rows).rows);
-        let shown: Vec<&[String]> = table[1..].iter().map(|row| &row[..5]).collect();
+        let shown: Vec<&[String]> = table[1..].iter().map(|row| &row[..6]).collect();
         assert_eq!(
             shown,
             [
-                ["epic-judge", "-", "sort", "2", "1"],
-                ["epic-judge-substitute", "-", "sort", "1", "0"],
+                ["epic-judge", "-", "sort", "2", "1", "2"],
+                ["epic-judge-substitute", "-", "sort", "1", "0", "1"],
             ]
         );
     }
@@ -444,7 +444,16 @@ mod review_engine_costs_tests {
         let table = table(&recorded(&found).rows);
         assert_eq!(
             table[1][3..],
-            ["3", "0", "1", "2000/0/0", "\u{2265} 2.00", "1", "9000/0/0"]
+            [
+                "3",
+                "0",
+                "0",
+                "1",
+                "2000/0/0",
+                "\u{2265} 2.00",
+                "1",
+                "9000/0/0"
+            ]
         );
     }
 }

@@ -32,6 +32,8 @@ use std::{
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
+/// How a launch ended whose answer was refused, in its description.
+const REFUSED: &str = "refused";
 /// How a launch is described whose end nobody recorded yet.
 const OUTSTANDING: &str = "outstanding";
 
@@ -225,7 +227,7 @@ fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
         State::Ended { end } if is_last => match end {
             End::Answered => "answered",
             End::Failed { .. } => "failed",
-            End::Refused { .. } => "refused",
+            End::Refused { .. } => REFUSED,
             End::SessionLost { .. } => "session lost",
             End::Superseded if one.is_open() => "lost",
             End::Superseded => "late",
@@ -250,12 +252,13 @@ fn described(key: &ExecutionKey, ended: &str, whole: bool) -> String {
 }
 
 /// The columns of [`table`].
-const COLUMNS: [&str; 10] = [
+const COLUMNS: [&str; 11] = [
     "Reviewer",
     "Looks for",
     "Duty",
     "Launches",
     "Retries",
+    "Refused",
     "Usage incomplete",
     "k in/cached/out",
     "Dollars",
@@ -268,6 +271,8 @@ const COLUMNS: [&str; 10] = [
 struct Figures {
     launches: usize,
     retries: usize,
+    /// Those whose answer was refused.
+    refused: usize,
     incomplete: usize,
     metered: [u64; 3],
     dollars: Amount,
@@ -294,6 +299,8 @@ pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>
         let figures = by.entry((role, key.of.duty)).or_default();
         figures.launches += 1;
         figures.retries += usize::from(key.attempt > 1);
+        let ended = (row.description.strip_suffix(INCOMPLETE)).unwrap_or(&row.description);
+        figures.refused += usize::from(ended.ends_with(REFUSED));
         figures.incomplete += usize::from(row.description.ends_with(INCOMPLETE));
         let tokens = if row.column("billing") == Billing::Subscription.as_str() {
             figures.subscribed += 1;
@@ -327,6 +334,7 @@ fn cells(role: &Role, duty: Duty, figures: &Figures) -> Vec<String> {
         word(duty),
         figures.launches.to_string(),
         figures.retries.to_string(),
+        figures.refused.to_string(),
         figures.incomplete.to_string(),
         tokens(figures.metered),
         figures.dollars.show(dollars),

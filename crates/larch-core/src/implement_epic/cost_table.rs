@@ -764,7 +764,7 @@ fn reviewer_lines(inputs: &Inputs) -> Vec<String> {
         return Vec::new();
     }
     let mut lines = vec![
-        "The reviewers' calls, each launch once (a retry: a second attempt, whose reason is in the log of its step or of the epic's review; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
+        "The reviewers' calls, each launch once (a retry: a second attempt, whose reason is in the log of its step or of the epic's review; refused: the answer's form or evidence was; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
             .to_owned(),
     ];
     lines.extend(fenced(&table));

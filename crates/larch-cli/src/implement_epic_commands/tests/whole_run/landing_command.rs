@@ -230,7 +230,13 @@ impl Command {
 
     /// The landing's job, by its own words, up to its end.
     fn land_job(&mut self) {
-        assert_eq!(self.whole.host.next(), "wait -");
+        let next = self.whole.host.next();
+        if self.stage() == Some(Stage::Merged) {
+            // The merge that no session read is settled with no landing (#10719).
+            assert_eq!(next, format!("judge {STEP}"));
+            return;
+        }
+        assert_eq!(next, "wait -");
         self.whole.jobs();
         let forge = &self.whole.host.looped.world.forge;
         self.closing_words();

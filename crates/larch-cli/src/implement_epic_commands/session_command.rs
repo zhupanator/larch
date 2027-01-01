@@ -37,6 +37,7 @@ use super::{
     steps, telling,
     watching::{self, AgentEnd, mtime, price_now},
 };
+use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
 use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
@@ -573,6 +574,10 @@ impl Driver<'_> {
         }
         self.off_the_list(&request.step)?;
         request.end(self.pace.now(), how, &one_line(why));
+        if request.step == RED {
+            let project = red_project(request);
+            take_from_agent(&project, self.is_gitlab(), &repair_id(request))?;
+        }
         if how == How::Withdrawn && request.step == RED {
             // First: a stop in between withdraws it again.
             forget_try(self.run, request.number)?;
@@ -895,29 +900,18 @@ impl Driver<'_> {
     /// Judge the repairs of a red default branch that the host was given: its
     /// agent hands nothing back, so its end is all of its result.
     fn repairs(&self, evidence: &Evidence, view: &mut View) -> Result<(), String> {
-        let dir = self.dir(RED);
-        for mut request in requests_of(&dir)? {
-            if !request.is_open() || request.given.is_none() {
-                continue;
-            }
-            self.acknowledge(&dir, &mut request, evidence)?;
-            let name = format!("red-main:{}", red_project(&request));
-            match request.stands(&evidence.seen(&request), Back::Read) {
-                Stands::Done => {
-                    request.end(self.pace.now(), How::Result, "-");
-                    save(&dir, &request)?;
-                }
-                Stands::Unconfirmed => {
-                    view.stop(&name, "its repair may have started");
-                    view.acts.push(self.confirm_act(&request));
-                }
-                _ => view.hold(&name, "its repair is at work"),
+        // `start-run` may have made another run of this session since.
+        let mut dirs = self.red_dirs_before()?;
+        dirs.push(self.dir(RED));
+        let mut known = Vec::new();
+        for dir in &dirs {
+            for mut request in requests_of(dir)? {
+                self.repair(dir, &mut request, evidence, view)?;
+                known.extend(request.agent_id().map(str::to_owned));
             }
         }
-        // `start-run` may have made another run of this session since.
-        let requests = requests_of(&dir)?;
         for (project, agent) in evidence.red_agents() {
-            if requests.iter().all(|own| own.agent_id() != Some(&agent)) {
+            if !known.contains(&agent) {
                 view.hold(&format!("red-main:{project}"), "its repair is at work");
                 view.red.push(project);
             }
@@ -929,6 +923,100 @@ impl Driver<'_> {
             view.red.push(project.clone());
         }
         Ok(())
+    }
+
+    fn repair(
+        &self,
+        dir: &Path,
+        request: &mut Request,
+        evidence: &Evidence,
+        view: &mut View,
+    ) -> Result<(), String> {
+        if !request.is_open() || request.given.is_none() {
+            return Ok(());
+        }
+        self.acknowledge(dir, request, evidence)?;
+        let is_of_run = dir == self.dir(RED);
+        let project = red_project(request);
+        let name = format!("red-main:{project}");
+        let seen = evidence.seen(request);
+        match request.stands(&seen, Back::Read) {
+            Stands::Done => {
+                take_from_agent(&project, self.is_gitlab(), &repair_id(request))?;
+                request.end(self.pace.now(), How::Result, "-");
+                return save(dir, request);
+            }
+            Stands::Unconfirmed if is_of_run => {
+                view.stop(&name, "its repair may have started");
+                view.acts.push(self.confirm_act(request));
+                return Ok(());
+            }
+            // Nobody can confirm a start of a run that is over.
+            Stands::Unconfirmed => return Ok(()),
+            _ => {}
+        }
+        match self.replaces(dir, request, &seen) {
+            Ok(true) => return Ok(()),
+            Ok(false) => view.hold(&name, "its repair is at work"),
+            Err(why) => {
+                let why = format!("its agent fell silent, and keeps the repair yet: {why}");
+                view.hold(&name, &why);
+            }
+        }
+        if !is_of_run {
+            view.red.push(project);
+        }
+        Ok(())
+    }
+
+    /// The directories of the repairs in this session's runs before this one.
+    fn red_dirs_before(&self) -> Result<Vec<PathBuf>, String> {
+        let runs = recovering::own_runs_before(self.run)?.into_iter();
+        Ok(runs.map(|dir| dir.join("red-main")).collect())
+    }
+
+    /// Hand `request` to the host, whose agent alone has the repair from now on.
+    fn begin_repair(&self, request: &Request) -> Act {
+        let project = red_project(request);
+        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+            Ok(()) => self.begin_act(request),
+            Err(why) => Act::judge("red-main", &why),
+        }
+    }
+
+    fn is_gitlab(&self) -> bool {
+        super::binding::is_gitlab(&self.run.epic())
+    }
+
+    /// Whether the agent of the repair `request` has been silent for so long that it
+    /// counts as ended. Another one then makes the repair anew, in a worktree and a branch of
+    /// its own, and no command of the first is answered as the owner's any more.
+    fn replaces(&self, dir: &Path, request: &mut Request, seen: &Seen) -> Result<bool, String> {
+        let (Seen::Unread(_), Some(agent)) = (seen, request.agent_id()) else {
+            if request.asked.take().is_some() {
+                save(dir, request)?;
+            }
+            return Ok(false);
+        };
+        let who = format!("agent-{agent}");
+        let now = self.pace.now();
+        let Some(since) = request.asked else {
+            request.asked = Some(now);
+            save(dir, request)?;
+            return Ok(false);
+        };
+        if now - since < recovering::SILENT_SECONDS {
+            return Ok(false);
+        }
+        let project = red_project(request);
+        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
+            return Err("the merge that it asked for hasn't ended".to_owned());
+        }
+        recovering::count_ended(self.run, &who)?;
+        let why = "it was silent for an hour, so it counts as ended";
+        request.end(now, How::NoResult, why);
+        save(dir, request)?;
+        Ok(true)
     }
 
     fn request(
@@ -1881,7 +1969,7 @@ impl Driver<'_> {
                     self.unlaunch(&dir, request, How::Withdrawn, why)?;
                     continue;
                 }
-                view.acts.push(self.begin_act(request));
+                view.acts.push(self.begin_repair(request));
             }
             held.push(key);
         }
@@ -1920,14 +2008,18 @@ impl Driver<'_> {
                 evidence: vec![project.to_owned(), issues.to_owned()],
                 head: None,
             }];
-            let earlier = requests.iter().map(red_project);
-            let earlier = earlier
-                .filter(|of| of.eq_ignore_ascii_case(project))
-                .count();
-            request.launch = Some(red_launch(self.ports.root, project, earlier));
+            // No two of the session's agents have one description.
+            let mut earlier = requests.iter().map(red_project).collect::<Vec<_>>();
+            for dir in self.red_dirs_before()? {
+                earlier.extend(requests_of(&dir)?.iter().map(red_project));
+            }
+            earlier.retain(|of| of.eq_ignore_ascii_case(project));
+            let earlier = earlier.len();
+            let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
+            request.launch = Some(launch);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             save(&dir, &request)?;
-            view.acts.push(self.begin_act(&request));
+            view.acts.push(self.begin_repair(&request));
             requests.push(request);
         }
         if lines
@@ -2760,9 +2852,15 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// The call that repairs the red default branch of `project` after `made`
+/// What tells the agent of the repair `request` from every other one of its session, also
+/// of another run.
+fn repair_id(request: &Request) -> String {
+    format!("{}-{}", request.number, request.made)
+}
+
+/// The call that repairs the red default branch of `project` as `id`, after `made`
 /// others, whose descriptions are never its own.
-fn red_launch(root: &str, project: &str, made: usize) -> Launch {
+fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
     let again = if made == 0 {
         String::new()
     } else {
@@ -2772,7 +2870,7 @@ fn red_launch(root: &str, project: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
         ),
         ..Launch::default()
     }

@@ -9,6 +9,7 @@ use super::reports::{FollowUp, cell, follow_ups_cell, parse_follow_ups};
 use super::table::{
     MovedRow, StateTable, StepKind, StepState, WaitingKind, WaitingRow, project_of,
 };
+use std::borrow::Cow;
 
 /// Version 58's hand-back keys.
 const KEYS_1: [&str; 7] = [
@@ -50,6 +51,16 @@ const STOPPED: &str = "skill stopped (";
 #[must_use]
 pub fn is_stop(why: &str) -> bool {
     why.starts_with(STOPPED)
+}
+
+/// `why` without the request that the question of a skill's stop names.
+#[must_use]
+pub fn any_stop(why: &str) -> Cow<'_, str> {
+    why.strip_prefix(STOPPED)
+        .and_then(|rest| rest.split_once("): "))
+        .map_or(Cow::Borrowed(why), |(_, rest)| {
+            Cow::Owned(format!("skill stopped: {rest}"))
+        })
 }
 
 impl SkillHandback {

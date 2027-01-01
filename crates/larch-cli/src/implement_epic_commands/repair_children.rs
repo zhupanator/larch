@@ -849,7 +849,7 @@ impl<'a> Work<'a> {
         let mut names = BTreeMap::new();
         // What isn't filed yet holds those that wait for it, and no other.
         let mut held: BTreeSet<u32> = BTreeSet::new();
-        let (mut broken, mut waits) = (None, false);
+        let (mut broken, mut waits, mut regroups) = (None, false, false);
         let ordered = self.ordered(grouping).await?;
         for (at, one) in ordered.iter().enumerate() {
             let group = one.group;
@@ -871,14 +871,24 @@ impl<'a> Work<'a> {
                 table.steps.iter().any(held)
             };
             // What was begun is finished first, and one that may have been made is found.
-            if !grouping.full && !has_step(group) && self.is_full()? && !self.is_pending()? {
+            let begun = self.begun(&table)?;
+            let is_begun = |it: &Group| {
+                let mut of_begun = begun.iter().flat_map(|one| &one.findings);
+                of_begun.any(|one| it.findings.contains(one))
+            };
+            let is_new = |it: &Group| !has_step(it) && !is_begun(it);
+            if !grouping.full && is_new(group) && self.is_full()? {
                 let rest = ordered[at..].iter().map(|it| it.group);
-                let left: Vec<&Group> = rest.filter(|it| !has_step(it)).collect();
+                let left: Vec<&Group> = rest.filter(|it| is_new(it)).collect();
                 let critical = |it: &Group| it.findings.iter().any(|one| self.is_critical(one));
                 if !combinable(&left, critical).is_empty() {
-                    // The driver puts the rest together, now that the epic is full.
-                    fs::remove_file(self.dir.join(GROUPS)).map_err(|error| error.to_string())?;
-                    return Ok(true);
+                    regroups = true;
+                    if begun.is_empty() {
+                        break;
+                    }
+                    // The groups stay as they are while an issue of theirs may still come.
+                    held.insert(group.number);
+                    continue;
                 }
             }
             let filed = match self.stays_out(group).await {
@@ -896,7 +906,15 @@ impl<'a> Work<'a> {
             }
             held.insert(group.number);
         }
-        broken.map_or(Ok(!waits), Err)
+        if let Some(why) = broken {
+            return Err(why);
+        }
+        if regroups && !self.is_pending()? {
+            // The driver puts the rest together, now that the epic is full.
+            fs::remove_file(self.dir.join(GROUPS)).map_err(|error| error.to_string())?;
+            return Ok(true);
+        }
+        Ok(!waits && !regroups)
     }
 
     /// Whether the driver names for `group` an issue that a lost review made for the same
@@ -1212,7 +1230,9 @@ impl<'a> Work<'a> {
             }
         }
         let marker = repaired.marker();
-        let there = self.now(&read.body).lines().any(|line| line == marker);
+        // With what larch wrote in a comment, where the issue is another account's.
+        let known = whole(self.forge, &issue).await?.body;
+        let there = self.now(&known).lines().any(|line| line == marker);
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))
@@ -1255,13 +1275,28 @@ impl<'a> Work<'a> {
             waits: waits(&taken, &table),
             ..repaired.clone()
         };
-        let Some(text) = repaired.added_to(&read.body, all.len())? else {
-            return Ok(false);
+        let account = self.forge.current_user().await;
+        let account = account.map_err(|why| format!("{issue}: {why}"))?.login;
+        // `whole` takes larch's lines for its own only in what the run's account wrote.
+        let is_own = (read.author.as_ref()).is_some_and(|by| by.login == account);
+        let text = if there {
+            None
+        } else if is_own {
+            let Some(text) = repaired.added_to(&read.body, all.len())? else {
+                return Ok(false);
+            };
+            Some(text)
+        } else {
+            Some(repaired.comment()?)
         };
         room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
-        if !there {
+        if let Some(text) = text {
             self.may_file()?;
-            let written = self.forge.write_issue_body(&issue, &read.body, &text).await;
+            let written = if is_own {
+                self.forge.write_issue_body(&issue, &read.body, &text).await
+            } else {
+                self.forge.post_comment(&issue, &text).await.map(drop)
+            };
             written.map_err(|why| format!("{issue}: {why}"))?;
         }
         self.keep_back(step, &repaired.kept_back())?;

@@ -21,7 +21,7 @@ use super::{
     one_owner::{self, OWNER},
     outcomes, outside, progress,
     recording::{RecordLock, StateLock},
-    recovering::{self, loop_of, may_act},
+    recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
     repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
@@ -787,7 +787,8 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    line.starts_with("unanswered ") || line.starts_with("uncarried ")
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR];
+                    told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }
@@ -1151,7 +1152,12 @@ impl Driver<'_> {
     /// Hand `request` to the host, whose agent alone has the repair from now on.
     fn begin_repair(&self, request: &Request) -> Act {
         let project = red_project(request);
-        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+        match give_to_agent(
+            &project,
+            self.is_gitlab(),
+            &repair_id(request),
+            &self.run.dir,
+        ) {
             Ok(()) => self.begin_act(request),
             Err(why) => Act::judge("red-main", &why),
         }
@@ -1182,7 +1188,7 @@ impl Driver<'_> {
             return Ok(false);
         }
         let project = red_project(request);
-        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
+        if !replace_agent_for_epic(&project, self.is_gitlab())? {
             return Err("the merge that it asked for hasn't ended".to_owned());
         }
         recovering::count_ended(self.run, &who)?;
@@ -3100,10 +3106,12 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// What tells the agent of the repair `request` from every other one of its session, also
-/// of another run.
-fn repair_id(request: &Request) -> String {
-    format!("{}-{}", request.number, request.made)
+/// What tells the agent of the repair `request` from every other one, also of another run
+/// that made one in the same second: the run's name is its own.
+pub(super) fn repair_id(request: &Request) -> String {
+    let run = Path::new(&request.run).file_name().unwrap_or_default();
+    let run = run.to_string_lossy().replace(char::is_whitespace, "_");
+    format!("{}-{}-{run}", request.number, request.made)
 }
 
 /// The call that repairs the red default branch of `project` as `id`, after `made`

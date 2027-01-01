@@ -283,33 +283,94 @@ mod skill_reports_tests {
         );
     }
 
+    /// The waits for an earlier report of a target don't count against its next one.
+    #[test]
+    fn an_answered_target_gets_all_its_waits_again() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        for _ in 0..47 {
+            wait(dir, "z,y", &|_| {});
+        }
+        report(dir, "z", "target: z\nWhich lane?\n");
+        let answered = run(
+            &ReportsArgs {
+                answered: Some("z".to_owned()),
+                ..args(dir)
+            },
+            &|_| {},
+        );
+        answered.expect("answered");
+        let lines = wait(dir, "z,y", &|_| {});
+        assert_eq!(lines, ["gathered\ty", "no-report\ty", "waiting\tz"]);
+        // It reports after all: that stands in place of larch's record.
+        for _ in 0..47 {
+            wait(dir, "z", &|_| {});
+        }
+        assert!(read(dir.join("reports.md")).ends_with(&format!("## z\n\n{NO_REPORT}\n")));
+        report(dir, "z", "target: z\nDone.\n");
+        assert_eq!(wait(dir, "z", &|_| {}), ["gathered\tz", "reported"]);
+    }
+
+    /// A real report that is relayed by message takes the place of larch's record
+    /// too, before it is there and after.
+    #[test]
+    fn a_late_relayed_report_is_kept() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        let message = dir.join("message");
+        fs::write(&message, "Done.\n").expect("message");
+        let relay = |target: &str| {
+            let relayed = ReportsArgs {
+                relayed: Some(target.to_owned()),
+                file: Some(message.clone()),
+                ..args(dir)
+            };
+            run(&relayed, &|_| {}).expect("relayed")
+        };
+        for _ in 0..47 {
+            wait(dir, "z,y", &|_| {});
+        }
+        // `y` is relayed between the last look of the last wait and its end.
+        let settings = Settings::from_lookup(|_| None).expect("settings");
+        let clock = Cell::new(0_u64);
+        let now = || {
+            if clock.get() >= settings.await_seconds {
+                relay("y");
+            }
+            clock.get()
+        };
+        let last = ReportsArgs {
+            wait: Some("z,y".to_owned()),
+            ..args(dir)
+        };
+        let mut sleep = |seconds: u64| clock.set(clock.get() + seconds);
+        let lines = reports_with(&last, &settings, &now, &mut sleep).expect("last wait");
+        let ended = ["gathered\ty", "gathered\tz", "no-report\tz", "reported"];
+        assert_eq!(lines.lines, ended);
+        assert_eq!(relay("z"), ["recorded\tz"]);
+        assert_eq!(wait(dir, "z,y", &|_| {}), ["gathered\tz", "reported"]);
+        assert_eq!(relay("z"), ["kept\tz"]);
+    }
+
     #[test]
     fn a_target_that_never_reports_is_stopped_after_48_waits() {
         let temp = tempfile::tempdir().expect("tmp");
         let dir = temp.path();
         report(dir, "a", "target: a\nA.\n");
-        for _ in 0..48 {
+        for _ in 0..47 {
             let lines = wait(dir, "a,z", &|_| {});
             assert_eq!(lines.last().map(String::as_str), Some("waiting\tz"));
         }
+        // larch counts the waits and records the target that never reported.
+        let ended = ["gathered\tz", "no-report\tz", "reported"];
+        assert_eq!(wait(dir, "a,z", &|_| {}), ended);
         let waits = read(dir.join("waits.log"));
         assert_eq!(
             waits.lines().filter(|line| *line == "waiting\tz").count(),
             48
         );
-        // The finish agent records the target that never reported.
-        let no_report = dir.join("no-report.md");
-        fs::write(&no_report, format!("target: z\n{NO_REPORT}\n")).expect("no-report");
-        let recorded = run(
-            &ReportsArgs {
-                relayed: Some("z".to_owned()),
-                file: Some(no_report),
-                ..args(dir)
-            },
-            &|_| {},
-        );
-        assert_eq!(recorded, Ok(vec!["recorded\tz".to_owned()]));
-        assert_eq!(wait(dir, "a,z", &|_| {}), ["gathered\tz", "reported"]);
+        // An agent that comes later is told too.
+        assert_eq!(wait(dir, "a,z", &|_| {}), ended[1..]);
         assert!(read(dir.join("reports.md")).ends_with(&format!("## z\n\n{NO_REPORT}\n")));
         assert!(read(dir.join("reports.tsv")).ends_with("z\tnone\t-\t-\n"));
         let handback = skill_step::parse_for(

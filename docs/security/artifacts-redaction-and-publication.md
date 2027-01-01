@@ -980,7 +980,9 @@ The text stays in the review's directory on the machine of the run.
 
 Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
-read, and a posted record is never changed.
+read, and only under a name as larch writes it: lowercase letters, digits and
+hyphens, then `.md`. Any other is skipped, and the command says so. A posted
+record is never changed.
 
 ## Repair children of a final review
 

@@ -73,6 +73,11 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     let limit = run_limit(args)?;
     if let Some(dir) = &args.loop_dir {
         allowance::check_issued(dir, args.session, limit.as_ref())?;
+        if let Some(id) = &args.session_id
+            && super::ledger::is_session_cancelled(dir, id)?
+        {
+            return Err(super::ledger::CANCELLATION.to_owned());
+        }
     }
     let view = with_forge(&epic, async |forge, _| {
         forge

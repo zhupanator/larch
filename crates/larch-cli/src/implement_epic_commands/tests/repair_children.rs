@@ -1266,6 +1266,78 @@ mod repair_children_tests {
         }
     }
 
+    /// While the issue of one group may still come, those that the limit puts together are
+    /// held, and no issue is made twice.
+    #[test]
+    fn a_limit_beside_an_uncertain_filing_keeps_the_rest_together() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 4, &[]), Vec::new());
+            let n = names(kind);
+            let own = |number: u32, file: &str| {
+                group(&format!("{number} in {}", n.app), 1, &[number], &[file])
+            };
+            let all = [
+                own(1, "changes: a.rs"),
+                own(2, "changes: b.rs"),
+                own(3, "changes: c.rs"),
+                own(4, "changes: c.rs"),
+            ];
+            let forge = &rounds.epic.world.forge;
+            {
+                let mut state = forge.state();
+                // The first issue isn't known to be made, and the second is no child.
+                (state.fail_times).insert("create_issue".to_owned(), 1);
+                state.child_limit = Some(0);
+            }
+            rounds.answer(&all).expect_err("the first isn't known");
+            assert_eq!(rounds.created().len(), 1, "the second alone");
+            let (next, _) = rounds.next().expect("next");
+            assert_eq!(next, Next::Wait);
+            assert_eq!(rounds.created().len(), 1);
+            fs::remove_file(rounds.pending(1)).expect("never made");
+            let (next, _) = rounds.next().expect("next");
+            assert!(matches!(next, Next::Group(_)), "{next:?}");
+            let rest = group(&format!("2 in {}", n.app), 1, &[3, 4], &["changes: c.rs"]);
+            let all = [own(1, "changes: a.rs"), rest];
+            assert_eq!(rounds.answer(&all).expect("filed").0, Next::Filed);
+            assert_eq!(rounds.step(1, 3).name, rounds.step(1, 4).name);
+            assert_eq!(rounds.created().len(), 3);
+        }
+    }
+
+    /// What is added to an issue of another account is larch's own, also for another
+    /// machine that has only what was posted.
+    #[test]
+    fn what_joins_an_issue_of_a_member_is_found_again() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let heading = format!("1 in {}", names(kind).app);
+            let there = rounds.of_a_member();
+            let same = ["changes: a.rs", "same as: #11: it asks for this"];
+            rounds
+                .answer(&[group(&heading, 1, &[1], &same)])
+                .expect("used");
+            let (used, before) = (rounds.step(1, 1), rounds.table());
+            rounds.again(2, some(2, 1, &[]));
+            let more = ["changes: a.rs", &format!("joins: {}", used.name)];
+            rounds
+                .answer(&[group(&heading, 2, &[1], &more)])
+                .expect("joined");
+            let comments = || {
+                rounds.epic.world.forge.state().issues[&there]
+                    .comments
+                    .len()
+            };
+            assert_eq!(rounds.step(2, 1).name, used.name);
+            assert_eq!((rounds.body(&used).as_str(), comments()), ("text", 2));
+            rounds.epic.world.run.save_table(&before).expect("table");
+            rounds.forget();
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            assert_eq!(rounds.step(2, 1).name, used.name);
+            assert_eq!((rounds.created().len(), comments()), (0, 2));
+        }
+    }
+
     /// An issue that is there, once used, keeps its order, its places and its count.
     #[test]
     fn a_used_issue_keeps_blockers_places_and_count() {

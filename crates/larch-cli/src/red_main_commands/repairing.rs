@@ -1,7 +1,7 @@
 //! `red-main review`, `land` and `give-up`: what the owner of the claim does
 //! with its repair.
 
-use super::{Place, Sessions};
+use super::{Sessions, opened};
 use crate::runtime_entrypoint::run_verified_larch_with_options_in;
 use clap::{Args, ValueEnum};
 use larch_core::{
@@ -96,8 +96,7 @@ fn now() -> i64 {
 }
 
 pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
-    let place = Place::of(arguments.repo.as_deref())?;
-    let (sessions, token) = Sessions::open(&place)?;
+    let (place, sessions, token) = opened(arguments.repo.as_deref())?;
     let own = Own {
         token: &token,
         now: now(),
@@ -117,8 +116,7 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
 }
 
 pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
-    let place = Place::of(arguments.repo.as_deref())?;
-    let (sessions, token) = Sessions::open(&place)?;
+    let (place, sessions, token) = opened(arguments.repo.as_deref())?;
     let repair = arguments.repair.as_deref();
     let reviewed = sessions.reviewed(&token);
     let number = arguments.change;
@@ -171,8 +169,7 @@ fn landed(landing: &Landing) -> String {
 
 /// Have one reviewer read the repair in this directory, which is its worktree.
 pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
-    let place = Place::of(arguments.repo.as_deref())?;
-    let (sessions, token) = Sessions::open(&place)?;
+    let (place, sessions, token) = opened(arguments.repo.as_deref())?;
     let repair = arguments.repair.as_deref();
     if !sessions.serves(&token, repair)? {
         return Ok(REVIEW_NOT_MINE.to_owned());
@@ -305,8 +302,7 @@ fn prompt_text(claim: &Claim, number: u64, head: &str) -> String {
 /// Have a reviewer agree to `head` of the change `number`, a repair of this session.
 #[cfg(test)]
 pub fn agree(project: &str, number: u64, head: &str) {
-    let place = Place::of(Some(project)).expect("a place");
-    let (sessions, token) = Sessions::open(&place).expect("the sessions");
+    let (place, sessions, token) = opened(Some(project)).expect("the sessions");
     let claim = place.ask(now(), async |repair| repair.read_claim().await);
     let claim = claim.expect("an answer").expect("a claim");
     let reviewed = Reviewed {

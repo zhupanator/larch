@@ -247,9 +247,16 @@ pub fn issues(entered: &Entered) -> Vec<String> {
         .collect()
 }
 
-fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
-    let place = Place::of(arguments.repo.as_deref())?;
+/// The repository that a command names, the sessions of this machine there, and the
+/// token of this one.
+fn opened(repo: Option<&str>) -> Result<(Place, Sessions, String), String> {
+    let place = Place::of(repo)?;
     let (sessions, token) = Sessions::open(&place)?;
+    Ok((place, sessions, token))
+}
+
+fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
+    let (place, sessions, token) = opened(arguments.repo.as_deref())?;
     let repair = arguments.repair.as_deref();
     // The agent that lost the repair asks for `/implement-epic`.
     if repair.is_none() && !matches!(arguments.skill, SkillArgument::ImplementEpic) {

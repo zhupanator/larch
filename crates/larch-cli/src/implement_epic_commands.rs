@@ -29,6 +29,7 @@ mod closing;
 mod cost_table;
 mod debugging;
 mod deciding;
+mod deciding_alone;
 mod epic_check;
 mod epic_driver;
 mod epic_resolution;
@@ -505,6 +506,14 @@ pub enum ImplementEpicCommand {
     /// and on its issue. Any other answer changes nothing.
     #[command(name = "settle-merged")]
     SettleMerged(StepOnlyArgs),
+    /// Protocol 3: decide what is open without the operator, once, or give its step up
+    /// (#10679).
+    ///
+    /// It refuses a question that waits at a wall, and one decided before. The decision
+    /// and its reason go into the note of each step it holds, and into the hand-back.
+    /// With `--give-up` a row holds the step instead, and the rest goes on.
+    #[command(name = "settle-alone")]
+    SettleAlone(SettleAloneArgs),
     /// Print each waiting row in full; calls no forge and writes nothing.
     #[command(name = "waiting-show")]
     WaitingShow(RunArgs),
@@ -784,6 +793,9 @@ pub struct SessionArgs {
     /// Whether this session can message an agent whose turn has ended.
     #[arg(long, value_enum, conflicts_with_all = ["started", "failed", "done"])]
     host: Option<HostMode>,
+    /// Only pauses are left: wait in this call for up to nine minutes.
+    #[arg(long)]
+    rest: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1967,6 +1979,32 @@ pub struct WaitingAddArgs {
     /// at the head the step is agreed at (#9202).
     #[arg(long)]
     lift: Option<String>,
+    /// Protocol 3: the wall that a question waits at: login, money, access, approval,
+    /// person or order.
+    #[arg(long, conflicts_with = "lift")]
+    wall: Option<String>,
+}
+
+#[derive(Args)]
+pub struct SettleAloneArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The question of the waiting list that it settles.
+    #[arg(long, conflicts_with_all = ["step", "asked"])]
+    question: Option<String>,
+    /// The step that something is open of, or `-`.
+    #[arg(long, requires = "asked")]
+    step: Option<String>,
+    /// What is open, in a line.
+    #[arg(long, requires = "step")]
+    asked: Option<String>,
+    #[arg(long, required_unless_present = "give_up")]
+    decision: Option<String>,
+    /// Hold the step, and go on with the rest.
+    #[arg(long, conflicts_with = "decision")]
+    give_up: bool,
+    #[arg(long)]
+    why: String,
 }
 
 #[derive(Args)]
@@ -2460,6 +2498,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Tripwire(TripwireArgs { run, .. })
         | C::Reopen(ReopenArgs { run, .. })
         | C::WaitingAdd(WaitingAddArgs { run, .. })
+        | C::SettleAlone(SettleAloneArgs { run, .. })
         | C::WaitingSettle(WaitingSettleArgs { run, .. })
         | C::Inbox(InboxArgs { run, .. })
         | C::Continuation(FileArgs { run, .. })
@@ -2604,6 +2643,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Sync(args) => checkpoint::sync_verb(&args),
         C::Reopen(args) => checkpoint::reopen(&args),
         C::WaitingAdd(args) => steps::waiting_add(&args),
+        C::SettleAlone(args) => deciding_alone::settle_alone(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
         C::SettleMerged(args) => settling_merged::settle_merged(&args),

@@ -21,7 +21,8 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    already_done, answers, blockers, blocks, brief, capped, caps, chore, draft, elsewhere,
+    already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
+    elsewhere,
     forge::{ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
@@ -644,10 +645,10 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 
 /// The refusal of a note the description's redaction would change: a rule in
 /// it would reach the next session in other words than the operator's.
-pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, ask the operator for wording that can be published";
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, leave those words out and say that they aren't shown";
 
 /// Refuse a note the description's redaction would change.
-fn check_note(note: &str) -> Result<(), String> {
+pub(super) fn check_note(note: &str) -> Result<(), String> {
     if redact_issue_description_outbound(note).is_ok_and(|text| text == note) {
         Ok(())
     } else {
@@ -2653,7 +2654,14 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
     if let Some(pr) = &args.lift {
         return super::lifting::add(&run, kind, args, pr, &Pace::real());
     }
-    super::waitlist::waiting_add(&run, kind, args)
+    if protocol::decides_alone(run.protocol()?) && kind == WaitingKind::Question {
+        let wall = args.wall.as_deref().ok_or(
+            "waiting-add: the operator is asked at a wall alone: name it with --wall, or decide with `settle-alone`",
+        )?;
+        let why = deciding::at_wall(wall, &args.why)?;
+        return super::waitlist::waiting_add(&run, kind, args, &why);
+    }
+    super::waitlist::waiting_add(&run, kind, args, &args.why)
 }
 
 /// Check an `author` row: its ref is a PR in the epic's forge's
@@ -2813,7 +2821,8 @@ pub fn settle_two(
         // short is made again, and writes only what is missing.
         super::waitlist::log_missing(run, &logs, &row.since)?;
         if answer.is_some() {
-            settle_elsewhere(run, &row)?;
+            let by = elsewhere::Standing::Settled(row.reference.clone());
+            settle_elsewhere(run, &row, &by)?;
         }
         keep_count(run, reference)?;
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
@@ -2850,9 +2859,13 @@ pub fn settle_two(
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
-/// Keep that the operator's answer to `row` settled the merge at another head
-/// it asked about (#9788), before the row that holds the step leaves the list.
-fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
+/// Keep that the merge at another head which `row` asked about is settled as `by` says
+/// (#9788), before the row that holds the step leaves the list.
+pub(super) fn settle_elsewhere(
+    run: &Run,
+    row: &WaitingRow,
+    by: &elsewhere::Standing,
+) -> Result<(), String> {
     let mut table = run.table()?;
     let mut changed = false;
     for step in &mut table.steps {
@@ -2861,7 +2874,7 @@ fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
         });
         if let Some(merge) = asked.filter(|_| row.holds.contains(&step.name)) {
             let settled = elsewhere::Elsewhere {
-                standing: elsewhere::Standing::Settled(row.reference.clone()),
+                standing: by.clone(),
                 ..merge
             };
             step.note = settled.noted(&step.note);

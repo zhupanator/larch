@@ -3100,6 +3100,11 @@ pub(super) fn unchanged_since_asked(why: &str) -> String {
     format!("{why}: nothing changed since an owner was asked to correct it")
 }
 
+/// Whether `why` is [`unchanged_since_asked`]'s.
+pub(super) fn is_unchanged(why: &str) -> bool {
+    why.ends_with(": nothing changed since an owner was asked to correct it")
+}
+
 fn asked_note(digest: &str) -> String {
     format!("{OWNER_ASKED}{digest}")
 }

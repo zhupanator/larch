@@ -10,6 +10,7 @@
 
 use super::{
     blocks::fence_for,
+    deciding, elsewhere,
     handback::recording::is_count_unknown,
     lift_carry::CarryGit,
     reformat::fenced_blocks,
@@ -1487,7 +1488,8 @@ pub fn check_start(
 
 /// What `step` carries on to the review of the whole epic, by its row.
 ///
-/// It is a merge that the operator accepted unread (`unread:<question>`), and how many
+/// It is a merge that nobody read, which the operator accepted or this review still
+/// reads (`unread:<question>`), and how many
 /// findings stayed open past the cap (`capped:<n>`), were settled by the owner
 /// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). A count
 /// that a hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
@@ -1497,11 +1499,12 @@ pub fn check_start(
 pub fn left(step: &Step) -> Vec<String> {
     let mut left: Vec<String> = unreviewed::of(step)
         .map(|entry| format!("unread:{}", entry.question))
+        .chain(elsewhere::unread(&step.note).map(|question| format!("unread:{question}")))
         .collect();
     if step.review == Review::Disputed {
         left.push("disputed:review".to_owned());
     }
-    let alone = step.decided_alone.unwrap_or_default();
+    let alone = deciding::alone(step);
     for (kind, name, count) in [
         ("capped", "capped", step.capped),
         ("alone", "decided_alone", alone),

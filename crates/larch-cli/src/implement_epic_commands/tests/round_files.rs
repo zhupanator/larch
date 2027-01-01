@@ -847,6 +847,7 @@ mod round_files_tests {
                 // The hand-back is read twice.
                 let add = || {
                     let added = lines(waiting_add(&WaitingAddArgs {
+                        wall: None,
                         run: run.dir.clone(),
                         kind: "question".to_owned(),
                         reference: String::new(),

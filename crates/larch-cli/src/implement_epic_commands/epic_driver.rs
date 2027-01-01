@@ -47,6 +47,7 @@ use larch_core::{
     HeldFile,
     implement_epic::{
         cost::prices::PriceTable,
+        deciding,
         epic_snapshot::renamed,
         grand_driver::{
             Asked, Assignment, Handback, Kept, Standing, answered_line, asked_in, cycle_of, due,
@@ -628,23 +629,27 @@ pub(super) fn through_outages(
     left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
 }
 
-/// Whether the work whose standing has the question `ask` still waits for the operator. It is
-/// asked here, once, and a row that left the list without an answer is put back. With the
-/// answer the next job asks for the work again.
+/// The run's file of when all answers to some work were refused for good, a line for each
+/// question that told it.
+const REFUSED: &str = "refused-again";
+
+/// Whether work that was given up, since each answer to it was refused, still pauses at
+/// `now` before it is asked for again (#10679). The question `ask` tells these refusals
+/// from earlier ones, and each pause is longer. Nothing of it counts as done.
 ///
 /// # Errors
 /// A record that can't be read or written.
-pub(super) fn waits_for_answer(run: &Run, ask: &str) -> Result<bool, String> {
-    let lock = super::recording::StateLock::take(run, "session")?;
-    let asked = super::waitlist::ask_stop(
-        run,
-        &lock,
-        &[],
-        (&larch_core::implement_epic::table::one_line(ask), ask),
-        super::waitlist::is_answered,
-    )?;
-    drop(lock);
-    if !asked.starts_with("resolved ") {
+pub(super) fn pauses(run: &Run, ask: &str, now: i64) -> Result<bool, String> {
+    let ask = larch_core::implement_epic::table::one_line(ask);
+    let mut kept = run.read_kept(REFUSED)?;
+    let lines = kept.lines().filter_map(|line| line.split_once('\t'));
+    let found = lines.enumerate().find(|(_, (_, own))| *own == ask);
+    let Some((before, since)) = found.map(|(before, (since, _))| (before, since.parse())) else {
+        let _ = writeln!(kept, "{now}\t{ask}");
+        run.write(REFUSED, &kept)?;
+        return Ok(true);
+    };
+    if now < since.unwrap_or(0) + deciding::pause(before) {
         return Ok(true);
     }
     let reviews = epic_snapshot::folder(run).join(REVIEWS);

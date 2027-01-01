@@ -10,7 +10,9 @@ use super::{
     Run, Verb, read_file, read_optional_file, session_requests::last_request, waitlist::ask_once,
     write_atomic,
 };
-use larch_core::implement_epic::{found::AGAINST_NONE, landed::digest, table::one_line};
+use larch_core::implement_epic::{
+    brief::span_words, found::AGAINST_NONE, landed::digest, table::one_line,
+};
 use std::{fmt::Write as _, path::Path};
 
 /// The step's file: the digest and the end of each change that was dealt with, so
@@ -19,6 +21,21 @@ const SETTLED: &str = "rule-changes.tsv";
 
 /// How much of the owner's reason a question quotes. The file has the rest.
 const QUOTED: usize = 600;
+
+/// Whether `why` asks for a change of a rule.
+pub(super) fn is_question(why: &str) -> bool {
+    why.starts_with("May step ") && why.contains(" change a rule of its repository? ")
+}
+
+/// The path that `rest` of a line is, with the quotes of a printed command or without.
+fn named_file(rest: &str) -> Option<String> {
+    if rest.starts_with(['\'', '"'])
+        && let [word] = &span_words(rest)[..]
+    {
+        return Some(word.clone());
+    }
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
 
 /// Take `line` of `step`'s recorded hand-back, where it tells of a rule in the
 /// way: `found rule <project> <file>` or `escalate rule <file>`. Whether it is
@@ -33,15 +50,16 @@ pub(super) fn settle(
     line: &str,
     verb: &dyn Fn(&[&str]) -> Verb,
 ) -> Result<bool, String> {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let (project, file) = match words[..] {
-        ["found", "rule", project, file] => (Some(project), file),
-        ["escalate", "rule", file] => (None, file),
-        ["found" | "escalate", "rule", ..] => {
-            return Err("it names no project and no file as the brief has them".to_owned());
-        }
-        _ => return Ok(false),
+    let unnamed = || "it names no project and no file as the brief has them".to_owned();
+    let (kind, project, file) = if let Some(rest) = line.strip_prefix("found rule") {
+        let (project, file) = rest.trim().split_once(' ').ok_or_else(unnamed)?;
+        ("found", Some(project), file)
+    } else if let Some(rest) = line.strip_prefix("escalate rule") {
+        ("escalate", None, rest)
+    } else {
+        return Ok(false);
     };
+    let file = named_file(file.trim()).ok_or_else(unnamed)?;
     let path = super::real_path(&dir.join(file))?;
     if !path.starts_with(super::real_path(dir)?) {
         return Err("the file isn't in the step's directory".to_owned());
@@ -62,7 +80,7 @@ pub(super) fn settle(
     } else {
         String::new()
     };
-    let key = format!("{}\t{asked}\t{}\t", words[0], digest(&text));
+    let key = format!("{kind}\t{asked}\t{}\t", digest(&text));
     let mut settled = read_optional_file(&dir.join(SETTLED))?;
     if settled.lines().any(|line| line.starts_with(&key)) {
         return Ok(true);

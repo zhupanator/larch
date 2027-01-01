@@ -2317,6 +2317,11 @@ fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
     } else {
         vec![step.to_owned()]
     };
+    // The step that was given up over it is held until the issue is open again.
+    let given_up = super::deciding_alone::given_up(run)?;
+    if sync::is_any_closed_early_question(why) && given_up.iter().any(|(of, _)| of == step) {
+        return Ok(());
+    }
     super::waitlist::ask_once(run, &holds, why).map(drop)
 }
 

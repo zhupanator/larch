@@ -472,18 +472,27 @@ pub fn owner_brief_number(name: &str) -> Option<u32> {
 }
 
 /// Whether a step's `log.md` holds a line other than the operator's
-/// questions and answers (`ask` and `answer`).
+/// questions and answers (`ask` and `answer`) and what was decided without them.
 #[must_use]
 pub fn logged_work(log: &str) -> bool {
     log.lines()
         .filter(|line| !line.trim().is_empty())
         .any(|line| {
-            let phase = line
+            let entry = line
                 .strip_prefix("- ")
                 .and_then(|rest| rest.split_once(' '))
-                .and_then(|(_, rest)| rest.split_once(": "))
-                .map(|(phase, _)| phase);
-            !matches!(phase, Some("ask" | "answer"))
+                .and_then(|(_, rest)| rest.split_once(": "));
+            match entry {
+                Some(("ask" | "answer", _)) => false,
+                Some(("escalate", text)) => !text.starts_with("held for "),
+                Some(("note", text)) => {
+                    let withdrawn = text.split_once(" withdrawn: ");
+                    !text.starts_with(super::deciding::ENTRY)
+                        && !withdrawn
+                            .is_some_and(|(of, _)| of.starts_with('q') && !of.contains(' '))
+                }
+                _ => true,
+            }
         })
 }
 
@@ -1051,7 +1060,7 @@ pub const HANDBACK_KEYS: [&str; 22] = [
 
 /// The verbs that write the state tables or the limits of the run's projects,
 /// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 24] = [
+pub const STATE_VERBS: [&str; 25] = [
     "add",
     "checkpoint",
     "continuation",
@@ -1070,6 +1079,7 @@ pub const STATE_VERBS: [&str; 24] = [
     "reopen",
     "session",
     "set",
+    "settle-alone",
     "settle-merged",
     "shared-note",
     "skill-record",
@@ -1203,7 +1213,8 @@ const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
 /// spaces, is one word, and the quotes are dropped; outside quotes a `\`
 /// passes the next character as it is, so `'\''` is a `'` in a
 /// single-quoted word.
-fn span_words(span: &str) -> Vec<String> {
+#[must_use]
+pub fn span_words(span: &str) -> Vec<String> {
     shell_words(span).0
 }
 

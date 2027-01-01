@@ -12,7 +12,7 @@ use super::{
     cleaning::still_owned,
     lifting::loop_dir,
     named_step, one_owner,
-    operator_answers::{settle_question, withdrawn},
+    operator_answers::{drop_marks, settle_question, withdrawn},
     read_optional_file,
     recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
@@ -26,6 +26,7 @@ use larch_core::implement_epic::{
     handback::remainder::{self, LEFT_TSV},
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
+    protocol,
     reviewed::{LastReading, Verdict},
     table::{Step, StepKind, StepState, WaitingRow, project_of},
     timeline::is_full_sha,
@@ -35,6 +36,8 @@ use larch_core::implement_epic::{
 };
 use std::collections::BTreeSet;
 
+/// `settle-merged`. Where the run decides alone, it waits for no answer: the step ends with
+/// an entry that hands what nobody read to the epic's final review.
 pub fn settle_merged(args: &StepOnlyArgs) -> Verb {
     settle_at(&Run::open(&args.run)?, &args.step, &Pace::real())
 }
@@ -279,19 +282,24 @@ fn answered(
     let reference = row.reference.as_str();
     let now = utc_now();
     let dir = loop_dir(run);
+    let later = protocol::decides_alone(run.protocol()?);
     let settle = |answer: Option<&str>, used: &dyn Fn() -> Result<(), String>| {
         // The entry of an ended step is its acceptance: a new loop has no
         // record of the answer, and an answer given since changes nothing.
         if asked.is_some() {
-            let Some(answer) = answer else {
+            // Without an answer the epic's final review reads what nobody read (#10679).
+            if answer.is_none() && !later {
                 return Ok(false);
-            };
-            if !says_accept_unread(answer) {
+            }
+            if let Some(answer) = answer
+                && !says_accept_unread(answer)
+            {
                 return Err(format!(
                     "settle-merged: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
                 ));
             }
-            if let Some(dir) = &dir
+            if answer.is_some()
+                && let Some(dir) = &dir
                 && withdrawn(dir, row)?
             {
                 return Err(format!(
@@ -326,7 +334,7 @@ fn answered(
                     &remainder::keep(&tsv, &rest, &remainder::names(&chosen)),
                 )?;
             }
-            let op = Op::SettleMerged(read.facts.accepted(reference));
+            let op = Op::SettleMerged(read.facts.accepted(reference, answer.is_none()));
             apply(&mut table, &mut lists, name, &op)?;
         } else {
             add(&mut lists.finished, name);
@@ -335,8 +343,9 @@ fn answered(
         finish_ask(run, &lock, row)?;
         let has = |step: &str| table.get(step).is_some();
         // Logged in the same words each time, so that it is logged once.
-        let (_, logs) =
-            waiting::settle_recorded(&mut rows, reference, Some(ACCEPT_UNREAD), &now, &has)?;
+        let mut entries = unreviewed::of(named_step(&table, name)?);
+        let accepted = entries.all(|entry| !entry.later).then_some(ACCEPT_UNREAD);
+        let (_, logs) = waiting::settle_recorded(&mut rows, reference, accepted, &now, &has)?;
         // The step first: a settle cut short finds its entry and writes the
         // rest, the question last.
         run.save_accepting(&table)?;
@@ -348,6 +357,9 @@ fn answered(
         keep_count(run, reference)?;
         used()?;
         run.save_waiting(&rows)?;
+        if accepted.is_none() {
+            drop_marks(run, reference)?;
+        }
         Ok(true)
     };
     let places = dir.as_deref().map(|dir| (dir, run.dir.as_path()));

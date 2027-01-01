@@ -65,7 +65,7 @@ pub fn rule(args: &RuleArgs) -> Verb {
 
 /// The refusal of a rule the description's redaction would change: the run
 /// would obey other words than the operator's.
-pub const NEEDS_PUBLIC_WORDING: &str = "rule needs public wording: the epic can't show this entry as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: ask the operator for wording that can be published";
+pub const NEEDS_PUBLIC_WORDING: &str = "rule needs public wording: the epic can't show this entry as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: leave out the operator's words that can't be shown, and say that there are some";
 
 /// Write `entry` into `epic`'s description under the epic's write lock.
 ///

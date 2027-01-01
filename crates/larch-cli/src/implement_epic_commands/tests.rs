@@ -34,6 +34,7 @@ mod continuation_replay;
 mod continuation_v2;
 mod cost_table;
 mod deadlines;
+mod deciding_alone;
 mod dry_run;
 mod elsewhere;
 mod epic_check;

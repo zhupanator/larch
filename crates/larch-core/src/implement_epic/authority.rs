@@ -147,6 +147,12 @@ pub fn question(issue: &str, projects: &[String], shortfalls: &[String]) -> Stri
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `why` is a [`question`].
+#[must_use]
+pub fn is_question(why: &str) -> bool {
+    why.contains("'s block did not run, for want of write access: ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -355,9 +355,11 @@ mod settling_merged_tests {
                 fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
             }
             fixture.file("rest.md", &format!("{rest}\n"));
-            lines(fixture.settle());
-            fixture.answer("q1", YES);
+            // Protocol 3 waits for no answer.
             let settled = lines(fixture.settle());
+            assert_eq!(fixture.run.waiting(), Ok(Vec::new()));
+            let note = fixture.row("s1").note;
+            assert!(!note.contains(YES), "{note}");
             let is_left = rest != "none";
             let asked = |lines: &[String]| {
                 let add = format!("remainder add s1-rest {}#2 s1 ", fixture.app);

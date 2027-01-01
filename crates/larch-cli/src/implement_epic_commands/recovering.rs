@@ -14,7 +14,7 @@ use super::{
         CONTINUED, EPIC_CONTINUATION, carry_step, has_files, is_past, left_handback, own_waits,
         was_read,
     },
-    epic_driver,
+    cleaning, epic_driver,
     late_costs::{self, carry_ended},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
@@ -41,8 +41,10 @@ use larch_core::implement_epic::{
     grand_driver, holder,
     ledger::{BROKEN, LedgerRow},
     operator_answers::{Answered, Occurrence},
+    protocol,
     requests::{Channel, Ended, How},
     table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line},
+    utc_now, waiting,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,6 +61,15 @@ pub(super) const RECOVERED: &str = "recovered.tsv";
 
 /// The `<what>` of a session whose costs are recorded, or that had none.
 pub(super) const COSTS: &str = "costs";
+
+/// The loop's file of the agents whose end nobody can tell: `<session id>\t<agent>\t` and
+/// the second since which they are known to be silent.
+const SILENT: &str = "silent.tsv";
+
+/// How long such an agent is waited for, where the run decides alone, on top of
+/// [`QUIET_SECONDS`]: an owner's longest job in the background is no longer without a
+/// turn of its own.
+pub(super) const SILENT_SECONDS: i64 = 3600;
 
 /// The start of the `<why>` of files taken over, before the run's directory.
 const INTO: &str = "carried into ";
@@ -1410,11 +1421,99 @@ pub(super) fn answered_question(
     Ok((row, asked, words))
 }
 
+/// Whether `why` is a [`question`].
+pub(super) fn asks(why: &str) -> bool {
+    why.starts_with("Session ") && why.contains(") broke off, ")
+}
+
+/// Count each agent of `holds` that has been silent for [`SILENT_SECONDS`] as ended, and
+/// keep since when the others are. No successor shares a clone with one: see [`leave`].
+/// A line for each.
+fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, String> {
+    let path = dir.join(SILENT);
+    let had = super::granting::read_ledger(&path)?;
+    let now = jiff::Timestamp::now().as_second();
+    let (mut kept, mut lines) = (String::new(), Vec::new());
+    for hold in holds.iter().filter(|hold| hold.kind == Kind::Unsure) {
+        let key = format!("{}\t{}\t", hold.id, hold.who);
+        let since = had
+            .lines()
+            .find_map(|line| line.strip_prefix(&key)?.parse().ok());
+        let since: i64 = since.unwrap_or(now);
+        if now - since < SILENT_SECONDS {
+            let _ = writeln!(kept, "{key}{since}");
+            continue;
+        }
+        leave(run, &hold.steps)?;
+        let why = format!(
+            "silent for {} minutes, so it counts as ended",
+            (now - since) / 60
+        );
+        settle(dir, &hold.id, &hold.who, &why)?;
+        lines.push(format!("ended {}: {why}", hold.who));
+    }
+    if kept != had {
+        write_atomic(&path, &kept)?;
+    }
+    Ok(lines)
+}
+
+/// Move the clones of `steps` aside, whose last agent may write in them without anybody
+/// knowing, and let none of them push any more: one agent alone writes to a branch. Each
+/// call of an agent goes into its clone by its path, so it finds none, and the successor
+/// makes its own. What wasn't pushed stays in there.
+pub(super) fn leave(run: &Run, steps: &[String]) -> Result<(), String> {
+    for step in steps {
+        for clone in cleaning::clones_of(run, step).0 {
+            let (Some(dir), Some(name)) =
+                (clone.parent().and_then(Path::parent), clone.file_name())
+            else {
+                continue;
+            };
+            let config = clone.join(".git/config");
+            if config.is_file() {
+                let text = super::read_file(&config)?;
+                let none = "[remote \"origin\"]\n\tpushurl = /dev/null/the-agent-counts-as-ended\n";
+                write_atomic(&config, &format!("{}\n{none}", text.trim_end()))?;
+            }
+            let aside = dir.join("clones-left");
+            fs::create_dir_all(&aside).map_err(|error| format!("{}: {error}", aside.display()))?;
+            let to = (1..)
+                .map(|n| aside.join(format!("{}-{n}", name.to_string_lossy())))
+                .find(|to| !to.exists())
+                .unwrap_or_default();
+            fs::rename(&clone, &to).map_err(|error| format!("{}: {error}", clone.display()))?;
+            let note = format!(
+                "the clone of an agent that fell silent is left at {}",
+                to.display()
+            );
+            run.log(step, &waiting::log_line(&utc_now(), "note", &note))?;
+        }
+    }
+    Ok(())
+}
+
+/// Count the agent `who` of this run's own session, silent long after it was told to stop,
+/// as ended. The next session goes on with its `step`, in a clone of its own.
+///
+/// # Errors
+/// A file that can't be written.
+pub(super) fn retire(run: &Run, who: &str, step: &str) -> Result<(), String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    leave(run, &[step.to_owned()])?;
+    settle(
+        &dir,
+        &run.session().1,
+        who,
+        "silent after its time was over, so it counts as ended",
+    )
+}
+
 /// Take the operator's recorded answer to the question `reference` as the end
 /// of the agents it names.
 fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
     let (row, ..) = answered_question(run, reference)?;
-    if !row.why.starts_with("Session ") || !row.why.contains(") broke off, ") {
+    if !asks(&row.why) {
         return Err(format!("{reference} asks of no broken session's agents"));
     }
     for hold in all_holds(run)?
@@ -1509,7 +1608,7 @@ fn may_look_at_work(run: &Run) -> bool {
 
 /// `recover`: stop the jobs whose agents have ended, carry the hand-backs no
 /// session recorded and the files of the steps under way, ask the operator about each agent whose end can't be
-/// told, settle each session with nothing left, and print what is still held.
+/// told, or count it as ended once it was silent for long, settle each session with nothing left, and print what is still held.
 ///
 /// # Errors
 /// Refuses protocol 1 and a `--confirmed` with no recorded answer.
@@ -1522,7 +1621,12 @@ pub fn recover(args: &RecoverArgs) -> Verb {
     if let Some(reference) = &args.confirmed {
         confirm(&run, &dir, reference)?;
     }
-    let mut lines = Vec::new();
+    let alone = protocol::decides_alone(run.protocol()?);
+    let mut lines = if alone {
+        count_silent(&run, &dir, &all_holds(&run)?)?
+    } else {
+        Vec::new()
+    };
     let rows = broken_before(&run, &dir)?;
     for row in &rows {
         let broken = Broken::read(&run, &dir, row)?;
@@ -1562,13 +1666,26 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         );
     }
     let holds = all_holds(&run)?;
+    if !alone {
+        ask(&run, &holds, &mut lines)?;
+    }
+    lines.extend(holds.iter().map(Hold::line));
+    if holds.is_empty() {
+        lines.push("recovered".to_owned());
+    }
+    Ok(Outcome::ok(lines))
+}
+
+/// Ask the operator about each agent of `holds` whose end can't be told, and take back
+/// what is no longer asked.
+fn ask(run: &Run, holds: &[Hold], lines: &mut Vec<String>) -> Result<(), String> {
     let mut asked: Vec<String> = Vec::new();
     for row in run
         .waiting()?
         .into_iter()
         .filter(|row| row.kind == WaitingKind::Question)
     {
-        if !row.why.starts_with("Session ") || !row.why.contains(") broke off, ") {
+        if !asks(&row.why) {
             continue;
         }
         let left: BTreeSet<String> = holds
@@ -1579,14 +1696,14 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         let ended = if left.is_empty() {
             "each agent it names has ended"
         } else if row.holds.iter().all(|step| left.contains(step))
-            || answered_question(&run, &row.reference).is_ok()
+            || answered_question(run, &row.reference).is_ok()
         {
             asked.push(row.why);
             continue;
         } else {
             "no agent it names holds some of its steps any longer"
         };
-        super::steps::settle_two(&run, &row.reference, None, Some(ended), &Pace::real())?;
+        super::steps::settle_two(run, &row.reference, None, Some(ended), &Pace::real())?;
     }
     let mut groups: BTreeMap<&str, Vec<&Hold>> = BTreeMap::new();
     for hold in holds
@@ -1599,7 +1716,7 @@ pub fn recover(args: &RecoverArgs) -> Verb {
     for (id, group) in groups {
         // One question for all that stopped with the session (#10077).
         let at_work = |hold: &Hold| hold.kind == Kind::Running && hold.id == id;
-        if may_look_at_work(&run) && holds.iter().any(at_work) {
+        if may_look_at_work(run) && holds.iter().any(at_work) {
             continue;
         }
         let of_group: BTreeSet<String> = group.iter().flat_map(|hold| hold.all_steps()).collect();
@@ -1608,12 +1725,8 @@ pub fn recover(args: &RecoverArgs) -> Verb {
             .map(|step| step.name.clone())
             .filter(|name| of_group.contains(name))
             .collect();
-        let reference = ask_once(&run, &steps, &question(&group, &steps.join(", ")))?;
+        let reference = ask_once(run, &steps, &question(&group, &steps.join(", ")))?;
         lines.push(format!("asked {reference} {}", steps.join(",")));
     }
-    lines.extend(holds.iter().map(Hold::line));
-    if holds.is_empty() {
-        lines.push("recovered".to_owned());
-    }
-    Ok(Outcome::ok(lines))
+    Ok(())
 }

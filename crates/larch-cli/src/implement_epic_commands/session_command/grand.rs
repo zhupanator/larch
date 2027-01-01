@@ -40,6 +40,7 @@ impl Driver<'_> {
                 .and_then(|()| self.request(&key, &dir, evidence, view))
                 .and_then(|()| self.round_job(&key, &dir, evidence, view));
             if let Err(why) = looked {
+                view.cut.insert(key.clone());
                 view.stop(&key, &format!("uncertain: {why}"));
                 view.acts.push(Act::judge(&key, &why));
             }

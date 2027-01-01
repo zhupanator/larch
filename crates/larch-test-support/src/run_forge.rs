@@ -26,12 +26,12 @@ use larch_core::implement_epic::{
     first_parents::FirstParents,
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge, Branch,
-        BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead,
-        DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText,
-        JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved,
-        OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer, Comment, Commit,
+        CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+        IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
+        Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+        RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy,
+        StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, LiftMr, Review, ReviewKind},
     holder,
@@ -114,6 +114,8 @@ pub struct FakeChange {
     pub merge_base_head: Option<String>,
     pub title: String,
     pub description: String,
+    /// Its author, and whoever edited its title or description.
+    pub writers: Vec<Account>,
     pub comments: Vec<Comment>,
     /// GitLab's `squash` and `squash_on_merge`; `None` on GitHub.
     pub squash: Option<bool>,
@@ -427,6 +429,8 @@ pub struct FakeState {
     pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
+    /// Each issue read that the forge doesn't have.
+    pub missing_reads: Vec<String>,
     /// Each issue as it was created, with its reference, title and body. Its text in
     /// `issues` can change later.
     pub created: Vec<[String; 3]>,
@@ -584,6 +588,7 @@ impl FakeRunForge {
                 merge_base_head: None,
                 title: String::new(),
                 description: String::new(),
+                writers: vec![run_account()],
                 comments: Vec::new(),
                 squash,
                 squash_on_merge: squash,
@@ -1708,7 +1713,7 @@ impl RunForge for FakeRunForge {
         if let Err(failure) = self.check("read_issue") {
             return boxed(Err(failure));
         }
-        let state = self.state();
+        let mut state = self.state();
         // GitHub shows a pull request as an issue of its number too.
         let change = || {
             let change = state.changes.get(issue)?;
@@ -1728,6 +1733,9 @@ impl RunForge for FakeRunForge {
         let item = state.issues.get(issue);
         let item = item.map(|item| Self::issue_view(issue, item));
         let found = item.or_else(change);
+        if found.is_none() {
+            state.missing_reads.push(issue.to_owned());
+        }
         drop(state);
         boxed(found.ok_or_else(|| not_found(issue)))
     }
@@ -2118,6 +2126,25 @@ impl RunForge for FakeRunForge {
             state.calls.push(format!("remove-child {epic} {issue}"));
             drop(state);
             self.answered("remove_child")
+        }))
+    }
+
+    fn unblock_epic<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("unblock_epic").and_then(|()| {
+            let mut state = self.state();
+            let links = &mut state
+                .issues
+                .get_mut(epic)
+                .ok_or_else(|| not_found(epic))?
+                .blocked_by;
+            let before = links.len();
+            links.retain(|blocker| blocker != issue);
+            if links.len() == before {
+                return Ok(());
+            }
+            state.calls.push(format!("unblock-epic {epic} {issue}"));
+            drop(state);
+            self.answered("unblock_epic")
         }))
     }
 
@@ -2618,6 +2645,41 @@ impl RunForge for FakeRunForge {
             state.calls.push(format!("close-change {change}"));
             drop(state);
             self.answered("close_change")
+        }))
+    }
+
+    fn is_text_of<'a>(&'a self, change: &'a str, account: &'a Account) -> RunFuture<'a, bool> {
+        boxed(self.check("is_text_of").and_then(|()| {
+            let state = self.state();
+            let writers = state.changes.get(change).map(|it| it.writers.clone());
+            drop(state);
+            let writers = writers.ok_or_else(|| not_found(change))?;
+            Ok(writers.iter().all(|it| it == account))
+        }))
+    }
+
+    fn write_change_text<'a>(
+        &'a self,
+        change: &'a str,
+        before: &'a ChangeText,
+        after: &'a ChangeText,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("write_change_text").and_then(|()| {
+            let after = after.public()?;
+            let mut state = self.state();
+            let shown = state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?;
+            let now = ChangeText {
+                title: shown.title.clone(),
+                description: shown.description.clone(),
+            };
+            now.still(before)?;
+            (shown.title, shown.description) = (after.title, after.description);
+            state.calls.push(format!("write-text {change}"));
+            drop(state);
+            self.answered("write_change_text")
         }))
     }
 

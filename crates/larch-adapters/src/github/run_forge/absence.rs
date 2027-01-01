@@ -239,7 +239,10 @@ impl GitHubRunForge<'_> {
         let sha = encode_path_segment(target);
         let list = format!("commits?sha={sha}&per_page={TARGET_COMMITS}");
         let commits = self.get(&route(repository, &list)).await?;
-        for commit in commits.as_array().into_iter().flatten() {
+        let commits = commits
+            .as_array()
+            .ok_or_else(|| failure(FailureKind::Other, format!("{list}: the answer is no list")))?;
+        for commit in commits {
             let sha = text(commit, "sha");
             let on_target = self.ran(repository, &sha).await?.others;
             if on_target.is_empty() {

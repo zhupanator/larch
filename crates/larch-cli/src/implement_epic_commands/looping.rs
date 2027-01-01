@@ -918,10 +918,14 @@ pub fn record_answer(
 }
 
 pub fn answer(args: &LoopAnswerArgs) -> Verb {
+    let (Some(reference), Some(answer)) = (&args.reference, &args.answer) else {
+        let of = args.open.as_deref().unwrap_or_default();
+        return super::telling::open_lines(&args.dir, of, &Pace::real()).map(Outcome::ok);
+    };
     Ok(Outcome::ok(record_answer_from(
         &args.dir,
-        &args.reference,
-        &args.answer,
+        reference,
+        answer,
         args.grant.as_deref(),
         &super::origins::host_inputs()?,
         &Pace::real(),

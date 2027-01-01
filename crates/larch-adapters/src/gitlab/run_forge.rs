@@ -35,7 +35,7 @@ use larch_core::{
             self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule,
             Protection, RuleKind, branch_matches,
         },
-        blockers::{Blocker, Link},
+        blockers::{Blocker, Link, links_unread},
         blocks::parts::comment_number,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, Optional, Producer,
@@ -46,12 +46,12 @@ use larch_core::{
         ci_absence::{Evidence, Unshown},
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
-            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
-            CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest,
-            MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait,
-            Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
-            SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
+            Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
+            Gate, Issue, IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport,
+            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult,
+            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -219,6 +219,27 @@ pub fn work_item_resolution(
     }
 }
 
+fn unknown_state(what: &str, state: &str) -> Failure {
+    let why = format!("{what} is in the unknown state {state:?}");
+    Failure::new(FailureKind::Other, why)
+}
+
+/// Whether the work item `what` is open. A state that larch doesn't know is a failed
+/// read, never a closed item (#10690).
+fn is_open(state: &GitLabWorkItemState, what: &str) -> Result<bool, Failure> {
+    match state {
+        GitLabWorkItemState::Open => Ok(true),
+        GitLabWorkItemState::Closed => Ok(false),
+        GitLabWorkItemState::Other(state) => Err(unknown_state(what, state)),
+    }
+}
+
+/// [`is_open`] of an issue as REST gives it.
+fn is_open_issue(state: &GitLabState, what: &str) -> Result<bool, Failure> {
+    let open = state.is_open_issue();
+    open.ok_or_else(|| unknown_state(what, state.as_wire()))
+}
+
 /// Whether a GitLab issue is open, and how it was closed, from its work item.
 /// Only the status widget says how, by GitLab's own status names, whatever
 /// this checkout calls its Done status: an item without one, or with no status
@@ -227,16 +248,7 @@ pub fn work_item_resolution(
 /// # Errors
 /// An item in a state that is neither open nor closed.
 pub fn work_item_closure(item: &GitLabWorkItem) -> Result<IssueClosure, Failure> {
-    let open = match &item.state {
-        GitLabWorkItemState::Open => true,
-        GitLabWorkItemState::Closed => false,
-        GitLabWorkItemState::Other(state) => {
-            return Err(Failure::new(
-                FailureKind::Rejected,
-                format!("a GitLab work item is in the unknown state {state:?}"),
-            ));
-        }
-    };
+    let open = is_open(&item.state, "a GitLab work item")?;
     let status = item
         .status
         .as_ref()
@@ -345,9 +357,43 @@ pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
     Ok(editors)
 }
 
+/// Whether `account` opened `request` and made every edit of its title and
+/// description, by the system notes among all its `notes`. Ticking a task box
+/// edits the description too.
+#[must_use]
+pub fn request_text_is_of(
+    request: &GitLabMergeRequest,
+    notes: &[larch_core::gitlab::GitLabNote],
+    account: &Account,
+) -> bool {
+    const EDITS: [&str; 4] = [
+        "changed the description",
+        "changed title",
+        "marked the checklist item",
+        "marked the task",
+    ];
+    let is_own = |user: &larch_core::gitlab::GitLabUser| user.id.to_string() == account.id;
+    let edits = (notes.iter())
+        .filter(|note| note.system && EDITS.iter().any(|edit| note.body.contains(edit)));
+    request.author.as_ref().is_some_and(is_own) && edits.map(|note| &note.author).all(is_own)
+}
+
 /// One epic of `group` as an audit item; `None` for a row with no iid or of
 /// another group.
-fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
+///
+/// # Errors
+/// An epic in no state that larch knows.
+fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Result<Option<AuditItem>, Failure> {
+    let Some(mut item) = audit_row(group, row) else {
+        return Ok(None);
+    };
+    let state = row.get("state").and_then(Value::as_str).unwrap_or_default();
+    item.open = is_open(&GitLabWorkItemState::from_wire(state), &item.reference)?;
+    Ok(Some(item))
+}
+
+/// [`audit_item`] before its state is judged.
+fn audit_row(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
     let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     let reference = format!("{}&{}", group.as_str(), text("iid")?);
     if !text("reference")?.eq_ignore_ascii_case(&reference) {
@@ -356,7 +402,7 @@ fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
     Some(AuditItem {
         reference,
         title: text("title")?,
-        open: text("state")? == "OPEN",
+        open: true,
         url: text("webUrl").unwrap_or_default(),
         body: row
             .get("widgets")
@@ -889,7 +935,7 @@ impl<'a> GitLabRunForge<'a> {
             .issue(&project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let open = item.state != GitLabState::Closed;
+        let open = is_open_issue(&item.state, reference)?;
         let status = if open {
             let lifecycle = self
                 .owner()
@@ -935,7 +981,8 @@ impl<'a> GitLabRunForge<'a> {
             .issue(project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if (current.state != GitLabState::Closed) == open {
+        let reference = format!("{project}#{iid}");
+        if is_open_issue(&current.state, &reference)? == open {
             return Ok(());
         }
         let update = GitLabIssueUpdate {
@@ -1001,7 +1048,7 @@ impl<'a> GitLabRunForge<'a> {
         project: &GitLabProjectPath,
         request: &GitLabMergeRequest,
     ) -> Result<ChangeRequest, Failure> {
-        let mut view = change_view(reference, request);
+        let mut view = change_view(reference, request)?;
         if let Mergeability::ReviewRequired(review) = &mut view.mergeable
             && review.kind == ReviewKind::Approval
         {
@@ -1138,7 +1185,8 @@ impl<'a> GitLabRunForge<'a> {
                     reference: item_reference(&item)?,
                     title: link.title,
                 };
-                Ok((blocker, item.state != GitLabWorkItemState::Closed))
+                let open = is_open(&item.state, &blocker.reference)?;
+                Ok((blocker, open))
             })
             .collect()
     }
@@ -2066,16 +2114,23 @@ pub fn approval_state_rules(state: &Value) -> Option<Vec<MrRule>> {
 }
 
 /// Map a merge request to the run's view.
-#[must_use]
-pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
+///
+/// # Errors
+/// A merge request in a state that larch doesn't know: it is unread, never open
+/// (#10690).
+pub fn change_view(
+    reference: &str,
+    request: &GitLabMergeRequest,
+) -> Result<ChangeRequest, Failure> {
     // `locked` is a merge GitLab is still carrying out: the MR is open, its
     // status still being worked out.
-    let state = match request.state {
+    let state = match &request.state {
         GitLabState::Merged => ChangeState::Merged,
         GitLabState::Closed => ChangeState::Closed,
-        _ => ChangeState::Open,
+        GitLabState::Opened | GitLabState::Reopened | GitLabState::Locked => ChangeState::Open,
+        GitLabState::Other(state) => return Err(unknown_state(reference, state)),
     };
-    ChangeRequest {
+    Ok(ChangeRequest {
         reference: reference.to_owned(),
         state,
         head: request.sha.clone().unwrap_or_default(),
@@ -2107,7 +2162,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
             || request.state == GitLabState::Locked,
         not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
-    }
+    })
 }
 
 /// The commit ids of a GitLab compare: no commits list, or a commit with no
@@ -2431,7 +2486,7 @@ impl GitLabRunForge<'_> {
         let status = &request.detailed_merge_status;
         let mut lab = GitLabChange {
             pr: PrState {
-                open: change_view(change, &request).state == ChangeState::Open,
+                open: change_view(change, &request)?.state == ChangeState::Open,
                 draft: request.draft || *status == GitLabDetailedMergeStatus::DraftStatus,
                 head: request.sha.clone().unwrap_or_default(),
                 merge,
@@ -2542,10 +2597,11 @@ impl GitLabRunForge<'_> {
     async fn epic_links(&self, epic: &str) -> Result<Vec<Link>, Failure> {
         let mut links = Vec::new();
         for (leaf, issue) in self.members(epic).await?.0 {
-            if leaf.state != GitLabWorkItemState::Open {
+            if !is_open(&leaf.state, &issue)? {
                 continue;
             }
-            for (blocker, open) in self.blockers(leaf.id).await? {
+            let blockers = self.blockers(leaf.id).await;
+            for (blocker, open) in blockers.map_err(|why| links_unread(&issue, why))? {
                 links.push(Link {
                     issue: issue.clone(),
                     blocker: blocker.reference,
@@ -2644,6 +2700,39 @@ impl GitLabRunForge<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The write's own answer decides nothing: one that got lost may have landed.
+    async fn unblock_epic(&self, epic: &str, issue: &str) -> Result<(), Failure> {
+        let id = self.epic_id(epic).await?;
+        let link = async || {
+            let links = self
+                .client
+                .linked_items(id, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            let found = links
+                .into_iter()
+                .filter(|link| link.link_type == GitLabIssueLinkType::IsBlockedBy)
+                .filter_map(|link| link.work_item)
+                .find(|item| item.reference.eq_ignore_ascii_case(issue));
+            Ok::<_, Failure>(found.map(|item| item.id))
+        };
+        let Some(blocker) = link().await? else {
+            return Ok(());
+        };
+        let written = self
+            .client
+            .remove_linked_items(id, &[blocker], self.cancellation)
+            .await;
+        if link().await?.is_none() {
+            return Ok(());
+        }
+        written.map_err(|error| failure(&error))?;
+        Err(Failure::new(
+            FailureKind::Other,
+            format!("{issue} still blocks {epic}"),
+        ))
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {
@@ -2758,22 +2847,25 @@ impl GitLabRunForge<'_> {
         }
         // An issue filed during the walk moves the rows, so one can come twice.
         let mut seen = BTreeSet::new();
-        Ok(issues
+        issues
             .into_iter()
             .filter(|issue| seen.insert(issue.iid))
-            .map(|issue| Issue {
-                reference: format!("{project_path}#{}", issue.iid),
-                title: issue.title,
-                body: issue.description.unwrap_or_default(),
-                open: issue.state != GitLabState::Closed,
-                status: None,
-                labels: issue.labels,
-                url: issue.web_url,
-                author: issue.author.as_ref().map(account),
-                resolution: None,
-                members_only: issue.confidential != Some(false),
+            .map(|issue| {
+                let reference = format!("{project_path}#{}", issue.iid);
+                Ok(Issue {
+                    open: is_open_issue(&issue.state, &reference)?,
+                    reference,
+                    title: issue.title,
+                    body: issue.description.unwrap_or_default(),
+                    status: None,
+                    labels: issue.labels,
+                    url: issue.web_url,
+                    author: issue.author.as_ref().map(account),
+                    resolution: None,
+                    members_only: issue.confidential != Some(false),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn parent_of(&self, issue: &str, epic: &str) -> Result<Parent, Failure> {
@@ -2895,7 +2987,7 @@ impl GitLabRunForge<'_> {
         let Some(request) = requests.first() else {
             return Ok(None);
         };
-        let mut view = change_view(&format!("{project_path}!{}", request.iid), request);
+        let mut view = change_view(&format!("{project_path}!{}", request.iid), request)?;
         view.source_project = self.source_project(&project(project_path)?, request).await;
         Ok(Some(view))
     }
@@ -2945,7 +3037,7 @@ impl GitLabRunForge<'_> {
             .create_merge_request(&path, &request, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        let mut view = change_view(&format!("{project_path}!{}", created.iid), &created);
+        let mut view = change_view(&format!("{project_path}!{}", created.iid), &created)?;
         view.source_project = self.source_project(&path, &created).await;
         Ok(view)
     }
@@ -3526,6 +3618,44 @@ impl GitLabRunForge<'_> {
             .map_err(|error| failure(&error))
     }
 
+    async fn is_text_of(&self, change: &str, account: &Account) -> Result<bool, Failure> {
+        let (project, iid) = issue_parts(change)?;
+        let request = (self.client)
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let notes = (self.client)
+            .merge_request_notes(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(request_text_is_of(&request, &notes, account))
+    }
+
+    async fn write_change_text(
+        &self,
+        change: &str,
+        before: &ChangeText,
+        after: &ChangeText,
+    ) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        let after = after.public()?;
+        let now = (self.client)
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let now = ChangeText {
+            title: now.title,
+            description: now.description.unwrap_or_default(),
+        };
+        now.still(before)?;
+        let text = (after.title.as_str(), after.description.as_str());
+        (self.client)
+            .set_merge_request_text(&project, iid, text, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
     async fn branch(&self, project_path: &str, name: &str) -> Result<Option<Branch>, Failure> {
         let path = project(project_path)?;
         match self.client.branch(&path, name, self.cancellation).await {
@@ -3698,9 +3828,12 @@ impl GitLabRunForge<'_> {
         Ok(AuditPage {
             items: rows
                 .iter()
-                .filter_map(|row| audit_item(&group, row))
-                .filter(|item| item.title.starts_with(title_prefix))
-                .collect(),
+                .filter_map(|row| audit_item(&group, row).transpose())
+                .filter(|item| {
+                    item.as_ref()
+                        .map_or(true, |item| item.title.starts_with(title_prefix))
+                })
+                .collect::<Result<_, _>>()?,
             next,
         })
     }

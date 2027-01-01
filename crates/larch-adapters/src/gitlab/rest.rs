@@ -821,6 +821,28 @@ impl GitLabClient {
         .await
     }
 
+    /// `PUT projects/:id/merge_requests/:iid`: set its `title` and `description`.
+    ///
+    /// # Errors
+    /// Refuses a description with an unfenced quick action; else a typed error.
+    pub async fn set_merge_request_text(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        (title, description): (&str, &str),
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        guard_body(description)?;
+        self.write_json(
+            Method::PUT,
+            &["projects", project.as_str(), "merge_requests", &iid],
+            Some(json!({ "title": title, "description": description })),
+            cancellation,
+        )
+        .await
+    }
+
     /// `GET projects/:id/merge_requests?state=opened&source_branch=`: the open
     /// merge requests from one branch.
     ///

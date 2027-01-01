@@ -70,6 +70,7 @@ mod outcomes;
 mod outside;
 mod outstanding;
 mod owed_checks;
+mod own_text;
 mod pacing;
 mod panel_briefs;
 mod posting;
@@ -112,6 +113,7 @@ mod splitting;
 mod step_log;
 pub mod step_places;
 mod steps;
+mod telling;
 mod unfinished;
 pub mod urgent;
 pub mod version;
@@ -188,6 +190,9 @@ pub enum ImplementEpicCommand {
     /// as one call may, and says when to call again. The first line is
     /// `request <name>`, `wait: …` or `end: …`.
     OwnerTurn(OwnerTurnArgs),
+    /// Replace what a landed PR of the epic says of itself, where a settled finding of
+    /// the step is about it (#10685). Without `--pr` it gives each such text.
+    OwnText(OwnTextArgs),
     /// Take or answer the questions of the epic's review (#9563). For the driver
     /// alone, by its handle.
     ///
@@ -818,6 +823,24 @@ pub struct OwnerTurnArgs {
     /// know. It replaces the account of the turn before.
     #[arg(long)]
     account: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct OwnTextArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The PR whose title and description are replaced.
+    #[arg(long, requires = "text")]
+    pr: Option<String>,
+    /// The file with the new text: the title, a blank line, the description.
+    #[arg(long, requires = "pr")]
+    text: Option<PathBuf>,
+    /// A PR or an issue that a finding names and that stays as it is: larch replaces no
+    /// text of an issue and no comment, and a PR's words may be right.
+    #[arg(long)]
+    left: Option<String>,
 }
 
 #[derive(Args)]
@@ -1716,6 +1739,8 @@ struct Repairs {
     pending: PathBuf,
     /// The names of the findings, a line each.
     findings: String,
+    /// One of them is kept private, whether or not its text is on this machine.
+    private: bool,
     /// The private texts that the new step's directory has before the step can
     /// start, by file name.
     kept: Vec<(String, String)>,
@@ -2095,10 +2120,14 @@ pub struct LoopAnswerArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The question's `q<n>`, or under protocol 2 a person row's step.
-    #[arg(long)]
-    reference: String,
-    #[arg(long, allow_hyphen_values = true)]
-    answer: String,
+    #[arg(long, required_unless_present = "open", requires = "answer")]
+    reference: Option<String>,
+    #[arg(long, allow_hyphen_values = true, requires = "reference")]
+    answer: Option<String>,
+    /// Only print those of these questions, comma-separated, that the running
+    /// session still waits for, as `loop-end` prints them, or `none`.
+    #[arg(long, conflicts_with_all = ["reference", "answer", "grant"])]
+    open: Option<String>,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
     #[arg(long, value_parser = ["lift", "hold"])]
@@ -2465,6 +2494,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
+        | C::OwnText(OwnTextArgs { run, .. })
         | C::GrandTurn(GrandTurnArgs { run, .. })
         | C::GrandReview(GrandReviewArgs { run, .. })
         | C::GrandCheck(GrandReviewArgs { run, .. })
@@ -2597,6 +2627,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
+        C::OwnText(args) => own_text::own_text(&args),
         C::GrandTurn(args) => epic_driver::turn(&args),
         C::GrandReview(args) => epic_driver::review(&args),
         C::GrandCheck(args) => epic_check::check(&args),

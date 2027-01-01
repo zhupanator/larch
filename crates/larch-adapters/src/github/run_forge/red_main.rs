@@ -212,7 +212,7 @@ impl<'a> GitHubRepair<'a> {
     async fn list(&self, filter: &str, limit: usize) -> Result<Vec<KnownIssue>, Failure> {
         let list = route(&repository(self.project)?, &format!("issues?{filter}"));
         let mut issues = Vec::new();
-        for row in self.forge.paged(&list, None, true, limit).await?.0 {
+        for row in self.forge.paged(&list, None, limit).await?.0 {
             issues.extend(self.known(&row).await?);
         }
         Ok(issues)
@@ -253,11 +253,11 @@ impl<'a> GitHubRepair<'a> {
         if let Ok(mut all) = self.writers.lock() {
             all.insert(author.id.clone(), may_write);
         }
-        Ok(may_write.then(|| KnownIssue {
-            number,
-            open: text(row, "state") == "open",
-            body,
-        }))
+        if !may_write {
+            return Ok(None);
+        }
+        let open = super::is_open(row, &self.issue_name(number))?;
+        Ok(Some(KnownIssue { number, open, body }))
     }
 
     async fn known_issues(&self) -> Result<Vec<KnownIssue>, Failure> {
@@ -584,6 +584,9 @@ mod tests {
         all.pop();
         let (runs_now, _) = ask!(answers("disabled_manually"), |own| own.runs());
         assert_eq!(found(runs_now.expect("runs")), all);
+        // An unknown state doesn't say so (#10690).
+        let (runs_now, _) = ask!(answers("odd"), |own| own.runs());
+        assert!(runs_now.expect_err("odd").detail.contains("unknown state"));
         // Two of one name are told apart by their files.
         let answers = vec![
             repo(),
@@ -717,7 +720,7 @@ mod tests {
     }
 
     fn commit(statuses: &[Value], suites: &[Value]) -> Value {
-        json!({"status": {"contexts": statuses},
+        json!({"parents": {"nodes": []}, "status": {"contexts": statuses},
             "checkSuites": {"totalCount": suites.len(), "nodes": suites}})
     }
 
@@ -833,6 +836,98 @@ mod tests {
         cut["checkSuites"]["totalCount"] = json!(300);
         let (checked, _) = ask!(vec![branch(&[], &[cut])], |own| own.checks(Reach::Newest));
         assert!(checked.expect("an answer").unread.is_some());
+    }
+
+    /// #10690: an answer without one of its lists, or without what says that a list is
+    /// whole, is unread and never green.
+    #[tokio::test]
+    async fn checks_that_github_shows_no_list_of_are_unread() {
+        const HISTORY: &str = "/data/repository/defaultBranchRef/target/history";
+        let good = json!("SUCCESS");
+        let own = || {
+            commit(
+                &[status("lint", "SUCCESS")],
+                &[suite("a", "kite", "COMPLETED", &good)],
+            )
+        };
+        let read = || checks("a", (77, "kite"), &[("unit", "SUCCESS")]);
+        let without = |mut value: Value, parent: &str, key: &str| {
+            let parent = value.pointer_mut(parent).and_then(Value::as_object_mut);
+            parent.expect("a parent").remove(key).expect("a key");
+            value
+        };
+        let branch_without = |parent: &str, key: &str| {
+            let (method, path, status, answer) = branch(&[], &[own()]);
+            (method, path, status, without(answer, parent, key))
+        };
+        for (answers, is_whole) in [
+            (vec![branch(&[], &[own()]), read_suites(&[read()])], true),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/checkSuites", "totalCount")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (
+                vec![branch(&[], &[without(own(), "/checkSuites", "nodes")])],
+                false,
+            ),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/status", "contexts")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    branch(&[], &[without(own(), "/parents", "nodes")]),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    branch_without("/data/repository/object", "entries"),
+                    read_suites(&[read()]),
+                ],
+                false,
+            ),
+            (vec![branch_without(HISTORY, "nodes")], false),
+            (
+                vec![
+                    branch(&[], &[own()]),
+                    read_suites(&[without(read(), "/checkRuns/pageInfo", "hasNextPage")]),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    branch(&[], &[own()]),
+                    read_suites(&[without(read(), "/checkRuns", "nodes")]),
+                ],
+                false,
+            ),
+            (vec![branch(&[], &[own()]), read_suites(&[])], false),
+        ] {
+            let (checked, log) = ask!(answers, |own| own.checks(Reach::Newest));
+            let unread = checked.expect("an answer").unread;
+            assert_eq!(unread.is_none(), is_whole, "{unread:?}: {log:#?}");
+        }
+        // A failure that is known stays one without the list of workflow files.
+        let failed = commit(&[status("deploy", "FAILURE")], &[]);
+        let (method, path, code, answer) = branch(&[], &[failed]);
+        let answers = vec![(
+            method,
+            path,
+            code,
+            without(answer, "/data/repository", "object"),
+        )];
+        let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+        let checked = checked.expect("an answer");
+        assert_eq!(failed_of(&checked.state), Some(vec!["deploy"]));
+        assert!(checked.unread.expect("unread").contains("workflow files"));
     }
 
     /// An older failure that a commit in between ended is no failure, and only
@@ -1158,6 +1253,21 @@ mod tests {
             .map(|own| own.number)
             .collect();
         assert_eq!(numbers, [2, 6]);
+        // One in a state that larch doesn't know is unread, not closed (#10690).
+        let mut odd = issue(2, "MEMBER", "ann", marked);
+        odd["state"] = json!("odd");
+        let answers = vec![
+            ("GET", "/repos/o/r/issues", 200, json!([odd])),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                access(3, "ann", "write"),
+            ),
+        ];
+        let (issues, _) = ask!(answers, |own| own.issues());
+        let why = issues.expect_err("an unknown state");
+        assert!(why.detail.contains("o/r#2"), "{why}");
     }
 
     #[tokio::test]

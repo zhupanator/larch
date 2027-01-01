@@ -3,6 +3,9 @@
 
 mod repairing;
 
+#[cfg(test)]
+pub use repairing::agree;
+
 use crate::{
     blocker_commands::resolve_repo_for,
     github_service::{ServiceFailure, with_github_service_policy},
@@ -99,6 +102,12 @@ impl From<SkillArgument> for Skill {
 /// Run the command. Without an answer from GitHub it says so and succeeds:
 /// nobody's work waits because main can't be read.
 pub fn run(command: &RedMainCommand) -> ExitCode {
+    print!("{}", told(command));
+    ExitCode::SUCCESS
+}
+
+/// What the command prints.
+pub fn told(command: &RedMainCommand) -> String {
     let (key, answer) = match command {
         RedMainCommand::Enter(arguments) => {
             let again = || enter_command(arguments);
@@ -114,14 +123,13 @@ pub fn run(command: &RedMainCommand) -> ExitCode {
         }
     };
     match answer {
-        Ok(text) => print!("{text}"),
-        Err(error) => print!(
+        Ok(text) => text,
+        Err(error) => format!(
             "{key}={}\nRED_MAIN_DETAIL={}\n",
             Entry::Unknown.as_str(),
             larch_core::sanitize_diagnostic_line(&error)
         ),
     }
-    ExitCode::SUCCESS
 }
 
 /// Ask by `again` until the answer is one to act on, or `seconds` are over.
@@ -150,15 +158,6 @@ fn wait(
 /// # Errors
 /// Why nothing is known.
 pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
-    #[cfg(test)]
-    if let Some(answers) = TEST_ENTER.with_borrow(Clone::clone) {
-        let place = Place {
-            project: project.to_owned(),
-            gitlab: None,
-        };
-        let (_, token) = Sessions::open(&place)?;
-        return Ok(answers(project, &token));
-    }
     let place = Place::for_epic(project, is_gitlab)?;
     enter_at(&place, SkillArgument::ImplementEpic, true)
 }
@@ -169,10 +168,6 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
 /// Why that can't be read, as of an issue that is gone or no longer shows itself to
 /// be larch's: that is no proof that anybody closed it.
 pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<bool, String> {
-    #[cfg(test)]
-    if let Some(answers) = TEST_OPEN.with_borrow(Clone::clone) {
-        return Ok(answers(number));
-    }
     let place = Place::for_epic(project, is_gitlab)?;
     let now = jiff::Timestamp::now().as_second();
     let issue = place.ask(now, async |repair| repair.issue(number).await)?;
@@ -186,10 +181,6 @@ pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<b
 /// # Errors
 /// Why that can't be read.
 pub fn is_green_for_epic(project: &str, is_gitlab: bool) -> Result<bool, String> {
-    #[cfg(test)]
-    if let Some(answers) = TEST_GREEN.with_borrow(Clone::clone) {
-        return Ok(answers());
-    }
     let place = Place::for_epic(project, is_gitlab)?;
     let now = jiff::Timestamp::now().as_second();
     place.ask(now, async |repair| is_green(repair).await)
@@ -209,31 +200,43 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     enter_at(&place, arguments.skill, arguments.may_merge)
 }
 
-/// What a test has the forge answer about a project's default branch to the session
-/// with a token.
-#[cfg(test)]
-pub type TestEnter = std::rc::Rc<dyn Fn(&str, &str) -> Entered>;
-
-/// What a test has the forge answer whether the default branch is green.
-#[cfg(test)]
-pub type TestGreen = std::rc::Rc<dyn Fn() -> bool>;
-
-/// What a test has the forge answer whether an issue is open.
-#[cfg(test)]
-pub type TestOpen = std::rc::Rc<dyn Fn(u64) -> bool>;
-
 #[cfg(test)]
 thread_local! {
-    /// Whether a test's default branch is green.
-    pub static TEST_GREEN: std::cell::RefCell<Option<TestGreen>> = const { std::cell::RefCell::new(None) };
-    /// Which emergency issues a test has open.
-    pub static TEST_OPEN: std::cell::RefCell<Option<TestOpen>> = const { std::cell::RefCell::new(None) };
-    pub static TEST_ENTER: std::cell::RefCell<Option<TestEnter>> = const { std::cell::RefCell::new(None) };
+    /// The forge of every repository that a test asks about.
+    pub static TEST_REPAIRS: std::cell::RefCell<Option<std::sync::Arc<dyn Repairs>>> = const { std::cell::RefCell::new(None) };
+    /// Whether a test's sessions are processes of this machine. Then only the answers
+    /// of `ps` are made up.
+    pub static TEST_REAL_PROCESSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Who says whether the process of a session lives.
+#[cfg(not(test))]
+fn process_host() -> Box<dyn ProcessIdentityHost> {
+    Box::new(SystemProcessIdentityHost::new())
+}
+
+/// A test starts no `ps`: its sessions have these two processes, or real ones.
+#[cfg(test)]
+fn process_host() -> Box<dyn ProcessIdentityHost> {
+    use larch_test_support::{
+        AnsweringRunner, AskedCommand, FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess,
+        FakeProcessHost, ProcessOutputBuilder,
+    };
+    if TEST_REAL_PROCESSES.get() {
+        let ps = |asked: &AskedCommand| {
+            let said = ProcessOutputBuilder::success().stdout("Thu Jan 1 00:00:00 2026 claude\n");
+            matches!(asked.line()[..], ["ps", "-p", ..]).then(|| said.build())
+        };
+        return Box::new(SystemProcessIdentityHost::with_runner(
+            AnsweringRunner::new(ps),
+        ));
+    }
+    let live = [FAKE_DAEMON_PID, FAKE_CHILD_PID].map(|pid| (pid, FakeProcess::Live));
+    Box::new(FakeProcessHost::new(&live))
 }
 
 fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Entered, String> {
     let (sessions, token) = Sessions::open(place)?;
-    let host = SystemProcessIdentityHost::new;
     let mut reported = sessions.reported();
     let known = reported.clone();
     let now = jiff::Timestamp::now();
@@ -245,7 +248,7 @@ fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Ente
         incident: &short_hash(&format!("{token} {now}")),
         now: now.as_second(),
     };
-    let is_gone = |token: &str| sessions.is_gone(&host(), token);
+    let is_gone = |token: &str| sessions.is_gone(&*process_host(), token);
     let entered = place.ask(me.now, async |repair| {
         enter(repair, &me, &is_gone, &mut reported).await
     });
@@ -255,7 +258,7 @@ fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Ente
     }
     let entered = entered?;
     let owner = entered.claim.as_ref().and_then(|own| own.owner.as_ref());
-    sessions.clean(&host(), owner.map(|owner| owner.token.as_str()));
+    sessions.clean(&*process_host(), owner.map(|owner| owner.token.as_str()));
     Ok(entered)
 }
 
@@ -307,7 +310,7 @@ fn answer(entered: &Entered) -> String {
 }
 
 /// What a forge does for a repair.
-trait Repairs: RepairForge + LandForge {}
+pub trait Repairs: RepairForge + LandForge {}
 
 impl<T: RepairForge + LandForge> Repairs for T {}
 
@@ -320,6 +323,10 @@ struct Place {
 
 impl Place {
     fn of(repo: Option<&str>) -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(place) = repo.and_then(Self::of_test) {
+            return Ok(place);
+        }
         let gitlab = current_gitlab_origin();
         let own = gitlab.as_ref().map(|origin| origin.project.as_str());
         let project = own.map_or_else(
@@ -330,8 +337,20 @@ impl Place {
         Ok(Self { project, gitlab })
     }
 
+    /// That of `project` on the forge of a test.
+    #[cfg(test)]
+    fn of_test(project: &str) -> Option<Self> {
+        let project = project.to_owned();
+        let gitlab = None;
+        TEST_REPAIRS.with_borrow(|forge| forge.is_some().then_some(Self { project, gitlab }))
+    }
+
     /// That of a project of a run.
     fn for_epic(project: &str, is_gitlab: bool) -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(place) = Self::of_test(project) {
+            return Ok(place);
+        }
         let gitlab = is_gitlab.then(|| {
             current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
         });
@@ -347,6 +366,14 @@ impl Place {
         now: i64,
         work: impl AsyncFnOnce(&dyn Repairs) -> Result<T, Failure>,
     ) -> Result<T, String> {
+        // In a runtime, as the real ones: what `work` calls must bear that (#10666).
+        #[cfg(test)]
+        if let Some(forge) = TEST_REPAIRS.with_borrow(Clone::clone) {
+            let runtime = larch_adapters::runtime::LarchRuntime::current_thread();
+            let runtime = runtime.map_err(|error| error.to_string())?;
+            let done = runtime.block_on(async { work(&*forge).await });
+            return done.map_err(|error| error.detail);
+        }
         let project = &self.project;
         let done = if let Some(origin) = &self.gitlab {
             let watch = lift_watch()?;
@@ -373,19 +400,11 @@ impl Place {
 /// # Errors
 /// Neither names a live process.
 pub fn session_process() -> Result<RecordedProcessIdentity, String> {
-    #[cfg(not(test))]
-    let host = SystemProcessIdentityHost::new();
-    // A test starts no `ps`: its sessions have these two processes.
-    #[cfg(test)]
-    let host = {
-        use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
-        let live = [FAKE_DAEMON_PID, FAKE_CHILD_PID].map(|pid| (pid, FakeProcess::Live));
-        FakeProcessHost::new(&live)
-    };
+    let host = process_host();
     [ENV_LARCH_CLAUDE_PID, ENV_CLAUDE_PID]
         .into_iter()
         .filter_map(bindings::env)
-        .find_map(|pid| live(&host, &pid))
+        .find_map(|pid| live(&*host, &pid))
         .ok_or_else(|| {
             format!(
                 "neither {ENV_LARCH_CLAUDE_PID} nor {ENV_CLAUDE_PID} names the session's process"

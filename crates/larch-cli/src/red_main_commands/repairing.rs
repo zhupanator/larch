@@ -273,6 +273,23 @@ fn prompt_text(claim: &Claim, number: u64, head: &str) -> String {
     )
 }
 
+/// Have a reviewer agree to `head` of the change `number`, a repair of this session.
+#[cfg(test)]
+pub fn agree(project: &str, number: u64, head: &str) {
+    let place = Place::of(Some(project)).expect("a place");
+    let (sessions, token) = Sessions::open(&place).expect("the sessions");
+    let claim = place.ask(now(), async |repair| repair.read_claim().await);
+    let claim = claim.expect("an answer").expect("a claim");
+    let reviewed = Reviewed {
+        change: number,
+        head: head.to_owned(),
+        generation: Claim::parse(&claim.text).expect("a record").generation,
+        rounds: 1,
+        agreed: true,
+    };
+    sessions.keep_reviewed(&token, &reviewed).expect("a review");
+}
+
 impl Sessions {
     fn reviewed(&self, token: &str) -> Reviewed {
         fs::read_to_string(self.directory.join(format!("{token}.d")).join(REVIEW_FILE))

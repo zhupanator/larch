@@ -17,7 +17,7 @@ use larch_core::{
         call::{CallId, Duty},
         conversation::{
             Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
-            Ran, Reply, RunsOn, Spent, State, Terms,
+            Ran, Reply, RunsOn, Silence, Spent, State, Terms,
         },
         ledger::bounded,
         material::earlier_file,
@@ -123,6 +123,17 @@ pub enum Ended<T> {
     Out(Out),
     /// This launch may have run and been paid for, and left no reply.
     Uncertain(Box<Launched>),
+}
+
+impl<T> Ended<T> {
+    /// How and why the reviewer gave no answer, so that another may take the work.
+    pub(super) fn silence(&self) -> Option<(Silence, &str)> {
+        match self {
+            Self::Failed(why) | Self::Out(Out::Unavailable(why)) => Some((Silence::Out, why)),
+            Self::Refused(why) => Some((Silence::Refused, why)),
+            _ => None,
+        }
+    }
 }
 
 /// What a launched call brought.
@@ -284,12 +295,13 @@ pub fn counting<T>(
 /// # Errors
 /// Another call runs in the conversation, or its record can't be read or
 /// written.
-pub fn miss(dir: &Path, call: &CallId, why: &str, refused: bool) -> Result<(), String> {
+pub fn miss(dir: &Path, call: &CallId, how: (Silence, &str)) -> Result<Missed, String> {
     let _held = held(dir)?;
     let kept = load(dir, CONVERSATION, &ConversationId::of(call))?;
     let mut conversation = kept.unwrap_or_else(|| Conversation::new(call));
-    conversation.miss(call, why, refused)?;
-    save(dir, CONVERSATION, &conversation)
+    let missed = conversation.miss(call, how)?;
+    save(dir, CONVERSATION, &conversation)?;
+    Ok(missed)
 }
 
 /// How the work `now` ended, which was asked for as `first`. Where that has an answer
@@ -304,9 +316,9 @@ pub(super) fn ended_as<T>(
     ended: Ended<T>,
 ) -> Result<Ended<T>, String> {
     if first != now
-        && let Ended::Failed(why) | Ended::Refused(why) | Ended::Out(Out::Unavailable(why)) = &ended
+        && let Some(how) = ended.silence()
     {
-        miss(dir, now, why, matches!(ended, Ended::Refused(_)))?;
+        miss(dir, now, how)?;
     }
     Ok(ended)
 }

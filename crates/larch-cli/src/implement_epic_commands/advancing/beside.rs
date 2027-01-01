@@ -382,10 +382,6 @@ impl Operation<'_> {
             let agreed = Ending::Agreed(lines.collect());
             return Ok(Some(Halt::Ends(known.outside.take().unwrap_or(agreed))));
         }
-        if matches!(stand, Stand::Refused(_)) {
-            // Its answer has this step advance again, and that the work asked for again.
-            child_panel::asked_operator(self.run, &made.step)?;
-        }
         Ok(Some(Halt::Ends(held_up(&looked, stand))))
     }
 }

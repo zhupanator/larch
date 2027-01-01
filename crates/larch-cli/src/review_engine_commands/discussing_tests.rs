@@ -965,6 +965,7 @@ mod review_engine_discussing_tests {
         let now = RefCell::new(0);
         let conversation = round.folder.path().join(CONVERSED);
         let waits = Waits {
+            run: "run-1",
             conversations: &|| {
                 let is_there = conversation.join("conversation.json").exists();
                 Ok(is_there.then(|| conversation.clone()).into_iter().collect())
@@ -1019,6 +1020,7 @@ mod review_engine_discussing_tests {
         round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
         let conversation = round.folder.path().join(CONVERSED);
         let waits = Waits {
+            run: "run-1",
             conversations: &|| {
                 let is_there = conversation.join("conversation.json").exists();
                 Ok(is_there.then(|| conversation.clone()).into_iter().collect())
@@ -1044,10 +1046,18 @@ mod review_engine_discussing_tests {
         assert!(matches!(ended, Ok((Negotiated::Nobody(_), false))));
         // The role at the first part, both parts of the stand-in, and the new attempts.
         assert_eq!(round.calls().len(), 2 + 3 + 4);
-        let ended = waits.through(is_out, || {
-            round.negotiate(&|_, _, request| Ok(all_repairs(request)))
-        });
-        assert_eq!(ended, Ok((Negotiated::Answered, false)));
+        let again = |waits: &Waits<'_>| {
+            waits.through(is_out, || {
+                round.negotiate(&|_, _, request| Ok(all_repairs(request)))
+            })
+        };
+        assert!(matches!(again(&waits), Ok((Negotiated::Nobody(_), false))));
+        assert_eq!(round.calls().len(), 0);
+        let waits = Waits {
+            run: "run-2",
+            ..waits
+        };
+        assert_eq!(again(&waits), Ok((Negotiated::Answered, false)));
         assert_eq!(round.calls().len(), 1);
     }
 

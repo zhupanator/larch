@@ -166,6 +166,15 @@ pub struct Missed {
     pub refused: Option<Refused>,
 }
 
+/// How a reviewer gave no answer to a work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Silence {
+    /// It can't be called, or its calls fail.
+    Out,
+    /// It answered, and its answers were refused.
+    Refused,
+}
+
 /// How far it is with a reviewer that answers, and whose answers are refused. Time
 /// doesn't repair them, so nobody waits for it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,9 +186,9 @@ pub enum Refused {
     /// [`Conversation::calls`] on.
     Again { from: usize },
     /// The answers of that set were refused too. Nobody asks it again before a person
-    /// says so or a new job begins.
+    /// says so or another run begins.
     Twice,
-    /// The operator was asked.
+    /// The operator was asked: what asks for it again has the answer.
     Asked,
 }
 
@@ -247,6 +256,18 @@ pub struct Call {
     /// takes its work.
     pub signed_out: bool,
     pub state: State,
+}
+
+impl Call {
+    /// Why its answer was refused, if that ended it.
+    fn refusal(&self) -> Option<&str> {
+        match &self.state {
+            State::Ended {
+                end: End::Refused { why },
+            } => Some(why),
+            _ => None,
+        }
+    }
 }
 
 /// One launch of a call: what may be paid for. It is on record before the
@@ -748,25 +769,24 @@ impl Conversation {
         Charge::Known(usage)
     }
 
-    /// Record that the reviewer of `call` gave no answer to that work, and `why`:
-    /// its answers were `refused`, or else it is out. Of several reasons the last one
-    /// stands.
+    /// Record that the reviewer of `call` gave no answer to that work, `how` and `why`.
+    /// Of several reasons the last one stands.
     ///
     /// # Errors
     /// Refuses a call of another conversation.
-    pub fn miss(&mut self, call: &CallId, why: &str, refused: bool) -> Result<(), String> {
+    pub fn miss(&mut self, call: &CallId, (how, why): (Silence, &str)) -> Result<Missed, String> {
         if ConversationId::of(call) != self.id {
             return Err(format!("{call} is no call of {}", self.id));
         }
         let before = self.missed.iter().find(|it| it.call == *call);
         let outage = before.and_then(|it| it.outage.clone());
-        let refused = match (before.and_then(|it| it.refused), refused) {
-            (None, true) => Some(Refused::Once),
-            (Some(Refused::Again { .. }), true) => Some(Refused::Twice),
+        let refused = match (before.and_then(|it| it.refused), how) {
+            (None, Silence::Refused) => Some(Refused::Once),
+            (Some(Refused::Again { .. }), Silence::Refused) => Some(Refused::Twice),
             (before, _) => before,
         };
         self.missed.retain(|it| it.call != *call);
-        self.missed.push(Missed {
+        let missed = Missed {
             call: call.clone(),
             why: why.to_owned(),
             // It is out again, or still.
@@ -775,8 +795,9 @@ impl Conversation {
                 ..it
             }),
             refused,
-        });
-        Ok(())
+        };
+        self.missed.push(missed.clone());
+        Ok(missed)
     }
 
     /// Who gave no answer to work that still has none. A judge is never waited for: its
@@ -832,11 +853,22 @@ impl Conversation {
         !once.is_empty()
     }
 
-    /// The same for work that was given up: a person has said so, or a new job begins.
-    pub fn take_up(&mut self, holds: impl Fn(&CallId) -> bool) {
-        let all = self.given_up().into_iter().map(|it| it.call.clone());
-        let all: Vec<CallId> = all.filter(holds).collect();
+    /// The same for work that was given up, as far as it [`Self::may_go_on`] in `run`.
+    pub fn take_up(&mut self, run: &str, holds: impl Fn(&CallId) -> bool) {
+        let all = self.given_up().into_iter();
+        let all = all.filter(|it| self.may_go_on(it, run) && holds(&it.call));
+        let all: Vec<CallId> = all.map(|it| it.call.clone()).collect();
         self.afresh(&all);
+    }
+
+    /// Whether what was given up as `one` may be asked for again in `run`: the operator
+    /// has answered, or another run asked last.
+    #[must_use]
+    pub fn may_go_on(&self, one: &Missed, run: &str) -> bool {
+        let own = self.calls.iter().rev();
+        let mut own = own.filter(|call| same_work(&call.id, &one.call));
+        let last = own.find_map(|call| call.executions.last());
+        one.refused == Some(Refused::Asked) || last.is_some_and(|last| last.run != run)
     }
 
     fn afresh(&mut self, whose: &[CallId]) {
@@ -919,27 +951,33 @@ impl Conversation {
     /// the reasons at that work, whoever answered.
     #[must_use]
     pub fn refused_before(&self, id: &CallId) -> Option<String> {
-        let why = |call: &Call| match &call.state {
-            State::Ended {
-                end: End::Refused { why },
-            } => Some(why.clone()),
-            _ => None,
-        };
-        let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
         let mut own = self.missed.iter().filter(|it| same_work(&it.call, id));
         let again = own.any(|it| {
             it.call.reviewer == id.reviewer && matches!(it.refused, Some(Refused::Again { .. }))
         });
         if !again {
-            return why(work().rfind(|call| call.id.attempt + 1 == id.attempt)?);
+            let before =
+                |call: &&Call| same_work(&call.id, id) && call.id.attempt + 1 == id.attempt;
+            return self
+                .calls
+                .iter()
+                .rfind(before)?
+                .refusal()
+                .map(str::to_owned);
         }
-        let mut all: Vec<String> = Vec::new();
-        for one in work().filter_map(why) {
-            if !all.contains(&one) {
-                all.push(one);
-            }
-        }
+        let all = self.reasons(id);
         (!all.is_empty()).then(|| all.join("; and another one: "))
+    }
+
+    /// The different reasons for which answers to the work of `id` were refused, whoever
+    /// gave them. They hold no text of an answer.
+    #[must_use]
+    pub fn reasons(&self, id: &CallId) -> Vec<&str> {
+        let mut all = Vec::new();
+        for call in self.calls.iter().filter(|call| same_work(&call.id, id)) {
+            all.extend(call.refusal().filter(|why| !all.contains(why)));
+        }
+        all
     }
 
     /// How the last attempt of the reviewer of `id` at that work ended.

@@ -14,7 +14,9 @@ mod grand_driver_tests {
             binding::Pace,
             bindings::set_test_processes,
             checkpoint::step_logs,
-            epic_driver::{dir, handed_back, keep, position, review_at, standing, turn_at},
+            epic_driver::{
+                dir, handed_back, keep, position, review_at, stand_file, standing, turn_at,
+            },
             epic_snapshot::folder,
             handles::{Holder, expand, make},
             one_owner::keep_mode,
@@ -733,31 +735,41 @@ mod grand_driver_tests {
         assert_eq!(host.jobs(), [FIRST, SECOND]);
     }
 
-    /// #10657: a round whose reviewers gave only answers that were refused has the
-    /// operator asked. The session's word that they answered makes the job again.
+    /// #10657: a round whose reviewers gave only answers that were refused. The command asks
+    /// the operator by itself, once, and nothing makes the job again before the answer. A
+    /// next job that breaks off says nothing of that question.
     #[test]
-    fn a_round_that_was_given_up_has_the_operator_asked() {
+    fn a_round_that_was_given_up_waits_for_the_operator() {
         let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
         freeze(&host);
         assert_eq!(host.next(), "wait -");
         let mut stand = Standing::held("no independent reviewer answered", Vec::new());
-        stand.ask = Some("round 1 can't go on. Shall they be asked again?".to_owned());
+        stand.ask = Some("round 1 can't go on".to_owned());
         keep(&host.run, &dir(&host.run, 1), "round-1", stand).expect("kept");
         host.end_job(FIRST, 1);
-        let lines = host.call(&[]);
-        assert_eq!(lines[0], format!("action judge {FIRST}"));
-        let asks = lines
-            .iter()
-            .find(|it| it.contains("waiting-add "))
-            .expect("a question");
-        let call = asks.split_once("by: ").expect("a call").1;
-        let (words, why) = call.split_once(" --why ").expect("why");
-        let words = words.split(' ').chain(["--why", why.trim_matches('"')]);
-        verb(&words.collect::<Vec<_>>()).expect("the question");
-        let rows = host.run.waiting().expect("rows");
-        assert!(rows[0].holds.is_empty() && rows[0].why.starts_with("round 1 can't"));
-        assert_eq!(host.after(&["--done", FIRST]), "wait -");
+        for _ in 0..2 {
+            assert_eq!(host.next(), "end operator");
+            let rows = host.run.waiting().expect("rows");
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].holds.is_empty() && rows[0].why == "round 1 can't go on");
+        }
+        let done = host.call_at(&Pace::fake(Host::now()), &["--done", FIRST]);
+        let why = done.expect_err("refused");
+        assert!(why.contains("waits for the operator's answer"), "{why}");
+        assert_eq!(host.jobs(), [FIRST]);
+        host.run.save_waiting(&[]).expect("settled");
+        assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs(), [FIRST, SECOND]);
+        // A person's answer takes longer than this test.
+        let kept = dir(&host.run, 1).join(stand_file("round-1"));
+        let before = std::time::SystemTime::now() - std::time::Duration::from_mins(1);
+        let kept = fs::File::options().write(true).open(kept).expect("kept");
+        kept.set_modified(before).expect("older");
+        host.end_job(SECOND, 1);
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], format!("action judge {SECOND}"));
+        assert_eq!(lines[1], "why the review is held: its job broke off");
+        assert_eq!(host.run.waiting().expect("rows").len(), 0);
     }
 
     /// Acceptance 6: its handle runs no verb that writes a state.

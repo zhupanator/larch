@@ -15,6 +15,7 @@ pub mod child_panel_tests {
         programs::{handed_on, set_test_programs},
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
+            child_panel::asked_operator,
             dispatch::{EFFECTS, Effects, LiveJob, NO_JOB, STARTED, starting},
             review_first_at,
         },
@@ -631,6 +632,47 @@ pub mod child_panel_tests {
         // The copy of the commits is one of the step's clones, and no record.
         assert!(!child.step_dir().join("review-1/commits").exists());
         assert!(child.step_dir().join("clones/review-commits-1").is_dir());
+    }
+
+    /// #10657: what was given up is the operator's question at each look, and no job begins,
+    /// until the hand-back with that very question is kept. Another session goes on too.
+    #[test]
+    fn a_question_is_asked_until_its_hand_back_is_kept() {
+        let mut child = Child::new();
+        let mumble = |child: &Child| {
+            for program in ["codex", "claude"] {
+                let says = [Call::Says("perhaps"); 4];
+                child.machine.panel.script(program, &says);
+            }
+        };
+        mumble(&child);
+        child.finds_nothing("sonnet", &child.head());
+        assert!(has(&child.first(), "STARTED first-1-1"));
+        assert_eq!(child.job().code, 0);
+        let question = |child: &Child| {
+            let looked = child.first();
+            assert!(!has(&looked, "STARTED "), "{:?}", looked.lines);
+            let mut asks = looked
+                .lines
+                .iter()
+                .filter_map(|it| it.strip_prefix("no review: "));
+            asks.next().expect("a question").to_owned()
+        };
+        let asked = question(&child);
+        assert!(
+            asked.contains("the search (round 1) by child-generic and"),
+            "{asked}"
+        );
+        asked_operator(&child.run, "s1", "escalate: infra another").expect("read");
+        assert_eq!(question(&child), asked, "nobody was asked");
+        let handback = format!("escalate: infra {asked}\n");
+        asked_operator(&child.run, "s1", &handback).expect("kept");
+        assert!(has(&child.first(), "STARTED first-1-"));
+        mumble(&child);
+        assert_eq!(child.job().code, 0);
+        assert_eq!(question(&child), asked);
+        child.next_session();
+        assert!(has(&child.first(), "STARTED first-1-"));
     }
 
     /// An owner may run the command as a background job of its own, which is then one of

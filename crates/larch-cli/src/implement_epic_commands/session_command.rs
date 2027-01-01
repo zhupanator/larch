@@ -461,6 +461,11 @@ impl Driver<'_> {
         if job_state(dir, &operation.job).is_some() {
             return Err(format!("{name} still runs: nothing was changed"));
         }
+        if self.waits_for_operator(step, dir, &operation)? {
+            return Err(format!(
+                "{name} waits for the operator's answer: nothing was changed"
+            ));
+        }
         if operation.verb == "chore" && chore_done(dir, &operation)? {
             let table = self.run.table()?;
             let state = super::named_step(&table, step)?.state;

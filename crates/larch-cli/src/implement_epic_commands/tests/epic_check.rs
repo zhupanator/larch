@@ -11,7 +11,10 @@ pub(super) mod epic_check_tests {
             binding::Pace,
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, handed_on, works},
-            epic_driver::{dir, open, position, review_at, stand_file, standing, take},
+            epic_driver::{
+                dir, name_of, open, position, review_at, stand_file, standing, take,
+                waits_for_answer,
+            },
             epic_resolution,
             epic_snapshot::{cycle_dir, folder, of_cycle, with_records},
             fell_short::{By, refusal, tell_owner},
@@ -26,7 +29,7 @@ pub(super) mod epic_check_tests {
             grand_tests::review_engine_grand_tests::{
                 a_round_by, brought, judged, kept, plays, positions, runs_on, wants,
             },
-            keeping_tests::review_engine_keeping_tests::ledger,
+            keeping_tests::review_engine_keeping_tests::ledger_of,
             local_findings::{Past, past},
             verifying::SUBJECT,
             verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks, wanted},
@@ -178,7 +181,8 @@ pub(super) mod epic_check_tests {
                 &self.args(),
                 &|review, begin, lost, tell| {
                     let judge = finds_one.then_some(self.judge);
-                    a_round_by(review, (begin, lost), tell, &|call, stage| {
+                    let own = name_of(&self.epic.run);
+                    a_round_by(review, (&own, begin, lost), tell, &|call, stage| {
                         launched.lock().expect("launched").push(call.to_string());
                         gone(away).unwrap_or_else(|| plays(call, stage, judge))
                     })
@@ -201,7 +205,7 @@ pub(super) mod epic_check_tests {
                     act(&Calls {
                         runs_on: &runs_on,
                         holds: &|_| Ok(true),
-                        ledger: ledger(),
+                        ledger: ledger_of(&name_of(&self.epic.run)),
                         lost,
                         begin,
                         launch: &|call, _, stage| {
@@ -358,11 +362,25 @@ pub(super) mod epic_check_tests {
             let ask = stand.ask.expect("a question");
             for said in [
                 &format!("{of} of cycle 1 of the epic's final review can't go on"),
-                "epic-generic and epic-generic-substitute (",
-                "conversation.json",
+                "epic-generic and epic-generic-substitute (refused: ",
+                "in reviews/",
             ] {
                 assert!(ask.contains(said), "{ask}");
             }
+            // Nobody is asked again before the operator has answered.
+            go();
+            assert_eq!(self.launched(), Vec::<String>::new());
+            let place = dir(run, 1);
+            for _ in 0..2 {
+                let stand = standing(run, &place, of).expect("read").expect("one");
+                let waits = waits_for_answer(run, &place, of, &stand, &ask);
+                assert_eq!(waits, Ok(true));
+                assert_eq!(run.waiting().expect("rows").len(), 1);
+            }
+            run.save_waiting(&[]).expect("settled");
+            let stand = standing(run, &place, of).expect("read").expect("one");
+            let waits = waits_for_answer(run, &place, of, &stand, &ask);
+            assert_eq!(waits, Ok(false));
             let told = run.read_kept("anomalies.md").expect("anomalies");
             assert!(!told.contains("reviewers out since "), "{told}");
         }

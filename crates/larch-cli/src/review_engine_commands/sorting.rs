@@ -18,7 +18,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         claims::{Claim, Inventory, Outcome, Sorting},
-        conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn},
+        conversation::{ATTEMPTS, Launch, Launched, Ran, RunsOn, Silence},
         panel::{Level, Panel, Reviewer, Right},
         record::{Record, RecordRef, write},
         sorting::{
@@ -525,7 +525,9 @@ fn ask<T>(
             }
             // Each failed call is on record.
             Ended::Failed(_) | Ended::Refused(_) => {}
-            Ended::Out(Out::Unavailable(why)) => miss(&dir, &call, &why, false)?,
+            Ended::Out(Out::Unavailable(why)) => {
+                miss(&dir, &call, (Silence::Out, &why))?;
+            }
             Ended::SignedOut | Ended::Out(Out::SignedOut) => {
                 return Ok(End::Halted(Sorted::SignedOut(call.reviewer)));
             }

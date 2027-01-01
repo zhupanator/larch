@@ -18,7 +18,7 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{self, ASSIGNED, ROLE, Standing, cycle_of, description},
+    grand_driver::{self, ASSIGNED, ROLE, cycle_of, description},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
@@ -324,10 +324,14 @@ impl Driver<'_> {
             let held = held.or_else(|| lacks.then_some(&whole));
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
-            if held.is_some() || !ended {
+            if let Some((why, ask)) = held.zip(stand.ask.as_ref()) {
+                if epic_driver::waits_for_answer(self.run, dir, of, &stand, ask)? {
+                    return Ok(Some(why.clone()));
+                }
+            } else if held.is_some() || !ended {
                 let why = held.map_or("its job broke off", String::as_str);
                 view.acts
-                    .push(self.held_act(cycle, (dir, &operation), why, &stand));
+                    .push(self.held_act(cycle, (dir, &operation), why, &stand.uncertain));
                 return Ok(Some(why.to_owned()));
             }
             remove_file_if_present(&dir.join(OPERATION_FILE))?;
@@ -359,13 +363,36 @@ impl Driver<'_> {
         Ok(None)
     }
 
+    /// Whether `operation`, a job of the cycle `key`, ended with a question that the operator
+    /// has not answered. It is asked here if it wasn't yet.
+    pub(super) fn waits_for_operator(
+        &self,
+        key: &str,
+        dir: &Path,
+        operation: &Operation,
+    ) -> Result<bool, String> {
+        if cycle_of(key).is_none() {
+            return Ok(false);
+        }
+        for of in epic_driver::works(dir)? {
+            let stand = standing(self.run, dir, &of)?.unwrap_or_default();
+            let own = mtime(&dir.join(epic_driver::stand_file(&of))) >= Some(operation.started);
+            if let Some(ask) = stand.ask.as_ref().filter(|_| own)
+                && epic_driver::waits_for_answer(self.run, dir, &of, &stand, ask)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Tell the session what keeps the round. Its `--done` has the job made again.
     fn held_act(
         &self,
         cycle: u8,
         (dir, operation): (&Path, &Operation),
         why: &str,
-        stand: &Standing,
+        uncertain: &[larch_core::review_engine::conversation::Launched],
     ) -> Act {
         let (run, name, verb) = (self.run_dir(), operation.name(), &operation.verb);
         let mut lines = vec![format!("why the review is held: {}", one_line(why))];
@@ -378,13 +405,7 @@ impl Driver<'_> {
                 "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>', for an issue that no longer exists or has nothing to do with the epic"
             ));
         }
-        lines.extend(stand.ask.iter().map(|ask| {
-            format!(
-                "ask the operator first, by: waiting-add --run {run} --kind question --holds - --why \"{}\"",
-                one_line(ask)
-            )
-        }));
-        lines.extend(stand.uncertain.iter().map(|one| {
+        lines.extend(uncertain.iter().map(|one| {
             format!(
                 "command {verb} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
             )
@@ -396,7 +417,7 @@ impl Driver<'_> {
             ));
         }
         lines.push(format!(
-            "then session --run {run} --done {name}, once that is put right or answered: it goes on from the records"
+            "then session --run {run} --done {name}, once that is put right: it goes on from the records"
         ));
         Act::new(Kind::Judge, &name, "-", lines)
     }

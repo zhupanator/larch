@@ -7,7 +7,7 @@
 use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
-    conversation::{Launched, Missed, RunsOn, SPENT, TAKES_PART},
+    conversation::{Launched, Missed, RunsOn, SPENT, Silence, TAKES_PART},
     left::Gap,
     panel::{Panel, Reviewer, Right},
     subject::Party,
@@ -78,7 +78,7 @@ pub fn cover<T: AsRef<CallId>>(
         return Err(format!("{call}: not a reviewer's own work"));
     }
     let why = if with.attempts[0] == 0 {
-        (SPENT.to_owned(), false)
+        (Silence::Out, SPENT.to_owned())
     } else {
         match attempt(call, first, with, drive)? {
             Ok(covered) => return Ok(covered),
@@ -105,9 +105,9 @@ pub fn cover<T: AsRef<CallId>>(
     };
     with.panel.asked(&stand_in)?;
     let why = if with.takes_part.contains(&stand_in.reviewer) {
-        (TAKES_PART.to_owned(), false)
+        (Silence::Out, TAKES_PART.to_owned())
     } else if with.attempts[1] == 0 {
-        (SPENT.to_owned(), false)
+        (Silence::Out, SPENT.to_owned())
     } else {
         match attempt(&stand_in, second, with, drive)? {
             Ok(covered) => return Ok(covered),
@@ -121,20 +121,14 @@ pub fn cover<T: AsRef<CallId>>(
 fn record(
     with: &Cover<'_>,
     call: &CallId,
-    (why, refused): (String, bool),
+    (how, why): (Silence, String),
 ) -> Result<Missed, String> {
-    miss(with.dir, call, &why, refused)?;
-    Ok(Missed {
-        call: call.clone(),
-        why,
-        outage: None,
-        refused: None,
-    })
+    miss(with.dir, call, (how, &why))
 }
 
-/// How the work went, or that it gave no answer, so that another may take the work: why,
-/// and whether its answers were refused.
-type Tried<T> = Result<Covered<T>, (String, bool)>;
+/// How the work went, or that it gave no answer, so that another may take the work: how
+/// and why.
+type Tried<T> = Result<Covered<T>, (Silence, String)>;
 
 fn attempt<T: AsRef<CallId>>(
     call: &CallId,
@@ -157,8 +151,8 @@ fn attempt<T: AsRef<CallId>>(
             })?;
             Ok(Covered::Answered { answer, instead_of })
         }
-        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Err((why, false)),
-        Ended::Refused(why) => Err((why, true)),
+        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Err((Silence::Out, why)),
+        Ended::Refused(why) => Err((Silence::Refused, why)),
         Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
         Ended::Stopped => Ok(Covered::Stopped),
         Ended::NotLaunched(why) => Ok(Covered::NotLaunched(why)),

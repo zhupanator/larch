@@ -24,6 +24,7 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
+        epic_driver,
         evidence_gate::{demands_at, put_on_record},
         ledger::not_cancelled,
         named_step,
@@ -165,13 +166,16 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
     Ok(inputs.is_some_and(|it| it.is_whole()))
 }
 
-/// Record that the operator is asked about what the review of `step` gave up: the next
-/// job asks for it again.
+/// Record, where the kept `handback` of `step` asks the operator about what its review gave
+/// up, that it does: what goes on after that has the answer.
 ///
 /// # Errors
 /// A record that can't be read or written.
-pub fn asked_operator(run: &Run, step: &str) -> Result<(), String> {
-    told(&Round::of(run, step)?.given_up()?)
+pub fn asked_operator(run: &Run, step: &str, handback: &str) -> Result<(), String> {
+    let round = Round::of(run, step)?;
+    let all = round.given_up()?;
+    let asks = !all.is_empty() && handback.contains(&one_line(&question(&round.what(), &all)));
+    if asks { told(&all) } else { Ok(()) }
 }
 
 fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
@@ -333,13 +337,13 @@ impl<'a> Round<'a> {
     }
 
     /// `stand`, or the question for the operator where nobody reviews since every answer
-    /// was refused. Once it was asked, this is called again with the answer.
+    /// was refused and nobody has answered yet.
     fn or_refused(&self, stand: Stand) -> Result<Stand, String> {
         if !matches!(stand, Stand::NoReviewer(_)) {
             return Ok(stand);
         }
         let all = self.given_up()?;
-        Ok(if all.iter().any(|it| !it.asked) {
+        Ok(if all.iter().any(|it| !it.goes_on) {
             Stand::Refused(question(&self.what(), &all))
         } else {
             stand
@@ -353,7 +357,9 @@ impl<'a> Round<'a> {
     fn given_up(&self) -> Result<Vec<GivenUp>, String> {
         let root = self.root();
         let all = self.keeper(&root).conversations()?;
-        Ok(given_up(all, &|call| self.holds(call)))
+        given_up(all, &epic_driver::name_of(self.run), &|call| {
+            self.holds(call)
+        })
     }
 
     /// The reviewers by id, each with what it runs on, then the stand-ins.

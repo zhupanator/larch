@@ -1052,8 +1052,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let line = line.unwrap_or_else(|| panic!("{lines:?}"));
         for said in [
             "the review of step s1 can't go on",
-            "child-generic and child-generic-substitute",
-            "conversation.json",
+            ") by child-generic and child-generic-substitute (refused: ",
+            "in reviews/s1/child-generic/whole.",
         ] {
             assert!(line.contains(said), "{line}");
         }

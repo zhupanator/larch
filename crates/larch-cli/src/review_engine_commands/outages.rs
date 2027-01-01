@@ -9,16 +9,19 @@
 //!
 //! A reviewer whose answers are refused is not out, and time doesn't help it (#10657).
 //! Once those of everybody who may do a work were refused, each has one more set of
-//! attempts, at once. After that the work is given up until the next job, which a
-//! person's answer or a new start brings.
+//! attempts, at once. After that the work is given up until a person has answered, or
+//! another run begins.
 
-use super::driving::{CONVERSATION, change, written};
+use super::{
+    driving::{CONVERSATION, change, written},
+    keeping::REVIEWS,
+};
 use jiff::Timestamp;
 use larch_core::{
     implement_epic::parse_utc,
     review_engine::{
-        call::CallId,
-        conversation::{Conversation, Refused},
+        call::{CallId, Duty},
+        conversation::Conversation,
         subject::Party,
     },
 };
@@ -36,8 +39,14 @@ const NAP_SECONDS: u64 = 5;
 /// Told who is out, and since when.
 type Tell<'a> = dyn Fn(&[Party], &str) -> Result<(), String> + 'a;
 
+/// How many reasons for a refusal the operator's question has, and how long one may be.
+const REASONS: usize = 3;
+const REASON_CHARS: usize = 160;
+
 /// How a job waits for its reviewers.
 pub struct Waits<'a> {
+    /// The run that the job is of.
+    pub run: &'a str,
     /// The directories of the conversations that the job has calls in.
     pub conversations: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
     /// Whether the work of this call holds the review. A child's proposer doesn't.
@@ -67,10 +76,10 @@ impl Waits<'_> {
     ) -> Result<(T, bool), String> {
         let began = (self.now)();
         let mut told = None;
-        // One that a job before waited for, or gave up, is tried at once.
+        // One that a job before waited for is tried at once.
         self.each(|conversation| {
             conversation.renew();
-            conversation.take_up(self.holds);
+            conversation.take_up(self.run, self.holds);
         })?;
         loop {
             let stood = goes()?;
@@ -83,8 +92,11 @@ impl Waits<'_> {
                 }
                 continue;
             }
-            // What was answered and still lacks something is no outage, nor is what was
-            // refused again.
+            // Whoever else is out: without the operator's answer nothing is complete.
+            if !given_up((self.conversations)()?, self.run, self.holds)?.is_empty() {
+                return Ok((stood, false));
+            }
+            // What was answered and still lacks something is no outage.
             let Some((who, since)) = self.out()? else {
                 return Ok((stood, false));
             };
@@ -145,51 +157,100 @@ impl Waits<'_> {
         Ok(since.map(|since| (who, since)))
     }
 
+    /// Change each conversation. One that can't be read is told by the work that needs it,
+    /// and stops no other one here. A change that can't be kept ends the job.
     fn each(&self, mut act: impl FnMut(&mut Conversation)) -> Result<(), String> {
-        for dir in (self.conversations)()? {
-            // As in `out`.
-            let _ = change(&dir, &mut act);
-        }
-        Ok(())
+        let all = (self.conversations)()?.into_iter();
+        let mut read = all.filter(|dir| written::<Conversation>(&dir.join(CONVERSATION)).is_ok());
+        read.try_for_each(|dir| change(&dir, &mut act))
     }
 }
 
-/// A work that was given up: who gave only answers that were refused, and the
-/// directory with these and the reasons.
+/// What was given up in one conversation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GivenUp {
-    pub who: Vec<Party>,
+    /// Who gave only answers that were refused, at which work and why, in words.
+    pub told: String,
+    /// The directory with these answers.
     pub dir: PathBuf,
-    /// Whether the operator was asked about it.
-    pub asked: bool,
+    /// Whether it may be asked for again.
+    pub goes_on: bool,
 }
 
 /// What of the work that `holds` the review was given up, in the directories
-/// `conversations`. One that can't be read is told by the work that needs it.
-#[must_use]
-pub fn given_up(conversations: Vec<PathBuf>, holds: &dyn Fn(&CallId) -> bool) -> Vec<GivenUp> {
+/// `conversations`, as the `run` sees it.
+///
+/// # Errors
+/// A record that can't be read: it could hide such work.
+pub fn given_up(
+    conversations: Vec<PathBuf>,
+    run: &str,
+    holds: &dyn Fn(&CallId) -> bool,
+) -> Result<Vec<GivenUp>, String> {
     let mut all = Vec::new();
     for dir in conversations {
-        let Ok(Some(conversation)) = written::<Conversation>(&dir.join(CONVERSATION)) else {
+        let Some(conversation) = written::<Conversation>(&dir.join(CONVERSATION))? else {
             continue;
         };
         let own = conversation.given_up();
         let own: Vec<_> = own.into_iter().filter(|it| holds(&it.call)).collect();
-        if !own.is_empty() {
-            let mut who: Vec<Party> = own.iter().map(|it| it.call.reviewer.clone()).collect();
-            who.sort();
-            who.dedup();
+        let mut works: Vec<(String, Vec<&str>, String)> = Vec::new();
+        for one in &own {
+            let (work, who) = (work_of(&one.call), one.call.reviewer.as_str());
+            match works.iter_mut().find(|it| it.0 == work) {
+                Some((_, all, _)) => all.push(who),
+                None => works.push((work, vec![who], shortened(&conversation.reasons(&one.call)))),
+            }
+        }
+        if !works.is_empty() {
+            let works = works.iter().map(|(work, who, why)| {
+                format!("{work} by {} (refused: {why})", who.join(" and "))
+            });
             all.push(GivenUp {
-                who,
-                asked: own.iter().all(|it| it.refused == Some(Refused::Asked)),
+                told: works.collect::<Vec<_>>().join(", "),
+                goes_on: own.iter().all(|it| conversation.may_go_on(it, run)),
                 dir,
             });
         }
     }
-    all
+    Ok(all)
 }
 
-/// Record that the operator was asked about each of `all`.
+fn work_of(call: &CallId) -> String {
+    let what = match call.duty {
+        Duty::Search => "the search",
+        Duty::Sort | Duty::Join => "the sorting",
+        Duty::Position | Duty::Discuss => "the positions",
+        Duty::Check => "the check of repairs",
+        Duty::Confirm => "the confirmation",
+    };
+    let part = if call.part > 1 {
+        format!(", part {}", call.part)
+    } else {
+        String::new()
+    };
+    // In brackets, so that `name_rounds` leaves it: this is no round of the step's files.
+    format!("{what} (round {}{part})", call.place.round)
+}
+
+/// The first [`REASONS`] of `reasons`, each cut to [`REASON_CHARS`].
+fn shortened(reasons: &[&str]) -> String {
+    let cut = |why: &&str| {
+        let mut text: String = why.chars().take(REASON_CHARS).collect();
+        if text.len() < why.len() {
+            text.push('…');
+        }
+        text
+    };
+    let mut shown: Vec<String> = reasons.iter().take(REASONS).map(cut).collect();
+    if reasons.len() > REASONS {
+        shown.push(format!("and {} more", reasons.len() - REASONS));
+    }
+    shown.join("; ")
+}
+
+/// Record that the operator was asked about each of `all`, and that what comes next has
+/// the answer.
 ///
 /// # Errors
 /// A record that can't be read or written.
@@ -198,15 +259,16 @@ pub fn told(all: &[GivenUp]) -> Result<(), String> {
 }
 
 /// The question for the operator about `all`, in the work `what`. It can be shown on the
-/// epic, so it quotes no answer and no reason.
+/// epic: it quotes no answer, and names the folder from [`REVIEWS`] on, since a whole path
+/// is left out there.
 #[must_use]
 pub fn question(what: &str, all: &[GivenUp]) -> String {
     let each = all.iter().map(|one| {
-        let who: Vec<String> = one.who.iter().map(ToString::to_string).collect();
-        format!("{} ({})", who.join(" and "), one.dir.display())
+        let from = one.dir.iter().skip_while(|part| *part != REVIEWS);
+        format!("{}, in {}", one.told, from.collect::<PathBuf>().display())
     });
     format!(
-        "{what} can't go on: each answer was refused for its form or content, also after new attempts, of {}. The folder has the answers, and the reasons in {CONVERSATION}. Shall they be asked again?",
+        "{what} can't go on: each answer was refused, also after new attempts: {}. That folder has the answers. Once this is answered, they are asked again.",
         each.collect::<Vec<_>>().join("; ")
     )
 }

@@ -37,7 +37,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
-        outages::{given_up, question},
+        outages::{given_up, question, told},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -184,7 +184,8 @@ pub(super) fn standing(run: &Run, dir: &Path, of: &str) -> Result<Option<Standin
     Ok(kept)
 }
 
-fn name_of(run: &Run) -> String {
+/// The name of the run's directory.
+pub(super) fn name_of(run: &Run) -> String {
     let name = run.dir.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -604,12 +605,40 @@ pub(super) fn through_outages(
             let kept = standing(run, dir, of)?;
             now.questions = kept.map_or_else(Vec::new, |it| it.questions);
         } else if now.outage {
-            let all = given_up(every_conversation(&reviews)?, &|_| true);
+            let all = given_up(every_conversation(&reviews)?, &name_of(run), &|_| true)?;
             now.ask = (!all.is_empty()).then(|| question(what, &all));
         }
         Ok(now)
     });
     left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
+}
+
+/// Whether the work `of` of the cycle in `dir`, which ended with the question `ask`, still
+/// waits for the operator. It is asked here, once. With the row gone the next job asks for
+/// the work again.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn waits_for_answer(
+    run: &Run,
+    dir: &Path,
+    of: &str,
+    stand: &Standing,
+    ask: &str,
+) -> Result<bool, String> {
+    let Some(reference) = &stand.asked else {
+        let mut now = stand.clone();
+        now.asked = Some(super::waitlist::ask_once(run, &[], ask)?);
+        keep(run, dir, of, now)?;
+        return Ok(true);
+    };
+    if run.waiting()?.iter().any(|row| row.reference == *reference) {
+        return Ok(true);
+    }
+    let reviews = epic_snapshot::folder(run).join(REVIEWS);
+    let all = given_up(every_conversation(&reviews)?, &name_of(run), &|_| true)?;
+    told(&all)?;
+    Ok(false)
 }
 
 /// Keep where the work `of` stands `now` with what was decided, and tell it.

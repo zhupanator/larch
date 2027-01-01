@@ -21,7 +21,7 @@ use larch_core::review_engine::{
     asking::{REQUEST, Request, files},
     call::{CallId, Duty},
     claims::Inventory,
-    conversation::{ATTEMPTS, Launched, Ran, RunsOn},
+    conversation::{ATTEMPTS, Launched, Ran, RunsOn, Silence},
     discussion::{Discussion, Given, Table},
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
@@ -126,17 +126,16 @@ fn of_request(mut brought: Brought, stage: &Path, request: &Request) -> Brought 
     brought
 }
 
-/// Record that nobody answers for a role: `call` gave no answer for `why`, by being
-/// `refused` or out. Where that is its stand-in, the role gave none before, and may be
+/// Record that nobody answers for a role: `call` gave no answer for `why`, and `how`. Where that is its stand-in, the role gave none before, and may be
 /// the first one to do so now.
 fn both_out(
     dir: &Path,
-    (call, why, refused): (&CallId, &str, bool),
+    (call, how, why): (&CallId, Silence, &str),
     role: &CallId,
 ) -> Result<(), String> {
-    miss(dir, call, why, refused)?;
+    miss(dir, call, (how, why))?;
     if call.stands_for.is_some() && missed(dir, role)?.is_none() {
-        miss(dir, role, "it gave no answer before", refused)?;
+        miss(dir, role, (how, "it gave no answer before"))?;
     }
     Ok(())
 }
@@ -458,7 +457,7 @@ impl<'a> Held<'a> {
                     let brought = launch(call, chosen, stage)?;
                     Ok(of_request(brought, stage, request))
                 })?;
-                let refused = matches!(ended, Ended::Refused(_));
+                let how = ended.silence().map_or(Silence::Out, |(how, _)| how);
                 match ended {
                     Ended::Answered(positions) => {
                         taken.push(positions);
@@ -470,14 +469,14 @@ impl<'a> Held<'a> {
                     | Ended::Out(Out::Unavailable(gone))
                         if out.is_none() && stand_in.is_some() =>
                     {
-                        miss(with.conversation, &call, &gone, refused)?;
+                        miss(with.conversation, &call, (how, &gone))?;
                         keep(self.dir, &left, gone.as_bytes())?;
                         (why, out, replaced) = (Some(gone), Some(instead()), true);
                     }
                     Ended::Failed(why)
                     | Ended::Refused(why)
                     | Ended::Out(Out::Unavailable(why)) => {
-                        both_out(with.conversation, (&call, &why, refused), &own[at])?;
+                        both_out(with.conversation, (&call, how, &why), &own[at])?;
                         return Ok(Negotiated::Nobody(why));
                     }
                     Ended::Stopped => return Ok(Negotiated::Stopped),

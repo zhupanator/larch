@@ -4,7 +4,7 @@ mod review_engine_conversation_tests {
         call::{CallId, Duty},
         conversation::{
             Began, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Next, Ran,
-            Reply, RunsOn, Spent, State, Terms,
+            Reply, RunsOn, Silence, Spent, State, Terms,
         },
         panel::Setup,
         record::{read, write},
@@ -290,7 +290,7 @@ mod review_engine_conversation_tests {
         );
         made(&mut conversation, &check(2), refused("no end"), "s1", &used);
         conversation
-            .miss(&check(1), "no end", false)
+            .miss(&check(1), (Silence::Out, "no end"))
             .expect("missed");
         let old = write(&conversation).expect("written");
         assert!(!old.contains("\"once\""), "{old}");
@@ -299,7 +299,7 @@ mod review_engine_conversation_tests {
         assert!(!old.ask_again(|_| true) && old.given_up().is_empty());
 
         conversation
-            .miss(&check(1), "no end", true)
+            .miss(&check(1), (Silence::Refused, "no end"))
             .expect("missed");
         assert_eq!(conversation.outages(), Vec::<&_>::new());
         assert!(!conversation.ask_again(|_| false), "it holds nothing");
@@ -312,14 +312,21 @@ mod review_engine_conversation_tests {
         assert_eq!(began, Began::Lost);
 
         conversation
-            .miss(&check(1), "no end", true)
+            .miss(&check(1), (Silence::Refused, "no end"))
             .expect("missed");
         assert_eq!(conversation.given_up().len(), 1);
+        let twice = conversation.clone();
         conversation.told();
         let mut kept: Conversation = reads(&write(&conversation).expect("written"));
         assert_eq!(kept, conversation);
         assert!(!kept.ask_again(|_| true));
-        kept.take_up(|_| true);
+        kept.take_up("run-1", |_| true);
+        assert_eq!(kept.given_up().len(), 0);
+        // Nobody was asked about it, but another run goes on with it.
+        let mut kept = twice;
+        kept.take_up("run-1", |_| true);
+        assert_eq!(kept.given_up().len(), 1);
+        kept.take_up("run-2", |_| true);
         assert!(kept.given_up().is_empty() && kept.is_renewed(&check(1)));
     }
 
@@ -625,7 +632,7 @@ mod review_engine_conversation_tests {
             .end(&check, End::Refused { why }, None)
             .expect("refused");
         conversation
-            .miss(&check, "private text", false)
+            .miss(&check, (Silence::Out, "private text"))
             .expect("missed");
         let shown = write(&conversation.without_output()).expect("written");
         assert!(!shown.contains("private text"), "{shown}");

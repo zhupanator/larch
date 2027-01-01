@@ -105,6 +105,9 @@ pub struct Standing {
     /// The question for the operator, where only they can have it go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    /// The row of the waiting list that asks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
 }
 
 impl Standing {

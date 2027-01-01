@@ -5421,6 +5421,7 @@ pub(super) mod github_run_forge_tests {
                 head: APPROVAL_HEAD,
                 authorization: &authorization,
                 still_authorized: still,
+                may_send: &|| Ok(()),
                 merge: &merge,
                 settings: &settings,
             })

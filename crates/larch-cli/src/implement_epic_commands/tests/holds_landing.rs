@@ -15,7 +15,6 @@ mod holds_landing_tests {
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, Failure, FailureKind, ForgeKind, MergeResult},
-        grants::hold_entry,
         operator_answers::{Answered, lift_suffix, render_answered},
         origins::HOLD,
         table::WaitingKind,
@@ -36,8 +35,6 @@ mod holds_landing_tests {
     enum Hold {
         Row,
         Word,
-        /// The operator's hold as it is kept between two sessions.
-        Entry,
     }
 
     /// Give the run a loop: its directory.
@@ -62,11 +59,6 @@ mod holds_landing_tests {
                     add_word(dir, HOLD, "u1", "Stop, zebra-quartz.").expect("a word");
                     "blocked it is held: the session hasn't read the operator's hold w1"
                 }
-                Self::Entry => {
-                    let text = hold_entry("u1", "Stop, zebra-quartz.");
-                    fs::write(dir.join("answers.md"), text).expect("answers");
-                    "blocked it is held: no session has read the operator's hold"
-                }
             }
         }
 
@@ -80,7 +72,6 @@ mod holds_landing_tests {
                     assert_ne!(text, read);
                     fs::write(file, read).expect("read");
                 }
-                Self::Entry => fs::remove_file(dir.join("answers.md")).expect("told"),
             }
         }
     }
@@ -111,7 +102,7 @@ mod holds_landing_tests {
     #[test]
     fn a_hold_at_any_read_stops_the_merge_until_it_ends() {
         for kind in KINDS {
-            for hold in [Hold::Row, Hold::Word, Hold::Entry] {
+            for hold in [Hold::Row, Hold::Word] {
                 let mut stopped = 0;
                 for skip in 0.. {
                     let (world, pr) = agreed(kind, "held");
@@ -131,9 +122,6 @@ mod holds_landing_tests {
                         Hold::Row => "blocked it is held: q1",
                         Hold::Word => {
                             "blocked it is held: the session hasn't read the operator's hold w1"
-                        }
-                        Hold::Entry => {
-                            "blocked it is held: no session has read the operator's hold"
                         }
                     };
                     assert_eq!(lines.last().map(String::as_str), Some(named), "{hold:?}");
@@ -217,7 +205,7 @@ mod holds_landing_tests {
     #[test]
     fn what_can_not_be_read_stops_the_merge() {
         for kind in KINDS {
-            for file in ["waiting.tsv", "words.tsv", "answers.md", "run.tsv", "loop"] {
+            for file in ["waiting.tsv", "words.tsv", "run.tsv", "loop"] {
                 let (world, _) = agreed(kind, "unread");
                 let dir = in_loop(&world);
                 let (run, file) = (world.run.dir.clone(), file.to_owned());
@@ -287,6 +275,96 @@ mod holds_landing_tests {
         }
     }
 
+    /// The same of one that somebody else put there, whatever the landing waits for.
+    #[test]
+    fn a_held_landing_takes_out_what_others_put_in_the_queue() {
+        for kind in KINDS {
+            for hold in [Hold::Row, Hold::Word] {
+                let (world, pr) = agreed(kind, "theirs");
+                let dir = in_loop(&world);
+                world.forge.state().queued.insert(pr.clone());
+                let run = world.run.clone();
+                at(&world, ("read_change", 1), move || {
+                    hold.begin(&run, &dir);
+                });
+                let lines = landed(&world);
+                let last = lines.last().expect("a line");
+                assert!(last.starts_with("blocked it is held: "), "{lines:?}");
+                assert!(!world.forge.state().queued.contains(&pr));
+                assert!(!sent(&world));
+            }
+        }
+    }
+
+    /// A read that fails is made again, and a landing that stops watching the queue takes
+    /// its PR out: no hold would.
+    #[test]
+    fn a_landing_leaves_no_pr_in_the_queue() {
+        for kind in KINDS {
+            for failures in [1, 9, 0] {
+                let (world, pr, _) = queued(kind);
+                let forge = world.forge.clone();
+                at(&world, ("merge", 0), move || {
+                    let failure = Failure::new(FailureKind::Timeout, "no answer");
+                    let all = std::iter::repeat_n(failure, failures).collect();
+                    let refusals = &mut forge.state().refusals;
+                    refusals.insert("read_change".to_owned(), all);
+                });
+                let clones = FakeWorkspace::default();
+                let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
+                let lines = block_on(landing);
+                if failures == 9 {
+                    assert!(lines.is_err(), "{lines:?}");
+                } else {
+                    let lines = lines.expect("landed");
+                    let timeout = format!("red {pr} timeout");
+                    assert!(lines.last().expect("a line").starts_with(&timeout));
+                }
+                assert!(!world.forge.state().queued.contains(&pr));
+            }
+        }
+    }
+
+    /// Behavior 5: a landing under a hold says what became of the merge sent before.
+    #[test]
+    fn a_merge_sent_before_the_hold_is_told() {
+        for kind in KINDS {
+            for known in [true, false] {
+                let (world, pr) = agreed(kind, "before");
+                let dir = in_loop(&world);
+                let unknown = MergeResult::Unknown("no answer".to_owned());
+                let sent = [unknown.clone(), unknown].into();
+                world.forge.state().merges.insert(pr.clone(), sent);
+                let lines = landed(&world);
+                let last = lines.last().expect("a line");
+                assert!(last.starts_with("blocked merge outcome unknown"), "{last}");
+
+                Hold::Word.begin(&world.run, &dir);
+                if known {
+                    let mut state = world.forge.state();
+                    let change = state.changes.get_mut(&pr).expect("pr");
+                    change.state = ChangeState::Merged;
+                    change.merge_commit = Some("c".repeat(40));
+                    drop(state);
+                }
+                let lines = landed(&world);
+                let told = format!("too-late {pr}: it is held: ");
+                let told: Vec<_> = lines.iter().filter(|it| it.starts_with(&told)).collect();
+                assert_eq!(told.len(), 1, "{lines:?}");
+                let what = if known {
+                    "but its merge came first"
+                } else {
+                    "but a merge of it had been sent"
+                };
+                assert!(told[0].ends_with(what), "{told:?}");
+                assert_eq!(
+                    lines.last().is_some_and(|it| it.ends_with("merged s1")),
+                    known
+                );
+            }
+        }
+    }
+
     /// A list that can't be read takes it out too.
     #[test]
     fn an_unread_list_takes_the_pr_out_of_the_merge_queue() {
@@ -345,7 +423,7 @@ mod holds_landing_tests {
                     .collect();
                 assert_eq!(told.len(), 1 + usize::from(refused), "{lines:?}");
                 assert_eq!(
-                    told[0].contains("but the forge keeps it in its merge queue: "),
+                    told[0].contains("but it may still be in the forge's merge queue: "),
                     refused,
                     "{lines:?}"
                 );

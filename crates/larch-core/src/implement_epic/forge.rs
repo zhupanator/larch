@@ -969,17 +969,22 @@ pub struct LiftMerge {
 pub type StillAuthorized<'a> =
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> + Send + Sync + 'a;
 
+/// The caller's last look, right before the merge is sent: `Ok` while it may be, else why
+/// not (#10708). It asks no forge.
+pub type MaySend<'a> = dyn Fn() -> Result<(), String> + Send + Sync + 'a;
+
 /// One call of [`RunForge::merge_lifting_approval`].
 ///
 /// The PR at its agreed head, what authorizes the lift, the check made again
-/// just before the privileged call, the landing's merge choice, and the lift
-/// settings.
+/// just before the privileged call, the one made right before the merge in it, the landing's
+/// merge choice, and the lift settings.
 #[derive(Clone, Copy)]
 pub struct LiftRequest<'a> {
     pub change: &'a str,
     pub head: &'a str,
     pub authorization: &'a Authorization,
     pub still_authorized: &'a StillAuthorized<'a>,
+    pub may_send: &'a MaySend<'a>,
     pub merge: &'a LiftMerge,
     pub settings: &'a super::lift::LiftSettings,
 }

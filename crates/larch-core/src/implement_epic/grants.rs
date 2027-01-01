@@ -322,19 +322,10 @@ pub fn grant_entry(grant: &str, projects: &str, words: &str) -> String {
     format!("#### grant {grant}\n\nProjects: {projects}\n\nWords: {words}\n\n")
 }
 
-/// The `answers.md` entry of the hold of `input` given between sessions.
+/// The `answers.md` entry that an earlier larch made of the hold of `input`.
 #[must_use]
 pub fn hold_entry(input: &str, words: &str) -> String {
-    format!("{}Words: {words}\n\n", hold_head(input))
-}
-
-/// How the entry of any hold starts.
-pub const HOLD_HEAD: &str = "#### hold\n\nInput: ";
-
-/// The start of the hold of `input`'s entry, which no other entry has.
-#[must_use]
-pub fn hold_head(input: &str) -> String {
-    format!("{HOLD_HEAD}{input}\n\n")
+    format!("#### hold\n\nInput: {input}\n\nWords: {words}\n\n")
 }
 
 /// Why the earlier grant `id`, in other words than the instruction, lifts

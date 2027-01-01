@@ -1083,6 +1083,24 @@ fn unread_again(pr: &str, why: &str) -> Next {
     Next::Done(Some(Landing::Blocked(format!("{pr}{UNREAD_AGAIN}{why}"))))
 }
 
+/// The end of the pass by what [`held`] says of the step right before the merge of `pr`.
+fn held_back(run: &Run, row: &Step, pr: &str) -> Option<Next> {
+    match held(run, row) {
+        Ok(why) => why.map(|why| Next::Done(Some(Landing::Blocked(why)))),
+        Err(why) => Some(unread_again(pr, &why)),
+    }
+}
+
+/// The last look right before a lift sends the merge of `pr`: `stopped` gets what ends the
+/// pass.
+fn may_send(run: &Run, row: &Step, pr: &str, stopped: &Mutex<Option<Next>>) -> Result<(), String> {
+    let Some(next) = held_back(run, row, pr) else {
+        return Ok(());
+    };
+    *stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+    Err("something holds the step".to_owned())
+}
+
 /// The end of a landing whose merge call failed for certain.
 fn merge_call_failed(failure: &Failure) -> Landing {
     Landing::Blocked(if failure.kind == FailureKind::Moved {
@@ -1112,6 +1130,8 @@ pub(super) fn is_too_late(line: &str) -> bool {
 pub(super) const NO_RESULT: &str = "its landing has no result: ";
 pub(super) const PR_UNREAD: &str = " can't be read: ";
 const QUEUED: &str = " is queued at ";
+/// Why a landing takes a PR out of the merge queue that it stops watching.
+const UNWATCHED: &str = "its landing ends";
 /// How a line begins that says what a hold could no longer stop.
 const TOO_LATE: &str = "too-late ";
 const CHANGE_UNREAD: &str = "its change can't be read: ";
@@ -1495,17 +1515,27 @@ impl Lander<'_> {
         // The queue took it: the outcome is now its merge or its removal.
         self.sent_known()?;
         let start = self.pace.now();
+        let mut unread = 0;
         loop {
             let hold = held(self.run, self.row);
             let is_out = match &hold {
                 Ok(None) => false,
                 Ok(Some(why)) | Err(why) => self.leaves_queue(&attempt.pr, why).await?,
             };
-            let change = self
-                .forge
-                .read_change(&attempt.pr)
-                .await
-                .map_err(|error| error.to_string())?;
+            let change = match self.forge.read_change(&attempt.pr).await {
+                Ok(change) => change,
+                // Nobody else would take it out of the queue at a hold.
+                Err(_) if unread < limits::LANDING_TRIES => {
+                    unread += 1;
+                    self.pace.sleep(limits::CI_POLL_SECONDS).await;
+                    continue;
+                }
+                Err(failure) => {
+                    self.leaves_queue(&attempt.pr, UNWATCHED).await?;
+                    return Err(failure.to_string());
+                }
+            };
+            unread = 0;
             match (change.state, &change.mergeable) {
                 (ChangeState::Merged, _) if change.head != attempt.expected => {
                     return Ok(Next::Elsewhere);
@@ -1541,6 +1571,7 @@ impl Lander<'_> {
                 return Ok(Next::Done(hold?.map(Landing::Blocked)));
             }
             if self.queue_waited(start) {
+                self.leaves_queue(&attempt.pr, UNWATCHED).await?;
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
                     status: "timeout".to_owned(),
@@ -1558,9 +1589,29 @@ impl Lander<'_> {
             return Ok(true);
         };
         self.too_late(&format!(
-            "{pr}: {why}, but the forge keeps it in its merge queue: {failure}"
+            "{pr}: {why}, but it may still be in the forge's merge queue: {failure}"
         ))?;
         Ok(false)
+    }
+
+    /// At the end of a landing that didn't merge all of its PRs, `merged`: where something
+    /// holds the step, say which merge had been sent, and take each other PR out of the
+    /// queue, whoever put it there.
+    async fn let_go(&mut self, merged: &BTreeSet<String>) -> Result<(), String> {
+        let (Ok(Some(why)) | Err(why)) = held(self.run, self.row) else {
+            return Ok(());
+        };
+        for pr in self.step.mr.clone() {
+            if merged.contains(&pr) {
+                continue;
+            }
+            if self.pending(&pr)?.is_some() {
+                self.too_late(&format!("{pr}: {why}, but a merge of it had been sent"))?;
+            } else if self.forge.queued(&pr).await != Ok(false) {
+                self.leaves_queue(&pr, &why).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether a queue wait begun at `start` has used up the CI wait's limit.
@@ -2177,7 +2228,7 @@ impl Lander<'_> {
         if let Some(next) = target_stands(forge, run, step, pr).await? {
             return Ok(Some(next));
         }
-        Ok(held(run, row)?.map(|why| Next::Done(Some(Landing::Blocked(why)))))
+        Ok(held_back(run, row, pr))
     }
 
     /// The forge's privileged call for `attempt` at its head (#9204), the PR,
@@ -2213,7 +2264,7 @@ impl Lander<'_> {
         }
         self.sending(attempt, false)?;
         // What the last look under the approvals lock ended the pass with.
-        let stopped = std::sync::Mutex::new(None);
+        let stopped = Mutex::new(None);
         let halt = self.halt;
         let report = {
             let step = &self.step;
@@ -2248,6 +2299,7 @@ impl Lander<'_> {
                     head,
                     authorization,
                     still_authorized: still,
+                    may_send: &|| may_send(run, row, pr, stopped),
                     merge: &merge,
                     settings: &settings,
                 })
@@ -2483,6 +2535,45 @@ impl Lander<'_> {
             "tries {}",
             limits::LANDING_TRIES
         ))))
+    }
+
+    /// Land `pr` at `head`, and add it to `merged` where it is: how that ended, its `head`
+    /// line, and whether it merged now.
+    async fn land_pr(
+        &mut self,
+        pr: &str,
+        head: &str,
+        merged: &mut BTreeSet<String>,
+    ) -> Result<(Option<Landing>, String, bool), String> {
+        let mut attempt = Attempt {
+            pr: pr.to_owned(),
+            expected: head.to_owned(),
+            agreed: head.to_owned(),
+            merge_commit: None,
+            sent: false,
+            target: self.pre.targets.remove(pr),
+            settled: None,
+            waived: BTreeSet::new(),
+            absence: None,
+            stale_start: None,
+            advances: 0,
+            refused: Vec::new(),
+        };
+        // A merge still to be checked is checked even when this read fails.
+        let before = match self.forge.read_change(pr).await {
+            Ok(change) => Some(change.state),
+            Err(_) if self.pending(pr)?.is_some() => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        let end = self.land_one(&mut attempt).await?;
+        self.ended.insert(pr.to_owned(), attempt.expected.clone());
+        let commit = attempt.merge_commit.as_deref();
+        if commit.is_some() {
+            merged.insert(pr.to_owned());
+        }
+        let line = format!("head {pr} {} {}", attempt.expected, commit.unwrap_or("-"));
+        let now = before != Some(ChangeState::Merged) && commit.is_some();
+        Ok((end, line, now))
     }
 
     /// Adopt a head the landing didn't expect: as rule 11 judges it.
@@ -2939,8 +3030,11 @@ async fn land_held(
         ]);
     }
     // Protocol 2 checks what the step waits for again under the lock: a
-    // blocker can be added, or taken back, while the landing waited.
-    if let Some(why) = held(run, row)? {
+    // blocker can be added, or taken back, while the landing waited. Under a hold it still
+    // settles what was sent before, and no pass on an open PR goes on.
+    if let Some(why) = held(run, row)?
+        && !holding::is_held(&why)
+    {
         return Ok(vec![Landing::Blocked(why).line(&name)]);
     }
     let mut lander = Lander {
@@ -2969,42 +3063,26 @@ async fn land_held(
     let mut outcome = lander.recover(pr).await?;
     let mut heads = Vec::new();
     let mut merged_any = false;
+    let mut merged = BTreeSet::new();
     for (pr, head) in step.mr.iter().zip(&step.head) {
         if outcome.is_some() {
             break;
         }
         halt.check()?;
-        let mut attempt = Attempt {
-            pr: pr.clone(),
-            expected: head.clone(),
-            agreed: head.clone(),
-            merge_commit: None,
-            sent: false,
-            target: lander.pre.targets.remove(pr),
-            settled: None,
-            waived: BTreeSet::new(),
-            absence: None,
-            stale_start: None,
-            advances: 0,
-            refused: Vec::new(),
+        let (end, line, now) = match lander.land_pr(pr, head, &mut merged).await {
+            Ok(of_pr) => of_pr,
+            Err(why) => {
+                lander.let_go(&merged).await?;
+                return Err(why);
+            }
         };
-        // A merge still to be checked is checked even when this read fails.
-        let before = match forge.read_change(pr).await {
-            Ok(change) => Some(change.state),
-            Err(_) if lander.pending(pr)?.is_some() => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        let end = lander.land_one(&mut attempt).await?;
-        lander.ended.insert(pr.clone(), attempt.expected.clone());
-        merged_any |= before != Some(ChangeState::Merged) && attempt.merge_commit.is_some();
-        heads.push(format!(
-            "head {pr} {} {}",
-            attempt.expected,
-            attempt.merge_commit.as_deref().unwrap_or("-")
-        ));
+        merged_any |= now;
+        heads.push(line);
         outcome = end;
     }
-    if outcome.is_none() {
+    if outcome.is_some() {
+        lander.let_go(&merged).await?;
+    } else {
         outcome = lander.keep_landed().await?;
     }
     let logged = protocol::logs_conflicts(table.protocol);

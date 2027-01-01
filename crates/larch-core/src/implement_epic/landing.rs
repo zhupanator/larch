@@ -487,7 +487,7 @@ pub async fn settle_merge(
 /// Take `pr` out of the merge queue: done only once the forge, read again, says so.
 ///
 /// # Errors
-/// Why it is still in the queue, or may be.
+/// Why it may still be in the queue.
 pub async fn leave_queue(forge: &dyn RunForge, pr: &str) -> Result<(), Failure> {
     let taken = forge.dequeue(pr).await;
     if !forge.queued(pr).await? {

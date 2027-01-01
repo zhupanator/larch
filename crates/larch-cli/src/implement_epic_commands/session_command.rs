@@ -16,6 +16,7 @@ use super::{
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
     cleaning, debugging, deciding_alone, declined, dispatch, handles, holding,
+    landing::MERGE_SENT,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -2612,8 +2613,12 @@ impl Driver<'_> {
         }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
-        // Its landing would end at once. The inbox tells of a hold, or that it can't be read.
-        if line == "land" && !matches!(holding::holds(self.run, &table, row), Ok(None)) {
+        // Its landing would end at once, and the inbox tells of the hold. One that sent a
+        // merge before says what became of it.
+        if line == "land"
+            && holding::holds(self.run, &table, row)?.is_some()
+            && !dir.join(MERGE_SENT).exists()
+        {
             return Ok(false);
         }
         let verb = match line {

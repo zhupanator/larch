@@ -532,6 +532,7 @@ pub async fn admin_merge(
     } else {
         count_lift(&count, head)
     };
+    let answer = answer.and_then(|()| (request.may_send)());
     let answer = match answer {
         Ok(()) => {
             let sent = forge

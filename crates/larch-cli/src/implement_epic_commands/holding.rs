@@ -8,7 +8,6 @@ use super::{
 };
 use larch_core::implement_epic::{
     evidence::Evidence,
-    grants::HOLD_HEAD,
     operator_answers::{self, Answered},
     origins::{HOLD, WORDS, parse_words},
     scheduler,
@@ -60,13 +59,7 @@ pub(super) fn unread(dir: &Path) -> Result<Option<String>, String> {
     }
     let words = parse_words(&read_ledger(&dir.join(WORDS))?)?;
     let word = (words.iter()).find(|word| word.kind == HOLD && word.done == "-");
-    if let Some(word) = word {
-        let why = format!("the session hasn't read the operator's hold {}", word.word);
-        return Ok(Some(why));
-    }
-    // One given between two sessions is told to the next one at its start.
-    let given = read_ledger(&dir.join("answers.md"))?.contains(HOLD_HEAD);
-    Ok(given.then(|| "no session has read the operator's hold".to_owned()))
+    Ok(word.map(|word| format!("the session hasn't read the operator's hold {}", word.word)))
 }
 
 /// Whether a landing of `step` asked `row` itself: the approval, or the lift of it, that

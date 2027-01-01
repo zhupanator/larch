@@ -1309,6 +1309,47 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
+    /// The same right before the merge, in the lift itself, and of a list that can't be read.
+    #[test]
+    fn a_hold_during_a_lift_stops_its_merge() {
+        use crate::implement_epic_commands::origins::add_word;
+        for kind in KINDS {
+            let during = match kind {
+                ForgeKind::GitHub => "post_comment",
+                ForgeKind::GitLab => "save_title",
+            };
+            for is_read in [true, false] {
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+                let dir = lifting.world.scratch().join("loop");
+                let hold = move || {
+                    if is_read {
+                        add_word(&dir, "hold", "u1", WORDS).expect("a word");
+                    } else {
+                        fs::write(dir.join("words.tsv"), "no list\n").expect("damaged");
+                    }
+                };
+                at_call(&lifting.world.forge, during, 0, Box::new(hold));
+                let lines = lifting.land();
+                let end = last(&lines);
+                let why = if is_read {
+                    "blocked it is held: ".to_owned()
+                } else {
+                    format!(
+                        "blocked {} can't be read again before its merge: ",
+                        lifting.pr
+                    )
+                };
+                assert!(end.starts_with(&why), "{kind:?}: {end}");
+                let calls = lifting.calls();
+                let merges = calls.iter().filter(|it| it.starts_with("merge "));
+                assert_eq!(merges.count(), 0, "{kind:?}: {calls:?}");
+                let file = lifting.world.scratch().join("loop").join("words.tsv");
+                fs::remove_file(file).expect("no word");
+                assert_eq!(last(&lifting.land()), "merged s1");
+            }
+        }
+    }
+
     #[test]
     fn a_revocation_after_the_second_read_is_caught_just_before_the_call() {
         for kind in KINDS {

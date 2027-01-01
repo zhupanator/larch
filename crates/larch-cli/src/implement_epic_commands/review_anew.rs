@@ -5,7 +5,10 @@
 //! that land a repair stay what they are, steps of the epic. What the epic shows of the
 //! lost review is handed to the new one.
 
-use super::{Run, epic_snapshot::folder, progress, recording::StateLock, steps, write_atomic};
+use super::{
+    Run, epic_snapshot::folder, progress, recording::StateLock, repair_children::of_lost_review,
+    steps, write_atomic,
+};
 use crate::review_engine_commands::child_rounds::names;
 use larch_core::{
     implement_epic::{
@@ -196,6 +199,7 @@ pub(super) fn again(run: &Run, at: Position) -> Result<(), String> {
     set_aside(&folder, review)?;
     {
         let _lock = StateLock::take(run, "repairs")?;
+        of_lost_review(run, review)?;
         let mut table = run.table()?;
         for step in &mut table.steps {
             step.note = retired(&step.note, review);

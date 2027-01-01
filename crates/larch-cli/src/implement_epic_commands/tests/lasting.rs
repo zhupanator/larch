@@ -43,7 +43,7 @@ mod lasting_tests {
     impl Whole {
         /// The session breaks off, the machine loses the loop's temporary folder, and with
         /// `all` what larch's state directory has of the epic too. A new loop has the epic.
-        fn loses_its_folder(&mut self, next: &'static str, all: bool) {
+        pub(in super::super) fn loses_its_folder(&mut self, next: &'static str, all: bool) {
             let n = self.host.run.session().0;
             self.ends();
             self.forgets(all);
@@ -98,7 +98,7 @@ mod lasting_tests {
         }
 
         /// All that the forge shows, or showed at any time.
-        fn public(&self) -> String {
+        pub(in super::super) fn public(&self) -> String {
             let forge = &self.host.looped.world.forge;
             let issues = format!("{:?}", forge.state().issues);
             let changes = format!("{:?}", forge.state().changes);

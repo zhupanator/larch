@@ -386,6 +386,11 @@ larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tes
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::two_missing_hand_backs_keep_what_is_left	github	0.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::continuations_are_checked_wherever_they_come_from	github	0.43 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::the_ledger_records_each_end	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::a_text_that_is_gone_starts_no_owner_on_github	github	a whole epic that loses its folder
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::a_text_that_is_gone_starts_no_owner_on_gitlab	github	a whole epic that loses its folder
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::the_rest_of_a_repair_gets_the_text	github	a whole epic up to its repair
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::what_is_private_outlives_the_folder_on_github	github	a whole epic that loses its folder
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::what_is_private_outlives_the_folder_on_gitlab	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::machine_places::machine_places_tests::a_total_of_one_closes_two_epics_on_github	github	two whole epics from their first children to their closing
 larch-cli/larch_cli	implement_epic_commands::tests::machine_places::machine_places_tests::a_total_of_one_closes_two_epics_on_gitlab	github	two whole epics from their first children to their closing
 larch-cli/larch_cli	implement_epic_commands::tests::merge_in::merge_in_tests::a_conflict_lists_both_paths_and_pushes_nothing	github	0.23 s of processor time

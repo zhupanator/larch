@@ -20,6 +20,7 @@ use crate::review_engine::{
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
+    material::AGAIN,
     record::Record,
     repairs::{Answer, Due, Fix, Repairs, Shown, inset},
     settled::Settlement,
@@ -495,7 +496,7 @@ pub fn confirmed(
     Ok(all)
 }
 
-/// The one thing that a checker raises again, for its note: a defect of `known`, whose
+/// The one thing that a checker raises again, for its brief: a defect of `known`, whose
 /// claims are in `all`. `raised.md` doesn't tell what the discussion confirmed.
 #[must_use]
 pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
@@ -511,11 +512,11 @@ pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
         return text;
     }
     format!(
-        "\n## What to raise again\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
+        "\n{AGAIN}\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
     )
 }
 
-/// The smaller defects that an earlier check named, for the note of the next one.
+/// The smaller defects that an earlier check named, for the brief of the next one.
 #[must_use]
 pub fn already_named(noted: &[String]) -> String {
     if noted.is_empty() {

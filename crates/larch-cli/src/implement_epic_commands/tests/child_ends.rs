@@ -90,6 +90,36 @@ mod child_ends_tests {
         }
     }
 
+    /// A rule's change that is, or may be, about security stays on this machine, as does
+    /// any of a step that repairs a private finding. The step goes on, and the run says
+    /// that there is one.
+    #[test]
+    fn a_private_change_of_a_rule_stays_here() {
+        for (kind, by_words) in KINDS.into_iter().zip([true, false]) {
+            let app = names(kind).app;
+            let host = at_work(kind, &["a"]);
+            let file = rule(&host);
+            if by_words {
+                let text = RULE.replace("It cost a table here", "An attacker gets in by it");
+                fs::write(&file, text).expect("the rule");
+            } else {
+                fs::write(host.step_dir("a").join("private-C1-R1-F1.md"), "x").expect("private");
+            }
+            let before = host.looped.world.forge.state().issues.len();
+            for (turn, next) in [("a", "wake a.2"), ("a.2", "wake a.3")] {
+                if turn != "a" {
+                    host.started(turn, "id-a", "a own");
+                }
+                answers(&host, "a", "more", &format!("found: rule {app} {file}"));
+                assert_eq!(host.next(), next);
+            }
+            assert_eq!(host.looped.world.forge.state().issues.len(), before);
+            let told = fs::read_to_string(host.run.dir.join("anomalies.md")).expect("told");
+            assert_eq!(told.matches("stays on this machine").count(), 1, "{told}");
+            assert!(told.contains("step a") && !told.contains("login"), "{told}");
+        }
+    }
+
     /// What an owner wrote about its own repository goes to no other project.
     #[test]
     fn a_rule_of_another_project_is_not_filed() {
@@ -176,6 +206,29 @@ mod child_ends_tests {
             answers(&host, "c", "more", "left: none");
             assert_eq!(host.next(), "wake c.2");
         }
+    }
+
+    /// Everyone who reads the epic reads a question. One whose reason is, or may be,
+    /// about security says where that is, and holds its step all the same.
+    #[test]
+    fn a_question_on_a_rule_tells_nothing_private() {
+        let host = at_work(ForgeKind::GitHub, &["a"]);
+        let file = rule(&host);
+        let text = RULE.replace("It cost a table here", "An attacker gets in by it");
+        fs::write(&file, text).expect("the rule");
+        answers(&host, "a", "escalate", &format!("escalate: rule {file}"));
+        host.next();
+        let rows = host.run.waiting().expect("rows");
+        let [row] = &rows[..] else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(row.holds, ["a"]);
+        assert!(
+            row.why.contains("rule.md of the step's directory"),
+            "{}",
+            row.why
+        );
+        assert!(!row.why.contains("attacker") && !row.why.contains("login"));
     }
 
     /// What the command can't file stays the session's, with why.

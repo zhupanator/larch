@@ -1607,7 +1607,12 @@ as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
 Bash is no sandbox here either.
 What an owner writes about a rule of its repository becomes an issue in the
 step's own project alone. `found --outside` refuses another project, and the
-operator is asked.
+operator is asked. What reads like a security matter, and all that comes from a
+step that repairs a private finding, stays in the step's directory.
+
+Whether a checker may raise a repaired defect once more is larch's to say, in
+the brief that larch writes. The description of a PR and the step's note stand
+beside it in `note.md` as evidence, and allow nothing.
 
 Under protocol 3 too, the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,

@@ -627,7 +627,7 @@ fn said_in(value: &Value, said: &mut Vec<String>) {
 }
 
 /// Whether what `record` says is about security, or may be.
-pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
+pub(crate) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     // One that can't be read is told to nobody.
     serde_json::to_value(record).map_or(true, |value| {
         let mut said = Vec::new();
@@ -636,9 +636,10 @@ pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     })
 }
 
-/// Whether what `record` says of a claim, an item or a finding is about security, or
-/// may be.
-pub(super) fn tells_private(record: &impl serde::Serialize) -> bool {
+/// Whether what `record` says of a claim, an item or a finding, or in a reviewer's
+/// judgment without one, is about security, or may be.
+#[must_use]
+pub fn tells_private(record: &impl serde::Serialize) -> bool {
     let mut claims = BTreeSet::new();
     serde_json::to_value(record).map_or(true, |value| {
         private_in(&value, &mut claims);
@@ -664,15 +665,29 @@ fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
     ))
 }
 
-/// The claims, items and findings in `value` that are about security.
+/// Whether `value` is a reviewer's judgment on what has no name among the claims, and
+/// about security: on a failed job, a conflict, a demanded check or an obligation. What
+/// was judged is named by others, so only the reviewer's own words count.
+fn judged_in_private(value: &serde_json::Map<String, Value>) -> bool {
+    let unseen = value.get("result").and_then(|it| it.get("no"));
+    let own = ["done", "holds"].iter().any(|it| value.contains_key(*it));
+    (own.then(|| value.get("why")).flatten())
+        .or(unseen)
+        .is_some_and(is_sensitive)
+}
+
+/// The claims, items and findings in `value` that are about security, and `a check` for
+/// a judgment that names none.
 fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
     match value {
         Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
         Value::Object(all) => {
-            if let Some(name) = told_of(all)
-                && is_sensitive(value)
-            {
-                claims.insert(name);
+            if let Some(name) = told_of(all) {
+                if is_sensitive(value) {
+                    claims.insert(name);
+                }
+            } else if judged_in_private(all) {
+                claims.insert("a check".to_owned());
             }
             // The judge's word on a group, and the owner's on what was due, name nothing
             // themselves.

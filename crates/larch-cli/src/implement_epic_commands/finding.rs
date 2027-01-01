@@ -8,11 +8,12 @@ pub mod sorted;
 use super::{
     FoundArgs, Outcome, Repairs, Run, Verb,
     checkpoint::unadopt,
+    debugging::hold_run,
     epic_driver,
     recording::StateLock,
-    repair_children::keep_text,
+    repair_children::{has_private, keep_text},
     room::{Unfiled, unfiled},
-    steps::question_reads,
+    steps::{add_anomaly, question_reads},
     waitlist::add_row_locked,
     write_atomic,
 };
@@ -24,6 +25,7 @@ use larch_core::implement_epic::{
     },
     landed::digest,
     ops::add_step,
+    sorting::record::is_private,
     sync::NotChild,
     table::{ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, list, project_of},
     utc_now,
@@ -136,6 +138,10 @@ async fn file_outside(
         run.epic(),
         digest(body)
     );
+    let told = format!("{}\n{body}", args.title);
+    if is_private(&told, []) || has_private(run, &args.step)? {
+        return kept_outside(run, args, body);
+    }
     let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
     let own = FoundArgs {
         run: run.dir.clone(),
@@ -159,6 +165,30 @@ async fn file_outside(
     let target = checked.target.as_deref();
     let (line, _) = file(forge, (run, &own), kind, &redacted(&text)?, target).await?;
     Ok(Outcome::ok(vec![line]))
+}
+
+/// Keep in the step's directory what goes to no forge, since it is about security, or the
+/// step repairs a private finding. `anomalies.md` says once that the step has such work.
+fn kept_outside(run: &Run, args: &FoundArgs, body: &str) -> Verb {
+    let text = format!("{}\n\n{}\n", args.title.trim(), body.trim());
+    let file = run
+        .step_dir(&args.step)?
+        .join(format!("outside-{}.md", digest(&text)));
+    write_atomic(&file, &text)?;
+    let what = format!(
+        "Work that step {} found outside the epic is not filed: it stays on this machine",
+        args.step
+    );
+    let _lock = hold_run(run)?;
+    if !run.read_kept("anomalies.md")?.contains(&what) {
+        let place = "the `outside-` files of the step's directory";
+        add_anomaly(run, &what, place, "the step went on", "- it may be private")?;
+    }
+    Ok(Outcome::ok(vec![format!(
+        "private {}: not filed, kept in {}",
+        args.step,
+        file.display()
+    )]))
 }
 
 /// Check that the description has room for the step before its issue is filed;

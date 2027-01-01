@@ -1672,6 +1672,26 @@ mod review_engine_discussion_tests {
         assert_eq!(choice(&settled.expect("written")).repair(), Some("way d"));
     }
 
+    /// A repair goes with its claim: one that was proposed for another item has to be
+    /// written out, as a demand has.
+    #[test]
+    fn a_repair_is_named_from_the_items_own_claims() {
+        let mut talk = Talk::grand_of(2);
+        let other = simple("C1-R1-B002", "no defect");
+        for label in ["repair", "adequate"] {
+            let named = |claim: u8| {
+                let line = format!("{label}: as B00{claim}.1\n");
+                wants("blocking", &line) + &other
+            };
+            talk.refused(PEER, 1, &named(2), "no repair shown");
+        }
+        talk.say(
+            PEER,
+            1,
+            &(wants("blocking", "repair: as B001.1\n") + &other),
+        );
+    }
+
     #[test]
     fn a_reference_to_no_repair_is_refused() {
         let mut talk = Talk::grand();

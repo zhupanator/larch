@@ -10,8 +10,10 @@
 //! told in records of its own, which name it by its [`Reference`].
 
 use super::{
-    epic_snapshot::is_kept_private, fell_short::FellShort, phases::LIMIT,
-    sorting::record::is_private, table::project_of,
+    fell_short::FellShort,
+    phases::LIMIT,
+    sorting::record::{is_private, told_in_private},
+    table::project_of,
 };
 use crate::review_engine::{
     claims::Inventory,
@@ -619,13 +621,8 @@ fn settled_private(
     if let Settled::Repair { condition, .. } = &item.outcome {
         strings(&json(&sources.condition(condition)?)?, &mut texts);
     }
-    for claim in &item.claims {
-        if let Some(claim) = sources.inventory.claim(&claim.claim) {
-            if claim.kept || claim.carried.iter().any(is_kept_private) {
-                return Ok(true);
-            }
-            strings(&json(claim)?, &mut texts);
-        }
+    if told_in_private(sources.inventory, item.claims.iter().map(|it| &it.claim)) {
+        return Ok(true);
     }
     for record in &settlement.positions {
         let given = (sources.positions)(record).map_err(|fault| fault.to_string())?;

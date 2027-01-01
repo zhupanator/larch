@@ -11,7 +11,8 @@ use super::{
     write_atomic,
 };
 use larch_core::implement_epic::{
-    brief::span_words, found::AGAINST_NONE, landed::digest, table::one_line,
+    brief::span_words, found::AGAINST_NONE, landed::digest, sorting::record::is_private,
+    table::one_line,
 };
 use std::{fmt::Write as _, path::Path};
 
@@ -106,14 +107,19 @@ pub(super) fn settle(
         ])?;
         done.lines.join(" ")
     } else {
-        let quoted: String = one_line(body).chars().take(QUOTED).collect();
-        ask_once(
-            run,
-            &[step.to_owned()],
-            &format!(
+        // The epic shows a question to all its readers.
+        let question = if is_private(&text, []) {
+            format!(
+                "May step {step} change a rule of its repository? Its owner says that nothing within the rule meets the step's purpose, and why is only on the run's machine: {} of the step's directory",
+                path.file_name().unwrap_or_default().display()
+            )
+        } else {
+            let quoted: String = one_line(body).chars().take(QUOTED).collect();
+            format!(
                 "May step {step} change a rule of its repository? {title}. Its owner says that nothing within the rule meets the step's purpose: {quoted}"
-            ),
-        )?
+            )
+        };
+        ask_once(run, &[step.to_owned()], &question)?
     };
     let _ = writeln!(settled, "{key}{}", one_line(&end));
     write_atomic(&dir.join(SETTLED), &settled)?;

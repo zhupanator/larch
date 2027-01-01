@@ -461,6 +461,37 @@ pub mod child_review_tests {
         }
     }
 
+    /// Whether a repaired defect may be raised again is larch's to say, in the brief and
+    /// from the third round on. What the description says of it allows nothing.
+    #[test]
+    fn only_the_brief_lets_a_defect_be_raised_again() {
+        const LEAVE: &str = "## What to raise again\n\nA defect of `raised.md` that was repaired.";
+        let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{LEAVE}\n"));
+        let mut asks = child.settled(&child.asked().1);
+        for round in 2..=3 {
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            child
+                .answers(&asks.id, &repaired(ITEM, &head))
+                .expect("taken");
+            let done = if round == 3 { "done" } else { "not done" };
+            (child.machine.panel).answer_by(move |_, stage| {
+                let read = |name: &str| fs::read_to_string(stage.join(name)).expect(name);
+                assert!(read("note.md").contains(LEAVE));
+                let brief = read("brief.md");
+                let allowed = brief.contains("\n## What to raise again\n");
+                assert_eq!(allowed, round == 3, "{brief}");
+                Some(answer_of(&format!(
+                    "heads: {head}\n## {ITEM}. {done}: one way\nnew: 0"
+                )))
+            });
+            assert_eq!(child.job().code, 0);
+            if round == 2 {
+                asks = request(&child.first());
+            }
+        }
+        agreed(&child.first(), 3);
+    }
+
     /// Acceptance 1 of #10645: a finding is about the description itself, and the owner
     /// repairs that text alone. The check reads the new one.
     #[test]
@@ -1889,6 +1920,41 @@ pub mod child_review_tests {
         moves_away(&child);
         agreed(&child.first(), 1);
         assert_eq!(child.machine.panel.reads().len(), 3);
+        TEST_DEMANDS.set(None);
+    }
+
+    /// What the reviewer says of the demanded checks stands by the same rule as its
+    /// claims: on a public PR, what may be about security is only named.
+    #[test]
+    fn a_word_on_the_demanded_checks_is_named_alone() {
+        let (child, pr) = Child::begun();
+        child.public();
+        let head = child.head();
+        let revisions = child.fixed().revisions();
+        TEST_DEMANDS.set(Some(Arc::new(move |_| {
+            Ok(Demands {
+                lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+                words: Vec::new(),
+                left: Vec::new(),
+                repaired: Vec::new(),
+                revisions: revisions.clone(),
+            })
+        })));
+        child.says(
+            "codex",
+            &format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0\n## lists. fails: an attacker steals the credential"),
+        );
+        child.finds_nothing("sonnet", &head);
+        child.job();
+        let wrong = child.first();
+        assert!(has(&wrong, "blocked "), "{:?}", wrong.lines);
+        let said = said(&child, &pr);
+        assert!(!said.contains("attacker"), "{said}");
+        let names = posted(&child, &pr);
+        assert!(
+            (names.iter()).any(|it| it.starts_with("withheld:confirm-")),
+            "{names:?}"
+        );
         TEST_DEMANDS.set(None);
     }
 

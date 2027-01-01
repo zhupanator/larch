@@ -2,7 +2,7 @@
 mod review_engine_sorting_tests {
     use super::super::{
         call::{CallId, Duty},
-        claims::{Group, Inventory, Outcome, Proposal, Sorting},
+        claims::{Group, Inventory, Outcome, Proposal, Same, Sorting},
         decision::{Decision, Line},
         panel::Panel,
         record::{RecordRef, write},
@@ -621,6 +621,38 @@ mod review_engine_sorting_tests {
             assert!(private("child-generic", text), "{text}");
         }
         assert!(!private("child-generic", "Situation: a cut file"));
+    }
+
+    /// What the judge said of a claim counts for its issue as it does for the record:
+    /// also of one that it joined to another, and of what it had decided before.
+    #[test]
+    fn every_word_of_the_judge_counts_for_an_issue() {
+        const TOLD: &str = "an attacker gets in";
+        let decided_as = |fact: &str| Outcome::Decided {
+            decision: Decision::FileOlder,
+            fact: fact.to_owned(),
+        };
+        for (why, was, private) in [
+            ("one place", "x", false),
+            (TOLD, "x", true),
+            ("one place", TOLD, true),
+        ] {
+            let both = (1..=2).map(|it| proposal("a", it, "src/a.rs:1", "Situation: x"));
+            let mut inventory = decided(both.collect(), &[Decision::FileOlder]);
+            let Sorting::Ended { groups, same, .. } = &mut inventory.sorting else {
+                panic!("not ended");
+            };
+            groups[0].claims = vec![id(1), id(2)];
+            same.push(Same {
+                claim: id(2),
+                of: id(1),
+                why: why.to_owned(),
+                was: Some(decided_as(was)),
+            });
+            let filed = to_file(&inventory, None).expect("filings");
+            assert_eq!(filed.len(), 1);
+            assert_eq!(filed[0].private, private, "{why} {was}");
+        }
     }
 
     /// Item 9: what an earlier round or check raised is linked, not judged again.

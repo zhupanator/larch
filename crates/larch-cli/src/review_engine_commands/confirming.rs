@@ -17,6 +17,7 @@ use larch_core::{
         checks::Demand,
         confirmed::{ASKED, Confirmed, Demands, LeftToCi, OwnersWord},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        posted::tells_private,
         subject::{Place, Revision},
     },
 };
@@ -230,6 +231,25 @@ pub fn keep_confirmed(step_dir: &Path, confirmed: &Confirmed) -> Result<(), Stri
     let dir = begin(&folder(step_dir, confirmed.call.place.round))?;
     let _held = held_in_turn(&dir)?;
     save(&dir, CONFIRMED, confirmed)
+}
+
+/// Whether a confirmation of the review in `step_dir`, which ended at `last`, tells of
+/// security: what came after it can tell of that in other words.
+///
+/// # Errors
+/// One that can't be read.
+pub fn told_in_private(step_dir: &Path, last: &Place) -> Result<bool, String> {
+    for round in 1..=last.round {
+        let place = Place {
+            round,
+            ..last.clone()
+        };
+        let found = kept::<Confirmed>(&folder(step_dir, round), CONFIRMED, &place)?;
+        if found.is_some_and(|it| tells_private(&it)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the reviewer confirmed `demands` after the review's last round, `place`.

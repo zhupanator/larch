@@ -461,6 +461,20 @@ fn charged<'a>(inputs: &'a Inputs, names: &BTreeSet<&str>) -> BTreeSet<&'a str> 
         .collect()
 }
 
+/// What each of `steps` came to over `sessions`, `None` for one that none of them charged.
+#[must_use]
+pub fn by_step(sessions: &[Charged], steps: &[&str]) -> Vec<Option<Amount>> {
+    let sessions = counted_once(sessions);
+    let names = steps.iter().copied().collect();
+    let rows = || sessions.iter().flat_map(|session| &session.rows);
+    let of = |step: &&str| {
+        let own = rows().filter(|row| row.item == *step && is_step_row(row, &names));
+        let costs: Vec<Amount> = own.map(|row| row.cost).collect();
+        (!costs.is_empty()).then(|| costs.iter().copied().sum())
+    };
+    steps.iter().map(of).collect()
+}
+
 /// Whether the run's own session, which can't be priced, started `step`.
 fn is_unpriced(inputs: &Inputs, step: &StepInput) -> bool {
     inputs.own_unpriced && inputs.started.contains(&step.name)

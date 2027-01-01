@@ -19,7 +19,7 @@ mod repair_children_tests {
         grand_review::{Finding, Findings},
         landed::Landed,
         panel_answer::{CLOSE, OPEN},
-        repair_children::{repaired_by, traced},
+        repair_children::{Searched, repaired_by, traced},
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
@@ -65,6 +65,8 @@ mod repair_children_tests {
     struct Rounds {
         epic: Epic,
         all: Vec<Findings>,
+        /// The PRs in the code that the rounds read.
+        searched: Searched,
     }
 
     impl Rounds {
@@ -75,7 +77,11 @@ mod repair_children_tests {
             let landed = Landed::default().render();
             fs::write(epic.world.run.path("landed"), landed).expect("landed");
             let all = vec![epic.findings(1, n.app, app), epic.findings(1, n.lib, lib)];
-            Self { epic, all }
+            Self {
+                epic,
+                all,
+                searched: Searched::default(),
+            }
         }
 
         /// The next round found `app` in the first project alone.
@@ -91,6 +97,7 @@ mod repair_children_tests {
                 place: &place,
                 all: &self.all,
                 projects: &[n.app.to_owned(), n.lib.to_owned()],
+                searched: &self.searched,
             })
         }
 
@@ -193,6 +200,20 @@ mod repair_children_tests {
             let mut table = self.table();
             table.get_mut(step).expect("step").state = state;
             self.epic.world.run.save_table(&table).expect("table");
+        }
+
+        /// `step` has landed its PR 21, whose reference this is, and is done.
+        fn lands(&self, step: &str) -> String {
+            let mark = match self.epic.world.forge.kind() {
+                ForgeKind::GitHub => '#',
+                ForgeKind::GitLab => '!',
+            };
+            let pr = format!("{}{mark}21", self.epic.names().app);
+            let mut table = self.table();
+            let own = table.get_mut(step).expect("step");
+            (own.state, own.mr) = (StepState::Done, vec![pr.clone()]);
+            self.epic.world.run.save_table(&table).expect("table");
+            pr
         }
 
         /// The bodies of the issues that were created.
@@ -553,6 +574,9 @@ mod repair_children_tests {
                 rounds.answer(&[one]).expect("filed");
                 let step = rounds.step(1, 1);
                 rounds.set(&step.name, state);
+                if state == StepState::Done {
+                    rounds.lands(&step.name);
+                }
                 let mut again = some(2, 1, &[]);
                 again[0].first = Some(rounds.all[0].findings[0].defect.clone());
                 rounds.again(2, again);
@@ -583,6 +607,43 @@ mod repair_children_tests {
                 let private = block_on(is_kept_private(forge, (&epic, None), of));
                 assert_eq!(private, Ok(false), "{state:?}");
             }
+        }
+    }
+
+    /// The code of the later round had the repair: the defect gets a new child, which says
+    /// so, and the old step stays as it was (#10687). Of a private one only its owner
+    /// reads that.
+    #[test]
+    fn a_defect_found_again_in_repaired_code_gets_a_new_child() {
+        for (kind, private) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let one = |round| group(&format!("1 in {}", n.app), round, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one(1)]).expect("filed");
+            let old = rounds.step(1, 1);
+            let pr = rounds.lands(&old.name);
+            let old = rounds.step(1, 1);
+            rounds.searched = std::iter::once((1, pr.clone())).collect();
+            let mut again = some(2, 1, &[]);
+            again[0].first = Some(rounds.all[0].findings[0].defect.clone());
+            again[0].private = private;
+            rounds.again(2, again);
+            let (next, lines) = rounds.answer(&[one(2)]).expect("filed");
+            assert_eq!(next, Next::Filed);
+            let new = rounds.step(2, 1);
+            assert_ne!(new.name, old.name, "{lines:?}");
+            assert_eq!(rounds.step(1, 1), old);
+            let issue = old.issue.expect("issue");
+            let said = format!("An earlier repair didn't hold, {issue}, by {pr}.");
+            let body = rounds.body(&new);
+            assert_eq!(body.contains(&said), !private, "{body}");
+            let dir = rounds.epic.world.run.step_dir(&new.name).expect("folder");
+            let kept = fs::read_to_string(dir.join("private-C1-R2-F1.md"));
+            assert_eq!(kept.is_ok_and(|it| it.contains(&said)), private);
+            let state = rounds.epic.world.forge.state();
+            assert_eq!(state.issues[&issue].comments.len(), 0);
+            drop(state);
+            assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
         }
     }
 
@@ -872,7 +933,7 @@ mod repair_children_tests {
         let mut rounds = Rounds::new(ForgeKind::GitHub, some(1, 1, &[]), Vec::new());
         let one = format!("1 in {}", rounds.epic.names().app);
         (rounds.answer(&[group(&one, 1, &[1], &["changes: a.rs"])])).expect("filed");
-        rounds.set(&rounds.step(1, 1).name, StepState::Merged);
+        rounds.lands(&rounds.step(1, 1).name);
         let mut again = some(2, 1, &[]);
         again[0].first = Some(rounds.all[0].findings[0].defect.clone());
         again[0].private = true;

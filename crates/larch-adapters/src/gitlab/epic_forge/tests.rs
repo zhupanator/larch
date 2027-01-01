@@ -756,6 +756,18 @@ mod gitlab_epic_forge_tests {
             .map(|link| (link.issue.as_str(), link.blocker.as_str(), link.open))
             .collect();
         assert_eq!(links, [("g/p#2", "g&6", false), ("g/p#3", HIDDEN, true)]);
+        // Neither keeps the epic open once the children are closed.
+        for child in [202, 203] {
+            model
+                .lock()
+                .expect("model")
+                .items
+                .get_mut(&child)
+                .expect("child")
+                .open = false;
+        }
+        assert_eq!(forge.close_epic("g&1").await, Ok(()));
+        assert!(!model.lock().expect("model").items[&101].open);
         assert!(forge.outside_blockers("g&1", "g/p#77").await.is_err());
         assert!(forge.outside_blockers("g&77", "g/p#2").await.is_ok());
         stub.finish().expect("stub");

@@ -31,6 +31,7 @@ use larch_core::{
         brief::{NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
+        handback::remainder::{Left, NOTHING, REST},
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
@@ -306,6 +307,58 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     last.map_or(Ok(()), |request| accounted(dir, &request))
 }
 
+/// Keep in `dir` what a hand-back of the step's owner says is `left` of the issue,
+/// where it says something: that nothing is, too.
+///
+/// # Errors
+/// Names the file that can't be written.
+pub(super) fn keep_rest(dir: &Path, left: &Left) -> Result<(), String> {
+    let text = match left {
+        Left::Unsaid => return Ok(()),
+        Left::Nothing => NOTHING,
+        Left::Rest(text) => text,
+    };
+    write_atomic(&dir.join(REST), &format!("{text}\n"))
+}
+
+/// What of the step's issue its pull requests don't do, as its owner named it last.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn rest(dir: &Path) -> Result<Option<String>, String> {
+    let kept = read_optional_text(&dir.join(REST))?;
+    Ok(kept
+        .map(|text| one_line(&text))
+        .filter(|text| text != NOTHING))
+}
+
+/// [`rest`] of the step of `run` in `dir`, which only a protocol that keeps a step's
+/// owner has.
+///
+/// # Errors
+/// As [`rest`], or names a pin that can't be read.
+pub(super) fn standing(run: &Run, dir: &Path) -> Result<Option<String>, String> {
+    if protocol::keeps_owner(run.protocol()?) {
+        rest(dir)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Hold a hand-back that ends the step to what stands of the issue: it says itself
+/// that nothing is left.
+///
+/// # Errors
+/// Names what still stands.
+pub(super) fn hold_to_rest(dir: &Path, left: &Left) -> Result<(), String> {
+    match rest(dir)? {
+        Some(rest) if *left == Left::Unsaid => Err(format!(
+            "what you left of the issue still stands: {rest}: give `left: none` with `already-done` if that is done too, else do it and hand back `more`"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Whether the account of the owner of request `request` is there, in form and
 /// written since the request reached it.
 ///
@@ -579,6 +632,7 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     if dir.join(ACCOUNT).exists() {
         lines.push(format!("account {}", dir.join(ACCOUNT).display()));
     }
+    lines.extend(rest(dir)?.map(|rest| format!("left {rest}")));
     let before = requests.iter().rev().skip(1).find_map(|request| {
         let end = request.ended.as_ref()?;
         (end.how != How::Result)

@@ -2,6 +2,7 @@
 //! with commits no reviewer read ends on the operator's word alone.
 #[cfg(test)]
 mod settling_merged_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{
         lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -9,8 +10,14 @@ mod settling_merged_tests {
     };
     use crate::implement_epic_commands::{
         CleanArgs, DraftArgs, FileArgs, Outcome, ReviewedArgs, Run, StepArgs, StepOnlyArgs,
-        binding::Pace, checkpoint, cleaning, looping::record_answer_from,
-        programs::set_test_programs, reviewing::reviewed, settling_merged::settle_at, steps,
+        binding::Pace,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        checkpoint, cleaning,
+        looping::record_answer_from,
+        programs::set_test_programs,
+        reviewing::reviewed,
+        settling_merged::settle_at,
+        steps,
     };
     use larch_core::implement_epic::{
         blocks, checks,
@@ -222,6 +229,7 @@ mod settling_merged_tests {
             let before = (self.all(), log());
             let refused = self.settle().expect_err("refused");
             assert!(refused.contains(why), "{refused}");
+            told_once("settle-merged", &refused);
             assert_eq!((self.all(), log()), before, "{refused}");
         }
 
@@ -330,6 +338,98 @@ mod settling_merged_tests {
             lines(fixture.settle());
             assert_eq!(fixture.all(), before);
         }
+    }
+
+    /// #10625: what the owner left of the issue keeps it open and is given to a step,
+    /// once, and what they took back does not.
+    #[test]
+    fn what_its_owner_left_keeps_the_issue_open() {
+        for (kind, rest) in [
+            (ForgeKind::GitHub, "the docs"),
+            (ForgeKind::GitLab, "the docs"),
+            (ForgeKind::GitHub, "none"),
+        ] {
+            let fixture = Fixture::new(kind);
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            for dir in [&fixture.run.dir, &fixture.looped.dir()] {
+                fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
+            }
+            fixture.file("rest.md", &format!("{rest}\n"));
+            lines(fixture.settle());
+            fixture.answer("q1", YES);
+            let settled = lines(fixture.settle());
+            let is_left = rest != "none";
+            let asked = |lines: &[String]| {
+                let add = format!("remainder add s1-rest {}#2 s1 ", fixture.app);
+                let adds = lines.iter().filter(|line| line.starts_with(&add));
+                adds.count()
+            };
+            assert_eq!(asked(&settled), usize::from(is_left), "{settled:?}");
+            assert_eq!(fixture.all().2, is_left, "{rest}");
+            let state = if is_left {
+                StepState::Merged
+            } else {
+                StepState::Done
+            };
+            assert_eq!(fixture.row("s1").state, state);
+            assert_eq!(
+                fixture
+                    .row("s1")
+                    .note
+                    .contains("left: the docs, in step s1-rest"),
+                is_left
+            );
+            // Asked for again until the step is there, and noted once.
+            let before = fixture.all();
+            assert_eq!(asked(&lines(fixture.settle())), usize::from(is_left));
+            assert_eq!(fixture.all(), before);
+            if !is_left {
+                continue;
+            }
+            // Where the file that names the step can't be read, the call says so, and
+            // asks again once it can.
+            let file = fixture.dir().join("left.tsv");
+            let kept = fs::read(&file).expect("left.tsv");
+            fs::write(&file, b"\xff").expect("unreadable");
+            let why = fixture.settle().expect_err("unread");
+            assert!(why.contains("left.tsv"), "{why}");
+            fs::write(&file, kept).expect("repaired");
+            assert_eq!(asked(&lines(fixture.settle())), 1);
+            // Another issue's step takes the name: the next one is kept for it, and
+            // once that has ended nothing is asked for.
+            let add = |name: &str, number: u32, state: StepState| {
+                let mut table = fixture.run.table().expect("table");
+                let issue = format!("{}#{number}", fixture.app);
+                let mut step = Step::new(name, StepKind::Issue, Some(&issue));
+                step.state = state;
+                table.steps.push(step);
+                fixture.run.save_table(&table).expect("table");
+            };
+            add("s1-rest", 3, StepState::Todo);
+            let next = format!("remainder add s1-rest2 {}#2 s1 ", fixture.app);
+            let again = lines(fixture.settle());
+            assert!(
+                again.iter().any(|line| line.starts_with(&next)),
+                "{again:?}"
+            );
+            add("s1-rest2", 2, StepState::Done);
+            let ended = lines(fixture.settle());
+            assert!(
+                !ended.iter().any(|line| line.starts_with("remainder ")),
+                "{ended:?}"
+            );
+        }
+    }
+
+    /// Protocol 2 has no such file: its steps end as they did.
+    #[test]
+    fn a_step_of_protocol_two_has_no_rest_on_file() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        fixture.file("rest.md", "the docs\n");
+        lines(fixture.settle());
+        fixture.answer("q1", YES);
+        lines(fixture.settle());
+        assert_eq!(fixture.row("s1").state, StepState::Done);
     }
 
     /// A question whose words this machine lacks is asked in full again under
@@ -595,6 +695,7 @@ mod settling_merged_tests {
         let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
         assert!(late.expect_err("ended").contains("already ended s1"));
         let dropped = fixture.op("drop", None).expect_err("not finished");
+        told_once("drop", &dropped);
         assert!(dropped.contains("`settle-merged --step s1`"), "{dropped}");
         // Nor does it go in a new loop, which has no record of the answer.
         fs::remove_file(fixture.looped.dir().join("answered.tsv")).expect("answers");
@@ -666,6 +767,7 @@ mod settling_merged_tests {
         let saved = fs::read(&state).expect("state");
         let refused = draft().expect_err("accepted");
         assert!(refused.contains("accepted the merge of `s1`"), "{refused}");
+        told_once("draft", &refused);
         assert_eq!(fs::read(&state).expect("state"), saved);
     }
 

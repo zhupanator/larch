@@ -4,6 +4,7 @@
 //! protocol 1 refusing both verbs.
 #[cfg(test)]
 mod grants_tests {
+    use super::super::refusals::refusals_tests::told_once;
     use super::super::{
         in_turn,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
@@ -542,7 +543,7 @@ mod grants_tests {
                 records(&run, newest);
                 let waiting = file(&run.join("waiting.tsv"));
                 let error = add(&run, kind).expect_err("an unreadable newest record");
-                assert!(error.starts_with("waiting-add refused: "), "{error}");
+                told_once("waiting-add", &error);
                 assert!(error.contains("carry-2.txt"), "{error}");
                 assert_eq!(file(&run.join("waiting.tsv")), waiting);
                 assert!(!run.join("bound").exists());
@@ -1129,7 +1130,7 @@ mod grants_tests {
             let error = result.expect_err("protocol 1");
             assert!(
                 error.ends_with(&format!(
-                    "refused: {} is no protocol-2 loop directory",
+                    ": {} is no protocol-2 loop directory",
                     dir.display()
                 )),
                 "{error}"

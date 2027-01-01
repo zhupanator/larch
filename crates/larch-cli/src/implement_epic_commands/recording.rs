@@ -495,6 +495,9 @@ fn record_anew(
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     hold_to_evidence(run, row, dir, &mut handback)?;
     recording::refuse_unreviewed(row, &handback)?;
+    if handback.owner.verdict == Verdict::AlreadyDone && protocol::keeps_owner(table.protocol) {
+        super::one_owner::hold_to_rest(dir, &handback.left)?;
+    }
     let done = row.state == StepState::Done;
     if matches!(
         handback.owner.verdict,
@@ -738,7 +741,7 @@ fn landed_left(handback: &OwnerHandbackV2) -> Option<&str> {
         handback.owner.verdict,
         Verdict::Merged | Verdict::ReviewRequired | Verdict::Agreed
     )
-    .then_some(handback.left.as_deref())
+    .then_some(handback.left.rest())
     .flatten()
 }
 
@@ -760,24 +763,30 @@ fn replay_remainder(
     let Some(left) = left_in(bytes, step) else {
         return Ok(Vec::new());
     };
-    let left = left.as_str();
-    let path = dir.join(LEFT_TSV);
-    let tsv = match read_optional_file(&path) {
-        Ok(tsv) => tsv,
+    match read_optional_file(&dir.join(LEFT_TSV)) {
+        Ok(tsv) => replay_left(run, step, dir, &left, &tsv),
         // Who holds the rest is not known, and it must not be forgotten.
-        Err(why) => {
-            return Ok(vec![format!(
-                "remainder {step}: unread {why}: repair that file and record again, or see that a step holds what is left: {}",
-                left.split_whitespace().collect::<Vec<_>>().join(" ")
-            )]);
-        }
-    };
-    let Some((line, new)) = remainder::replay(&run.table()?, step, left, &tsv)? else {
+        Err(why) => Ok(vec![format!(
+            "remainder {step}: unread {why}: repair that file and record again, or see that a step holds what is left: {}",
+            left.split_whitespace().collect::<Vec<_>>().join(" ")
+        )]),
+    }
+}
+
+/// [`replay_remainder`] for what is `left`, with `tsv`, the step's `left.tsv`.
+pub(super) fn replay_left(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    left: &str,
+    tsv: &str,
+) -> Result<Vec<String>, String> {
+    let Some((line, new)) = remainder::replay(&run.table()?, step, left, tsv)? else {
         return Ok(Vec::new());
     };
     let new = [new];
-    if remainder::recorded(&tsv, left).as_deref() != Some(&new[..]) {
-        write_atomic(&path, &remainder::keep(&tsv, left, &new))?;
+    if remainder::recorded(tsv, left).as_deref() != Some(&new[..]) {
+        write_atomic(&dir.join(LEFT_TSV), &remainder::keep(tsv, left, &new))?;
     }
     Ok(vec![line])
 }
@@ -1146,7 +1155,9 @@ impl Walk<'_> {
         let _ = fs::remove_file(self.dir.join("deadline"));
         let _ = fs::remove_file(self.dir.join("fix-round"));
         keep_next_phase(self.dir, owner.verdict, self.handback.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (owner.verdict, &self.handback.left) {
+        if protocol::keeps_owner(self.run.protocol()?) {
+            super::one_owner::keep_rest(self.dir, &self.handback.left)?;
+        } else if let (Verdict::More, Some(left)) = (owner.verdict, self.handback.left.rest()) {
             note_once(
                 self.run,
                 &owner.step,

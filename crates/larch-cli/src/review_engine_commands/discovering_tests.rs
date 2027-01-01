@@ -345,7 +345,7 @@ mod review_engine_discovering_tests {
             for part in [
                 "The patches of the landed changes",
                 "holds the frozen trees after the epic",
-                "`epic/changes/a~app-11.patch`",
+                "`epic/changes/a~app+11.patch`",
                 "`epic/map.json`",
             ] {
                 assert!(brief.contains(part), "{call}: {part}\n{brief}");

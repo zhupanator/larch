@@ -5347,7 +5347,7 @@ pub fn answer(given: Vec<OsString>) -> ExitCode {
         Ok(arguments) => arguments,
         Err(why) => {
             eprintln!("refused {why}");
-            for line in implement_epic_commands::call_forms::beside() {
+            for line in implement_epic_commands::call_forms::beside(true) {
                 eprintln!("{line}");
             }
             return ExitCode::FAILURE;

@@ -118,7 +118,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
         if let Some(step) = run.kept_table()?.steps.iter().find(accepted) {
             return Err(format!(
-                "draft refused: the operator accepted the merge of `{}`: nothing drafted",
+                "draft: the operator accepted the merge of `{}`: nothing drafted",
                 step.name
             ));
         }
@@ -450,7 +450,7 @@ pub(super) fn step_local(
             };
             if rows.iter().any(asks) {
                 return Err(format!(
-                    "drop refused: {} accepted {name}'s merge and is still listed: `settle-merged --step {name}` finishes it first",
+                    "drop: {} accepted {name}'s merge and is still listed: `settle-merged --step {name}` finishes it first",
                     entry.question
                 ));
             }
@@ -635,7 +635,7 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 
 /// The refusal of a note the description's redaction would change: a rule in
 /// it would reach the next session in other words than the operator's.
-pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: where it quotes the operator, ask the operator for wording that can be published";
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, ask the operator for wording that can be published";
 
 /// Refuse a note the description's redaction would change.
 fn check_note(note: &str) -> Result<(), String> {
@@ -725,13 +725,13 @@ fn chore_guard(run: &Run, name: &str, kind: StepKind, issue: &str) -> Result<(),
             .map(|read| read.body)
             .map_err(|error| error.to_string())
     })
-    .map_err(|why| format!("add refused: can't read {issue}: {why}"))?;
+    .map_err(|why| format!("add: can't read {issue}: {why}"))?;
     match (kind == StepKind::Chore, chore::is_chore(&body)) {
         (false, true) => Err(format!(
-            "add refused: step {name} is no chore, and its issue {issue} is marked one: add it as --kind chore"
+            "add: step {name} is no chore, and its issue {issue} is marked one: add it as --kind chore"
         )),
         (true, false) => Err(format!(
-            "add refused: step {name} is a chore, and its issue {issue} is not marked one"
+            "add: step {name} is a chore, and its issue {issue} is not marked one"
         )),
         _ => Ok(()),
     }
@@ -2636,7 +2636,7 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
 /// form and no issue the run knows (on GitHub an issue has a PR's form), and
 /// it holds a step.
 pub(super) fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
-    const NOT_A_PR: &str = "waiting-add refused: an author's ref is its PR";
+    const NOT_A_PR: &str = "waiting-add: an author's ref is its PR";
     let epic = run.epic();
     let separator = if is_gitlab(&epic) { '!' } else { '#' };
     let Some(parts) = reference_parts(reference, separator) else {
@@ -2700,12 +2700,12 @@ fn keep_acceptance(
     });
     if ended {
         return Err(format!(
-            "waiting-settle refused: {reference} already ended {step}: `settle-merged --step {step}` finishes it"
+            "waiting-settle: {reference} already ended {step}: `settle-merged --step {step}` finishes it"
         ));
     }
     if accepts && withdrawn.is_none_or(|why| why.trim().is_empty()) {
         return Err(format!(
-            "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
+            "waiting-settle: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
         ));
     }
     Ok(accepts)
@@ -2754,12 +2754,12 @@ pub fn settle_two(
         };
         if !rows.iter().any(|now| read(&now)) {
             return Err(format!(
-                "waiting-settle refused: `{reference}` changed while it was settled; nothing settled"
+                "waiting-settle: `{reference}` changed while it was settled; nothing settled"
             ));
         }
         if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(
-                "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
+                "waiting-settle: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
         let accepts = answer.is_some_and(says_accept_unread);

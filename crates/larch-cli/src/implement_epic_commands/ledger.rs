@@ -6,10 +6,9 @@
 use super::{
     LIMIT_FILE, Run,
     allowance::{self, Left, loop_limit},
-    argument,
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
-    check_pin, check_run_of,
+    brief_place, check_pin, check_run_of,
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
@@ -20,7 +19,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     bindings::{Binding, next_session, transcript_id},
-    blocks, continuation,
+    blocks, brief, continuation,
     cost::{
         Amount, parse_dollars4,
         prices::{PriceTable, row_model},
@@ -727,12 +726,13 @@ fn write_brief(
     path: &Path,
     mut values: Vec<(&str, String)>,
 ) -> Result<(), String> {
+    let place = brief_place(start.protocol);
     values.extend([
         ("epic", start.epic.to_owned()),
-        ("loop", argument(start.dir)),
-        ("scratch", argument(start.scratch)),
+        ("loop", place(start.dir)),
+        ("scratch", place(start.scratch)),
         ("protocol", start.protocol.to_string()),
-        ("transcript", argument(start.transcript)),
+        ("transcript", place(start.transcript)),
         ("panel", start.panel.1.clone()),
     ]);
     let values: BTreeMap<String, String> = values
@@ -740,7 +740,8 @@ fn write_brief(
         .filter(|(key, _)| start.template.contains(&format!("{{{{{key}}}}}")))
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
-    let filled = larch_core::implement_epic::brief::fill(start.template, &values, &[])?;
+    let filled = brief::fill(start.template, &values, &[])?;
+    let filled = brief::tell_plain(filled, &[start.dir, start.scratch, start.transcript]);
     write_atomic(path, &filled)
 }
 

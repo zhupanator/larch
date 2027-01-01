@@ -527,7 +527,7 @@ fn words(call: &str) -> Result<Vec<String>, String> {
 }
 
 /// A filled brief as its agent reads it: each name of its **Paths** line
-/// (`brief::name_paths`) replaced by its path, and the line left out.
+/// (`brief::name_paths`) replaced by its path, as a command has it, and the line left out.
 fn expanded(brief: &str) -> String {
     let Some(line) = brief.lines().find(|line| line.starts_with("**Paths**")) else {
         return brief.to_owned();
@@ -535,8 +535,12 @@ fn expanded(brief: &str) -> String {
     let words: Vec<&str> = line.split('`').collect();
     let names = words
         .iter()
-        .zip(words.iter().skip(2))
-        .filter(|(name, _)| name.starts_with('<') && name.ends_with('>'));
+        .enumerate()
+        .filter(|(_, name)| name.starts_with('<') && name.ends_with('>'))
+        .map(|(at, name)| {
+            let has_both = words.get(at + 3) == Some(&", in a command ");
+            (name, words[if has_both { at + 4 } else { at + 2 }])
+        });
     names.fold(
         brief.replacen(&format!("\n{line}\n"), "", 1),
         |text, (name, path)| {

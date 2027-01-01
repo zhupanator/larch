@@ -3,10 +3,12 @@
 #[cfg(test)]
 pub mod child_panel_tests {
     use super::super::{
+        ODD_FOLDER,
         left_jobs::left_jobs_tests::{leave_verb, processes},
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         whole_run::panel::{Call, FakePanel},
+        words,
     };
     use crate::bgjob_commands::ENV_JOB;
     use crate::implement_epic_commands::{
@@ -19,6 +21,7 @@ pub mod child_panel_tests {
             dispatch::{EFFECTS, Effects, LiveJob, NO_JOB, STARTED, starting},
             review_first_at,
         },
+        round_names::in_text,
     };
     use larch_core::{
         ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessRequest,
@@ -124,8 +127,11 @@ pub mod child_panel_tests {
 
         /// One whose repository also has the files `rules`, by their names.
         pub fn under(kind: ForgeKind, rules: &[(&str, &str)]) -> Self {
+            Self::of_loop(kind, Loop::new(kind), rules)
+        }
+
+        fn of_loop(kind: ForgeKind, looped: Loop, rules: &[(&str, &str)]) -> Self {
             let n = names(kind);
-            let looped = Loop::new(kind);
             let run = session(&looped, 1);
             let world = &looped.world;
             let issue = format!("{}#5", n.app);
@@ -797,8 +803,7 @@ pub mod child_panel_tests {
         }
         let line = said.lines.iter().find(|line| line.starts_with("wait "));
         let (_, line) = (line.expect("a wait").split_once("PPID\" ")).expect("a command");
-        // No path of a test has a space in it.
-        let words = line.split(' ').map(|word| word.trim_matches('\''));
+        let words = words(line).expect("a command");
         <Line as clap::Parser>::try_parse_from(words)
             .expect("parses")
             .args
@@ -808,14 +813,26 @@ pub mod child_panel_tests {
     /// stands (#10654).
     #[test]
     fn the_line_of_a_wait_goes_on_before_any_inputs_are_fixed() {
-        let child = Child::new();
-        let other = LiveJob {
-            name: "codex-1".to_owned(),
-            verb: Some("review-cli".to_owned()),
-        };
-        let waits = child.first_by(&child.args(), &[other]).expect("waits");
-        let starts = (child.first_by(&replayed(&waits), &[])).expect("the same review");
-        assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let child = Child::of_loop(kind, Loop::in_folder(kind, ODD_FOLDER), &[]);
+            let other = LiveJob {
+                name: "codex-1".to_owned(),
+                verb: Some("review-cli".to_owned()),
+            };
+            let mut waits = child.first_by(&child.args(), &[other]).expect("waits");
+            for line in &mut waits.lines {
+                *line = in_text(&child.run, "s1", line);
+            }
+            let line = (waits.lines.iter()).find_map(|line| line.strip_prefix("wait codex-1\t"));
+            let (call, _) = line.expect("a wait").split_once('\t').expect("a call");
+            let run = child.run.dir.display().to_string();
+            let job = ["wait", "--run", &run, "--step", "s1", "--job", "codex-1"];
+            assert_eq!(words(call).expect("one command"), job);
+            let args = replayed(&waits);
+            assert_eq!((&args.run, &args.step[..]), (&child.run.dir, "s1"));
+            let starts = (child.first_by(&args, &[])).expect("the same review");
+            assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
+        }
     }
 
     /// The owner's job may have a name like the ones that the command gives (#10646): it

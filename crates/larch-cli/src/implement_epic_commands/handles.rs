@@ -713,8 +713,14 @@ pub(super) fn shown(line: &str) -> String {
     while let Some((before, after)) = rest.split_once(&base) {
         out.push_str(before);
         let mut parts = after.split('/');
-        let taken_back =
-            parts.next() == Some("steps") && !matches!(parts.nth(1), Some(CLONES | "bgjob"));
+        // [`expand`] takes no path with a space in it. Only a quoted one has any.
+        let has_space = before.ends_with('\'') && {
+            let end = after.find("' ").unwrap_or(after.len());
+            after[..end].contains(char::is_whitespace)
+        };
+        let taken_back = parts.next() == Some("steps")
+            && !matches!(parts.nth(1), Some(CLONES | "bgjob"))
+            && !has_space;
         if !taken_back
             || before.ends_with("--dir ")
             || before.ends_with("--dir '")

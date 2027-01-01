@@ -2664,6 +2664,16 @@ fn argument(path: &Path) -> String {
     shell_quote(&path.display().to_string())
 }
 
+/// How a brief of `protocol` has a path: as an [`argument`], and as it is in those of
+/// protocol 2, which have their own quotes.
+fn brief_place(protocol: u8) -> fn(&Path) -> String {
+    if larch_core::implement_epic::protocol::names_reviewers(protocol) {
+        argument
+    } else {
+        |path| path.display().to_string()
+    }
+}
+
 impl Run {
     /// Open an existing run directory.
     ///

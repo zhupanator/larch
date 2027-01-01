@@ -597,6 +597,12 @@ mod handle_tests {
         ] {
             assert_eq!(shown(&same), same);
         }
+        let spaced =
+            format!("--pr-text '{run}/steps/s1/PR it'\"'\"'s.md' --clone '{run}/steps/s1/a$'");
+        assert_eq!(
+            shown(&spaced),
+            format!("--pr-text '{run}/steps/s1/PR it'\"'\"'s.md' --clone 'steps/s1/a$'")
+        );
         assert_eq!(
             shown(&format!(
                 "then `settle --dir {run}/steps/s1 --round 1` and `log --run {run} --step s1`"

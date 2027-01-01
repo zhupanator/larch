@@ -198,7 +198,16 @@ pub(super) mod phases_tests {
                 looped.transcript = transcript;
                 let given = value(&start(&looped).expect("loop-start"), "limit").to_owned();
                 assert_eq!(given == "none", limit.is_none(), "{given}");
-                let brief = super::super::expanded(&fs::read_to_string(brief).expect("brief"));
+                let brief = fs::read_to_string(brief).expect("brief");
+                for (name, path) in [
+                    ("scratch", looped.scratch()),
+                    ("loop", looped.dir()),
+                    ("transcript", looped.transcript.clone()),
+                ] {
+                    let plain = format!("`<{name}>` is `{}`", path.display());
+                    assert!(brief.contains(&plain), "{plain}: {brief}");
+                }
+                let brief = super::super::expanded(&brief);
                 let call = |it: &&str| it.contains(" implement-epic start-run ");
                 let call = brief.lines().find(call).expect("the command");
                 // The parser takes protocol 3 only once new epics begin on it (#9577).

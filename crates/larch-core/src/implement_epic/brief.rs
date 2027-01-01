@@ -902,6 +902,21 @@ pub fn name_paths(role: Role, template: &str, root: &str) -> String {
     format!("{title}\n\n{line}.\n{rest}")
 }
 
+/// `filled`, a brief whose line of names has some of `paths` quoted for a shell, with
+/// each such path also as it is: a file or a hand-back has no use for the quotes (#10670).
+#[must_use]
+pub fn tell_plain(filled: String, paths: &[&Path]) -> String {
+    paths.iter().fold(filled, |text, path| {
+        let plain = path.display().to_string();
+        let quoted = shell_quote(&plain);
+        if plain == quoted {
+            return text;
+        }
+        let both = format!("` is `{plain}`, in a command `{quoted}`");
+        text.replacen(&format!("` is `{quoted}`"), &both, 1)
+    })
+}
+
 /// `part`, which joins the brief of `role` in `run`, by the names that the
 /// brief gives.
 #[must_use]

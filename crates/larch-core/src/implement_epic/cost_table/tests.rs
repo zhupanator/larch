@@ -156,6 +156,154 @@ mod cost_table_tests {
         }
     }
 
+    /// The costs of a step and of the epic's review, with protocol 3's own names.
+    fn rows_by_duty() -> Vec<CostRow> {
+        let call = |item: &str, name: &str, attempt: u32, model: &str, cost, tokens: [&str; 3]| {
+            let (answer, role) = name.split_once(' ').expect("two words");
+            let columns = [
+                ("model", model),
+                ("input", tokens[0]),
+                ("cache_read", tokens[1]),
+                ("output", tokens[2]),
+                ("billing", "metered"),
+            ];
+            let key = format!("cli:{item}:{answer}:{attempt}.1:r1");
+            row(&key, item, role, cost, &columns)
+        };
+        let (astra, sonnet, opus) = ("gpt-6.3-astra", "claude-sonnet-5-6", "claude-opus-5-6");
+        let judge = "sort-1-child-judge.sort-1-1 sort-child-judge";
+        vec![
+            row("K.1", "s1", "own", 30_000, &[("model", opus)]),
+            row("K.1", "s1", "fix", 5_000, &[("model", opus)]),
+            row("K.1", "s1", "reader", 200, &[("model", opus)]),
+            call(
+                "s1",
+                "findings-1-child-generic search-child-generic",
+                1,
+                astra,
+                0,
+                ["42000", "300000", "2000"],
+            ),
+            call(
+                "s1",
+                "findings-1-child-proposer search-child-proposer",
+                1,
+                sonnet,
+                4_000,
+                ["68000", "50000", "12000"],
+            ),
+            call("s1", judge, 1, opus, 2_500, ["22000", "21000", "3000"]),
+            call("s1", judge, 2, opus, 900, ["7000", "56000", "1000"]),
+            call(
+                "s1",
+                "check-2-child-generic check-child-generic",
+                1,
+                astra,
+                700,
+                ["27000", "441000", "1000"],
+            ),
+            call(
+                "@cycle-1",
+                "position-1-epic-peer position-epic-peer",
+                1,
+                "a-new-model",
+                1_100,
+                ["5000", "6000", "7000"],
+            ),
+            row(
+                "cli:@q6:review:1:codex:1:ok",
+                "@q6",
+                "review-codex",
+                8_000,
+                &[
+                    ("model", astra),
+                    ("input", "9000"),
+                    ("cache_read", "8000"),
+                    ("output", "7000"),
+                ],
+            ),
+        ]
+    }
+
+    /// #10705: under protocol 3 each row stands under its duty and its model, a step's
+    /// dollars add up, and its tokens are those of the table by reviewer.
+    #[test]
+    fn named_reviewers_stand_under_their_duties() {
+        let rows = rows_by_duty();
+        assert!(rows[3..].iter().all(|row| costs::right(row).is_some()));
+        let mut inputs = Inputs {
+            own: "K".to_owned(),
+            sessions: vec![Charged {
+                key: "K".to_owned(),
+                rows,
+                ..Charged::default()
+            }],
+            steps: vec![step("s1", Some(100))],
+            by_duty: true,
+            ..Inputs::default()
+        };
+        let lines = render(&inputs);
+        let cells = |label: &str| -> Vec<&str> {
+            let line = lines.iter().find(|line| line.starts_with(label));
+            let cells = line.expect(label).split("  ").map(str::trim);
+            cells.filter(|cell| !cell.is_empty()).collect()
+        };
+        let header = cells("Step  ");
+        assert_eq!(header[5..13], BY_DUTY);
+        assert_eq!(
+            header[22..],
+            [
+                "a-new-model k in/cached/out",
+                "claude-opus-5-6 k in/cached/out",
+                "claude-sonnet-5-6 k in/cached/out",
+                "gpt-6.3-astra k in/cached/out",
+            ]
+        );
+        let own = cells("s1  ");
+        assert_eq!(
+            own[5..13],
+            [
+                "4.33", "3.00", "0.50", "0.40", "0.34", "0.00", "0.07", "0.02"
+            ]
+        );
+        assert_eq!(own[22..], ["-", "29/77/4", "68/50/12", "69/741/3"]);
+        let epics = cells("@cycle-1  ");
+        assert_eq!(
+            epics[5..13],
+            [
+                "0.11", "0.00", "0.00", "0.00", "0.00", "0.11", "0.00", "0.00"
+            ]
+        );
+        assert_eq!(epics[22..], ["5/6/7", "-", "-", "-"]);
+        // Work that the operator ordered outside steps, by its own kind of key.
+        let work = cells("@q6  ");
+        assert_eq!(
+            work[5..13],
+            [
+                "0.80", "0.00", "0.00", "0.80", "0.00", "0.00", "0.00", "0.00"
+            ]
+        );
+        assert_eq!(work[22..], ["-", "-", "-", "9/8/7"]);
+        // The judge's row of the other table is the sum of its two launches.
+        assert_eq!(
+            cells("child-judge  ")[3..8],
+            ["2", "1", "0", "29/77/4", "0.34"]
+        );
+        assert!(lines.contains(&SHARED_HAS.to_owned()));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("Tried again: s1 sort-1-child-judge.sort-1-1.")
+        );
+        assert_eq!(cells("mean  ")[2], "4.33");
+
+        // Protocol 2's table is as it was.
+        inputs.by_duty = false;
+        let lines = render(&inputs);
+        let header = lines.iter().find(|line| line.starts_with("Step  "));
+        assert!(header.is_some_and(|it| it.ends_with("Cursor k in/cached/out")));
+        assert!(!lines.contains(&SHARED_HAS.to_owned()));
+    }
+
     /// Work outside steps (#9184) gets its own row, `@<qref>`, after the
     /// steps, its agents and its CLI calls together; it is no step's and
     /// no shared cost.

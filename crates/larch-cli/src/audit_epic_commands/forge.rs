@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     github_service::ServiceFailure,
-    gitlab_service::{current_gitlab_origin, with_gitlab_client},
+    gitlab_service::{current_gitlab_origin, known_open, with_gitlab_client},
     issue_mutation_support::{CreateRollback, create_gitlab_with_rollback},
 };
 use clap::Args;
@@ -40,8 +40,8 @@ use larch_core::{
     first_line_opens_leaf,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabIssue, GitLabLifecycleConfig, GitLabProject, GitLabReference, GitLabState,
-        GitLabWorkItemState, GitLabWorkItemType, escape_quick_actions,
+        GitLabIssue, GitLabLifecycleConfig, GitLabProject, GitLabReference, GitLabWorkItemType,
+        escape_quick_actions,
     },
     has_proposal_marker, is_protected_dependency_target, mark_audit_graph_in_flight,
     mark_audit_leaf_in_flight, mark_audit_proposal_complete, record_audit_leaf_resolved_at,
@@ -998,27 +998,25 @@ impl LiveAuditHost<'_> {
             }
         }
         let labels = issue.labels.clone();
-        let mut audited = self.audit_issue(issue);
-        audited.reference = item.to_string();
-        Ok((audited, labels))
+        Ok((Self::audit_issue(issue, item.to_string())?, labels))
     }
 
-    fn audit_issue(&self, issue: GitLabIssue) -> AuditIssue {
-        AuditIssue {
+    fn audit_issue(issue: GitLabIssue, reference: String) -> Result<AuditIssue, String> {
+        let open = known_open(
+            issue.state.is_open_issue(),
+            &reference,
+            issue.state.as_wire(),
+        )?;
+        Ok(AuditIssue {
             number: issue.id,
             id: issue.id,
-            reference: format!("{}#{}", self.origin.project, issue.iid),
+            reference,
             title: issue.title,
             body: issue.description.unwrap_or_default(),
-            state: if issue.state == GitLabState::Closed {
-                "closed"
-            } else {
-                "open"
-            }
-            .to_owned(),
+            state: state_text(open),
             updated_at: issue.updated_at,
             url: issue.web_url,
-        }
+        })
     }
 }
 
@@ -1084,12 +1082,11 @@ impl AuditForgeHost for LiveAuditHost<'_> {
             body: item
                 .description
                 .ok_or_else(|| "GitLab returned an epic without a description".to_owned())?,
-            state: if item.state == GitLabWorkItemState::Closed {
-                "closed"
-            } else {
-                "open"
-            }
-            .to_owned(),
+            state: state_text(known_open(
+                item.state.is_open(),
+                epic,
+                item.state.as_wire(),
+            )?),
             updated_at: item.updated_at,
             url: format!(
                 "{}/groups/{group}/-/epics/{iid}",
@@ -1132,12 +1129,15 @@ impl AuditForgeHost for LiveAuditHost<'_> {
                 "WARN: audit-epic dedup snapshot was capped at the {DEDUP_CANDIDATES} most recent open issues; older open issues were omitted"
             );
         }
-        Ok(page
-            .issues
-            .into_iter()
-            .map(|issue| self.audit_issue(issue))
-            .filter(|issue| issue.state == "open")
-            .collect())
+        let mut issues = Vec::with_capacity(page.issues.len());
+        for issue in page.issues {
+            let reference = format!("{}#{}", self.origin.project, issue.iid);
+            let issue = Self::audit_issue(issue, reference)?;
+            if issue.state == "open" {
+                issues.push(issue);
+            }
+        }
+        Ok(issues)
     }
 
     async fn file_leaf(&self, title: &str, body: &str) -> Result<AuditIssue, FilingFailure> {
@@ -1163,6 +1163,11 @@ impl AuditForgeHost for LiveAuditHost<'_> {
         .await
         .map_err(FilingFailure::Unproven)
     }
+}
+
+/// How an audit records whether an issue is open.
+fn state_text(open: bool) -> String {
+    if open { "open" } else { "closed" }.to_owned()
 }
 
 /// Return who can see a project's issues: its visibility, or `private` when

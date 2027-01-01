@@ -689,6 +689,7 @@ mod split_start_tests {
             operation: "close".to_owned(),
             step: "s4".to_owned(),
             argument: None,
+            answer: None,
         })
     }
 

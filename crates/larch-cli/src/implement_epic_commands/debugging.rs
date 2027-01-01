@@ -124,7 +124,7 @@ pub fn start_lines(run: &Run) -> Result<Vec<String>, String> {
 }
 
 /// The part of a brief that tells an agent of a debugged run how to report,
-/// after that of an urgent run, or nothing. `step` is a step or a work's key; `panel` is whether a
+/// after that of an urgent run and the operator's words that the epic lacks, or nothing. `step` is a step or a work's key; `panel` is whether a
 /// reviewer CLI reads the brief.
 ///
 /// # Errors
@@ -136,8 +136,9 @@ pub fn brief_part(
 ) -> Result<String, String> {
     let root = root.unwrap_or_default();
     let urgent = super::urgent::brief_part(run, panel);
+    let urgent = format!("{urgent}{}", super::declined::brief_part(run, panel)?);
     if !debugged(run)? {
-        return Ok(urgent.to_owned());
+        return Ok(urgent);
     }
     let name = if panel {
         "bug-report-cli.md"

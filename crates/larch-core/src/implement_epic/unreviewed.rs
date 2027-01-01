@@ -145,6 +145,11 @@ pub fn asks_of(question: &str) -> Option<&str> {
 /// The step whose merge the listed `row` asks about: only a question does.
 #[must_use]
 pub fn asked(row: &WaitingRow) -> Option<&str> {
+    asked_by(row, asks_of)
+}
+
+/// The step that `asks_of` finds in the words of `row`, where that is a question.
+pub(super) fn asked_by(row: &WaitingRow, asks_of: impl Fn(&str) -> Option<&str>) -> Option<&str> {
     (row.kind == WaitingKind::Question)
         .then(|| asks_of(&row.why))
         .flatten()

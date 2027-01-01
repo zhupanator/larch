@@ -83,6 +83,8 @@ const PANEL: &str = "panel-";
 pub struct Review<'a> {
     /// The folder of the epic's review, with one for each cycle's snapshot.
     pub folder: &'a Path,
+    /// The folder of the snapshot's frozen trees.
+    pub trees: &'a Path,
     pub snapshot: &'a Snapshot,
     pub id: &'a Digest,
     pub round: u8,
@@ -242,13 +244,12 @@ impl Review<'_> {
             Err(stand) => return Ok(stand),
         };
         let (place, dir) = (self.place(), self.dir());
-        let trees = self.cycle().join("trees");
         let mut material = material;
-        add_architecture(&mut material, (self.snapshot, &trees), &[])?;
+        add_architecture(&mut material, (self.snapshot, self.trees), &[])?;
         let settling = Settling {
             place: &place,
             dir: &dir,
-            trees: &trees,
+            trees: self.trees,
             snapshot: self.snapshot,
             map: &map,
             material: &material,
@@ -408,9 +409,8 @@ impl Review<'_> {
     }
 
     fn take_map(&self, answer: &str) -> Result<(), String> {
-        let trees = self.cycle().join("trees");
         let map =
-            judged_map(answer, self.snapshot, self.id, &trees).map_err(|why| bounded(&why))?;
+            judged_map(answer, self.snapshot, self.id, self.trees).map_err(|why| bounded(&why))?;
         nothing_blocked(&map)?;
         as_read(&self.cycle(), &map)?;
         match self.map()? {
@@ -484,7 +484,7 @@ impl Review<'_> {
         let discovered = discover(&Discovering {
             place: &place,
             dir: &dir,
-            trees: &self.cycle().join("trees"),
+            trees: self.trees,
             changes: &self.cycle().join("changes"),
             snapshot: self.snapshot,
             map,

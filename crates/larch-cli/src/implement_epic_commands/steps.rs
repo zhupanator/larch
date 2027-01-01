@@ -1117,7 +1117,7 @@ fn builtins(
             "note_line",
             format!(
                 "**The step's note**: {}{context_line}",
-                brief::note_text(note)
+                brief::note_text(&withheld_words::told_note(note))
             ),
         ),
         ("context_line", context_line),

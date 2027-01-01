@@ -40,6 +40,7 @@ use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
+        blocks,
         brief::{NextPhase, Phase, Role},
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
@@ -52,10 +53,11 @@ use larch_core::{
         },
         scheduler,
         settings::Settings,
-        table::{StateTable, Step, StepKind, StepState, WaitingRow, one_line},
+        table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, one_line},
         timeline, utc_now,
         waiting::person_holds,
         watch::{Event, look},
+        withheld_words,
     },
     review_engine::subject::Digest,
 };
@@ -1322,6 +1324,7 @@ impl Driver<'_> {
             let step = Request::named(&act.name).map(|(step, _)| step);
             !act.kind.begins() || !step.is_some_and(waits)
         });
+        let lost = self.unreadable()?;
         for line in &lines {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
@@ -1355,6 +1358,10 @@ impl Driver<'_> {
                 }
                 // Of `red-main` one that others repair, or that nobody can tell now: it is
                 // looked at again.
+                ["waiting", "question", reference, ..] if lost.contains_key(reference) => {
+                    let why = lost[reference].as_str();
+                    view.acts.push(Act::judge(reference, why));
+                }
                 ["waiting" | "red-main", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
@@ -1377,6 +1384,29 @@ impl Driver<'_> {
                 .is_some_and(|left| left != "0");
         self.phases_pass(&mut pass, view)?;
         Ok(pass)
+    }
+
+    /// The questions on the list whose words this machine lacks (#10678), each with what
+    /// the session does about it: the operator can't answer one.
+    fn unreadable(&self) -> Result<BTreeMap<String, String>, String> {
+        let mut rows = self.run.waiting()?;
+        rows.retain(|row| {
+            row.kind == WaitingKind::Question && !withheld_words::marks_in(&row.why).is_empty()
+        });
+        if rows.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let keys = super::checkpoint::session_keys(&self.run.epic());
+        let all = rows.into_iter().map(|row| {
+            let by = match &keys {
+                Ok(keys) => blocks::session_at(keys, &row.since),
+                Err(_) => None,
+            };
+            let by = by.map_or_else(String::new, |key| format!(", session {key}"));
+            let why = format!("words-lost {}{by}", withheld_words::told_why(&row));
+            (row.reference, why)
+        });
+        Ok(all.collect())
     }
 
     /// The lines of `next`. It asks the forge whether a default branch is red, and claims

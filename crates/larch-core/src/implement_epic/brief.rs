@@ -1780,7 +1780,7 @@ pub fn note_text(note: &str) -> String {
 /// its own after a list of notes; nothing with no note and no context.
 #[must_use]
 pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
-    let note = super::table::one_line(note);
+    let note = super::withheld_words::told_note(&super::table::one_line(note));
     let context = context.map_or_else(String::new, super::table::one_line);
     let (note, context) = (note.trim(), context.trim());
     if note.is_empty() && context.is_empty() {

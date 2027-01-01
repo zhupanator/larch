@@ -4,7 +4,7 @@
 //! What is withheld, and how, is [`withheld_words`]'s alone.
 
 use super::{
-    Run,
+    Run, lasting,
     repair_children::{is_one_kept_private, private_steps},
 };
 use larch_core::implement_epic::{
@@ -23,8 +23,8 @@ use std::{
 
 /// The run's file with the key of its marks, which only its owner may read.
 const KEY: &str = "words.key";
-/// The run's file with what it published and withheld. It never leaves this
-/// machine, and only its owner may read it.
+/// The file with what a run published and withheld, where [`lasting::words`] says. It
+/// never leaves this machine, and only its owner may read it.
 pub(super) const PUBLISHED: &str = "as-published.json";
 /// The blocks of a description that marks stand in.
 const BLOCKS: [&str; 2] = ["state", "continuation"];
@@ -291,7 +291,12 @@ fn blocks_of(body: &str) -> Result<String, String> {
 type Published = Vec<(String, String)>;
 
 fn published(run: &Run) -> Option<Published> {
-    serde_json::from_str(&run.read_kept(PUBLISHED).ok()?).ok()
+    published_in(&lasting::words(run))
+}
+
+/// What is published in the directory of `words`.
+fn published_in(words: &Run) -> Option<Published> {
+    serde_json::from_str(&words.read_kept(PUBLISHED).ok()?).ok()
 }
 
 /// Keep in `run` what the write of `body` over `before` withholds from
@@ -321,11 +326,13 @@ pub(super) fn confirmed(run: &Run, body: &str) -> Result<(), String> {
 }
 
 fn keep(run: &Run, kept: &Published) -> Result<(), String> {
-    if kept.is_empty() && !run.exists(PUBLISHED) {
+    let words = lasting::words(run);
+    if kept.is_empty() && !words.exists(PUBLISHED) {
         return Ok(());
     }
     let text = serde_json::to_string(kept).map_err(|error| error.to_string())?;
-    super::round_files::write_durable(&run.dir, PUBLISHED, text.as_bytes(), None)
+    fs::create_dir_all(&words.dir).map_err(|error| format!("{}: {error}", words.dir.display()))?;
+    super::round_files::write_durable(&words.dir, PUBLISHED, text.as_bytes(), None)
 }
 
 /// `text`, a run's [`PUBLISHED`], with `change` made in each description of it.
@@ -341,18 +348,23 @@ pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
 }
 
 /// `body`, an epic's whole description, with the words back in its state and
-/// continuation, when both are what a run in `root`, the directory of this
-/// machine's runs, published. Any others stay as they are: a mark says nothing
-/// of where it belongs.
-pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
-    let own = |root: &Path| {
+/// continuation, when both are what a run of this machine published: one in `root`,
+/// the directory of the runs, or an earlier one of the loop in `looped`, whose own
+/// may be gone. Any others stay as they are: a mark says nothing of where it belongs.
+pub(super) fn whole(root: Option<&Path>, looped: Option<&Path>, body: &str) -> String {
+    let own = || {
         let shown = blocks_of(body).ok()?;
         if !shown.contains(withheld_words::HELD) {
             return None;
         }
-        let entries = fs::read_dir(root).ok()?.flatten();
+        let roots = [
+            root.map(Path::to_owned),
+            looped.and_then(lasting::all_words),
+        ];
+        let entries = roots.iter().flatten().flat_map(fs::read_dir).flatten();
         let whole = entries
-            .filter_map(|entry| published(&Run { dir: entry.path() }))
+            .flatten()
+            .filter_map(|entry| published_in(&Run { dir: entry.path() }))
             .flatten()
             .find(|(had, _)| *had == shown)?
             .1;
@@ -364,7 +376,7 @@ pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
         }
         Some(body)
     };
-    root.and_then(own).unwrap_or_else(|| body.to_owned())
+    own().unwrap_or_else(|| body.to_owned())
 }
 
 /// The line that names what of `body` this machine lacks the words of, once
@@ -388,7 +400,7 @@ pub(super) fn missing_line(state: Option<&DurableState>, continuation: bool) -> 
         asked.any(|row| row.kind == WaitingKind::Question && has(&row.why))
     });
     let again = if asks {
-        "; a question among them can't be answered as it is: take it back with `waiting-settle --withdrawn <why>`, and ask it anew where it is still open"
+        "; nobody can answer a question among them: find out yourself whether what it was about still holds, and take it back with `waiting-settle --withdrawn <why>`. Ask anew, in words of your own, only where nobody but the operator can help"
     } else {
         ""
     };

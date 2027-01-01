@@ -14,9 +14,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     bindings,
     clone::Git,
-    epic_check, epic_resolution,
-    epic_snapshot::{self, TREES},
-    grand_findings, one_owner,
+    epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
     outage::Waiting,
     programs::handed_on,
     progress, read_file, read_optional_file, relocating,
@@ -315,6 +313,7 @@ fn with_review<T>(
     let root = folder.join(REVIEWS);
     act(&Review {
         folder: &folder,
+        trees: &epic_snapshot::trees(run, &epic_snapshot::cycle_dir(run, cycle)),
         snapshot: &snapshot,
         id: &id,
         round,
@@ -976,8 +975,8 @@ fn called(
     tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
-    let trees = epic_snapshot::cycle_dir(run, of.0).join(TREES);
-    let trees = |_: &CallId| Ok(trees.clone());
+    let trees = review.trees;
+    let trees = |_: &CallId| Ok(trees.to_owned());
     with_calls(run, of, &trees, (begin, lost), |calls| {
         review.go_on(calls, &discover, tell)
     })

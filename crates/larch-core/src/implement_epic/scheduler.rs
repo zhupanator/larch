@@ -27,6 +27,7 @@ use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
 use super::waiting::person_holds;
+use super::withheld_words;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Everything the scheduler reads.
@@ -602,7 +603,8 @@ pub fn waiting_line(row: &WaitingRow) -> String {
     } else {
         row.holds.join(",")
     };
-    let why = if row.why.is_empty() { "-" } else { &row.why };
+    let why = withheld_words::told_why(row);
+    let why = if why.is_empty() { "-" } else { &why };
     format!(
         "waiting {} {} {holds} {} {why}",
         row.kind, row.reference, row.since

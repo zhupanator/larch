@@ -256,15 +256,14 @@ impl Driver<'_> {
             .and_then(|(_, rest)| rest.split_once("\n## The nearest specialist\n"))
             .map(|(own, _)| format!("## How you work\n{own}\n"))
             .ok_or("the driver's text lacks its sections")?;
+        let searched = epic_snapshot::searched(self.run, cycle);
+        let snapshot = epic_snapshot::cycle_dir(self.run, searched);
+        let trees = epic_snapshot::trees(self.run, &snapshot);
         let body = body
             .replace("{{turn}}", &self.driver_turn(key, number)?)
             .replace("{{dir}}", &dir.display().to_string())
-            .replace(
-                "{{snapshot}}",
-                &epic_snapshot::cycle_dir(self.run, epic_snapshot::searched(self.run, cycle))
-                    .display()
-                    .to_string(),
-            );
+            .replace("{{snapshot}}", &snapshot.display().to_string())
+            .replace("{{trees}}", &trees.display().to_string());
         let title = format!(
             "# Driver of the final review of {}, cycle {cycle}\n\n",
             self.run.epic()

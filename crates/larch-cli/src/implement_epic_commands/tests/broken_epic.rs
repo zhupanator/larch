@@ -3,7 +3,7 @@
 //! limit of children, a person's doings and a target branch that moves. They run by
 //! the harness of [`super::whole_epic`].
 #[cfg(test)]
-mod broken_epic_tests {
+pub(super) mod broken_epic_tests {
     use super::super::{
         names,
         recovering::recovering_tests::Says,
@@ -75,7 +75,7 @@ mod broken_epic_tests {
     impl Whole {
         /// Go on until `place`: `action <kind> <name>`, or a job, before it runs or
         /// `after` it, as [`is_like`] knows it.
-        fn stops_at(&self, place: &'static str) -> Vec<String> {
+        pub fn stops_at(&self, place: &'static str) -> Vec<String> {
             let is_there = Rc::new(Cell::new(false));
             let seen = is_there.clone();
             *self.halts.borrow_mut() = Box::new(move |at| {
@@ -90,7 +90,7 @@ mod broken_epic_tests {
         }
 
         /// The session has ended, and what it started with it: the lines of the loop.
-        fn ends(&self) -> Vec<String> {
+        pub fn ends(&self) -> Vec<String> {
             let n = self.host.run.session().0;
             for (name, _) in self.host.live_jobs() {
                 self.host.lose_job(&name);
@@ -101,7 +101,7 @@ mod broken_epic_tests {
 
         /// The next session of the loop has the epic, with nothing but what the epic and
         /// the machine's files say.
-        fn follows(&mut self) {
+        pub fn follows(&mut self) {
             let n = self.host.run.session().0;
             (self.host.run, self.handle) = Host::handed(&self.host.looped, n + 1, None);
         }
@@ -120,14 +120,14 @@ mod broken_epic_tests {
         }
 
         /// The epic goes to its closing.
-        fn goes_to_its_end(&self) {
+        pub fn goes_to_its_end(&self) {
             let lines = self.goes();
             assert_eq!(lines[0], "action end phase-done", "{lines:?}");
             self.finishes();
         }
 
         /// Each of `what` was done so many times.
-        fn did(&self, what: &[(&str, usize)]) {
+        pub fn did(&self, what: &[(&str, usize)]) {
             let calls = self.plot.lock().expect("the plot").calls.clone();
             for (what, times) in what {
                 let of = calls.iter().filter(|it| it.starts_with(what));

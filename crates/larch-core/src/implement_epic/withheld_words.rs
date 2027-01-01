@@ -18,7 +18,7 @@ use super::{
     records::parse_anomalies,
     reports::SkillSteps,
     shared_notes, sync,
-    table::{is_issue_ref, reference_parts},
+    table::{WaitingRow, is_issue_ref, reference_parts},
     timeline::{Form as _, PHASES_2, Start, Text, parse},
     unreviewed,
     waiting::question_number,
@@ -289,6 +289,42 @@ pub fn marks_in(text: &str) -> BTreeSet<String> {
         .filter_map(|(at, _)| mark_at(&text[at..]))
         .map(|(_, id)| id.to_owned())
         .collect()
+}
+
+/// `text` for somebody who is to act on it (#10678): instead of each mark it says that
+/// only `whose` has its words. A mark alone would ask for what nobody there can read.
+#[must_use]
+pub fn told(text: &str, whose: &str) -> String {
+    let mut told = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('[') {
+        let (before, from) = rest.split_at(at);
+        told.push_str(before);
+        let length = if let Some((length, _)) = mark_at(from) {
+            told.push_str(&format!("(withheld: only {whose} has these words)"));
+            length
+        } else {
+            told.push('[');
+            1
+        };
+        rest = &from[length..];
+    }
+    told + rest
+}
+
+/// [`told`] for a note, which doesn't say who wrote it.
+#[must_use]
+pub fn told_note(note: &str) -> String {
+    told(note, "the machine of the run that wrote them")
+}
+
+/// Why `row` waits, as [`told`] says it.
+#[must_use]
+pub fn told_why(row: &WaitingRow) -> String {
+    told(
+        &row.why,
+        &format!("the machine of the run that asked at {}", row.since),
+    )
 }
 
 /// `state` as the epic shows it.

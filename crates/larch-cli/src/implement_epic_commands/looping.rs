@@ -847,6 +847,15 @@ fn end_loop_as(
     // Under the loop's lock, so no next session works in what goes. Nothing in
     // it changes the verdict.
     let left = super::cleaning::clean_at_end(dir, &epic);
+    let now = jiff::Timestamp::now().as_second();
+    if terminal == Some(Terminal::Done)
+        && let Err(why) = super::lasting::done(dir, now)
+    {
+        eprintln!("{why}: the epic's records stay on this machine");
+    }
+    for why in super::lasting::sweep(now) {
+        eprintln!("the records of an epic that is done stay: {why}");
+    }
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())

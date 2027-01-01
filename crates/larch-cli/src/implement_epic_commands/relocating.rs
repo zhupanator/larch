@@ -17,6 +17,7 @@ use super::{
     clone::{Git, failed},
     granting, installation,
     landing::MERGE_SENT,
+    lasting,
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     lifting, locks,
     migrating::write_body,
@@ -738,6 +739,7 @@ impl Change {
         if epic != now && accounts.0.moves_to(&accounts.1, self.begun)? {
             self.lines.push(format!("account\t{now}"));
         }
+        let records = lasting::to_move(dir, &loop_key(&epic_host(now)?, now))?;
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }
@@ -751,11 +753,20 @@ impl Change {
                 wrote()?;
             }
             place.clone_from(&self.dir);
+            if let Some((from, to)) = &records {
+                lasting::relocate(&place, (from, to))?;
+                wrote()?;
+            }
         }
         for root in roots {
             self.run(root, roots)?;
         }
         self.files_in(&place)?;
+        for run in lasting::all_words(&place).iter().flat_map(fs::read_dir) {
+            for run in run.flatten() {
+                self.files_in(&run.path())?;
+            }
+        }
         if !self.write {
             self.lines.push("nothing was changed".to_owned());
             return Ok(());
@@ -776,6 +787,7 @@ impl Change {
         self.file(&place.join("epic"), Self::renamed)?;
         self.one.done = true;
         self.record(&place)?;
+        lasting::note_moves(&place)?;
         let resume = read_optional(&place.join("resume"))?.unwrap_or_default();
         let resume = resume.trim();
         self.lines.push(if resume.is_empty() {

@@ -17,6 +17,13 @@ use std::collections::BTreeMap;
 /// The number of an issue that isn't filed yet: as long as a real one gets.
 const UNFILED: u32 = 9_999_900;
 
+/// What the caller knows of an issue that isn't filed yet.
+pub(super) struct Unfiled {
+    pub title: String,
+    /// It repairs a finding that is kept private.
+    pub private: bool,
+}
+
 /// The reference that stands for the `index`th issue of `project` still to be
 /// filed.
 pub(super) fn unfiled(project: &str, index: usize) -> String {
@@ -25,8 +32,8 @@ pub(super) fn unfiled(project: &str, index: usize) -> String {
 
 /// Refuse the steps that `table` has and the run's state lacks when the
 /// description could not hold them, its state folded into comments as far as it
-/// goes. `titles` are those of the issues still to be filed for them, by
-/// [`unfiled`] reference. Writes nothing.
+/// goes. `new` are the issues still to be filed for them, by [`unfiled`] reference.
+/// Writes nothing, and asks the forge nothing about these.
 ///
 /// # Errors
 /// Gives the length the description would have and the forge's limit, or why
@@ -35,7 +42,7 @@ pub(super) async fn check(
     forge: &dyn RunForge,
     run: &Run,
     table: &StateTable,
-    titles: &BTreeMap<String, String>,
+    new: &BTreeMap<String, Unfiled>,
 ) -> Result<(), String> {
     let epic = run.epic();
     let view = forge
@@ -46,7 +53,7 @@ pub(super) async fn check(
     let mut state = state_to_write(run, &body)?;
     state.table.clone_from(table);
     let today: String = utc_now().chars().take(10).collect();
-    let filed = titles.keys();
+    let filed = new.keys();
     state
         .found
         .extend(filed.map(|issue| filed_row(issue, "-", AGAINST_NONE, &today)));
@@ -55,7 +62,7 @@ pub(super) async fn check(
         .ok()
         .map(|(key, started)| blocks::writer_line(&key, &started));
     let told = (!view.open, writer.as_deref());
-    let composed = composed(forge, run, state, &body, told, titles).await?;
+    let composed = composed(forge, run, state, &body, told, new).await?;
     let body = blocks::public_body(&composed.body)?;
     parts::plan_fold(&body, forge.kind()).map(drop).map_err(|why| {
         format!(

@@ -37,6 +37,9 @@ pub(super) struct Readers<'a> {
     epic: String,
     home: Option<String>,
     asked: BTreeMap<String, bool>,
+    /// Issues that the forge knows nothing of, as they aren't filed yet, and whether each
+    /// repairs a finding that is kept private.
+    pub(super) unfiled: BTreeMap<String, bool>,
 }
 
 impl<'a> Readers<'a> {
@@ -52,6 +55,7 @@ impl<'a> Readers<'a> {
             epic,
             home,
             asked: BTreeMap::new(),
+            unfiled: BTreeMap::new(),
         }
     }
 
@@ -80,7 +84,10 @@ impl<'a> Readers<'a> {
     /// Whether they can read `reference`, an issue or a PR whose project they
     /// can: GitLab can keep one issue to the project's members.
     async fn reads_item(&mut self, reference: &str) -> bool {
-        if self.forge.kind() != ForgeKind::GitLab || !is_issue_ref(reference) {
+        if self.forge.kind() != ForgeKind::GitLab
+            || !is_issue_ref(reference)
+            || self.unfiled.contains_key(reference)
+        {
             return true;
         }
         if let Some(open) = self.asked.get(reference) {
@@ -150,7 +157,9 @@ impl<'a> Readers<'a> {
             let names_project = !projects_of(own.iter().copied()).is_empty();
             let unread = self.closed(own).await;
             // Nobody is to read what is said of a private finding's repair.
+            let new = step.issue.as_ref().and_then(|it| self.unfiled.get(it));
             let private = match &files {
+                _ if new.is_some() => Ok(new == Some(&true)),
                 Ok(files) => {
                     let of = (self.epic.as_str(), run, files);
                     is_one_kept_private(self.forge, of, (&state.table, step)).await
@@ -172,8 +181,7 @@ impl<'a> Readers<'a> {
                 works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
             steps.push((
                 step.name.as_str(),
-                (names_project || elsewhere || private)
-                    .then_some(unread.is_empty() && !elsewhere && !private),
+                (names_project || elsewhere || private).then_some(unread.is_empty() && !elsewhere),
             ));
             closed.extend(unread);
         }

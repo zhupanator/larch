@@ -34,6 +34,8 @@ pub const HELD: &str = "withheld";
 pub const WITHHELD: &str = "words withheld";
 /// The plan's What of such a step.
 pub const WHAT: &str = "withheld: not everyone who reads this epic can read the step's project";
+/// The plan's What of a step whose project they can all read.
+pub const WHAT_PRIVATE: &str = "withheld: what this step is about is kept private";
 /// What the issue of an anomaly says in place of its words.
 pub const ANOMALY: &str = "Not everyone who reads this repository can read each project of the run. The words are in the run's own `anomalies.md`.";
 /// The characters of an id.
@@ -60,6 +62,8 @@ pub struct Hidden {
     closed: BTreeSet<String>,
     /// The steps whose landings are told as those in a closed project are.
     private: BTreeSet<String>,
+    /// Those of them whose projects the epic's readers can read.
+    kept: BTreeSet<String>,
 }
 
 impl Hidden {
@@ -92,6 +96,8 @@ impl Hidden {
     #[must_use]
     pub fn with_private(mut self, steps: BTreeSet<String>) -> Self {
         self.any |= !steps.is_empty();
+        self.kept = self.shown.intersection(&steps).cloned().collect();
+        self.shown.retain(|step| !steps.contains(step));
         self.private = steps;
         self
     }
@@ -106,6 +112,16 @@ impl Hidden {
     #[must_use]
     pub fn is(&self, step: &str) -> bool {
         self.any && !self.shown.contains(step)
+    }
+
+    /// What the plan says in place of the words of `step`, and why.
+    #[must_use]
+    pub fn why(&self, step: &str) -> &'static str {
+        if self.kept.contains(step) {
+            WHAT_PRIVATE
+        } else {
+            WHAT
+        }
     }
 
     /// Whether what a waiting row or a line holding `holds` says of `reference`

@@ -17,7 +17,7 @@ mod readers_tests {
         table::{
             MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of,
         },
-        withheld_words::marks_in,
+        withheld_words::{WHAT, marks_in},
     };
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
@@ -171,6 +171,7 @@ mod readers_tests {
                         "ask: q1 holds s1: words withheld",
                         "end: more words withheld",
                         "A1. words withheld",
+                        WHAT,
                     ] {
                         assert!(shown.contains(kept), "{kept}: {shown}");
                     }

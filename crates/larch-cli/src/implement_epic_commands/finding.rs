@@ -6,8 +6,14 @@ pub mod judged;
 pub mod sorted;
 
 use super::{
-    FoundArgs, Outcome, Repairs, Run, Verb, checkpoint::unadopt, epic_driver, recording::StateLock,
-    room::unfiled, steps::question_reads, waitlist::add_row_locked, write_atomic,
+    FoundArgs, Outcome, Repairs, Run, Verb,
+    checkpoint::unadopt,
+    epic_driver,
+    recording::StateLock,
+    room::{Unfiled, unfiled},
+    steps::question_reads,
+    waitlist::add_row_locked,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, Issue, RunForge},
@@ -164,10 +170,12 @@ async fn room(
     checked: &Checked,
 ) -> Result<(), String> {
     let mut table = run.table()?;
-    let mut titles = BTreeMap::new();
+    let mut new = BTreeMap::new();
     let issue = checked.target.clone().unwrap_or_else(|| {
         let issue = unfiled(&args.project, 0);
-        titles.insert(issue.clone(), args.title.clone());
+        let title = args.title.clone();
+        let private = false;
+        new.insert(issue.clone(), Unfiled { title, private });
         issue
     });
     if !table.sharing(&issue).is_empty() {
@@ -179,7 +187,7 @@ async fn room(
     };
     let step = new_step(kind, Some(&issue), &name, &checked.new);
     add_step(&mut table, step, true)?;
-    super::room::check(forge, run, &table, &titles).await
+    super::room::check(forge, run, &table, &new).await
 }
 
 /// The unfinished person step on `issue`, whose row a retry puts back.

@@ -22,6 +22,7 @@ mod repair_children_tests {
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
+        withheld_words::{WHAT, WHAT_PRIVATE},
     };
     use larch_core::review_engine::subject::Severity;
     use larch_test_support::{CallHook, LostWrite};
@@ -203,6 +204,16 @@ mod repair_children_tests {
             let bodies = made.map(|(_, issue)| issue.body.clone()).collect();
             drop(state);
             bodies
+        }
+
+        /// The epic's description as a checkpoint would write it now.
+        fn composed(&self) -> String {
+            let run = &self.epic.world.run;
+            let state = state_to_write(run, "").expect("state");
+            let known = std::collections::BTreeMap::new();
+            let forge = &*self.epic.world.forge;
+            let written = block_on(composed(forge, run, state, "", (false, None), &known));
+            written.expect("body").body
         }
 
         fn body(&self, step: &Step) -> String {
@@ -1009,14 +1020,50 @@ mod repair_children_tests {
             let n = names(kind);
             let one = group(&format!("1 in {}", n.lib), 1, &[1], &["changes: a.rs"]);
             rounds.answer(&[one]).expect("filed");
-            let run = &rounds.epic.world.run;
-            let state = state_to_write(run, "").expect("state");
-            let known = std::collections::BTreeMap::new();
-            let forge = &*rounds.epic.world.forge;
-            let written = block_on(composed(forge, run, state, "", (false, None), &known));
-            let body = written.expect("body").body;
+            let body = rounds.composed();
             assert!(body.contains("Repair C1-R1-F1"), "{body}");
             assert!(!body.contains("repair the pages"), "{body}");
+        }
+    }
+
+    /// #10683: whoever reads the epic can read the step's project, so that is no reason.
+    #[test]
+    fn the_plan_says_that_a_step_is_kept_private() {
+        for kind in KINDS {
+            let mut secret = some(1, 1, &[]);
+            secret[0].private = true;
+            let rounds = Rounds::new(kind, secret, Vec::new());
+            let app = names(kind).app;
+            let one = group(&format!("1 in {app}"), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let body = rounds.composed();
+            // A GitLab group's epic belongs to no project, and names the finding.
+            let told = match kind {
+                ForgeKind::GitHub => WHAT_PRIVATE,
+                ForgeKind::GitLab => "Repair C1-R1-F1",
+            };
+            assert!(body.contains(told), "{body}");
+            assert!(!body.contains(WHAT), "{body}");
+        }
+    }
+
+    /// #10683: the check for room knows from its caller what isn't filed yet.
+    #[test]
+    fn filing_asks_nothing_of_an_issue_that_is_not_filed() {
+        for kind in KINDS {
+            let n = names(kind);
+            let mut mixed = some(1, 2, &[]);
+            mixed[0].private = true;
+            let rounds = Rounds::new(kind, mixed, some(1, 1, &[]));
+            let groups = [
+                group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]),
+                group(&format!("2 in {}", n.app), 1, &[2], &["changes: b.rs"]),
+                group(&format!("3 in {}", n.lib), 1, &[1], &["changes: c.rs"]),
+            ];
+            rounds.answer(&groups).expect("filed");
+            assert_eq!(rounds.created().len(), 3);
+            let asked = rounds.epic.world.forge.state().missing_reads.clone();
+            assert!(!asked.iter().any(|it| it.contains("#99999")), "{asked:?}");
         }
     }
 }

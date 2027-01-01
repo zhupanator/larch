@@ -9,7 +9,8 @@ use super::{
     finding::{a_child, adopt},
     named_step, read_optional_file,
     recording::StateLock,
-    room::unfiled,
+    repair_children::has_private,
+    room::{Unfiled, unfiled},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -177,21 +178,24 @@ async fn room(
     project: &str,
     (checked, settled): (&Checked, &Settled),
 ) -> Result<(), String> {
-    let mut titles = BTreeMap::new();
+    let mut new = BTreeMap::new();
+    // The rest of a repair is as private as the repair.
+    let private = has_private(run, name)?;
     let parts = checked.parts.iter().skip(1).zip(settled).enumerate();
     let issues: Vec<Option<String>> = parts
         .map(|(index, (part, settled))| {
             let issue = settled.as_ref().map(|(issue, _)| issue.clone());
             Some(issue.unwrap_or_else(|| {
                 let issue = unfiled(project, index);
-                titles.insert(issue.clone(), part.title.clone());
+                let title = part.title.clone();
+                new.insert(issue.clone(), Unfiled { title, private });
                 issue
             }))
         })
         .collect();
     let mut table = run.table()?;
     split::change_table(&mut table, name, &checked.parts, &issues)?;
-    super::room::check(forge, run, &table, &titles).await
+    super::room::check(forge, run, &table, &new).await
 }
 
 /// What the forge says of each part before anything is written: its issue

@@ -427,6 +427,8 @@ pub struct FakeState {
     pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
+    /// Each issue read that the forge doesn't have.
+    pub missing_reads: Vec<String>,
     /// Each issue as it was created, with its reference, title and body. Its text in
     /// `issues` can change later.
     pub created: Vec<[String; 3]>,
@@ -1708,7 +1710,7 @@ impl RunForge for FakeRunForge {
         if let Err(failure) = self.check("read_issue") {
             return boxed(Err(failure));
         }
-        let state = self.state();
+        let mut state = self.state();
         // GitHub shows a pull request as an issue of its number too.
         let change = || {
             let change = state.changes.get(issue)?;
@@ -1728,6 +1730,9 @@ impl RunForge for FakeRunForge {
         let item = state.issues.get(issue);
         let item = item.map(|item| Self::issue_view(issue, item));
         let found = item.or_else(change);
+        if found.is_none() {
+            state.missing_reads.push(issue.to_owned());
+        }
         drop(state);
         boxed(found.ok_or_else(|| not_found(issue)))
     }

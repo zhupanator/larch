@@ -328,7 +328,9 @@ pub use github::{
     require_asset_content_type, resolve_issue_list, resolve_tag_object_id,
     select_release_for_staging, select_release_for_tag,
 };
-pub use github_actions::{RunLogsOutput, run_logs, run_logs_setup_failure, workflow_path};
+pub use github_actions::{
+    COMPLETED, RunLogsOutput, run_logs, run_logs_setup_failure, settled_status, workflow_path,
+};
 pub use github_auth::{GitHubToken, GitHubTokenError, GitHubTokenErrorKind, acquire_github_token};
 pub use held_file::HeldFile;
 pub use implement::{

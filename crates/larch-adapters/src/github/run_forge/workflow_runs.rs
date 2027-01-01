@@ -2,7 +2,10 @@
 //! newer push of the default branch superseded (#9768).
 
 use super::{default_branch_run, job_check, text};
-use larch_core::implement_epic::ci::{Check, CheckState, Conclusion, Producer};
+use larch_core::{
+    COMPLETED,
+    implement_epic::ci::{Check, CheckState, Conclusion, Optional, Producer},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,7 +113,7 @@ pub fn newest_runs(runs: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
 pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     let status = text(run, "status");
     let conclusion = text(run, "conclusion");
-    if let ("", _) | ("completed", "") = (status.as_str(), conclusion.as_str()) {
+    if let ("", _) | (COMPLETED, "") = (status.as_str(), conclusion.as_str()) {
         return None;
     }
     // Such as `startup_failure`, which no job has.
@@ -144,7 +147,40 @@ pub fn run_id(run: &Value) -> Option<String> {
 }
 
 fn completed(run: &Value) -> bool {
-    text(run, "status") == "completed"
+    text(run, "status") == COMPLETED
+}
+
+/// What contradicts what, when `run` has ended and a `job` of the same attempt has not.
+#[must_use]
+pub fn contradiction(run: &Value, job: &Value) -> Option<String> {
+    let attempt = |it: &Value| it.get("run_attempt").and_then(Value::as_u64).unwrap_or(1);
+    if !completed(run) || completed(job) || attempt(job) > attempt(run) {
+        return None;
+    }
+    // The words of a name must not read as marks of the note that keeps them.
+    let told = |it: String| {
+        let marks = |it: char| it.is_control() || "|;`".contains(it);
+        let text: String = it
+            .chars()
+            .take(100)
+            .map(|it| if marks(it) { '_' } else { it })
+            .collect();
+        if text.is_empty() {
+            "none".to_owned()
+        } else {
+            text
+        }
+    };
+    Some(format!(
+        "the job `{}` ({}) is `{}`, its conclusion {}, its end {}, though its run {} is `{COMPLETED}` with `{}`",
+        told(text(job, "name")),
+        job.get("id").and_then(Value::as_u64).unwrap_or(0),
+        text(job, "status"),
+        told(text(job, "conclusion")),
+        told(text(job, "completed_at")),
+        run_id(run).unwrap_or_default(),
+        told(text(run, "conclusion")),
+    ))
 }
 
 /// Whether `newer` is a later push of `run`'s workflow to the default branch
@@ -172,6 +208,9 @@ pub struct RunChecks {
     pub cancelled: BTreeSet<String>,
     /// The run itself ([`run_check`]).
     pub own: Option<Check>,
+    /// Why a job of this ended run has no result that can be known ([`contradiction`]). Its
+    /// check is a [`CheckState::Missing`] one.
+    pub contradicted: Option<String>,
 }
 
 impl RunChecks {
@@ -182,6 +221,15 @@ impl RunChecks {
         self.checks.iter().any(|check| {
             check.failed() && check.infra.is_none() && !self.cancelled.contains(&check.job)
         })
+    }
+
+    /// Whether such a failure is here that isn't allowed, so that the commit is red whatever
+    /// else can't be known.
+    #[must_use]
+    pub fn is_red(&self) -> bool {
+        let own = |check: &&Check| !self.cancelled.contains(&check.job);
+        let mut checks = self.checks.iter().filter(own);
+        checks.any(|it| it.failed() && it.infra.is_none() && it.optional == Optional::No)
     }
 
     /// Whether a newer push may have cancelled this run: it ended cancelled,

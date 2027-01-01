@@ -1111,7 +1111,10 @@ mod grand_resolution_tests {
             let before = play.issues().len();
             play.play();
             // The question told its title.
-            let (mut dirs, mut asked) = (vec![folder(&play.epic.world.run)], String::new());
+            let (mut dirs, mut asked) = (
+                vec![epic_snapshot::folder(&play.epic.world.run)],
+                String::new(),
+            );
             while let Some(dir) = dirs.pop() {
                 for one in fs::read_dir(dir).expect("a folder") {
                     let path = one.expect("an entry").path();

@@ -210,6 +210,7 @@ call	larch-cli/src/implement_epic_commands/recording.rs	make	set_status	larch-cl
 call	larch-cli/src/implement_epic_commands/recording.rs	note_on	post_comment	larch-cli/src/implement_epic_commands/tests/record_once.rs::an_already_done_records_its_forge_steps_once_on_both_forges
 call	larch-cli/src/implement_epic_commands/repair_children.rs	join	write_issue_body	larch-cli/src/implement_epic_commands/tests/repair_children.rs::a_later_finding_joins_only_a_repair_that_waits
 call	larch-cli/src/implement_epic_commands/repair_children.rs	repeated	post_comment	larch-cli/src/implement_epic_commands/tests/repair_children.rs::a_defect_that_comes_back_is_told_to_its_repair
+call	larch-cli/src/implement_epic_commands/repair_children.rs	stays_out	post_comment	larch-cli/src/implement_epic_commands/tests/repair_children.rs::a_child_moved_out_in_a_lost_review_stays_out
 call	larch-cli/src/implement_epic_commands/rule.rs	tries	write_epic_body	larch-cli/src/implement_epic_commands/tests/operator_rules.rs::operator_rules_on_github
 call	larch-cli/src/implement_epic_commands/scripted.rs	act	close_change	larch-cli/src/implement_epic_commands/tests/chore_recovery.rs::a_lost_answer_is_read_back
 call	larch-cli/src/implement_epic_commands/scripted.rs	act	delete_branch	larch-cli/src/implement_epic_commands/tests/chore_recovery.rs::a_lost_answer_is_read_back

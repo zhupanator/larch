@@ -1097,7 +1097,12 @@ mod repair_children_tests {
             let same = format!("same as: #{number}: it asks for this");
             let more = ["changes: a.rs", &same];
             let one = group(&format!("1 in {}", n.app), 1, &[1], &more);
-            assert_eq!(rounds.answer(&[one]).expect("out").0, Next::Filed);
+            // The comment lands, and its answer is lost.
+            let forge = &rounds.epic.world.forge;
+            (forge.state().lost_answers).insert("post_comment".to_owned());
+            rounds.answer(&[one]).expect_err("nobody knows");
+            forge.state().lost_answers.clear();
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
             for _ in 0..2 {
                 assert_eq!(rounds.table(), before);
                 assert_eq!(rounds.created().len(), 1);

@@ -290,10 +290,11 @@ mod accounts_tests {
                     .collect();
                 assert_eq!(whys.len(), 1, "{key} in {log}");
                 // The epic shows the log, so no word of an answer is in it.
-                let is_plain = match whys[0].strip_prefix("its answer was refused: ") {
-                    Some(kind) => REFUSALS.contains(&kind),
-                    None => whys[0].starts_with("it") || whys[0].starts_with("nobody"),
-                };
+                let refused = whys[0].strip_prefix("its answer was refused: ");
+                let is_plain = refused.map_or_else(
+                    || whys[0].starts_with("it") || whys[0].starts_with("nobody"),
+                    |kind| REFUSALS.contains(&kind),
+                );
                 assert!(is_plain, "{whys:?}");
                 let shown = format!("{why}{}", whys[0]);
                 assert!(

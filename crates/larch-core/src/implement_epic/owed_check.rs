@@ -115,11 +115,16 @@ pub fn open(table: &StateTable) -> impl Iterator<Item = (&str, OwedCheck)> {
     })
 }
 
-/// `note` with the check of `commit` owed; as it is when it has one of that
-/// commit, so a record made again asks for no second check.
+/// `note` with the check of `commit` owed; as it is when it says so already, so a record
+/// made again asks for no second check.
+///
+/// An entry that says more may be free text. [`kept`] tells by the saved note, and takes
+/// this one back where the check has gone further.
 #[must_use]
 pub fn owe(note: &str, project: &str, commit: &str) -> String {
-    if ci::full_sha(commit).is_err() || all(note).any(|check| check.is_of(project, commit)) {
+    let is_owed =
+        |check: OwedCheck| check.standing == Standing::Owed && check.is_of(project, commit);
+    if ci::full_sha(commit).is_err() || all(note).any(is_owed) {
         return note.to_owned();
     }
     let check = OwedCheck {
@@ -172,25 +177,29 @@ pub fn settle(
     had
 }
 
-/// `text`, the new note of a step whose saved note is `saved`, with the checks
-/// of that one: a note is free text that many commands write, and only the
-/// check itself ends one.
+/// `text`, the new note of a step whose saved note is `saved`, with that one's checks.
+///
+/// Of other commits' checks it has only those owed: a note is free text that many
+/// commands write, and only the check itself ends one or has a bug.
 #[must_use]
 pub fn kept(saved: &str, text: &str) -> String {
     let had: Vec<OwedCheck> = all(saved).collect();
-    if had
-        .iter()
-        .all(|check| all(text).any(|other| other == *check))
-    {
-        return text.to_owned();
-    }
-    let own = note_without(text, |part| {
-        OwedCheck::parse(part).is_some_and(|check| {
-            had.iter()
-                .any(|had| had.is_of(&check.project, &check.commit))
+    let is_right = |check: &OwedCheck| {
+        had.contains(check)
+            || check.standing == Standing::Owed
+                && !had
+                    .iter()
+                    .any(|had| had.is_of(&check.project, &check.commit))
+    };
+    let own = if all(text).all(|check| is_right(&check)) {
+        text.to_owned()
+    } else {
+        note_without(text, |part| {
+            OwedCheck::parse(part).is_some_and(|check| !is_right(&check))
         })
-    });
+    };
     had.iter()
+        .filter(|check| !all(text).any(|other| other == **check))
         .fold(own, |text, check| with_note(&text, &check.to_string()))
 }
 
@@ -261,7 +270,8 @@ mod tests {
         assert!(settle(&mut table, (APP, &one), Some(&why)));
         assert_eq!(open(&table).count(), 0);
         let note = table.steps[0].note.clone();
-        assert_eq!(owe(&note, APP, &one), note, "it is not owed again");
+        let again = kept(&note, &owe(&note, APP, &one));
+        assert_eq!(again, note, "it is not owed again");
         let summary = reported(&table, "All landed.\n");
         assert_eq!(
             summary,
@@ -281,6 +291,14 @@ mod tests {
         assert_eq!(kept(&saved, &more), more);
         let bug = format!("post-merge bug {APP} {one} acme/app#9");
         assert_eq!(kept(&bug, &saved), format!("left: x ; {bug}"));
+        // Words that settle a check before it is owed are no check's result.
+        for text in [&bug, &format!("post-merge unknown {APP} {one} seen")] {
+            let text = format!("left: x ; {text}");
+            assert_eq!(kept("", &text), "left: x");
+            // Nor do they keep a landing in the same write from owing it.
+            let owed = kept("", &owe(&text, APP, &one));
+            assert_eq!(owed, format!("left: x ; post-merge owed {APP} {one}"));
+        }
         for text in [
             "post-merge the branch is red",
             "post-merge owed acme/app abc",

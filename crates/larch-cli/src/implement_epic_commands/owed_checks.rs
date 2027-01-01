@@ -144,6 +144,7 @@ impl Drop for Hold {
 
 impl<'a> Place<'a> {
     fn of(run: &Run, project: &'a str, commit: &'a str) -> Self {
+        // Projects that share these digits share the file, which costs a check made again.
         let mut name = hex_lower(&Sha256::digest(project.as_bytes()));
         name.truncate(8);
         let name = format!("{}-{name}.json", commit.to_ascii_lowercase());
@@ -153,15 +154,21 @@ impl<'a> Place<'a> {
         }
     }
 
+    /// The check's progress. The record of another commit, or one that names none,
+    /// says nothing of this one: its check begins.
     fn read(&self) -> Result<Progress, String> {
-        let Some(text) = read_optional_text(&self.file)? else {
-            return Ok(Progress {
-                project: self.at.0.to_owned(),
-                commit: self.at.1.to_owned(),
-                ..Progress::default()
-            });
-        };
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", self.file.display()))
+        let (project, commit) = self.at;
+        let had: Option<Progress> = read_optional_text(&self.file)?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| format!("{}: {error}", self.file.display()))?;
+        let own =
+            had.filter(|had| had.project == project && had.commit.eq_ignore_ascii_case(commit));
+        Ok(own.unwrap_or_else(|| Progress {
+            project: project.to_owned(),
+            commit: commit.to_owned(),
+            ..Progress::default()
+        }))
     }
 
     fn keep(&self, progress: &Progress) -> Result<(), String> {

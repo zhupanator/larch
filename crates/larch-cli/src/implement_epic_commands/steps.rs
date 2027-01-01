@@ -23,7 +23,7 @@ use super::{
 use larch_core::implement_epic::{
     already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
     elsewhere, ended_by_word,
-    forge::{ChangeState, Parent, RunForge},
+    forge::{ChangeRequest, ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
         Verdict, WorkerClaim, check_worker as check_counts,
@@ -33,7 +33,7 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread, says_end_step},
     ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
+    owed_check, protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
     split::{self, marked, split_issue_marker},
     step_panel,
     sync::NotChild,
@@ -41,7 +41,8 @@ use larch_core::implement_epic::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
         project_of, reference_parts, reference_step, render_list,
     },
-    timeline, unreviewed, utc_now, waiting, watch, withheld_words,
+    timeline::{self, is_full_sha},
+    unreviewed, utc_now, waiting, watch, withheld_words,
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
@@ -364,9 +365,11 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         _ => op,
     };
     let agreed = table.get(name).map(|step| step.state) == Some(StepState::Agreed);
-    if *op == Op::Merged || *op == Op::Close && agreed {
-        merged_now(forge, table.get(name)).await?;
-    }
+    let merged = if *op == Op::Merged || *op == Op::Close && agreed {
+        merged_now(forge, table.get(name)).await?
+    } else {
+        Vec::new()
+    };
     let issue = table.get(name).and_then(|step| step.issue.clone());
     let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
@@ -388,7 +391,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         None
     };
     let lock = StateLock::take(run, name)?;
-    let (line, effect) = step_local(run, &lock, name, op)?;
+    let (line, effect) = step_merged(run, &lock, name, op, &merged)?;
     drop(lock);
     let mut lines = vec![line];
     if let (Some(text), Some(issue)) = (comment, issue) {
@@ -398,11 +401,27 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     Ok(Outcome::ok(lines))
 }
 
+/// The project of the merged `change`, and its merge commit, which owes a check (#9792).
+///
+/// # Errors
+/// Refuses a merge whose full commit the forge doesn't name yet.
+pub(super) fn merged_as(change: &ChangeRequest) -> Result<(String, String), String> {
+    let pr = change.reference.as_str();
+    let commit = change.merge_commit.clone().filter(|sha| is_full_sha(sha));
+    let commit =
+        commit.ok_or_else(|| format!("the forge names no full merge commit of {pr} yet"))?;
+    Ok((project_of(pr).unwrap_or(pr).to_owned(), commit))
+}
+
 /// Refuse `step merged`, and `step close` of an agreed step, unless the forge
 /// shows each PR of the step merged at its agreed head, or at one the operator
-/// settled (#9788).
-async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
-    let Some(step) = step else { return Ok(()) };
+/// settled (#9788). The project and merge commit of each.
+async fn merged_now(
+    forge: &dyn RunForge,
+    step: Option<&Step>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut merged = Vec::new();
+    let Some(step) = step else { return Ok(merged) };
     if step.mr.len() != step.head.len() {
         return Err(format!(
             "step {} has {} PRs and {} agreed heads: record a hand-back that names both",
@@ -425,8 +444,9 @@ async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), Str
                 elsewhere::merged_at(pr, &change.head, agreed)
             ));
         }
+        merged.push(merged_as(&change)?);
     }
-    Ok(())
+    Ok(merged)
 }
 
 /// The forge's part of a transition: the child's wanted status, and the
@@ -448,9 +468,21 @@ pub(super) async fn step_status(forge: &dyn RunForge, effect: Effect) -> Vec<Str
 /// a file that can't be read or written.
 pub(super) fn step_local(
     run: &Run,
+    lock: &StateLock,
+    name: &str,
+    op: &Op,
+) -> Result<(String, Effect), String> {
+    step_merged(run, lock, name, op, &[])
+}
+
+/// [`step_local`] of a step whose PRs are `merged`, each in its project as its commit: it
+/// owes the check of each (#9792) from the same write on.
+fn step_merged(
+    run: &Run,
     _lock: &StateLock,
     name: &str,
     op: &Op,
+    merged: &[(String, String)],
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     if *op == Op::Start {
@@ -489,6 +521,10 @@ pub(super) fn step_local(
     } else {
         apply(&mut table, &mut lists, name, op)?
     };
+    for (project, commit) in merged {
+        let step = table.get_mut(name)?;
+        step.note = owed_check::owe(&step.note, project, commit);
+    }
     if *op == Op::Start {
         run.step_dir(name)?;
     }

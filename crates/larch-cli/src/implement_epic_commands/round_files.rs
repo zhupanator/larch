@@ -12,6 +12,7 @@ use super::{
     locks,
     posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
+    repair_children::is_kept_private,
     review_first::{prepared_prs, still_prepared},
     round_inputs::drop_foreign,
     round_names, step_log, unfinished, write_atomic,
@@ -846,6 +847,14 @@ pub(super) async fn posted(
     what: Option<&str>,
 ) -> Result<String, Unposted> {
     let context = Context::new(run, step, &[pr.to_owned()])?;
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, row)).await? {
+        let why = format!(
+            "{file} was not posted: {step} repairs a private finding, and the file may tell of it"
+        );
+        return Err(why.into());
+    }
     let round = Kind::of(file).and_then(Kind::round);
     let to = establish(forge, run, step, pr, round).await?;
     let text = to.read(file);

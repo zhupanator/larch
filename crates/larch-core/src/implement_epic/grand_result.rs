@@ -2,7 +2,7 @@
 //! hand-back, computed from the round's records and never told by an agent.
 
 use super::{
-    epic_snapshot::{Snapshot, map::Map},
+    epic_snapshot::{Snapshot, is_kept_private, map::Map},
     grand_panel::facts_of,
     grand_review::{Findings, New, Reference, new_defects},
 };
@@ -134,6 +134,11 @@ pub fn with_gaps(
 /// A claim of the command's own: its place, its text, and what nobody could examine.
 type Raised = (String, String, Option<Obligation>);
 
+/// Whether a claim on `what` stays on this machine: it is as private as the item.
+fn is_private(what: &Obligation) -> bool {
+    matches!(what, Obligation::Carried(id) if is_kept_private(id))
+}
+
 /// `inventory` with the claims `all` too, which the command reads off `map`.
 fn raised(
     (map, assignment, title): (&Map, &str, &str),
@@ -158,6 +163,7 @@ fn raised(
         older: None,
         carried: std::collections::BTreeSet::new(),
         unseen: unseen.clone(),
+        kept: unseen.as_ref().is_some_and(is_private),
     });
     inventory.with(raised.collect(), before)
 }
@@ -356,5 +362,21 @@ impl Record for GrandResult {
             "only {} of {} obligations were examined",
             self.examined, self.owed
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{implement_epic::epic_snapshot::kept_private, review_engine::subject::ItemId};
+
+    /// Nobody could examine an item that is kept private: the claim stays here too.
+    #[test]
+    fn an_unseen_claim_is_as_private_as_its_item() {
+        let item = ItemId::new("s1.q1").expect("an item");
+        let private = kept_private(&item).expect("an item");
+        assert!(is_private(&Obligation::Carried(private)));
+        assert!(!is_private(&Obligation::Carried(item)));
+        assert!(!is_private(&Obligation::Requirement("r1".to_owned())));
     }
 }

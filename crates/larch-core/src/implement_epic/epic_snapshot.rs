@@ -960,6 +960,35 @@ fn item_id(parts: &[&str]) -> Result<ItemId, String> {
     ItemId::new(&text.replace(|c| !kept(c), "-"))
 }
 
+/// The part of an item's id that says that the item is kept private.
+const KEPT_PRIVATE: &str = "kept-private";
+
+/// `id` as that of an item that is kept private. Each claim on the item names it, so
+/// what becomes of it in a later review is known to be private too.
+///
+/// # Errors
+/// As [`ItemId::new`].
+pub fn kept_private(id: &ItemId) -> Result<ItemId, String> {
+    if is_kept_private(id) {
+        return Ok(id.clone());
+    }
+    item_id(&[KEPT_PRIVATE, id.as_str()])
+}
+
+/// Whether `id` is one that [`kept_private`] gave, or has one in it.
+#[must_use]
+pub fn is_kept_private(id: &ItemId) -> bool {
+    id.as_str().split('.').any(|part| part == KEPT_PRIVATE)
+}
+
+/// `id` without the mark that [`kept_private`] puts before it.
+#[must_use]
+pub fn bare_name(id: &ItemId) -> &str {
+    let rest = id.as_str().strip_prefix(KEPT_PRIVATE);
+    rest.and_then(|it| it.strip_prefix('.'))
+        .unwrap_or_else(|| id.as_str())
+}
+
 /// What the landing record names of `landing`'s step, but for the file of what its
 /// review left: [`carried_from`] has the items of that one.
 ///
@@ -1049,34 +1078,46 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
     Ok(items)
 }
 
-/// Let `carried` say what a check found wrong there, by the names in its `harms`.
-pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) {
+/// Let `carried` say what a check found wrong there, by the names in its `harms`. An item
+/// with a private harm is private from then on.
+///
+/// # Errors
+/// As [`ItemId::new`].
+pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), String> {
     for harm in harms {
+        let id = if harm.private {
+            kept_private(&harm.defect)?
+        } else {
+            harm.defect.clone()
+        };
         let what = Handed::Open(Open {
             item: harm.defect.clone(),
             severity: harm.severity,
             why: harm.why.clone(),
         });
         if let Some(known) = carried.iter_mut().find(|it| it.id == harm.defect) {
-            known.what = what;
+            (known.id, known.what) = (id, what);
         } else {
             carried.push(Carried {
-                id: harm.defect.clone(),
+                id,
                 step: None,
                 what,
                 demands: None,
             });
         }
     }
+    Ok(())
 }
 
 /// Whether `item`, which a cycle after `cycle` was handed, is the harm `defect` that the
-/// check of the repairs of `cycle` left: by the harm's own name, as [`found_wrong`]
-/// gives it, or by that of [`carried_from`].
+/// check of the repairs of `cycle` left.
+///
+/// It goes by the harm's own name, as [`found_wrong`] gives it, or by that of
+/// [`carried_from`]. Either can be marked as private.
 #[must_use]
 pub fn is_harm(item: &ItemId, defect: &ItemId, cycle: u8) -> bool {
     let handed = item_id(&[&format!("cycle-{cycle}"), "open", defect.as_str()]);
-    item == defect || handed.is_ok_and(|it| it == *item)
+    bare_name(item) == bare_name(defect) || handed.is_ok_and(|it| it.as_str() == bare_name(item))
 }
 
 /// A direct child of the epic, or a step without an issue.

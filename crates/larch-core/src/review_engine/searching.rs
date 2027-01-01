@@ -496,17 +496,21 @@ pub fn collect(
     collect_with(of, answers, (coverage, &[]), before)
 }
 
-/// A finding that says that an item still fails, though an earlier review settled
-/// what has to hold of it.
+/// A finding on an item that an earlier review handed on: that it still fails, though
+/// that review settled what has to hold of it, or that it is kept on this machine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StillFails {
     pub call: CallId,
     /// The place of the finding in its answer, from 1.
     pub finding: u32,
     pub item: ItemId,
+    /// Whether that review settled it. Then the finding goes to no judge.
+    pub settled: bool,
+    /// As in [`super::claims::Claim::kept`].
+    pub kept: bool,
 }
 
-/// [`collect`] with the findings on `carried` items, which go to no judge.
+/// [`collect`] with the findings on `carried` items.
 ///
 /// # Errors
 /// As [`collect`].
@@ -526,6 +530,7 @@ pub fn collect_with(
         }
         // An answer names its findings by their places in it.
         for (at, one) in (1..).zip(&answer.findings) {
+            let own = |it: &&StillFails| it.call == answer.call && it.finding == at;
             proposals.push(Proposal {
                 from: answer.reference(one.number)?,
                 title: &one.title,
@@ -533,10 +538,12 @@ pub fn collect_with(
                 text: &one.text,
                 older: one.older.as_deref(),
                 carried: (carried.iter())
-                    .filter(|it| it.call == answer.call && it.finding == at)
+                    .filter(own)
+                    .filter(|it| it.settled)
                     .map(|it| it.item.clone())
                     .collect(),
                 unseen: None,
+                kept: carried.iter().filter(own).any(|it| it.kept),
             });
         }
     }

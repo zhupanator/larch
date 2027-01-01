@@ -221,9 +221,14 @@ impl Left {
                 no_test: Some(kept()),
                 left: it.fix.left.as_ref().map(|_| kept()),
             };
+            let changes = it.changes.iter().map(|it| Touched {
+                paths: Vec::new(),
+                ..it.clone()
+            });
             LastRepair {
                 due,
                 fix,
+                changes: changes.collect(),
                 ..it.clone()
             }
         });

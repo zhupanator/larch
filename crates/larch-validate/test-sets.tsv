@@ -331,6 +331,10 @@ larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::
 larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::the_next_session_holds_and_frees_what_waits_for_another_change	github	0.28 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_github	github	0.38 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_gitlab	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::evidence_model::evidence_model_tests::the_gate_opens_as_the_model_says	github	4.77 s of processor time; 120 drawn sequences against a model
+larch-cli/larch_cli	implement_epic_commands::tests::grand_resolution::grand_resolution_tests::a_recovery_that_harms_or_is_barred_ends_the_series	github	4.51 s of processor time; two whole resolutions on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::grand_resolution::grand_resolution_tests::a_stop_at_any_point_doubles_nothing	github	4.13 s of processor time; a resolution on each forge, stopped at each change of its ledger
+larch-cli/larch_cli	implement_epic_commands::tests::grand_resolution::grand_resolution_tests::four_harmful_remedies_end_after_eight_checks	github	4.23 s of processor time; a whole resolution with eight checks
 larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::a_grant_settles_nothing_it_does_not_cover	github	0.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::a_hold_cut_short_goes_on_from_its_row	github	0.92 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_earlier_ambiguous_grant_needs_the_instruction	github	0.39 s of processor time
@@ -394,6 +398,11 @@ larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_par
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::the_worst_case_folds_state_on_github	github	0.67 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::owner_brief_v2::owner_brief_v2_tests::the_session_brief_names_each_commands_required_arguments	mac	a likely mistake: a brief that no longer fits the commands
 larch-cli/larch_cli	implement_epic_commands::tests::panel_briefs::panel_brief_tests::a_limit_that_ended_gives_a_fixer_no_paths_rule	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::a_child_may_come_among_the_repairs	github	4.66 s of processor time; a whole epic through its phases
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::a_new_session_goes_on_among_the_repairs	github	4.88 s of processor time; a whole epic through its phases, with new sessions
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::an_epic_finishes_after_the_switch_was_turned_back_on_github	github	4.14 s of processor time; a whole epic through its phases
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::an_epic_finishes_after_the_switch_was_turned_back_on_gitlab	github	4.17 s of processor time; a whole epic through its phases
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::an_epic_with_a_finding_goes_through_every_phase	github	3.18 s of processor time; a whole epic through its phases
 larch-cli/larch_cli	implement_epic_commands::tests::publications::publications_tests::a_replacement_cut_short_is_never_mixed_and_a_retry_completes_it_on_both_forges	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::publications::publications_tests::a_shorter_or_empty_replacement_retires_the_old_parts_on_both_forges	github	0.43 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::publishing::publishing_tests::every_kind_is_posted_before_the_first_hand_back_and_fetched_back	github	0.40 s of processor time
@@ -444,6 +453,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests
 larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::each_hand_back_of_a_step_is_recorded	github	0.91 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::the_files_of_an_ended_owner_are_carried_through_a_second_break	github	0.43 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::two_broken_sessions_logs_go_before_the_runs_own_lines	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_branch_that_turns_red_holds_nothing_on_github	github	3.32 s of processor time; a whole epic with a repair of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_branch_that_turns_red_holds_nothing_on_gitlab	github	3.70 s of processor time; a whole epic with a repair of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
@@ -610,6 +621,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes
 larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::each_kind_of_trip_is_named	github	0.41 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::the_default_limit_is_a_hundred_dollars_and_every_setting_wins_over_it	github	0.41 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::work_on_two_questions_of_one_ref_is_two_items	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_child_that_was_stopped_in_its_third_round_is_finished	github	4.83 s of processor time; a whole child, broken off five times
+larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_child_that_was_stopped_is_finished_with_the_same_counts	github	5.34 s of processor time; a whole child, stopped six times
+larch-cli/larch_cli	implement_epic_commands::tests::whole_child::whole_child_tests::a_disputed_finding_comes_back_to_its_owner	github	4.14 s of processor time; a whole child on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_github	github	a whole epic from its first child to its closing
@@ -649,9 +663,12 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenari
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_h_puts_the_operators_questions_to_the_panel	github	2.66 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_i_tells_the_debugger_while_the_run_goes_on	github	3.18 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_k_finishes_a_run_with_its_own_release_after_an_upgrade	github	5.66 s of processor time; a whole run
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_checkpoint_before_the_hand_back_leaves_the_issue_closed	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_landing_with_a_conflict_goes_on_in_each_next_session_on_github	github	4.68 s of processor time; a whole run or more
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_landing_with_a_conflict_goes_on_in_each_next_session_on_gitlab	github	5.02 s of processor time; a whole run or more
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_holds_across_a_conflict_that_changes_nothing_of_the_step	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_lift_that_is_gone_before_the_landing_is_asked_for_again	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::a_part_a_restart_and_the_rest_close_the_issue_once	github	a whole run or more on each forge
@@ -662,6 +679,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::la
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_approval_that_the_owner_found_missing_can_be_lifted	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::an_owner_resolves_the_conflict_of_its_own_landing	github	a whole run or more on each forge
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::landing_cases::landing_tests::generated_sequences_land_as_the_model_says	github	a whole run or more on each forge
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::lost_answers::lost_answer_tests::a_run_from_its_plan_to_done_repeats_no_write_on_gitlab	github	3.16 s of processor time; a whole run that loses the answer of each write
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::a_transferred_stack_is_agreed_in_its_order	github	12017 opens and 2186 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_owed_approval_holds_the_landing_of_a_transferred_step	github	10879 opens and 2190 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_uncertain_merge_of_a_transferred_step_is_sent_once	github	13085 opens and 2442 file changes

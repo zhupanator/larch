@@ -71,6 +71,7 @@ pub mod filing_tests {
             older: Some("the base has it".to_owned()),
             carried: std::collections::BTreeSet::new(),
             unseen: None,
+            kept: false,
         };
         let group = |(number, (.., decision)): (u32, &(&str, &str, Decision))| Group {
             claims: vec![id(number)],
@@ -571,7 +572,7 @@ pub mod filing_tests {
             // Also when these words are no good otherwise.
             let hole = [worded("B001", "a credential is printed", "src/a.rs:2")];
             let told = send(&epic, &one, None, &hole);
-            let withheld = "private 1 B001: about security, so not filed";
+            let withheld = "private 1 B001: may be about security, so not filed";
             let withheld = Ok(vec![withheld.to_owned()]);
             assert_eq!(told, withheld);
             // Milder words don't make it public.
@@ -630,7 +631,7 @@ pub mod filing_tests {
         assert_eq!(
             told,
             [
-                "private 1 B001: about security, so not filed",
+                "private 1 B001: may be about security, so not filed",
                 "private 1 B002: not one project's alone, so not filed",
                 "private 1 B003: not one project's alone, so not filed",
                 "private 1 B004: not one project's alone, so not filed",

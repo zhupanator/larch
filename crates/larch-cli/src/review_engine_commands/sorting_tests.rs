@@ -131,6 +131,7 @@ mod review_engine_sorting_tests {
                 older: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
+                kept: false,
             });
             let revision = Revision {
                 of: "acme/widgets#12".to_owned(),

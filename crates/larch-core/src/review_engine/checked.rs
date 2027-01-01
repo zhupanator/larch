@@ -126,7 +126,11 @@ impl Checked {
     /// # Errors
     /// What [`Record::check`] refuses.
     pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
-        together(&self.call.place, std::slice::from_ref(self), before)
+        together(
+            &self.call.place,
+            (std::slice::from_ref(self), false),
+            before,
+        )
     }
 }
 
@@ -136,11 +140,15 @@ impl Checked {
 /// The same checks always give the same inventory, so they are judged
 /// once. One that repeats a claim of `before`, the review's earlier inventories,
 /// isn't judged again. Without a new claim there is nothing to decide, and no judge
-/// is called.
+/// is called. They are `kept` on this machine where what was checked is.
 ///
 /// # Errors
 /// What [`Record::check`] refuses, no check, and checks of different revisions.
-pub fn together(place: &Place, all: &[Checked], before: &[Inventory]) -> Result<Inventory, String> {
+pub fn together(
+    place: &Place,
+    (all, kept): (&[Checked], bool),
+    before: &[Inventory],
+) -> Result<Inventory, String> {
     let revisions = &all.first().ok_or("nobody checked it")?.revisions;
     let mut proposals = Vec::new();
     for one in all {
@@ -157,6 +165,7 @@ pub fn together(place: &Place, all: &[Checked], before: &[Inventory]) -> Result<
                 older: raised.older.as_deref(),
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
+                kept,
             });
         }
     }

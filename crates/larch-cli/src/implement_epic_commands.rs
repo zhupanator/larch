@@ -133,6 +133,7 @@ use larch_core::implement_epic::{
     already_done,
     ops::RunLists,
     owed_check,
+    repair_children::kept as repair_entries,
     settings::Settings,
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
@@ -2832,6 +2833,7 @@ impl Run {
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
             step.note = already_done::kept(had, step);
+            step.note = repair_entries(had, step);
         }
         Ok(())
     }

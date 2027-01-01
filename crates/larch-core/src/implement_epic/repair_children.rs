@@ -690,6 +690,19 @@ pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference])
         || !findings.iter().all(|it| shown.contains(it))
 }
 
+/// Whether the issue with the text `body` withholds what `finding` says.
+#[must_use]
+pub fn withholds(body: &str, finding: &Reference) -> bool {
+    let heading = format!("### {}, ", finding.name());
+    let mut lines = body.lines().filter(|line| !line.trim().is_empty());
+    while let Some(line) = lines.next() {
+        if line.starts_with(&heading) {
+            return lines.next().is_some_and(|it| it.trim_end() == TEXT_KEPT);
+        }
+    }
+    false
+}
+
 /// One finding, without its text when it is `withheld`.
 fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld: bool) -> String {
     let heading = format!("### {}, {}", reference.name(), severity(finding.severity));

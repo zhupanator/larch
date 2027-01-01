@@ -290,7 +290,10 @@ pub fn status(arguments: &Arguments) -> ExitCode {
             return ExitCode::SUCCESS;
         }
     };
-    let status = live_status(&query).unwrap_or_else(|_| CiStatus::error());
+    let status = live_status(&query).unwrap_or_else(|why| {
+        eprintln!("ci_monitor: {}", sanitize_diagnostic_line(&why));
+        CiStatus::error()
+    });
     emit_status(&status);
     ExitCode::SUCCESS
 }

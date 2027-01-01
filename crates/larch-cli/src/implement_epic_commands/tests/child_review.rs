@@ -5,7 +5,7 @@ pub mod child_review_tests {
     use super::super::{
         block_on, check,
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
-        evidence_gate::evidence_gate_tests::lint_fails,
+        evidence_gate::evidence_gate_tests::{lint_fails, outlasts},
         names,
         session_command::session_command_tests::{KINDS, verb},
         whole_run::panel::{Call, marked},
@@ -1474,15 +1474,25 @@ pub mod child_review_tests {
             &FINDING.replace("keep() drops it", ATTACK),
             "it is lost",
             "open",
+            false,
         );
-        private_from(FINDING, ATTACK, "open");
-        private_from(FINDING, "it is lost", ATTACK);
+        private_from(FINDING, ATTACK, "open", false);
+        private_from(FINDING, "it is lost", ATTACK, false);
+    }
+
+    /// #10719: where only the loop's folder is lost, the epic's review still reads the words.
+    #[test]
+    fn what_a_private_review_left_outlasts_the_folder() {
+        private_from(FINDING, "an attacker steals the credential", "open", true);
     }
 
     /// `finding`, what the judge says of it, and what a check says of its repair, one of
-    /// which is the first to tell of security.
-    fn private_from(finding: &str, judged: &str, checked: &str) {
+    /// which is the first to tell of security. The machine keeps the review if it `lasts`.
+    fn private_from(finding: &str, judged: &str, checked: &str, lasts: bool) {
         let (child, pr) = Child::begun();
+        if lasts {
+            outlasts(&child.run);
+        }
         child.public();
         let head = child.head();
         child.says("codex", &format!("heads: {head}\n{finding}"));
@@ -1527,10 +1537,8 @@ pub mod child_review_tests {
         assert!(left().contains("door 4"), "{}", left());
         moves_away(&child);
         let there = left();
-        assert!(
-            !there.contains("door 4") && there.contains("kept private"),
-            "{there}"
-        );
+        assert_eq!(there.contains("door 4"), lasts, "{there}");
+        assert_eq!(there.contains("kept private"), !lasts, "{there}");
     }
 
     /// Acceptance 7: what the review says of security isn't on a PR that anyone reads,

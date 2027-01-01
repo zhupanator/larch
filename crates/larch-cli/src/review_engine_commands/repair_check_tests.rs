@@ -536,7 +536,7 @@ mod review_engine_repair_check_tests {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             let second = stage.starts_with(reviewer.path().join("check-2-1/child-generic-2"));
             assert_eq!(
-                brief.contains("could not be read: not judged: 7b-1"),
+                brief.contains("could not be taken: not judged: 7b-1"),
                 second
             );
             Ok(brought(THREAD, says('c', "new: 0"), 110))
@@ -930,7 +930,9 @@ mod review_engine_repair_check_tests {
             fs::create_dir_all(step.join("review-1")).expect("a round");
             let repairs = write(&first.repairs).expect("text");
             fs::write(step.join("review-1/repairs-1.json"), &repairs).expect("repairs");
-            let posted = runtime.block_on(mine.post_all(&forge, TARGET, &step, Shown::ToReaders));
+            let keep = |_: &str| Ok(());
+            let posted = mine.post_all(&forge, TARGET, &step, Shown::ToReaders, &keep);
+            let posted = runtime.block_on(posted);
             assert_eq!(posted, Ok(()));
 
             let theirs = keeper(there.path());

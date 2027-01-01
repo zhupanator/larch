@@ -2,7 +2,7 @@
 
 use crate::{
     GitHubActionsService, GitHubRepositoryRef, ProcessCancellation, WorkflowLogArchive,
-    implement_epic::ci::Conclusion,
+    implement_epic::ci::Conclusion, sanitize_diagnostic_line,
 };
 use std::io::{Cursor, Read};
 
@@ -25,6 +25,15 @@ pub fn settled_status<'a, T: PartialOrd>(
     let is_over = conclusion.and_then(Conclusion::parse).is_some()
         && completed.is_some_and(|end| began.into_iter().flatten().all(|start| start <= end));
     if is_over { COMPLETED } else { status }
+}
+
+/// That `what`, such as a check, called `name` has a `field` of an unknown `word`.
+#[must_use]
+pub fn unknown_result(what: &str, name: &str, field: &str, word: &str) -> String {
+    let word = if word.is_empty() { "none" } else { word };
+    sanitize_diagnostic_line(&format!(
+        "the {what} `{name}` has the {field} `{word}`, which larch doesn't know"
+    ))
 }
 
 /// Stable outcome for `larch gh run-logs`.

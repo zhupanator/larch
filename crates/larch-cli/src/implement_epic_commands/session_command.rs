@@ -21,8 +21,9 @@ use super::{
     one_owner::{self, OWNER},
     outcomes, outside, progress,
     recording::{RecordLock, StateLock},
-    recovering::{self, loop_of, may_act},
+    recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
+    repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -786,7 +787,8 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    line.starts_with("unanswered ") || line.starts_with("uncarried ")
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR];
+                    told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }
@@ -1150,7 +1152,12 @@ impl Driver<'_> {
     /// Hand `request` to the host, whose agent alone has the repair from now on.
     fn begin_repair(&self, request: &Request) -> Act {
         let project = red_project(request);
-        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+        match give_to_agent(
+            &project,
+            self.is_gitlab(),
+            &repair_id(request),
+            &self.run.dir,
+        ) {
             Ok(()) => self.begin_act(request),
             Err(why) => Act::judge("red-main", &why),
         }
@@ -1181,7 +1188,7 @@ impl Driver<'_> {
             return Ok(false);
         }
         let project = red_project(request);
-        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
+        if !replace_agent_for_epic(&project, self.is_gitlab())? {
             return Err("the merge that it asked for hasn't ended".to_owned());
         }
         recovering::count_ended(self.run, &who)?;
@@ -2386,6 +2393,10 @@ impl Driver<'_> {
                 made
             }
         };
+        if let Some(why) = repair_children::nothing_told(self.run, row)? {
+            deciding_alone::give_up_steps(self.run, std::slice::from_ref(&row.name), "", &why)?;
+            return Ok(true);
+        }
         save(&dir, &request)?;
         for name in unused_briefs(&dir, &request)? {
             larch_adapters::remove_file_if_present(&dir.join(name))?;

@@ -107,6 +107,66 @@ mod post_merge_v2_tests {
         );
     }
 
+    /// A pipeline's own state counts beside its jobs (#10465): one that failed or still
+    /// runs is not green, nor is it no CI when it shows no job.
+    #[test]
+    fn a_pipeline_without_jobs_is_judged_by_its_own_state() {
+        let own = |status: &str, state| DefaultCi {
+            own: Some(Check {
+                state,
+                ..check("pipeline", Conclusion::Failure)
+            }),
+            ..read(status, Vec::new(), &[])
+        };
+        let ended = |status, conclusion| own(status, CheckState::Done(conclusion));
+        let failed = || ended("failed", Conclusion::Failure);
+        let green = || read("failed", vec![check("build", Conclusion::Success)], &[]);
+        let beside = DefaultCi {
+            checks: green().checks,
+            ..failed()
+        };
+        for reads in [vec![failed()], vec![beside]] {
+            let (world, project) = world();
+            script(&world, &project, reads);
+            let lines = wait(&world, &project).0.expect("post-merge").lines;
+            assert_eq!(lines[0], format!("pipeline red failed {URL}"));
+            assert!(lines[1].starts_with("failed pipeline-1 "), "{lines:?}");
+        }
+        // One that ends well without a job says nothing of the code.
+        for (last, first) in [
+            (failed(), "pipeline red failed "),
+            (
+                ended("skipped", Conclusion::Skipped),
+                "pipeline none skipped ",
+            ),
+        ] {
+            let (world, project) = world();
+            let mut reads = vec![own("running", CheckState::Running); 20];
+            reads.push(last);
+            script(&world, &project, reads);
+            let lines = wait(&world, &project).0.expect("post-merge").lines;
+            assert!(lines[0].starts_with(first), "{lines:?}");
+        }
+        // After a retry its state may be the one before it.
+        let (world, project) = world();
+        let stale = DefaultCi {
+            retries: BTreeMap::from([("ci/build".to_owned(), 1)]),
+            ..failed()
+        };
+        let well = ended("success", Conclusion::Success);
+        let done = DefaultCi {
+            checks: green().checks,
+            ..well
+        };
+        script(
+            &world,
+            &project,
+            vec![stale; 20].into_iter().chain([done]).collect(),
+        );
+        let lines = wait(&world, &project).0.expect("post-merge").lines;
+        assert_eq!(lines, [format!("pipeline green success {URL}")]);
+    }
+
     /// #9769: with the new job's id not known, the old failure still listed
     /// neither settles the wait nor spends another retry.
     #[test]

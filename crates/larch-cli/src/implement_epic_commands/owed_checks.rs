@@ -107,6 +107,18 @@ pub(super) struct Progress {
     reported: Option<String>,
 }
 
+/// Have the check of `commit` of `project` red with `lines`, which the session judges.
+#[cfg(test)]
+pub(super) fn keep_red(run: &Run, (project, commit): (&str, &str), lines: &[&str]) {
+    let place = Place::of(run, project, commit);
+    let mut progress = place.read().expect("the check");
+    progress.settled = Some(Settled {
+        lines: lines.iter().map(|&line| line.to_owned()).collect(),
+        ends: Ends::Judged,
+    });
+    place.keep(&progress).expect("kept");
+}
+
 /// Saves the [`Progress`] of a wait under way.
 pub(super) type Keep<'a> = &'a (dyn Fn(&Progress) -> Result<(), String> + Sync);
 
@@ -520,12 +532,33 @@ fn state(run: &Run, check: &OwedCheck) -> Result<(&'static str, Progress), Strin
         "note"
     } else if place.is_held() {
         "running"
-    } else if judged(&progress, place.at).is_ok() {
+    } else if progress.reported.is_none() && judged(&progress, place.at).is_ok() {
         "red"
     } else {
         "owed"
     };
     Ok((word, progress))
+}
+
+/// Write the kept result of the red `commit` of `project` into `dir`, a step's, whose
+/// session judges by it, whichever session's job found it. The file.
+///
+/// # Errors
+/// It has no red to judge, or the file can't be written.
+pub(super) fn diagnosis(
+    run: &Run,
+    dir: &Path,
+    (project, commit): (&str, &str),
+) -> Result<PathBuf, String> {
+    let place = Place::of(run, project, commit);
+    let progress = place.read()?;
+    judged(&progress, place.at)?;
+    let lines = progress.settled.map_or_else(Vec::new, |it| it.lines);
+    let name = place.file.with_extension("txt");
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    let path = dir.join(format!("post-merge-{name}"));
+    write_atomic(&path, &(lines.join("\n") + "\n"))?;
+    Ok(path)
 }
 
 /// The scheduler's `post-merge <step> <project> <commit> <state>` lines beside

@@ -19,7 +19,7 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, own_merge, progress,
+    outcomes, outside, owed_checks, own_merge, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
@@ -2757,7 +2757,13 @@ impl Driver<'_> {
             failures += usize::from(fails);
         }
         if state == "red" || fails {
-            let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            let see = if state == "red" {
+                let file = owed_checks::diagnosis(self.run, &dir, (project, commit))?;
+                file.display().to_string()
+            } else {
+                last
+            };
+            let mut act = Act::judge(step, &format!("{line} {state}: see {see}"));
             if state == "red"
                 && let Some(issues) = known
             {

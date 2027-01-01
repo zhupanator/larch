@@ -43,7 +43,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// The processes this thread's jobs run in, from now on if not before.
     pub fn processes() -> Arc<FakeProcesses> {
         test_processes().unwrap_or_else(|| {
-            let processes = Arc::<FakeProcesses>::default();
+            let processes = Arc::new(FakeProcesses::holding_job());
             set_test_processes(Some(processes.clone()));
             processes
         })

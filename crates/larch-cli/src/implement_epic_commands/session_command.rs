@@ -58,11 +58,12 @@ use larch_core::{
         waiting::person_holds,
         watch::{Event, look},
     },
+    issue_places::Asker,
     review_engine::subject::Digest,
     shell_quote,
 };
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -78,8 +79,10 @@ const NOTICE: &str = "notice:";
 mod ending;
 mod grand;
 pub(super) mod phases;
+mod places;
 pub(super) mod results;
 use ending::Ending;
+use places::Asked;
 use results::Of;
 
 /// The keys of the actions given and still open, a line each, so that one that
@@ -198,6 +201,8 @@ struct View {
     /// Something is settled before anything else, so nothing is recorded yet:
     /// what an earlier session left may still be carried in over it.
     barred: bool,
+    /// The steps that an earlier session's agent or job may still work on.
+    left_at_work: BTreeMap<String, bool>,
     /// A result was recorded, or refused: the look is made again.
     taken: bool,
     /// The steps with a result recorded since the last checkpoint.
@@ -255,6 +260,10 @@ struct Driver<'a> {
     began: i64,
     /// What this call has recorded, or tried to.
     tried: RefCell<BTreeSet<String>>,
+    /// What the last pass asked of the machine's places.
+    asked: RefCell<Asked>,
+    /// Who asks for them, looked up once.
+    asker: OnceCell<Asker>,
 }
 
 /// `session`: the session's next action.
@@ -305,6 +314,8 @@ pub(super) fn session_at(
         settings,
         began: pace.now(),
         tried: RefCell::default(),
+        asked: RefCell::default(),
+        asker: OnceCell::new(),
     };
     driver.is_the_newest()?;
     driver.answered(args)?;
@@ -618,7 +629,8 @@ impl Driver<'_> {
                 mark
             };
             if !self.wait(&mark)? {
-                return self.give(&wait_act(&view, &verdict), &notes);
+                let others = self.asked.borrow().waits();
+                return self.give(&wait_act(&view, &verdict, others), &notes);
             }
         }
     }
@@ -640,9 +652,9 @@ impl Driver<'_> {
             self.sleep()?;
             // Another one can have taken the epic over since.
             self.is_the_newest()?;
-            let changed = self.look()?.mark() != mark;
+            let view = self.look()?;
             self.is_the_newest()?;
-            if changed {
+            if view.mark() != mark || self.has_got_a_place(&view)? {
                 return Ok(true);
             }
             let now = self.pace.now();
@@ -675,6 +687,7 @@ impl Driver<'_> {
         let table = self.run.table()?;
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
+        view.left_at_work.clone_from(evidence.left_at_work());
         view.acts.extend(self.inbox());
         view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
@@ -1305,6 +1318,7 @@ impl Driver<'_> {
     /// jobs, and leave in `view` what the session must do.
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
+        self.asked.take();
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             view.acts.extend(acts);
@@ -1330,10 +1344,13 @@ impl Driver<'_> {
             let step = Request::named(&act.name).map(|(step, _)| step);
             !act.kind.begins() || !step.is_some_and(waits)
         });
+        let places = self.places_for(&lines, &held, view)?;
         for line in &lines {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
+                // It stays ready until the machine has a place for it.
+                _ if self.lacks_place(&table, line, &places)? => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
@@ -1378,7 +1395,8 @@ impl Driver<'_> {
         pass.began |= self.instead(&held, view)?;
         self.tidy(&table, view)?;
         pass.held = held;
-        pass.waits |= pass.verdict == "wait"
+        pass.waits |= self.asked.borrow().waits()
+            || pass.verdict == "wait"
             || pass
                 .verdict
                 .strip_prefix("drain ")
@@ -1438,10 +1456,13 @@ impl Driver<'_> {
                 .write(UNPREPARED, &(view.failed.join("\n") + "\n"))?;
             let said = self.scheduled();
             larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
-            for line in &said? {
+            let said = said?;
+            let places = self.places_for(&said, held, view)?;
+            for line in &said {
                 let words: Vec<&str> = line.split(' ').collect();
                 if let ["start", step, _] | ["review", step] = words[..]
                     && !waits(step)
+                    && places.contains(step)
                 {
                     began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -2266,6 +2287,10 @@ impl Driver<'_> {
         let mut lines = vec![format!("action {} {}", act.kind.as_str(), act.name)];
         lines.extend(act.lines.iter().cloned());
         lines.extend(notes.iter().cloned());
+        lines.extend(self.places_told()?);
+        if act.kind == Kind::End {
+            self.gives_places_back();
+        }
         // It holds nothing back: what can't be looked at is looked at again.
         let seen = super::assignments::observe(self.run).unwrap_or_else(|why| vec![one_line(&why)]);
         lines.extend(seen.iter().map(|line| format!("note {line}")));
@@ -2467,9 +2492,15 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
     (!issues.is_empty()).then(|| issues.join(","))
 }
 
-/// The one wait for everything under way.
-fn wait_act(view: &View, pass: &Pass) -> Act {
-    let mut lines = vec!["why agents or jobs are at work, and nothing else is ready".to_owned()];
+/// The one wait for everything under way, and with `others` for the places that
+/// other runs have.
+fn wait_act(view: &View, pass: &Pass, others: bool) -> Act {
+    let why = if others {
+        "why the machine has no free place for the steps that are ready: each starts by itself once one is free"
+    } else {
+        "why agents or jobs are at work, and nothing else is ready"
+    };
+    let mut lines = vec![why.to_owned()];
     let holds = view.holds.iter();
     lines.extend(holds.map(|(step, why)| format!("outstanding {step} {why}")));
     lines.extend(view.left(pass));

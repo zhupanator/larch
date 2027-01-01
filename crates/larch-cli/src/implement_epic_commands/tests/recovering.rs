@@ -21,7 +21,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         ledger::{check_finished, read_pairs},
         looping::record_answer,
         origins::record_report,
-        recovering::{admit, recover},
+        recovering::{admit, of_earlier, recover},
         session_requests::save_operation,
         steps::{self, next},
     };
@@ -595,6 +595,28 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         }
     }
 
+    /// Two steps may have one issue: its agent holds both back, and works on its own.
+    #[test]
+    fn an_agent_works_on_its_own_step_of_a_shared_issue() {
+        let kind = ForgeKind::GitHub;
+        let (looped, old) = first(kind);
+        agent(&looped, "s", "session 1", None, Says::Ended);
+        agent(&looped, "o", "s1 own", Some("s"), Says::Working);
+        let mut table = old.table().expect("table");
+        let twin = Step {
+            name: "s1b".to_owned(),
+            ..table.steps[0].clone()
+        };
+        table.steps.push(twin);
+        old.save_table(&table).expect("table");
+        break_off(&looped);
+        let run = session(&looped, kind, 2);
+        run.save_table(&table).expect("table");
+        let left = of_earlier(&run).expect("what is left");
+        assert_eq!(left.steps, ["s1", "s1b"].map(str::to_owned).into());
+        assert_eq!(left.at_work, [("s1".to_owned(), true)].into());
+    }
+
     fn subagent(looped: &Loop, name: &str) -> PathBuf {
         looped
             .transcript
@@ -686,6 +708,9 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         break_off(&looped);
         let run = session(&looped, kind, 2);
         assert_held(&run, "unsure s1/jobs");
+        // It shows nothing at work.
+        let left = of_earlier(&run).expect("what is left").at_work;
+        assert_eq!(left, [("s1".to_owned(), false)].into());
         fs::remove_file(&registry).expect("registry");
         fs::create_dir_all(&registry).expect("registry");
         fs::write(registry.join("b.env"), "TMPDIR=/gone\n").expect("row");

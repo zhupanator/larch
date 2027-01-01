@@ -2,7 +2,7 @@
 mod review_engine_covering_tests {
     use super::super::{
         covering::{Cover, Covered, cover},
-        driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
+        driving::{Brought, CONVERSATION, Ended, Out, Work, drive, untaken},
         keeping_tests::review_engine_keeping_tests::ledger,
         outages::{GivenUp, Waits, given_up, question},
     };
@@ -11,8 +11,8 @@ mod review_engine_covering_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                ATTEMPTS, Began, Conversation, ConversationId, Launch, Ran, RunsOn, Silence, Spent,
-                State,
+                ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Ran, RunsOn, Silence,
+                Spent, State,
             },
             panel::{Panel, Reviewer, SHIPPED},
             record::{read, write},
@@ -740,6 +740,12 @@ mod review_engine_covering_tests {
         for private in ["private-name", "customer"] {
             assert!(!ask.contains(private), "{ask}");
         }
+        // The step's log tells of the next attempt, and the epic shows the log.
+        let why = own.to_owned();
+        assert_eq!(
+            untaken(&End::Refused { why }),
+            "its answer was refused: an entry that is missing or refused"
+        );
     }
 
     /// A new set of attempts that can't be recorded isn't given: the job ends instead.

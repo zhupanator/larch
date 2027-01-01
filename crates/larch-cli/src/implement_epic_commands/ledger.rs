@@ -1448,11 +1448,22 @@ fn done_closed(
 }
 
 /// `done`, the summary as `finish` wrote it, a blank line, then the epic's
-/// cost table or why there is none (#9156).
+/// cost table or why there is none (#9156). Under protocol 3 it is the summary that
+/// others may read, with the name of the operator's own.
 fn done_output(handback: &SessionHandback) -> Vec<String> {
     let mut lines = vec!["done".to_owned()];
-    let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
-    lines.extend(summary.lines().map(str::to_owned));
+    let summary = Path::new(handback.summary.as_deref().unwrap_or(""));
+    let run = Run::open(Path::new(&handback.run)).ok();
+    let phased = run.filter(|run| run.protocol().is_ok_and(protocol::keeps_phases));
+    if let Some(run) = phased {
+        lines.extend(super::closing::told_of(&run, summary));
+    } else {
+        lines.extend(
+            read(Path::new(""), &summary.display().to_string())
+                .lines()
+                .map(str::to_owned),
+        );
+    }
     lines.push(String::new());
     lines.extend(super::cost_table::done_lines(&handback.run));
     lines

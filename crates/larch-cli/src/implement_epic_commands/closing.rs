@@ -52,6 +52,10 @@ use std::{
 /// The loop's copy of the decision, the summary with all that the operator is told.
 const FILE: &str = "closing.md";
 
+/// The run's copy of the summary that the epic has, for all who can read the epic. The
+/// operator's own is its `summary.md`.
+const FOR_ALL: &str = "summary-for-all.md";
+
 /// Where the decision of `run` lies: beside every session of its loop.
 fn place(run: &Run) -> PathBuf {
     recovering::loop_of(run).unwrap_or_else(|| run.dir.clone())
@@ -89,8 +93,16 @@ async fn end_on(forge: &dyn RunForge, epic: &str, body: &str) -> Result<Option<S
     Ok(progress.and_then(|progress| end_of(&state.table, &state.waiting, progress)))
 }
 
-/// The summary of the epic at `view`, which is closed, as it was decided: from the
-/// loop's directory `dir`, else from the epic, whose copy lacks what is not for all.
+/// The summary of a closed epic, as it was decided.
+struct Decided {
+    /// With all that the operator is told, where this machine still has it.
+    own: Option<String>,
+    /// As the epic has it, for all who can read it.
+    for_all: Option<String>,
+}
+
+/// The summary of the epic at `view`, which is closed: the operator's from the loop's
+/// directory `dir`, and the other from the epic. `None` without either.
 ///
 /// # Errors
 /// Fails on a forge error.
@@ -99,7 +111,7 @@ async fn decided(
     epic: &str,
     view: &EpicView,
     dir: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Decided>, String> {
     let Some(end) = end_on(forge, epic, &view.body).await? else {
         return Ok(None);
     };
@@ -109,14 +121,15 @@ async fn decided(
     };
     // One that can't be read is as good as gone: the epic has the other.
     let local = read_optional_text(&dir.join(FILE)).ok().flatten();
-    if let Some(summary) = local.and_then(own) {
-        return Ok(Some(summary));
-    }
     let mut gathered = gather(&session_comments(forge, epic).await?);
     let newest_first = std::iter::from_fn(|| gathered.sessions.pop_last());
-    Ok(newest_first
-        .filter_map(|(_, mut blocks)| blocks.remove(DECISION))
-        .find_map(|kept| own(kept.text)))
+    let decided = Decided {
+        for_all: newest_first
+            .filter_map(|(_, mut blocks)| blocks.remove(DECISION))
+            .find_map(|kept| own(kept.text)),
+        own: local.and_then(own),
+    };
+    Ok((decided.own.is_some() || decided.for_all.is_some()).then_some(decided))
 }
 
 /// What `loop-start` prints for an epic of protocol 3 that is closed and whose
@@ -135,11 +148,26 @@ pub(super) fn ended(
     }
     let summary = with_forge(epic, async |forge, _| decided(forge, epic, view, dir).await)?;
     Ok(summary.map(|summary| {
+        let own = summary.own.map(|_| dir.join(FILE));
         let mut lines = vec!["done".to_owned()];
-        lines.extend(summary.lines().map(str::to_owned));
+        lines.extend(told(summary.for_all.as_deref(), own.as_deref()));
         lines.push(Terminal::Done.line());
         lines
     }))
+}
+
+/// The summary `for_all`, which the operator may post, and a line that names the file with
+/// their `own`, which says more and is for them alone.
+fn told(for_all: Option<&str>, own: Option<&Path>) -> Vec<String> {
+    let summary = for_all.unwrap_or_default().lines().map(str::to_owned);
+    let own = own.map(|file| format!("own\t{}", file.display()));
+    summary.chain(own).collect()
+}
+
+/// [`told`] for the epic that the session of `run` closed, whose hand-back names `summary`.
+pub(super) fn told_of(run: &Run, summary: &Path) -> Vec<String> {
+    let for_all = run.read(FOR_ALL);
+    told(Some(&for_all), Some(summary))
 }
 
 /// What the records of the final review of `run`'s epic say. `gone` are the findings
@@ -215,7 +243,13 @@ pub(super) async fn finish(
     if !view.open
         && let Some(text) = decided(forge, &epic, &view, &dir).await?
     {
-        return wrote(run, &text, format!("already-closed {epic}"));
+        let own = text.own.or_else(|| text.for_all.clone());
+        let all = text.for_all.unwrap_or_default();
+        return wrote(
+            run,
+            (&own.unwrap_or_default(), &all),
+            format!("already-closed {epic}"),
+        );
     }
     view.body = parts::unfold(forge, &epic, &view.body).await?;
     revision::check(run, &view.body)?;
@@ -266,21 +300,24 @@ pub(super) async fn finish(
     let text = of(Some(said))?;
     // Both copies are there before the close is asked for, the loop's last: with it
     // alone nobody would make the other again.
-    let public = format!("{end}\n{}", of(None)?);
+    let for_all = of(None)?;
+    let public = format!("{end}\n{for_all}");
     write_comments(forge, &epic, DECISION, &run.session().1, &public).await?;
     write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;
     if !view.open {
-        return wrote(run, &text, format!("already-closed {epic}"));
+        return wrote(run, (&text, &for_all), format!("already-closed {epic}"));
     }
     // Another session may have gone on meanwhile.
     let now = read().await?;
     revision::check(run, &parts::unfold(forge, &epic, &now.body).await?)?;
     close(forge, &epic).await?;
-    wrote(run, &text, format!("closed {epic}"))
+    wrote(run, (&text, &for_all), format!("closed {epic}"))
 }
 
-fn wrote(run: &Run, summary: &str, line: String) -> Verb {
-    run.write("summary.md", summary)?;
+/// Keep the operator's own summary and the one `for_all` in `run`.
+fn wrote(run: &Run, (own, for_all): (&str, &str), line: String) -> Verb {
+    run.write(FOR_ALL, for_all)?;
+    run.write("summary.md", own)?;
     let path = run.dir.join("summary.md");
     Ok(Outcome::ok(vec![
         line,

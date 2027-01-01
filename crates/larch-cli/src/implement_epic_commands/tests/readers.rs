@@ -458,6 +458,29 @@ mod readers_tests {
         }
     }
 
+    /// The session's own log is withheld also where a step that everyone can read has the
+    /// name of its heading.
+    #[test]
+    fn a_step_of_any_name_leaves_the_log_of_the_session_withheld() {
+        for kind in KINDS {
+            let world = world(kind, 3, Some(false));
+            let run = first(&world);
+            let mut state = world.forge.state();
+            let app = state.settings.get_mut(names(kind).app).expect("app");
+            app.public_files = true;
+            drop(state);
+            let mut table = run.table().expect("table");
+            "run".clone_into(&mut table.steps[1].name);
+            run.save_table(&table).expect("table");
+            let steps = run.dir.join("steps");
+            fs::rename(steps.join("s2"), steps.join("run")).expect("renamed");
+            write(&world, &run);
+            let shown = epic(&world);
+            assert!(!shown.contains(PRIVATE), "{shown}");
+            assert!(shown.contains("note: open log"), "{shown}");
+        }
+    }
+
     /// The branches of a project that not everyone can read, also where a step
     /// only starts there, and their names again from the forge.
     #[test]

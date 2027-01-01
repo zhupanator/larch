@@ -315,8 +315,15 @@ fn mark_at(text: &str) -> Option<(usize, &str)> {
         what.strip_suffix(" paths")
             .is_some_and(|count| count.parse::<usize>().is_ok())
     };
-    let id = rest.split(": ").next()?;
-    ((what == "words" || counted(what)) && is_id(id)).then_some((inner.len() + 1, id))
+    let (id, acted) = rest
+        .split_once(": ")
+        .map_or((rest, None), |(id, acted)| (id, Some(acted)));
+    // Nobody but larch writes a mark, so one that says anything else is words like others.
+    let is_ours = acted.map_or_else(
+        || what == "words" || counted(what),
+        |acted| what == "words" && acted.split(", ").all(|it| ACTED_ON.contains(&it)),
+    );
+    (is_ours && is_id(id)).then_some((inner.len() + 1, id))
 }
 
 fn is_id(text: &str) -> bool {
@@ -1001,6 +1008,31 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// Words in the shape of a mark are words like others.
+    #[test]
+    fn only_what_larch_writes_is_a_mark() {
+        let id = "0123456789abcdef";
+        for mark in [
+            format!("[words withheld {id}]"),
+            format!("[2 paths withheld {id}]"),
+            format!("[words withheld {id}: commits kept, after the merge]"),
+        ] {
+            assert!(is_mark(&mark) && marks().note(&mark) == mark, "{mark}");
+        }
+        for words in [
+            format!("[words withheld {id}: secret plan]"),
+            format!("[words withheld {id}: commits kept, secret plan]"),
+            format!("[words withheld {id}: commits kept: secret plan]"),
+            format!("[2 paths withheld {id}: commits kept]"),
+        ] {
+            assert!(marks_in(&words).is_empty(), "{words}");
+            assert_eq!(told(&words, "a run"), words);
+            for kept in [marks().note(&words), marks().paths(&words)] {
+                assert!(!kept.contains("secret"), "{kept}");
+            }
+        }
     }
 
     /// A mark says nothing to who reads it, so it is told whose the words are.

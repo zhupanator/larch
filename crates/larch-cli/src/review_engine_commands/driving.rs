@@ -6,7 +6,8 @@
 //! none that may have run until its caller counts that one as lost.
 
 use crate::{
-    implement_epic_commands::round_files::write_durable, run_and_debug_commands::review::held,
+    implement_epic_commands::round_files::write_durable, review_engine_commands::outages::causes,
+    run_and_debug_commands::review::held,
 };
 use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
@@ -195,10 +196,10 @@ pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, St
 
 /// Why a call that ended so is made again, in words that a log may have: of a failure its
 /// kind alone, which stands before the first colon. What follows is a program's own words,
-/// or names a file here.
-fn untaken(end: &End) -> String {
+/// or names a file here. The reason of a refusal can have words of the answer.
+pub(super) fn untaken(end: &End) -> String {
     match end {
-        End::Refused { why } => format!("its answer was refused: {why}"),
+        End::Refused { why } => format!("its answer was refused: {}", causes(&[why])),
         End::SessionLost { .. } => "its session was lost".to_owned(),
         End::Failed { why } => {
             let kind = why.split(": ").next().unwrap_or_default();

@@ -267,12 +267,22 @@ mod closing_tests {
                 lines.last().expect("a last"),
                 "terminal\tlifecycle-finalize"
             );
-            assert_eq!(lines[1..lines.len() - 1].join("\n") + "\n", summary);
+            // What may be posted is the epic's copy, and the operator's own comes apart.
+            let own = looped.dir().join("closing.md");
+            assert_eq!(lines[lines.len() - 2], format!("own\t{}", own.display()));
+            assert!(fs::read_to_string(own).expect("own").contains(&summary));
+            let for_all = lines[1..lines.len() - 2].join("\n") + "\n";
+            assert_eq!(for_all, ended.run.read("summary-for-all.md"));
+            assert!(
+                summary.contains(WORDS) && !for_all.contains(WORDS),
+                "{for_all}"
+            );
 
             // Nothing of the run is left on this machine.
             fs::remove_dir_all(looped.dir()).expect("loop directory");
             let lines = looped.start_in_scratch().expect("the end").join("\n");
             assert!(lines.contains("1 cycle, 1 round") && !lines.contains(WORDS));
+            assert!(!lines.contains("own\t"), "{lines}");
             assert!(lines.contains("only in the run's files"), "{lines}");
             assert_eq!(looped.world.forge.state().calls.len(), calls);
 
@@ -286,6 +296,23 @@ mod closing_tests {
             drop(state);
             let why = looped.start_in_scratch().expect_err("no decision");
             assert!(why.contains("is closed: there is no run to start"), "{why}");
+        }
+    }
+
+    /// The operator posts what `loop-end` prints, so their own copy is only named.
+    #[test]
+    fn what_may_be_posted_comes_apart_from_the_operators_copy() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            ended.finish().expect("finish");
+            let summary = ended.run.dir.join("summary.md").display().to_string();
+            (ended.looped).hand_back(1, "done", &ended.run.dir, "none", &summary);
+            let printed = ended.looped.end();
+            assert_eq!(printed[0], "done", "{printed:?}");
+            assert!(printed.contains(&format!("own\t{summary}")), "{printed:?}");
+            let text = printed.join("\n");
+            assert!(text.contains("1 cycle, 1 round") && !text.contains(WORDS));
+            assert!(ended.run.read("summary.md").contains(WORDS));
         }
     }
 
@@ -486,10 +513,15 @@ mod closing_tests {
             let step = ended.run.step_dir("s1").expect("folder");
             fs::create_dir_all(&step).expect("folder");
             fs::write(step.join("private-C1-R1-F1.md"), "").expect("text");
+            // So is what the session had for the operator alone.
+            let session = ended.run.step_dir("session").expect("folder");
+            fs::create_dir_all(&session).expect("folder");
+            fs::write(session.join("private-1.md"), "").expect("text");
             let kept = kept_private(&ended.run).expect("read");
-            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert_eq!(kept.len(), 3, "{kept:?}");
             assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
-            assert!(kept[1].ends_with("/left-x1-app.md"));
+            assert!(kept[1].ends_with("session/private-1.md"));
+            assert!(kept[2].ends_with("/left-x1-app.md"));
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");
@@ -539,6 +571,7 @@ mod closing_tests {
         assert!(ended.run.read("summary.md").contains(WORDS));
         assert_eq!(ended.closes(), 0);
         let lines = ended.looped.start_in_scratch().expect("the end");
-        assert!(lines[0] == "done" && lines.iter().any(|it| it.contains(WORDS)));
+        assert!(lines[0] == "done" && !lines.iter().any(|it| it.contains(WORDS)));
+        assert!(lines.iter().any(|it| it.starts_with("own\t")), "{lines:?}");
     }
 }

@@ -314,6 +314,24 @@ pub fn loop_process(
     loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
 }
 
+/// Mark the lasting records of the epic with `key` once it is closed, as `view` has it: its
+/// loop's folder may be gone, and they are there. Those of a protocol that this larch
+/// doesn't know stay as they are.
+fn mark_closed(
+    key: &str,
+    view: &larch_core::implement_epic::forge::EpicView,
+    runs: &protocol::Runs,
+) {
+    let known = blocks::check_protocol(&view.body, runs).is_ok();
+    let now = jiff::Timestamp::now().as_second();
+    if !view.open
+        && known
+        && let Err(why) = super::lasting::closed(key, now)
+    {
+        eprintln!("{why}: the epic's records stay on this machine");
+    }
+}
+
 /// `loop-start` (section 7, The loop driver). It reads the epic, then finds the
 /// loop this start belongs to (#9157): its directory, ledger and lines.
 ///
@@ -355,6 +373,7 @@ pub fn start_loop(
     };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
+    mark_closed(&loop_key(&host, site.epic), &view, &runs);
     if !open && let Some(lines) = super::closing::ended(site.epic, &view, &two_dir)? {
         // What the epic came to is told, whatever becomes of its loop.
         if let Err(why) = end_broken_off(site.epic, &two_dir, lookup, pace, stops) {
@@ -851,6 +870,15 @@ fn end_loop_as(
     // Under the loop's lock, so no next session works in what goes. Nothing in
     // it changes the verdict.
     let left = super::cleaning::clean_at_end(dir, &epic);
+    let now = jiff::Timestamp::now().as_second();
+    if terminal == Some(Terminal::Done)
+        && let Err(why) = super::lasting::done(dir, now)
+    {
+        eprintln!("{why}: the epic's records stay on this machine");
+    }
+    for why in super::lasting::sweep(now) {
+        eprintln!("the records of an epic that is done stay: {why}");
+    }
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())

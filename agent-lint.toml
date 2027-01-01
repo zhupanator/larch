@@ -950,11 +950,11 @@ roots = [
 ]
 conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
 root-max-lines = 204
-root-max-tokens = 4975
-root-max-content-tokens = 4959
+root-max-tokens = 4998
+root-max-content-tokens = 4983
 closure-max-lines = 204
-closure-max-tokens = 4975
-closure-max-content-tokens = 4959
+closure-max-tokens = 4998
+closure-max-content-tokens = 4983
 conditional-max-lines = 16
 conditional-max-tokens = 500
 conditional-max-content-tokens = 498

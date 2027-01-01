@@ -87,7 +87,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`continuation`**: run its `command`. Act on each `entry` by its state: `owed` do it, `done` don't, `begun` and `unsure` look on the forge and in the records first. What can't be undone gets `continuation-mark --handle <handle> --entry <n> --begun` before and `--done <how>` after it. A line of the state wins over an entry. `absent`, `conflict`, `missing`, `invalid`, `rebuilt` and a `stale session` line are anomalies.
 
-**`question:<q>`**: decide it.
+**`question:<q>`**: decide it. One with a line `words-lost …` nobody here can read: do what its lines say, in your own words.
 
 **`inbox`** and **`unmatched`**:
 

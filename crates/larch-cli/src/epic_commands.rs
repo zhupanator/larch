@@ -78,6 +78,9 @@ const EXIT_REFUSED: u8 = 2;
 pub const RECORD_MODE: u32 = 0o600;
 /// Stable refusal emitted when a record-less epic is still blocked.
 const OPEN_BLOCKERS: &str = "open-blockers";
+/// Stable refusal emitted when GitHub gives a blocker of a record-less epic no
+/// state that larch knows: it counts neither as open nor as closed (#10703).
+const UNREAD_BLOCKER: &str = "unread-blocker";
 
 const PREPARE_USAGE: &str = "Usage: epic prepare --repo OWNER/REPO --issue N --output PATH [--managed-partition true|false]";
 const PERSIST_PROPOSAL_USAGE: &str = "Usage: epic persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with epic, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::epic::ProposalRecord.";
@@ -284,6 +287,9 @@ impl SnapshotSource for LiveSnapshotSource {
             Err(ServiceFailure::Operation(reason)) if reason == OPEN_BLOCKERS => {
                 return Err(OPEN_BLOCKERS);
             }
+            Err(ServiceFailure::Operation(reason)) if reason == UNREAD_BLOCKER => {
+                return Err(UNREAD_BLOCKER);
+            }
             Err(ServiceFailure::Setup(_) | ServiceFailure::Operation(_)) => {
                 return Err("read-failed");
             }
@@ -359,6 +365,12 @@ pub async fn adoption_graph_is_unambiguous(
         .map_err(|error| error.to_string())?;
     if blockers.iter().any(DependencyRef::is_open) {
         return Err(OPEN_BLOCKERS.to_owned());
+    }
+    if blockers
+        .iter()
+        .any(|blocker| blocker.known_open().is_none())
+    {
+        return Err(UNREAD_BLOCKER.to_owned());
     }
     Ok(true)
 }
@@ -1541,8 +1553,8 @@ fn check_completion(
 mod tests {
     use super::{
         CompletionPaths, EpicIssueMutation, EpicMutationMode, LiveSnapshotSource, OPEN_BLOCKERS,
-        SnapshotRead, SnapshotSource, absolute, candidate_issue, check_completion, load_record,
-        mark_in_flight, mutate, mutate_in_order, mutate_with, parse_values,
+        SnapshotRead, SnapshotSource, UNREAD_BLOCKER, absolute, candidate_issue, check_completion,
+        load_record, mark_in_flight, mutate, mutate_in_order, mutate_with, parse_values,
         persist_prepared_proposal, persist_proposal, persist_standard_proposal, prepare,
         prepare_with, reconcile, reconcile_in_flight_command, record_resolved, resolve_into,
         row_number, verify, verify_completion, verify_graph,
@@ -1708,6 +1720,36 @@ mod tests {
         let path = directory.join(name);
         fs::write(&path, text).expect("seed file");
         text_path(&path)
+    }
+
+    /// A blocker with no state, or none that larch knows, is unread: it neither blocks
+    /// the epic nor lets it be adopted (#10703).
+    #[test]
+    fn a_blocker_in_an_unread_state_refuses_adoption_by_name() {
+        let mut source = issue_response(12, 120, "[EPIC] One", "Plain body.");
+        source["state"] = json!("open");
+        for state in [json!({}), json!({ "state": "archived" })] {
+            let mut blocker = json!({ "number": 34, "id": 340 });
+            blocker
+                .as_object_mut()
+                .expect("blocker")
+                .extend(state.as_object().expect("state").clone());
+            let (github, server) = service(
+                [
+                    ("", source.to_string()),
+                    ("/sub_issues", "[]".to_owned()),
+                    ("/dependencies/blocked_by", json!([blocker]).to_string()),
+                ]
+                .map(|(route, body)| {
+                    let path = format!("/repos/owner/repo/issues/12{route}");
+                    IssueServiceExchange::json("GET", path, 200, body).expect("response")
+                }),
+            );
+            let read =
+                with_test_github_service(github, || LiveSnapshotSource.read("owner/repo", "12"));
+            assert_eq!(read.err(), Some(UNREAD_BLOCKER));
+            server.join().expect("every exchange was read");
+        }
     }
 
     #[test]

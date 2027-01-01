@@ -420,8 +420,8 @@ pub(super) fn occurrence_asked(dir: &Path, asked: &Asked) -> Result<Occurrence, 
 pub(super) struct Ask {
     pub(super) number: u32,
     /// The key of the session that asked it.
-    session: String,
-    time: String,
+    pub(super) session: String,
+    pub(super) time: String,
 }
 
 /// When each question was asked, by the `timeline` comment text of the

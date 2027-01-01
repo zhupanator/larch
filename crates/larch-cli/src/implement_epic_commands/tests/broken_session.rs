@@ -790,12 +790,15 @@ mod broken_session_tests {
         fs::remove_dir(second.path(CARRIED_FILE)).expect("out of the way");
         recovered(&second);
         assert_eq!(carried(&second), (50, true));
-        // So does a mark that can be neither read nor written.
+        // A mark that can be neither read nor written ends the command.
         fs::remove_file(second.path(CARRIED_PARTIAL_FILE)).expect("no mark");
         fs::create_dir(second.path(CARRIED_PARTIAL_FILE)).expect("in the way");
-        let printed = recovered(&second);
-        let fails = |it: &String| it.starts_with("carried unread ");
-        assert!(printed.iter().any(fails), "{printed:?}");
+        let ended = recover(&RecoverArgs {
+            run: second.dir.clone(),
+            confirmed: None,
+        });
+        let why = ended.map(|it| it.lines).expect_err("no mark, no carry");
+        assert!(why.contains(CARRIED_PARTIAL_FILE), "{why}");
     }
 
     /// End the session under way as one that ended in order.

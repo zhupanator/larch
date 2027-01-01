@@ -28,15 +28,9 @@ mod decided_tests {
         whole.finishes();
         let table = whole.host.run.table().expect("table");
         assert_eq!(deciding::alone(&table.steps[0]), 6);
-        assert!(
-            whole
-                .acts
-                .borrow()
-                .iter()
-                .filter(|it| it.contains(" question:"))
-                .count()
-                == 6
-        );
+        let acts = whole.acts.borrow();
+        let judged = acts.iter().filter(|it| it.contains(" question:"));
+        assert_eq!(judged.count(), 6);
     }
 
     #[test]

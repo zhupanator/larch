@@ -233,15 +233,15 @@ fn settle_row(run: &Run, row: &WaitingRow, pace: &Pace) -> Result<(), String> {
     }
 }
 
+/// Questions that wait for what passes by itself, each with until when.
+type Paused = Vec<(String, String)>;
+
 /// What the questions left ask of a look: those that wait for what passes by itself, each
 /// with until when, and those that the session judges.
 ///
 /// # Errors
 /// The waiting list can't be read.
-pub(super) fn left(
-    run: &Run,
-    pace: &Pace,
-) -> Result<(Vec<(String, String)>, Vec<WaitingRow>), String> {
+pub(super) fn left(run: &Run, pace: &Pace) -> Result<(Paused, Vec<WaitingRow>), String> {
     let (mut paused, mut judged) = (Vec::new(), Vec::new());
     for row in open(run)? {
         match way(&row) {
@@ -433,20 +433,20 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
             super::steps::dashed(&holds)
         )]));
     };
-    let make = |had: usize| {
+    let noted = |had: usize| {
         let entry = deciding::entry(had, &asked, choice, &why);
         check_note(&entry).map(|()| entry)
     };
     let mut made = Vec::new();
     if holds.is_empty() {
         let told = run.read_kept(ALONE)?;
-        made.push(("-", make(told.lines().count()).map_err(refused)?));
+        made.push(("-", noted(told.lines().count()).map_err(refused)?));
     } else {
         let _lock = StateLock::take(&run, "session")?;
         let mut table = run.table()?;
         for name in &holds {
             let step = table.get_mut(name)?;
-            let entry = make(deciding::entries(&step.note).count()).map_err(refused)?;
+            let entry = noted(deciding::entries(&step.note).count()).map_err(refused)?;
             step.note = with_note(&step.note, &entry);
             made.push((name, entry));
         }

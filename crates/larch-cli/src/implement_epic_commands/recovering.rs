@@ -1478,10 +1478,8 @@ pub(super) fn leave(run: &Run, steps: &[String]) -> Result<(), String> {
             }
             let aside = dir.join("clones-left");
             fs::create_dir_all(&aside).map_err(|error| format!("{}: {error}", aside.display()))?;
-            let to = (1..)
-                .map(|n| aside.join(format!("{}-{n}", name.to_string_lossy())))
-                .find(|to| !to.exists())
-                .unwrap_or_default();
+            let had = super::file_names(&aside).len();
+            let to = aside.join(format!("{}-{}", name.to_string_lossy(), had + 1));
             fs::rename(&clone, &to).map_err(|error| format!("{}: {error}", clone.display()))?;
             let note = format!(
                 "the clone of an agent that fell silent is left at {}",

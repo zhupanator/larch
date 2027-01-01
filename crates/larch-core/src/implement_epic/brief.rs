@@ -1208,8 +1208,9 @@ const BGJOB_REQUIRED: [(&str, &[&str]); 2] = [
 /// `larch.sh` on its `PATH`.
 const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
 
-/// A code span's words as a shell would pass them, near enough: a
-/// double- or single-quoted string, and a placeholder `<...>` with its
+/// A code span's words as a shell would pass them, near enough.
+///
+/// A double- or single-quoted string, and a placeholder `<...>` with its
 /// spaces, is one word, and the quotes are dropped; outside quotes a `\`
 /// passes the next character as it is, so `'\''` is a `'` in a
 /// single-quoted word.

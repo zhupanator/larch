@@ -9,9 +9,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{
-            Host, KINDS, operator_answers, parsed, root, verb,
-        },
+        session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
         whole_run::panel::Call,
     };
     use crate::implement_epic_commands::{
@@ -1043,34 +1041,40 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
     }
 
-    /// The session has the result `next` of a step whose review nobody can go on with. It
-    /// asks the operator, who wants another try.
-    fn asks_the_operator(whole: &Whole, next: &str) {
-        assert_ne!(next, "judge s1", "it landed");
-        let name = next.strip_prefix("judge ").expect("a judgment");
-        let lines = whole.host.call(&[]);
-        let line = lines.iter().find(|it| it.contains("escalate infra "));
-        let line = line.unwrap_or_else(|| panic!("{lines:?}"));
+    /// The step's review ends, since nobody can go on with it: the step pauses, and nobody
+    /// is asked meanwhile.
+    fn pauses(whole: &Whole) {
+        for _ in 0..8 {
+            let next = whole.host.next();
+            assert!(next.starts_with("wait"), "{next}");
+            if !whole.host.run.waiting().expect("rows").is_empty() {
+                break;
+            }
+            whole.jobs();
+        }
+        let rows = whole.host.run.waiting().expect("rows");
+        assert_eq!(
+            (rows.len(), &rows[0].holds[..]),
+            (1, &["s1".to_owned()][..])
+        );
         for said in [
             "the review of step s1 can't go on",
             ") by child-generic and child-generic-substitute (refused: ",
             "in reviews/s1/child-generic/whole.",
         ] {
-            assert!(line.contains(said), "{line}");
+            assert!(rows[0].why.contains(said), "{}", rows[0].why);
         }
-        let run = whole.host.dir();
-        let why = line.split_once("escalate infra ").expect("a question").1;
-        let add = ["waiting-add", "--run", &run, "--kind", "question"];
-        let add = [&add[..], &["--holds", "s1", "--why", why]].concat();
-        verb(&add).expect("the question");
         let reads = whole.child.machine.panel.reads().len();
-        // The step is held, and nobody is asked meanwhile.
-        assert!(!whole.host.after(&["--done", name]).starts_with("wait"));
+        assert!(whole.host.next().starts_with("wait"));
         assert_eq!(whole.child.machine.panel.reads().len(), reads);
-        let rows = whole.host.run.waiting().expect("rows");
-        assert_eq!(rows[0].holds, ["s1"]);
-        operator_answers(&whole.host.run, &whole.host.looped);
-        // The answer reaches the owner, as any other does, and the review goes on.
+    }
+
+    /// The pause is over.
+    fn goes_on(whole: &Whole) {
+        let mut rows = whole.host.run.waiting().expect("rows");
+        "2026-01-01T00:00:00Z".clone_into(&mut rows[0].since);
+        whole.host.run.save_waiting(&rows).expect("later");
+        // The owner is woken, and the review goes on.
         let wake = whole.host.next();
         let (id, description) = whole.owner.get();
         let name = wake.strip_prefix("wake ").expect("a wake");
@@ -1080,26 +1084,26 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     }
 
     /// #10657: each answer of those who may review is refused. They are asked twice as
-    /// often as for one fault and then no more, and the operator is. The answer gives
-    /// new attempts, and the child lands.
+    /// often as for one fault and then no more before a pause is over. That gives new
+    /// attempts, and the child lands.
     #[test]
-    fn refused_searches_end_in_a_question() {
+    fn refused_searches_end_in_a_pause() {
         for kind in KINDS {
             let whole = Whole::new(kind);
             let head = whole.child.head();
             mumble(&whole, 4);
             whole.child.finds_nothing("sonnet", &head);
             whole.opened();
-            let next = whole.on();
+            pauses(&whole);
             assert_eq!(whole.child.machine.panel.reads().len(), 8 + 1);
             whole.child.finds_nothing("codex", &head);
             // So does a confirmation.
             mumble(&whole, 4);
-            asks_the_operator(&whole, &next);
-            let next = whole.on();
+            goes_on(&whole);
+            pauses(&whole);
             assert_eq!(whole.child.machine.panel.reads().len(), 9 + 1 + 8);
             whole.confirms();
-            asks_the_operator(&whole, &next);
+            goes_on(&whole);
             assert_eq!(whole.on(), "judge s1");
             assert_eq!(whole.state(), StepState::Merged);
             assert_eq!(whole.turns(), ["start s1.1", "wake s1.2", "wake s1.3"]);
@@ -1118,31 +1122,31 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let next = whole.on();
         assert!(next.starts_with("wake "), "{next}");
         whole.owner_answers(&next, &pr);
-        let next = whole.on();
+        pauses(&whole);
         let asked = reads();
         let agrees = format!("## {ITEM}. repair blocking\n{REPAIR}");
         whole.child.says("codex", &agrees);
-        asks_the_operator(&whole, &next);
+        goes_on(&whole);
         let next = whole.on();
         assert_eq!(reads(), asked + 1);
         assert!(next.starts_with("wake "), "{next}");
         mumble(&whole, 4);
         whole.owner_answers(&next, &pr);
-        let next = whole.on();
+        pauses(&whole);
         assert_eq!(reads(), asked + 1 + 8);
-        asks_the_operator(&whole, &next);
+        goes_on(&whole);
         assert_eq!(whole.on(), "judge s1");
         assert_eq!(whole.state(), StepState::Merged);
         assert_eq!(told(&whole), 0);
     }
 
     #[test]
-    fn refused_positions_and_checks_end_in_a_question_on_github() {
+    fn refused_positions_and_checks_end_in_a_pause_on_github() {
         refused_positions_and_checks(ForgeKind::GitHub);
     }
 
     #[test]
-    fn refused_positions_and_checks_end_in_a_question_on_gitlab() {
+    fn refused_positions_and_checks_end_in_a_pause_on_gitlab() {
         refused_positions_and_checks(ForgeKind::GitLab);
     }
 

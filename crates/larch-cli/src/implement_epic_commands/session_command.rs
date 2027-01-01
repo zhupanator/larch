@@ -706,15 +706,15 @@ impl Driver<'_> {
     /// The one wait for everything under way. Where that is pauses alone, the next call
     /// waits for as long as the host lets one run, so that the session costs little.
     fn wait_act(&self, view: &View, pass: &Pass) -> Act {
-        let why = "why agents or jobs are at work, and nothing else is ready";
-        let mut lines = vec![why.to_owned()];
-        if view.paused == view.holds.len() && !pass.waits {
-            lines = vec![
+        let mut lines = if view.paused == view.holds.len() && !pass.waits {
+            vec![
                 "why nothing is left but pauses".to_owned(),
                 format!("then session --run {} --rest", self.run_argument()),
                 "timeout 600000, for that call".to_owned(),
-            ];
-        }
+            ]
+        } else {
+            vec!["why agents or jobs are at work, and nothing else is ready".to_owned()]
+        };
         let holds = view.holds.iter();
         lines.extend(holds.map(|(step, why)| format!("outstanding {step} {why}")));
         lines.extend(view.left(pass));
@@ -828,7 +828,7 @@ impl Driver<'_> {
                 view.red.push(project);
             }
         }
-        for (project, _) in evidence.repaired_before() {
+        for project in evidence.repaired_before().keys() {
             let name = format!("red-main:{project}");
             let why = "an agent of an earlier session may still repair it";
             view.hold(&name, why);
@@ -1498,7 +1498,9 @@ impl Driver<'_> {
         pass.began |= self.instead(&held, view)?;
         self.tidy(&table, view)?;
         pass.held = held;
-        pass.waits |= pass.verdict == "wait"
+        // A run that the tripwire stopped waits for no agent of a broken session.
+        let waits = !halted(self.run) || !self.run.lists()?.running.is_empty();
+        pass.waits |= pass.verdict == "wait" && waits
             || pass
                 .verdict
                 .strip_prefix("drain ")
@@ -1991,7 +1993,7 @@ impl Driver<'_> {
             && recovering::not_ended(self.run, step)?.is_empty()
         {
             // Its record never says so. Woken, it would pass for stopped.
-            let why = "the operator said that it has stopped";
+            let why = "it counts as ended: the operator said so, or it fell silent";
             return self.succeed(step, why.to_owned());
         }
         Ok(match (known, mode) {
@@ -2481,11 +2483,12 @@ impl Driver<'_> {
                 format!("no agent of {step} could be started: {why}"),
             ),
             _ => {
-                let mut why = "only the operator, or what a row names, can free a step".to_owned();
-                if !given_up.is_empty() {
-                    let all = given_up.iter().map(|(step, why)| format!("{step} ({why})"));
-                    why = format!("given up: {}", all.collect::<Vec<_>>().join(", "));
-                }
+                let all = given_up.iter().map(|(step, why)| format!("{step} ({why})"));
+                let mut why = if given_up.is_empty() {
+                    "only the operator, or what a row names, can free a step".to_owned()
+                } else {
+                    format!("given up: {}", all.collect::<Vec<_>>().join(", "))
+                };
                 for told in pass.rows.iter().filter_map(|row| outside::told(row)) {
                     why = format!("{why}; {told}");
                 }

@@ -5,7 +5,7 @@ mod grand_driver_tests {
     use super::super::{
         left_jobs::left_jobs_tests::processes,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS, operator_answers, verb},
+        session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::{
         implement_epic_commands::{
@@ -733,50 +733,28 @@ mod grand_driver_tests {
         assert_eq!(host.jobs(), [FIRST, SECOND]);
     }
 
-    /// #10657: a round whose reviewers gave only answers that were refused. The command asks
-    /// the operator by itself, once, and nothing makes the job again before the answer. A
-    /// next job that breaks off says nothing of that question.
+    /// #10657, #10679: a round whose reviewers gave only answers that were refused. Nothing
+    /// makes the job again before a pause is over, and nobody is asked. A next job that
+    /// breaks off says nothing of those answers.
     #[test]
-    fn a_round_that_was_given_up_waits_for_the_operator() {
+    fn a_round_that_was_given_up_is_made_again_after_a_pause() {
         let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
         freeze(&host);
         assert_eq!(host.next(), "wait -");
-        // Another question that begins like it answers nothing.
-        let (run, loop_dir) = (host.dir(), &host.looped);
-        let like = "round 1 can't go on after 8 calls: may it?";
-        let add = [
-            "waiting-add",
-            "--run",
-            &run,
-            "--kind",
-            "question",
-            "--holds",
-        ];
-        verb(&[&add[..], &["-", "--why", like]].concat()).expect("asked");
-        operator_answers(&host.run, loop_dir);
         let mut stand = Standing::held("no independent reviewer answered", Vec::new());
         stand.ask = Some("round 1 can't go on after 8 calls: why".to_owned());
         keep(&host.run, &dir(&host.run, 1), "round-1", stand).expect("kept");
         host.end_job(FIRST, 1);
         for _ in 0..2 {
-            assert_eq!(host.next(), "end operator");
-            let rows = host.run.waiting().expect("rows");
-            assert_eq!(rows.len(), 1);
-            assert!(
-                rows[0].holds.is_empty() && rows[0].why == "round 1 can't go on after 8 calls: why"
-            );
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.run.waiting().expect("rows").len(), 0);
         }
         let done = host.call_at(&Pace::fake(Host::now()), &["--done", FIRST]);
-        let why = done.expect_err("refused");
-        assert!(why.contains("waits for the operator's answer"), "{why}");
+        done.expect_err("refused");
         assert_eq!(host.jobs(), [FIRST]);
-        // A question that leaves the list without an answer is put back.
-        let (run, asked) = (host.dir(), &host.run.waiting().expect("rows")[0].reference);
-        let settle = ["waiting-settle", "--run", &run, "--reference", asked];
-        verb(&[&settle[..], &["--withdrawn", "a slip"]].concat()).expect("withdrawn");
-        assert_eq!(host.next(), "end operator");
-        operator_answers(&host.run, &host.looped);
-        assert_eq!(host.next(), "wait -");
+        let later = Pace::fake(Host::now() + 620);
+        let lines = host.call_at(&later, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
         assert_eq!(host.jobs(), [FIRST, SECOND]);
         host.end_job(SECOND, 1);
         let lines = host.call(&[]);

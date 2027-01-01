@@ -2,7 +2,7 @@
 //! forges: the scripted host answers what the `session` command gives it, and nobody
 //! answers a question.
 #[cfg(test)]
-mod deciding_alone_tests {
+pub(super) mod deciding_alone_tests {
     use super::super::{
         ODD_FOLDER, names,
         recovering::recovering_tests::Says,
@@ -21,6 +21,19 @@ mod deciding_alone_tests {
     use std::{fs, path::Path};
 
     const LIFT: &str = "x/app#7 owes only an approval (one). Lift it? (lift x/app#7 at abc)";
+
+    /// Every agent whose end nobody can tell has been silent for an hour more. Who they are.
+    pub(in super::super) fn an_hour_later(host: &Host) -> String {
+        let kept = host.looped.dir().join("silent.tsv");
+        let text = fs::read_to_string(&kept).expect("who is silent");
+        let hour = |line: &str| {
+            let (who, since) = line.rsplit_once('\t').expect("a line");
+            let since: i64 = since.parse().expect("seconds");
+            format!("{who}\t{}\n", since - recovering::SILENT_SECONDS)
+        };
+        fs::write(&kept, text.lines().map(hour).collect::<String>()).expect("later");
+        text
+    }
 
     fn asks(host: &Host, step: &str, why: &str) -> String {
         let holds: Vec<String> = match step {
@@ -145,8 +158,7 @@ mod deciding_alone_tests {
         let issue = format!("{}#2", names(kind).app);
         let set = |is_open: bool| {
             let mut forge = host.looped.world.forge.state();
-            let own = forge.issues.get_mut(&issue).expect("the issue");
-            own.open = is_open;
+            forge.issues.get_mut(&issue).expect("the issue").open = is_open;
         };
         set(false);
         asks(
@@ -389,15 +401,7 @@ mod deciding_alone_tests {
         assert_eq!(questions(&host), 0);
         assert!(clone.is_dir());
         // An hour later.
-        let kept = host.looped.dir().join("silent.tsv");
-        let text = fs::read_to_string(&kept).expect("who is silent");
-        let hour = |line: &str| {
-            let (who, since) = line.rsplit_once('\t').expect("a line");
-            let since: i64 = since.parse().expect("seconds");
-            format!("{who}\t{}\n", since - recovering::SILENT_SECONDS)
-        };
-        assert!(text.contains("\tagent-id-r\t"), "{text}");
-        fs::write(&kept, text.lines().map(hour).collect::<String>()).expect("later");
+        assert!(an_hour_later(&host).contains("\tagent-id-r\t"));
         let mut next = host.next();
         if next == "wake b.2" {
             host.agent("id-b", "b own", Says::Working);

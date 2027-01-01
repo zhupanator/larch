@@ -4,10 +4,12 @@
 
 mod merged;
 
-use super::{GitLabRunForge, failure, issue_parts, other, project, redact_issue_text_outbound};
+use super::{
+    GitLabRunForge, failure, is_open_issue, issue_parts, other, project, redact_issue_text_outbound,
+};
 use crate::github::{bare, checks_of, look_of, settled};
 use larch_core::{
-    gitlab::{GitLabIssue, GitLabState},
+    gitlab::GitLabIssue,
     implement_epic::{
         ci::Check,
         forge::{
@@ -78,7 +80,7 @@ impl<'a> GitLabRepair<'a> {
             if access >= AccessTier::Write {
                 known.push(KnownIssue {
                     number: issue.iid,
-                    open: issue.state != GitLabState::Closed,
+                    open: is_open_issue(&issue.state, &self.issue_name(issue.iid))?,
                     body,
                 });
             }
@@ -108,13 +110,15 @@ impl<'a> GitLabRepair<'a> {
     }
 
     async fn close(&self, number: u64, comment: &str) -> Result<(), Failure> {
-        let issue = self.one(number).await?;
-        if issue.is_none_or(|issue| issue.state == GitLabState::Closed) {
+        let name = self.issue_name(number);
+        let Some(issue) = self.one(number).await? else {
+            return Ok(());
+        };
+        if !is_open_issue(&issue.state, &name)? {
             return Ok(());
         }
         let project = project(self.project)?;
         self.forge.reopen_or_close(&project, number, false).await?;
-        let name = self.issue_name(number);
         self.run_forge().post_comment(&name, comment).await?;
         Ok(())
     }
@@ -406,7 +410,7 @@ mod tests {
             ["repository", "merge_base"] => Some(json!({"id": sha(1)})),
             ["merge_requests", "5", "approvals"] => Some(json!({"approvals_left": 0})),
             ["members", "all", "7"] => {
-                Some(json!({"id": 7, "access_level": 40, "state": "active"}))
+                Some(json!({"id": 7, "username": "larch", "access_level": 40, "state": "active"}))
             }
             _ => None,
         }
@@ -692,6 +696,25 @@ mod tests {
                 |change: &dyn Fn(&mut Project)| change(&mut $project.lock().expect("project"));
             $body
         }};
+    }
+
+    /// #10690: larch's own issue in a state that larch doesn't know is unread.
+    #[tokio::test]
+    async fn an_issue_in_an_unknown_state_is_neither_open_nor_closed() {
+        with_project!(|change, repair, _project| {
+            change(&|own| {
+                own.issues
+                    .push(json!({"id": 100, "iid": 1, "project_id": 42, "title": "T",
+                    "description": format!("{MARKER}1 -->"), "state": "odd", "labels": [],
+                    "author": {"id": 7, "username": "larch"}, "web_url": "u"}));
+            });
+            let read = repair.issue(1).await.expect_err("its state");
+            let closed = repair.close_issue(1, true, "why").await;
+            for why in [read, closed.expect_err("its state")] {
+                assert!(why.detail.contains("g/p#1"), "{why}");
+                assert!(why.detail.contains("odd"), "{why}");
+            }
+        });
     }
 
     /// What failed, and what is unread. `None` for a branch that is open.

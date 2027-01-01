@@ -6,8 +6,8 @@
 //! while in progress, `[DONE]` once closed as completed.
 
 use super::{
-    BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
-    collect_capped_response,
+    BodyError, DependencyEdge, DependencyTargetCheck, GitHubEpicForge, IssueMutationOwner,
+    LiveMutationRequest, OctocrabGitHubService, collect_capped_response,
 };
 use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github_actions::encode_path_segment;
@@ -21,7 +21,7 @@ use larch_core::{
         approvals::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
-        blockers::{Blocker, Link},
+        blockers::{Blocker, Link, links_unread},
         ci::{
             ChangedFile, Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer,
             RequiredCheck, github_action_build, github_cancelled_needs, github_checkout_error,
@@ -544,21 +544,44 @@ pub fn closer_login(events: &[Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Map one REST issue to the run's view.
-#[must_use]
-pub fn issue_view(value: &Value) -> Issue {
+/// The reference of a REST issue, empty where it names no repository.
+fn issue_reference(value: &Value) -> String {
     let repository_url = text(value, "repository_url");
     let project = repository_url.rsplitn(3, '/').take(2).collect::<Vec<_>>();
-    let reference = match project.as_slice() {
+    match project.as_slice() {
         [name, owner] => format!(
             "{owner}/{name}#{}",
             value.get("number").and_then(Value::as_u64).unwrap_or(0)
         ),
         _ => String::new(),
-    };
-    let open = text(value, "state") == "open";
+    }
+}
+
+/// Whether the REST issue `value`, which larch calls `reference`, is open.
+///
+/// # Errors
+/// An issue that is neither open nor closed, as far as larch can tell: it is unread,
+/// never closed (#10690).
+fn is_open(value: &Value, reference: &str) -> Result<bool, Failure> {
+    match text(value, "state").as_str() {
+        "open" => Ok(true),
+        "closed" => Ok(false),
+        _ => Err(failure(
+            FailureKind::Other,
+            format!("the answer for the issue `{reference}` shows no known state"),
+        )),
+    }
+}
+
+/// Map one REST issue to the run's view.
+///
+/// # Errors
+/// As [`is_open`].
+pub fn issue_view(value: &Value) -> Result<Issue, Failure> {
+    let reference = issue_reference(value);
+    let open = is_open(value, &reference)?;
     let title = text(value, "title");
-    Issue {
+    Ok(Issue {
         author: value.get("user").and_then(account),
         reference,
         status: title_status(&title, open),
@@ -578,7 +601,7 @@ pub fn issue_view(value: &Value) -> Issue {
             }),
         url: text(value, "html_url"),
         members_only: false,
-    }
+    })
 }
 
 /// An account from a REST user object (`id`, `login`) or a GraphQL actor
@@ -599,19 +622,19 @@ pub fn account(user: &Value) -> Option<Account> {
 
 /// One row of a repository's issues list as an audit item; `None` for a pull
 /// request.
-fn audit_item(row: &Value) -> Option<AuditItem> {
+fn audit_item(row: &Value) -> Result<Option<AuditItem>, Failure> {
     if row.get("pull_request").is_some() {
-        return None;
+        return Ok(None);
     }
-    let issue = issue_view(row);
-    Some(AuditItem {
+    let issue = issue_view(row)?;
+    Ok(Some(AuditItem {
         reference: issue.reference,
         title: issue.title,
         open: issue.open,
         url: issue.url,
         body: issue.body,
         author: issue.author,
-    })
+    }))
 }
 
 /// The tier of a `collaborators/{login}/permission` answer: the higher of
@@ -1548,7 +1571,7 @@ impl<'a> GitHubRunForge<'a> {
 
     /// Read every page of a list route, at most `PAGES` pages of 100.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
-        Ok(self.paged(route, key, false, PAGES).await?.0)
+        Ok(self.paged(route, key, PAGES).await?.0)
     }
 
     /// [`Self::pages`], refusing a list the page limit would cut, one whose
@@ -1564,7 +1587,7 @@ impl<'a> GitHubRunForge<'a> {
         key: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Value>, Failure> {
-        let (items, cut) = self.paged(route, key, true, limit).await?;
+        let (items, cut) = self.paged(route, key, limit).await?;
         if cut {
             return Err(failure(
                 FailureKind::Other,
@@ -1595,26 +1618,23 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     /// The rows of up to `limit` pages of 100, and whether the last was full.
-    /// An answer that holds no list is a failure when `strict`, else an empty
-    /// page.
+    /// An answer that holds no list is a failure, never an empty page.
     async fn paged(
         &self,
         route: &str,
         key: Option<&str>,
-        strict: bool,
         limit: usize,
     ) -> Result<(Vec<Value>, bool), Failure> {
         let mut items = Vec::new();
         let cut = self
             .walk(route, limit, |paged, page, size| {
-                let list = key.map_or(page, |key| page.get(key).unwrap_or(&Value::Null));
-                if strict && !list.is_array() {
-                    return Err(failure(
+                let list = key.map_or(Some(page), |key| page.get(key));
+                let batch = list.and_then(Value::as_array).cloned().ok_or_else(|| {
+                    failure(
                         FailureKind::Other,
                         format!("{paged}: the answer is no list"),
-                    ));
-                }
-                let batch = list.as_array().cloned().unwrap_or_default();
+                    )
+                })?;
                 let full = batch.len() == size;
                 items.extend(batch);
                 Ok(full.then_some(items.len()))
@@ -1693,7 +1713,7 @@ impl<'a> GitHubRunForge<'a> {
     async fn read_issue(&self, reference: &str) -> Result<Issue, Failure> {
         let (repository, number) = parts(reference)?;
         let value = self.issue_answer(&repository, number).await?;
-        Ok(issue_view(&value))
+        issue_view(&value)
     }
 
     async fn write_title(&self, reference: &str, title: &str) -> Result<(), Failure> {
@@ -2580,11 +2600,13 @@ impl GitHubRunForge<'_> {
                 ref_path(tree_ish)
             ))
             .await?;
-        if tree.get("truncated").and_then(Value::as_bool) == Some(true) {
-            return Err(failure(
-                FailureKind::Other,
-                format!("GitHub truncated the tree {tree_ish}"),
-            ));
+        let why = match tree.get("truncated").and_then(Value::as_bool) {
+            Some(false) if tree.get("tree").is_some_and(Value::is_array) => None,
+            Some(true) => Some("GitHub truncated the tree"),
+            _ => Some("GitHub's answer shows no whole tree"),
+        };
+        if let Some(why) = why {
+            return Err(failure(FailureKind::Other, format!("{why} {tree_ish}")));
         }
         trees.insert(tree_ish.to_owned(), tree.clone());
         Ok(tree)
@@ -2947,7 +2969,7 @@ impl GitHubRunForge<'_> {
                 None,
             )
             .await?;
-        let children: Vec<Issue> = children.iter().map(issue_view).collect();
+        let children: Vec<Issue> = children.iter().map(issue_view).collect::<Result<_, _>>()?;
         if children
             .iter()
             .any(|child| parts(&child.reference).is_err())
@@ -2971,8 +2993,9 @@ impl GitHubRunForge<'_> {
                 &repository,
                 &format!("issues/{number}/dependencies/blocked_by"),
             );
-            for blocker in self.pages_complete(&path, None).await? {
-                let blocker = issue_view(&blocker);
+            let unread = |why| links_unread(&child.reference, why);
+            for blocker in self.pages_complete(&path, None).await.map_err(unread)? {
+                let blocker = issue_view(&blocker).map_err(unread)?;
                 if parts(&blocker.reference).is_err() {
                     return Err(failure(
                         FailureKind::Other,
@@ -3013,11 +3036,11 @@ impl GitHubRunForge<'_> {
             }
             Err(why) => return Err(why),
         };
-        let open: Vec<Issue> = listed
+        let mut open = listed
             .iter()
             .map(issue_view)
-            .filter(|blocker| blocker.open)
-            .collect();
+            .collect::<Result<Vec<Issue>, _>>()?;
+        open.retain(|blocker| blocker.open);
         // Both counts, since one may have been closed between the two calls.
         let more = |key: &str, shown: usize| {
             count(key).is_some_and(|all| all > u64::try_from(shown).unwrap_or(u64::MAX))
@@ -3085,6 +3108,32 @@ impl GitHubRunForge<'_> {
         )
         .await
         .map(|_| ())
+    }
+
+    /// The write's own answer decides nothing: one that got lost may have landed.
+    async fn unblock_epic(&self, epic: &str, issue: &str) -> Result<(), Failure> {
+        let (repository, number) = parts(epic)?;
+        let blocker_id = self.issue_id(issue).await?;
+        // The run's own epic, which it is implementing.
+        let edge = DependencyEdge {
+            owner: repository.owner(),
+            repo: repository.name(),
+            client_issue: number,
+            blocker_id,
+            expected_updated_at: None,
+            target_check: DependencyTargetCheck::OwnTarget,
+        };
+        let (service, stop) = (self.service, self.cancellation);
+        let Err(why) = service.remove_blocked_by(stop, &AUTHORIZATION, edge).await else {
+            return Ok(());
+        };
+        let left = service
+            .list_blocked_by(stop, edge.owner, edge.repo, number)
+            .await;
+        if left.is_ok_and(|left| left.iter().all(|link| link.issue_id() != blocker_id)) {
+            return Ok(());
+        }
+        Err(failure(FailureKind::Other, why.to_string()))
     }
 
     async fn close_epic(&self, epic: &str) -> Result<(), Failure> {
@@ -3210,13 +3259,13 @@ impl GitHubRunForge<'_> {
             .pages_whole(&list, None, OPEN_ISSUE_PAGES)
             .await?
             .iter()
-            .map(|row| issue_view(row).reference)
+            .map(issue_reference)
             .collect();
         // An issue filed during the walk moves the rows, so one can come twice.
         let mut seen = BTreeSet::new();
         let mut issues = Vec::new();
         for row in &rows {
-            let issue = issue_view(row);
+            let issue = issue_view(row)?;
             if parts(&issue.reference).is_err() {
                 return Err(failure(
                     FailureKind::Other,
@@ -3244,7 +3293,7 @@ impl GitHubRunForge<'_> {
         let (repository, number) = parts(issue)?;
         let path = route(&repository, &format!("issues/{number}/parent"));
         let parent = match self.get(&path).await {
-            Ok(parent) => issue_view(&parent).reference,
+            Ok(parent) => issue_reference(&parent),
             Err(error) if error.kind == FailureKind::NotFound => return Ok(Parent::None),
             Err(error) => return Err(error),
         };
@@ -4293,12 +4342,9 @@ impl GitHubRunForge<'_> {
             let batch = value
                 .as_array()
                 .ok_or_else(|| failure(FailureKind::Other, format!("{paged} is no list")))?;
-            items.extend(
-                batch
-                    .iter()
-                    .filter_map(audit_item)
-                    .filter(|item| item.title.starts_with(title_prefix)),
-            );
+            for row in batch {
+                items.extend(audit_item(row)?.filter(|item| item.title.starts_with(title_prefix)));
+            }
             read += batch.len();
             if batch.len() < size {
                 return Ok(AuditPage { items, next: None });

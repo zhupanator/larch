@@ -41,12 +41,12 @@ pub(super) mod github_run_forge_tests {
             "labels": [{"name": "bug"}],
             "html_url": "https://github.com/o/r/issues/7"
         });
-        let issue = issue_view(&value);
+        let issue = issue_view(&value).expect("an issue");
         assert_eq!(issue.reference, "o/r#7");
         assert_eq!(issue.status, Some(ChildStatus::InProgress));
         assert!(issue.open);
         assert_eq!(issue.labels, ["bug"]);
-        let bare = issue_view(&json!({"state": "closed"}));
+        let bare = issue_view(&json!({"state": "closed"})).expect("an issue");
         assert!(!bare.open);
         assert_eq!(bare.reference, "");
     }
@@ -1161,13 +1161,15 @@ pub(super) mod github_run_forge_tests {
                     "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
                         {"path": "dir", "type": "tree", "sha": "t2"}
                     ]})),
-                    "/repos/o/r/git/trees/t1" => (200, json!({"tree": [
+                    "/repos/o/r/git/trees/t1" => (200, json!({"truncated": false, "tree": [
                         {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "base-blob"}
                     ]})),
-                    "/repos/o/r/git/trees/t2" => (200, json!({"tree": [
+                    "/repos/o/r/git/trees/t2" => (200, json!({"truncated": false, "tree": [
                         {"path": "run.sh", "type": "blob", "mode": "100644", "sha": "new-blob"}
                     ]})),
                     "/repos/o/r/git/trees/cut-base" => (200, json!({"truncated": true, "tree": []})),
+                    "/repos/o/r/git/trees/no-end" => (200, json!({"tree": []})),
+                    "/repos/o/r/git/trees/no-list" => (200, json!({"truncated": false})),
                     "/repos/o/r/git/blobs/new-blob" => (200, json!({"encoding": "base64", "content": "YWJj\n"})),
                     _ => (404, json!({})),
                 };
@@ -1200,6 +1202,11 @@ pub(super) mod github_run_forge_tests {
             forge.raw_file("o/r", "run.sh", "cut-base").await.is_err(),
             "a truncated tree is an error"
         );
+        // So is an answer that doesn't say whether the tree is whole (#10690).
+        for odd in ["no-end", "no-list"] {
+            let read = forge.raw_file("o/r", "run.sh", odd).await;
+            assert!(read.expect_err(odd).detail.contains("no whole tree"));
+        }
         assert_eq!(
             forge
                 .merge_base("o/r", "ra", "rb")
@@ -1243,10 +1250,12 @@ pub(super) mod github_run_forge_tests {
         assert_eq!(account(&json!({"id": 10137, "login": "ghost"})), None);
         assert_eq!(account(&json!({"login": "ann"})), None);
         assert_eq!(account(&Value::Null), None);
-        let issue = issue_view(&json!({"state": "open", "user": {"id": 5, "login": "ann"}}));
+        let issue = issue_view(&json!({"state": "open", "user": {"id": 5, "login": "ann"}}))
+            .expect("an issue");
         assert_eq!(issue.author, Some(ann));
         let deleted =
-            issue_view(&json!({"state": "open", "user": {"id": 10137, "login": "ghost"}}));
+            issue_view(&json!({"state": "open", "user": {"id": 10137, "login": "ghost"}}))
+                .expect("an issue");
         assert_eq!(deleted.author, None);
     }
 
@@ -2559,6 +2568,7 @@ pub(super) mod github_run_forge_tests {
     fn a_closed_issue_reads_how_it_was_closed_and_an_open_one_its_done_title() {
         let closed = |reason: Value| {
             issue_view(&json!({"state": "closed", "title": "Fix", "state_reason": reason}))
+                .expect("an issue")
                 .resolution
         };
         assert_eq!(closed(json!("completed")), Some(Resolution::Completed));
@@ -2566,7 +2576,11 @@ pub(super) mod github_run_forge_tests {
         assert_eq!(closed(json!("not_planned")), Some(Resolution::NotPlanned));
         assert_eq!(closed(json!("duplicate")), Some(Resolution::Duplicate));
         assert_eq!(closed(json!("other")), Some(Resolution::Other));
-        let open = |title: String| issue_view(&json!({"state": "open", "title": title})).resolution;
+        let open = |title: String| {
+            issue_view(&json!({"state": "open", "title": title}))
+                .expect("an issue")
+                .resolution
+        };
         assert_eq!(
             open(format!("{DONE_PREFIX}Fix")),
             Some(Resolution::Completed)
@@ -2695,6 +2709,115 @@ pub(super) mod github_run_forge_tests {
             Err(FailureKind::Denied)
         );
         assert_eq!(blockers_by(vec![]).0, Err(FailureKind::NotFound));
+    }
+
+    /// #10689: the link by which an issue blocks the epic goes, and no other does.
+    #[test]
+    fn an_epic_loses_the_link_of_one_blocker() {
+        const LINKS: &str = "/repos/o/r/issues/1/dependencies/blocked_by";
+        const ONE: &str = "/repos/o/r/issues/1/dependencies/blocked_by/50";
+        // The list can leave out the repository, so the issue's id tells the link.
+        let link = |id: u64| json!({"number": 5, "id": id, "state": "open"});
+        let with = || ("GET", LINKS, 200, json!([link(51), link(50)]));
+        let without = || ("GET", LINKS, 200, json!([link(51)]));
+        let gone = || ("DELETE", ONE, 200, json!({}));
+        let lost = || ("DELETE", ONE, 502, json!({"message": "later"}));
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        let refused = || ("GET", LINKS, 403, json!({"message": "Forbidden"}));
+        for (answers, is_gone, deletes) in [
+            (vec![with(), gone(), without()], true, 1),
+            (vec![without()], true, 0),
+            // Its answer was lost, and it landed or didn't.
+            (vec![with(), lost(), without()], true, 1),
+            (vec![with(), lost(), with()], false, 1),
+            (vec![with(), gone(), with(), with()], false, 1),
+            (vec![refused(), refused()], false, 0),
+            (vec![with(), lost(), refused()], false, 1),
+        ] {
+            runtime.block_on(async {
+                let mut all = vec![("GET", "/repos/o/r/issues/5", 200, link(50))];
+                all.extend(answers);
+                let (service, log) = scripted(all);
+                let cancellation = crate::runtime::Cancellation::new();
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let done = forge.unblock_epic("o/r#1", "o/r#5").await;
+                assert_eq!(done.is_ok(), is_gone, "{done:?}");
+                let log = log.lock().expect("log").clone();
+                let sent = log.iter().filter(|call| call.starts_with("DELETE"));
+                assert_eq!(sent.count(), deletes, "{log:#?}");
+            });
+        }
+    }
+
+    /// #10690: what GitHub answers that larch doesn't know is unread, neither a closed
+    /// issue nor an empty list.
+    #[test]
+    fn an_answer_that_larch_does_not_know_is_unread() {
+        const CHILDREN: &str = "/repos/o/r/issues/1/sub_issues";
+        const LINKS: &str = "/repos/o/r/issues/8/dependencies/blocked_by";
+        let item = |number: u64, state: Value| {
+            json!({
+                "number": number, "state": state, "title": "T",
+                "repository_url": "https://api.github.com/repos/o/r",
+            })
+        };
+        let children = || json!([item(7, json!("closed")), item(8, json!("open"))]);
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        let cancellation = crate::runtime::Cancellation::new();
+        for state in [json!("locked"), Value::Null] {
+            runtime.block_on(async {
+                let odd = item(9, state.clone());
+                let mut counted = item(8, json!("open"));
+                counted["issue_dependencies_summary"] =
+                    json!({"blocked_by": 1, "total_blocked_by": 1});
+                let (service, _) = scripted(vec![
+                    ("GET", "/repos/o/r/issues/9", 200, odd.clone()),
+                    ("GET", CHILDREN, 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues", 200, json!([odd.clone()])),
+                    ("GET", CHILDREN, 200, children()),
+                    ("GET", LINKS, 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues/8", 200, counted),
+                    ("GET", LINKS, 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues", 200, json!([odd.clone()])),
+                    ("GET", "/repos/o/r/issues", 200, json!([odd])),
+                ]);
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let refusals = [
+                    forge.read_issue("o/r#9").await.expect_err("an issue"),
+                    forge.epic_children("o/r#1").await.expect_err("a child"),
+                    forge
+                        .list_audit_items("o/r", "T", None, 2)
+                        .await
+                        .expect_err("an item"),
+                    forge.epic_links("o/r#1").await.expect_err("a blocker"),
+                    forge
+                        .outside_blockers("o/r#1", "o/r#8")
+                        .await
+                        .expect_err("an outside blocker"),
+                    forge.open_issues("o/r").await.expect_err("an open issue"),
+                ];
+                for why in &refusals {
+                    assert!(why.detail.contains("o/r#9"), "{why}");
+                    assert!(why.detail.contains("no known state"), "{why}");
+                }
+                assert!(refusals[3].detail.contains("o/r#8"), "{}", refusals[3]);
+            });
+        }
+        runtime.block_on(async {
+            let refused = json!({"message": "Forbidden"});
+            let (service, _) = scripted(vec![
+                ("GET", CHILDREN, 200, children()),
+                ("GET", LINKS, 403, refused),
+                ("GET", "/repos/o/r/issues", 200, json!({"message": "odd"})),
+            ]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            // Which child's links are unread, and why.
+            let why = forge.epic_links("o/r#1").await.expect_err("its links");
+            assert_eq!(why.kind, FailureKind::Denied);
+            assert!(why.detail.contains("blocks o/r#8"), "{why}");
+            // An answer that is no list isn't an empty one.
+            assert!(forge.find_open_issue("o/r", "T").await.is_err());
+        });
     }
 
     #[test]
@@ -4682,7 +4805,7 @@ pub(super) mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/git/trees/fix/%239755%2541%2B%26",
                 200,
-                json!({"tree": [{"path": "f", "type": "blob", "mode": "100644", "sha": "s1"}]}),
+                json!({"truncated": false, "tree": [{"path": "f", "type": "blob", "mode": "100644", "sha": "s1"}]}),
             ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
@@ -4965,7 +5088,7 @@ pub(super) mod github_run_forge_tests {
             "GET",
             tree,
             200,
-            json!({"sha": "t", "tree": [{"path": "README.md", "type": "blob", "sha": "r"}]}),
+            json!({"sha": "t", "truncated": false, "tree": [{"path": "README.md", "type": "blob", "sha": "r"}]}),
         )
     }
 
@@ -5988,7 +6111,7 @@ pub(super) mod github_run_forge_tests {
             ("GET", children, 200, json!([row(2)])),
             ("GET", children, 200, json!({})),
             ("GET", children, 200, json!([row(2), {}])),
-            ("GET", "/repos/o/r/issues/5", 200, json!({})),
+            ("GET", "/repos/o/r/issues/5", 200, json!({"state": "open"})),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(forge.epic_children("o/r#1").await.expect("read").len(), 1);
@@ -6413,9 +6536,15 @@ pub(super) mod github_run_forge_tests {
         }
         let mut unread = refused(None);
         unread.pop();
-        let (checks, notes) = gate(unread).expect("gate");
-        assert_eq!(checks.last().expect("scan").optional, Optional::No);
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        // Nor does a page that doesn't say whether it is the last.
+        let mut unended = refused(Some(false));
+        unended[3].3["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["pageInfo"] =
+            Value::Null;
+        for answers in [unread, unended] {
+            let (checks, notes) = gate(answers).expect("gate");
+            assert_eq!(checks.last().expect("scan").optional, Optional::No);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+        }
 
         // A requirement that can't be read judges nothing.
         let mut garbled = requiring(true, &[("ci", Some(-7))]);
@@ -6765,7 +6894,7 @@ pub(super) mod github_run_forge_tests {
         let own = json!({"full_name": "o/r", "default_branch": "main"});
         let pull = json!({"base": {"ref": "rel", "repo": own}, "head": {"ref": "fix", "sha": "h1", "repo": own},
             "created_at": "2026-01-01T10:00:00Z", "merge_commit_sha": "m1"});
-        let tree = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+        let tree = |path: &str, kind: &str, sha: &str| json!({"truncated": false, "tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
         let mut answers = first;
         answers.extend([
             ("GET", "/repos/o/r/pulls/5", 200, pull.clone()),
@@ -6797,7 +6926,12 @@ pub(super) mod github_run_forge_tests {
                 200,
                 tree(".github", "tree", "t1"),
             ),
-            ("GET", "/repos/o/r/git/trees/main", 200, json!({"tree": []})),
+            (
+                "GET",
+                "/repos/o/r/git/trees/main",
+                200,
+                json!({"truncated": false, "tree": []}),
+            ),
             (
                 "GET",
                 "/repos/o/r/git/trees/t1",
@@ -7063,6 +7197,10 @@ pub(super) mod github_run_forge_tests {
             let want = unread.then(|| Expected::Unread("the checks of rel".to_owned()));
             assert_eq!(read, want, "{status}");
         }
+        // No list of commits says nothing of them (#10690).
+        let odd = vec![("GET", "/repos/o/r/commits", 200, json!({}))];
+        let why = expects(odd, "on: schedule\n").expect_err("no list");
+        assert!(why.detail.contains("the answer is no list"), "{why}");
     }
 
     /// What [`evidence_of`] expects.
@@ -7175,11 +7313,11 @@ pub(super) mod github_run_forge_tests {
         }
         // The file was another one, or not there, at the earlier head.
         for older in [
-            json!({"tree": []}),
-            json!({"tree": [{"path": ".github", "type": "tree", "mode": "1", "sha": "t8"}]}),
+            json!({"truncated": false, "tree": []}),
+            json!({"truncated": false, "tree": [{"path": ".github", "type": "tree", "mode": "1", "sha": "t8"}]}),
         ] {
             let mut first = ran_before("pull_request", file);
-            let entry = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+            let entry = |path: &str, kind: &str, sha: &str| json!({"truncated": false, "tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
             first.extend([
                 ("GET", "/repos/o/r/git/trees/h0", 200, older),
                 (

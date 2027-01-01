@@ -122,6 +122,70 @@ mod move_out_tests {
         }
     }
 
+    /// What blocks the epic, by its own links.
+    fn block_epic(world: &World, kind: ForgeKind, by: &[&str]) {
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(names(kind).epic)
+            .expect("the epic")
+            .blocked_by = by.iter().map(|it| (*it).to_owned()).collect();
+    }
+
+    fn blocks_epic(world: &World, kind: ForgeKind) -> Vec<String> {
+        world.forge.state().issues[names(kind).epic]
+            .blocked_by
+            .clone()
+    }
+
+    /// #10689: the link by which the issue blocks the epic goes with it, wherever the
+    /// move is cut off, and no other does.
+    #[test]
+    fn a_moved_issue_blocks_the_epic_no_more() {
+        for kind in KINDS {
+            let (moved, other) = (issue(kind), format!("{}#9", names(kind).app));
+            for cut in ["none", "before the write", "its answer"] {
+                let world = world(kind, Some(names(kind).epic));
+                block_epic(&world, kind, &[&other, &moved]);
+                let leaf = |world: &World| world.forge.state().issues[&moved].clone();
+                let blocked_by = vec![other.clone()];
+                world
+                    .forge
+                    .state()
+                    .issues
+                    .get_mut(&moved)
+                    .expect("the leaf")
+                    .blocked_by
+                    .clone_from(&blocked_by);
+                if cut == "before the write" {
+                    let stops = CallHook(Box::new(|| panic!("cut off")));
+                    world
+                        .forge
+                        .state()
+                        .before
+                        .insert("unblock_epic".to_owned(), stops);
+                    let call =
+                        std::panic::AssertUnwindSafe(|| steps::move_out(&args(&world, None)));
+                    std::panic::catch_unwind(call).expect_err("cut off");
+                    assert_eq!(world.run.table().expect("table").steps.len(), 1);
+                    assert_eq!(blocks_epic(&world, kind).len(), 2);
+                    world.forge.state().before.remove("unblock_epic");
+                }
+                if cut == "its answer" {
+                    let mut state = world.forge.state();
+                    state.lost_answers.insert("unblock_epic".to_owned());
+                }
+                let said = lines(steps::move_out(&args(&world, None)));
+                // The adapters read whether a write without an answer landed.
+                assert_eq!(said.len(), 1 + usize::from(cut == "its answer"), "{said:?}");
+                assert_moved(&world, kind, None, None);
+                assert_eq!(blocks_epic(&world, kind), blocked_by);
+                assert_eq!(leaf(&world).blocked_by, blocked_by);
+            }
+        }
+    }
+
     /// Fail the test at each write of a parent that is even tried: one that
     /// is refused or changes nothing leaves no trace in the fake's calls.
     fn forbid_writes(world: &World) {

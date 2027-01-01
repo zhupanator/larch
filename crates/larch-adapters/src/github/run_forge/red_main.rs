@@ -18,7 +18,10 @@ use larch_core::{
     red_main::{
         checks,
         claim::{ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry},
+        enter::{
+            ChangeNow, Checked, FailedJob, FailedJobs, KnownIssue, PushRun, Reach, RepairForge,
+            Retry,
+        },
         issue::{MARKER, MAX_BODY},
     },
     render_failed_job_log,
@@ -90,7 +93,7 @@ impl<'a> GitHubRepair<'a> {
         })
     }
 
-    async fn failed(&self, seen: Seen) -> Result<Vec<FailedJob>, Failure> {
+    async fn failed(&self, seen: Seen) -> Result<FailedJobs, Failure> {
         let repository = repository(self.project)?;
         let Seen { run, attempt } = seen;
         let jobs = format!("actions/runs/{run}/attempts/{attempt}/jobs");
@@ -108,18 +111,21 @@ impl<'a> GitHubRepair<'a> {
                     CheckState::Done(Conclusion::Failure | Conclusion::TimedOut)
                 )
         });
-        let failed: Vec<FailedJob> = failed
+        let jobs: Vec<FailedJob> = failed
             .map(|check| FailedJob {
                 name: check.name,
                 is_infra: check.infra.is_some(),
             })
             .collect();
-        // Beside a failure of the code's own it changes nothing.
         match contradicted {
-            Some(why) if failed.iter().all(|job| job.is_infra) => {
+            Some(why) if jobs.iter().all(|job| job.is_infra) => {
                 Err(failure(FailureKind::Contradicted, why))
             }
-            _ => Ok(failed),
+            // A failure of the code's own is one without it.
+            contradicted => Ok(FailedJobs {
+                jobs,
+                is_partial: contradicted.is_some(),
+            }),
         }
     }
 
@@ -346,7 +352,7 @@ impl RepairForge for GitHubRepair<'_> {
         Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
-    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
+    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, FailedJobs> {
         Box::pin(self.failed(seen))
     }
 
@@ -1168,7 +1174,7 @@ mod tests {
             is_infra: false,
         };
         assert_eq!(
-            failed.expect("jobs"),
+            failed.expect("jobs").jobs,
             [failed_job("bad"), failed_job("late")]
         );
     }
@@ -1191,7 +1197,8 @@ mod tests {
             let asked = log.iter().filter(|line| line.contains(JOBS)).count();
             assert_eq!(asked, 4, "{log:?}");
             if is_known {
-                assert_eq!(failed.expect("jobs").len(), 1);
+                let failed = failed.expect("jobs");
+                assert_eq!((failed.jobs.len(), failed.is_partial), (1, true));
             } else {
                 let failure = failed.expect_err("unread");
                 assert_eq!(failure.kind, FailureKind::Contradicted);

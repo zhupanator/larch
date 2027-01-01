@@ -229,6 +229,12 @@ impl Failure {
         self.test == other.test && (self.test != ANY || self.job == other.job)
     }
 
+    /// Whether a second reading of the same attempt can give `self` as `other`: the log
+    /// that tells a job's tests may be missing from one of them.
+    pub(super) fn is_reread_as(&self, other: &Self) -> bool {
+        self.job != ANY && self.job == other.job && (self.test == ANY || other.test == ANY)
+    }
+
     /// Whether the name of its job begins with `beginning`, or it is any job.
     pub(super) fn is_named(&self, beginning: &str) -> bool {
         self.job == ANY || self.shown_job.starts_with(beginning)

@@ -4,7 +4,7 @@
 use super::{
     checks::CHECKS,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
-    enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
+    enter::{FailedJobs, KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
 };
 use crate::{
@@ -263,7 +263,7 @@ pub(super) async fn report(
                 return Ok(());
             }
             looks -= 1;
-            let jobs = match forge.failed_jobs(seen).await {
+            let FailedJobs { jobs, is_partial } = match forge.failed_jobs(seen).await {
                 // It may never be known, and the others don't wait for it.
                 Err(failure) if failure.kind == FailureKind::Contradicted => continue,
                 jobs => jobs?,
@@ -279,15 +279,18 @@ pub(super) async fn report(
                 reported.insert(seen);
                 continue;
             }
-            left -= 1;
             let keys = keys_of(forge, seen, &jobs).await?;
             let failures = keys.iter().map(Broken::from).collect();
             if known.is_none() {
                 known = Some(without_twins(forge, forge.issues().await?).await?);
             }
             let known = known.get_or_insert_default();
-            report_one(forge, known, &run.head_sha, seen, failures).await?;
-            reported.insert(seen);
+            let is_new = report_one(forge, known, &run.head_sha, seen, failures).await?;
+            left -= usize::from(is_new || !is_partial);
+            // The next call reads again what may still fail.
+            if !is_partial {
+                reported.insert(seen);
+            }
         }
     }
     Ok(())
@@ -312,14 +315,15 @@ fn incident(commit: &str, seen: Seen, failures: Vec<Broken>, of: &str) -> Incide
 }
 
 /// File one ordinary issue for those of `failures` that no issue knows, and add
-/// the run to the issues that know the others.
+/// the run to the issues that know the others. Whether any of that was to be done.
 async fn report_one(
     forge: &dyn RepairForge,
     known: &mut Vec<KnownIssue>,
     commit: &str,
     seen: Seen,
     mut failures: Vec<Broken>,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
+    let mut is_new = false;
     let line = issue::run_line(seen, forge.repository());
     for own in known.iter_mut() {
         let named = issue::failures(&own.body);
@@ -329,14 +333,19 @@ async fn report_one(
             continue;
         }
         let before = failures.len();
-        failures.retain(|failure| !named.iter().any(|named| named.names(failure)));
-        if own.open && failures.len() < before && !runs.contains(&seen) {
+        let is_reread = runs.contains(&seen);
+        let is_known = |failure: &Broken, named: &Broken| {
+            named.names(failure) || (is_reread && named.is_reread_as(failure))
+        };
+        failures.retain(|failure| !named.iter().any(|named| is_known(failure, named)));
+        if own.open && failures.len() < before && !is_reread {
             forge.add_to_issue(own.number, None, &line).await?;
             own.body.push_str(&line);
+            is_new = true;
         }
     }
     if failures.is_empty() {
-        return Ok(());
+        return Ok(is_new);
     }
     let of = format!("{} {}", seen.run, seen.attempt);
     let incident = incident(commit, seen, failures, &of);
@@ -346,5 +355,5 @@ async fn report_one(
         open: true,
         body: issue::body(Kind::Unrepaired, &incident, forge.repository()),
     });
-    Ok(())
+    Ok(true)
 }

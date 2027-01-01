@@ -21,7 +21,7 @@ use larch_core::{
     red_main::{
         checks,
         claim::{ClaimStore, ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry},
+        enter::{ChangeNow, Checked, FailedJobs, KnownIssue, PushRun, Reach, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
         land::{Checks, LandForge, Look, Merge},
     },
@@ -170,8 +170,8 @@ impl RepairForge for GitLabRepair<'_> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
-    fn failed_jobs(&self, _: Seen) -> RunFuture<'_, Vec<FailedJob>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
+    fn failed_jobs(&self, _: Seen) -> RunFuture<'_, FailedJobs> {
+        Box::pin(std::future::ready(Ok(FailedJobs::default())))
     }
 
     fn log<'a>(&'a self, _: Seen, _: &'a [String]) -> RunFuture<'a, Option<String>> {

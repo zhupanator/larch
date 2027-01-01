@@ -18,7 +18,7 @@ use super::{
     epic_snapshot, fell_short,
     finding::marked_issue,
     landed::{self, in_git},
-    lifting, one_owner, progress, relocating,
+    lifting, one_owner, own_text, progress, relocating,
     repair_children::{Reviewed, file_groups, still_late},
     steps::{settle_two, step_op},
     write_atomic,
@@ -1256,6 +1256,10 @@ impl Job<'_> {
             return Ok(());
         }
         let mut prs = self.prs_of(&steps)?;
+        for step in &steps {
+            // What a landed one says was repaired there, with no PR (#10685).
+            prs.extend(own_text::replaced(self.run, &step.name)?);
+        }
         prs.extend(merged);
         let mut seen = BTreeSet::new();
         prs.retain(|it| seen.insert(it.clone()));

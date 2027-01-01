@@ -5,7 +5,7 @@ use super::{Run, binding::with_forge};
 use larch_core::implement_epic::{
     blockers::Blocker,
     blocks,
-    forge::RunForge,
+    forge::{Failure, RunForge},
     table::{StateTable, Step, StepState, one_line, project_of},
     utc_now, waiting,
 };
@@ -191,4 +191,44 @@ pub(super) fn note(run: &Run, kept: &[Kept]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The run's links that `move` couldn't take away, a line each.
+const LINKS_LEFT: &str = "links-left";
+
+/// Keep for the hand-back that `issue`, which left `epic`, may still block it, as the
+/// answer `unblocked` says, or forget that it did. Answers the line kept.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn keep_link(
+    run: &Run,
+    (epic, issue): (&str, &str),
+    unblocked: Result<(), Failure>,
+) -> Result<Option<String>, String> {
+    let named = format!("link-left {issue} ");
+    let mut lines = links_left(run)?;
+    let before = lines.len();
+    lines.retain(|line| !line.starts_with(&named));
+    let line = unblocked.err().map(|why| {
+        let why = one_line(&why.to_string());
+        format!(
+            "{named}may still block {epic}, and then no person can start that again: take the link away on {epic}'s page ({why})"
+        )
+    });
+    if line.is_some() || lines.len() != before {
+        lines.extend(line.clone());
+        lines.push(String::new());
+        run.write(LINKS_LEFT, &lines.join("\n"))?;
+    }
+    Ok(line)
+}
+
+/// What [`keep_link`] kept.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn links_left(run: &Run) -> Result<Vec<String>, String> {
+    let text = run.read_kept(LINKS_LEFT)?;
+    Ok(text.lines().map(str::to_owned).collect())
 }

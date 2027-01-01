@@ -34,7 +34,7 @@ use larch_core::{
         claims::Inventory,
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
-        examined::DESCRIPTIONS,
+        examined::{DESCRIPTIONS, SOURCES},
         ledger::{Status, bounded},
         left::Gap,
         localizing::project_in,
@@ -1043,7 +1043,7 @@ pub(super) fn description_file(pr: &str) -> String {
 }
 
 fn source_file(source: &Source) -> String {
-    format!("epic/sources/{}", source.file())
+    format!("{SOURCES}{}", source.file())
 }
 
 /// The files of [`material`] whose sentences are requirements. An issue that is

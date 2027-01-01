@@ -462,6 +462,11 @@ pub mod whole_epic_tests {
             match said(lines, "why ") {
                 // Its `then` line has it made again.
                 why if why.starts_with("its job left no output: ") => {}
+                // Its issue's new status alone, where no PR of its own closed it.
+                "its result is recorded, and asks for a judgment" => {
+                    let mut told = lines.iter().filter(|it| it.starts_with("line "));
+                    assert!(told.all(|it| it.starts_with("line status ")), "{lines:?}");
+                }
                 why if why == format!("close {name}") => {
                     self.by_the_text("step --handle <handle> close <step>", &[("<step>", name)]);
                 }
@@ -499,9 +504,13 @@ pub mod whole_epic_tests {
                 if (self.halts.borrow_mut())(&format!("after {name}")) {
                     return false;
                 }
-                // Nobody edits an issue here, so no snapshot may say so.
-                let changed = done.lines.iter().find(|it| it.starts_with("changed "));
-                assert_eq!(changed, None);
+                // Nobody edits an issue here, so no snapshot may say so. Only an owner
+                // can have replaced what a PR says.
+                let calls = self.plot.lock().expect("the plot").calls.clone();
+                let is_rewritten = calls.iter().any(|it| it.starts_with("rewrite "));
+                let mut changed = done.lines.iter().filter(|it| it.starts_with("changed "));
+                let other = changed.find(|it| !(is_rewritten && it.ends_with("50: its text")));
+                assert_eq!(other, None);
                 self.host.ended(&name, &done);
                 self.unregistered(&name);
             }
@@ -798,10 +807,47 @@ pub mod whole_epic_tests {
             println!("{}", asked.join("\n"));
             let known = self.changes.borrow().get(step).cloned();
             let Some(change) = known else {
+                let table = self.host.run.table().expect("table");
+                let issue = table.get(step).and_then(|it| it.issue.clone());
+                let state = self.host.looped.world.forge.state();
+                let title = state.issues[&issue.expect("an issue")].title.clone();
+                drop(state);
+                if title.contains(OF_WORDS) {
+                    return self.rewrites(step, (turn, asked));
+                }
                 return self.opens(step, (id, described), (turn, asked));
             };
             change.owner.replace((id.to_owned(), described.to_owned()));
             self.answers(step, &change, (turn, asked));
+        }
+
+        /// The owner replaces what a landed PR says of itself, by the command that its
+        /// brief shows, and hands back without a PR of its own.
+        fn rewrites(&self, step: &str, (turn, asked): (&[&str], &[String])) {
+            let brief = self.briefs.borrow()[step].clone();
+            let shown = brief.split('`').find(|it| it.starts_with("own-text "));
+            let call = shown.expect("the call");
+            let call = call.replace("<run>", &shell_quote(&self.host.dir()));
+            let lines = run(&call).expect("the texts").lines;
+            let text = one(&lines, "text ").expect("one text");
+            let (pr, file) = text.split_once(' ').expect("its file");
+            let new = fs::read_to_string(file).expect("the text") + "\nRewritten.\n";
+            fs::write(file, new).expect("the new text");
+            let more = format!(
+                "{call} --pr {} --text {}",
+                shell_quote(pr),
+                shell_quote(file)
+            );
+            let lines = run(&more).expect("replaced").lines;
+            println!("{}", lines.join("\n"));
+            let did = format!("rewrite {step}");
+            self.plot.lock().expect("the plot").calls.push(did);
+            let request = one(asked, "request ").expect("its request");
+            let done = one(&lines, "done_by: ").expect("how to hand back");
+            let text = format!(
+                "handback: 3\nrequest: {request}\nstep: {step}\nverdict: already-done\nmr: -\nhead: -\ndone_by: {done}\nend: handback\n"
+            );
+            self.ends_turn(step, (turn, asked), &text);
         }
 
         /// The owner does what the review asks it: its position, or a repair.
@@ -989,10 +1035,16 @@ pub mod whole_epic_tests {
                 ("next", &next(&brief, request).expect("what comes next")),
             ];
             let text = hand_back(&brief, &fields).expect("a hand-back");
+            self.ends_turn(step, (turn, asked), &text);
+        }
+
+        /// The owner's hand-back is `text`, and its account ends its turn.
+        fn ends_turn(&self, step: &str, (turn, asked): (&[&str], &[String]), text: &str) {
+            let brief = self.briefs.borrow()[step].clone();
             let file = Path::new(one(asked, "expects ").expect("where"));
             fs::write(file, text).expect("hand-back");
             self.host.after_given(step, file);
-            let file = own.with_file_name(format!("{step}-account.md"));
+            let file = self.at().join(format!("{step}-account.md"));
             fs::write(&file, account(&brief).expect("its headings")).expect("account");
             let file = file.display().to_string();
             let form = account_turn(&self.host.root, &brief).expect("the account's command");
@@ -1025,21 +1077,25 @@ pub mod whole_epic_tests {
             (read_at, Answer::Found(vec![format!("{path}:1")]))
         };
         let changes = &snapshot.gathered.changes;
-        // Of a landing that no commit is known for, any file of the tree.
+        // Of a landing that no commit is known for, and of none, any file of the tree.
         let any = format!("{}/lib/shop.ex", snapshot.revisions[0].tree());
-        let path = |of: &Landing| {
-            let path = of.paths.first();
+        let path = |of: Option<&Landing>| {
+            let path = of.and_then(|it| it.paths.first());
             path.map_or_else(|| any.clone(), |it| it.path.as_str().to_owned())
         };
         let ledger = &mut judged.ledger;
         for entry in &mut ledger.obligations {
             entry.status = Status::Satisfied;
-            (entry.read_at, entry.code_evidence) = shown(&path(&changes[0]));
+            (entry.read_at, entry.code_evidence) = shown(&path(changes.first()));
             entry.test_evidence = entry.code_evidence.clone();
             entry.reason = String::new();
             // Such a landing leads from no criterion to its child.
-            if changes[0].paths.is_empty() {
-                let child = Answer::Found(vec![changes[0].child.clone()]);
+            let first = changes.first();
+            if first.is_none_or(|it| it.paths.is_empty()) {
+                let child = first.map_or_else(
+                    || Answer::None("nothing landed since the cycle before".to_owned()),
+                    |it| Answer::Found(vec![it.child.clone()]),
+                );
                 judged.children.insert(entry.id.clone(), child);
             }
         }
@@ -1052,7 +1108,7 @@ pub mod whole_epic_tests {
             let whole = whole.find(|it| item.id == format!("{}:title", it.source));
             if let Some(whole) = whole {
                 let mut changes = changes.iter();
-                let change = changes.find(|it| it.child == whole.source).expect("landed");
+                let change = changes.find(|it| it.child == whole.source);
                 let mut entry = ledger.obligations[0].clone();
                 entry.id = format!("whole-{}", ledger.obligations.len());
                 entry.requirement = item.text.trim().to_owned();
@@ -1207,6 +1263,20 @@ pub mod whole_epic_tests {
         all
     }
 
+    /// What the title of a finding about a landed PR's words begins with. The file with
+    /// those words comes after it.
+    const OF_WORDS: &str = "The description in ";
+
+    /// The evidence of the finding `title`.
+    fn evidence_of(title: &str, otherwise: &str) -> String {
+        let file = title.split_once(OF_WORDS);
+        let file = file.and_then(|(_, rest)| rest.split_whitespace().next());
+        file.map_or_else(
+            || format!("code {otherwise}:1: it drops it"),
+            |file| format!("contract {file}:1: it says it"),
+        )
+    }
+
     /// The position of `by` on each item of `request`: it is to be repaired.
     fn wants(request: &str, by: &str) -> String {
         let binding = request.lines().next().expect("binding");
@@ -1245,7 +1315,8 @@ pub mod whole_epic_tests {
             };
             let _ = write!(
                 text,
-                "## {item}. repair {severity}\nfailure: {failure}\nrequired: it is kept\nproof: order twice\nevidence: code lib/shop.ex:1: it drops it\n{way}"
+                "## {item}. repair {severity}\nfailure: {failure}\nrequired: it is kept\nproof: order twice\nevidence: {}\n{way}",
+                evidence_of(title.unwrap_or_default(), "lib/shop.ex")
             );
         }
         marked(&text)
@@ -1270,7 +1341,8 @@ pub mod whole_epic_tests {
                 let tree = project.replace('/', "~");
                 let _ = write!(
                     text,
-                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: code {tree}@main/lib/shop.ex:1: it drops it\nrepair: keep both\n"
+                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: {}\nrepair: keep both\n",
+                    evidence_of(title, &format!("{tree}@main/lib/shop.ex"))
                 );
             }
         }
@@ -1375,7 +1447,12 @@ pub mod whole_epic_tests {
         let is_epics = place.starts_with('@');
         let parts = ["brief.md", "settled.md", "own-1.patch", "own-2.patch"];
         let read = parts.map(|it| format!("# {it}\n{}", file(stage, it)));
-        plot.read.insert(place.to_owned(), read.concat());
+        let words = stage.join("review/epic/changes");
+        let words = fs::read_dir(words).into_iter().flatten();
+        let words = words.map(|it| fs::read_to_string(it.expect("a file").path()));
+        let words: String = words.map(Result::unwrap_or_default).collect();
+        let read = format!("{}\n# What the PRs say\n{words}", read.concat());
+        plot.read.insert(place.to_owned(), read);
         let revisions = file(stage, "revisions.md");
         let tree = revisions.lines().next().and_then(|it| it.split_once(". "));
         let tree = tree.map_or("", |it| it.1);
@@ -1613,6 +1690,46 @@ pub mod whole_epic_tests {
     #[test]
     fn a_clean_epic_closes_on_gitlab() {
         a_clean_epic(ForgeKind::GitLab);
+    }
+
+    /// A finding about what the landed PR says of itself, which is no code (#10685). Its
+    /// owner replaces that text on the forge, opens no PR and asks nobody. The first
+    /// check isn't content, so another child does it once more.
+    fn a_text_of_a_landed_pr(kind: ForgeKind) {
+        let n = names(kind);
+        let title = match kind {
+            ForgeKind::GitHub => "The description in epic/changes/a~app+50.md tells it",
+            ForgeKind::GitLab => "The description in epic/changes/g~app+50.md tells it",
+        };
+        let plot = Plot {
+            finds: vec![found("1-1", title, "lib/s1.ex:1")],
+            fails: vec!["@repairs-1"],
+            ..Plot::default()
+        };
+        let (whole, calls) = at_its_end(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
+        assert_eq!(did(&calls, "rewrite "), 2, "{calls:?}");
+        assert_eq!(did(&calls, "land "), 2, "{calls:?}");
+        let pr = format!("{}{}50", n.app, n.change);
+        let state = whole.host.looped.world.forge.state();
+        let said = &state.changes[&pr].description;
+        assert_eq!(said, "It works.\nRewritten.\nRewritten.");
+        drop(state);
+        let waiting = fs::read_to_string(whole.host.run.path("waiting.tsv"));
+        assert!(!waiting.unwrap_or_default().contains("question"));
+        // Each check read the text as the forge had it then.
+        let plot = whole.plot.lock().expect("the plot");
+        let times = |place: &str| plot.read[place].matches("Rewritten.").count();
+        assert_eq!((times("@repairs-1"), times("@repairs-2")), (1, 2));
+    }
+
+    #[test]
+    fn a_text_of_a_landed_pr_is_repaired_on_github() {
+        a_text_of_a_landed_pr(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_text_of_a_landed_pr_is_repaired_on_gitlab() {
+        a_text_of_a_landed_pr(ForgeKind::GitLab);
     }
 
     /// A finding in the child's review, and one in the epic's own. The run is in a folder

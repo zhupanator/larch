@@ -31,7 +31,7 @@ use super::{
     fell_short::{self, By},
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
-    named_step,
+    named_step, own_text,
     recovering::refuse_hiding,
     remainders,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
@@ -934,9 +934,16 @@ impl Walk<'_> {
                 else {
                     return Ok(());
                 };
+                let of_text = self.run.table().and_then(|table| {
+                    own_text::is_over(self.run, super::named_step(&table, &step)?)
+                });
+                let of_text = of_text.map_err(Stop::Failed)?;
                 let text = match (&self.handback.done_why, &self.handback.owner.done_by) {
                     (Some(why), _) if why == CHECK_WRONG => format!(
                         "Step {step} changed nothing: its owner holds that the last check of the epic's repairs is wrong. The next check judges this with the evidence of both. (/implement-epic)"
+                    ),
+                    (Some(why), _) if of_text => format!(
+                        "Step {step} is over with no PR or review of its own: {why}. The next check of the epic's repairs reads what is there. (/implement-epic)"
                     ),
                     (Some(why), _) => format!(
                         "Step {step} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"

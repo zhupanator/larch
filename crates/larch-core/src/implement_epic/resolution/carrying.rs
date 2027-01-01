@@ -12,6 +12,7 @@ use crate::{
         fell_short::FellShort,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
+        phases::mark_of,
         sorting::record::is_private,
         table::{one_line, project_of},
     },
@@ -61,6 +62,9 @@ const fn grade(severity: Severity) -> &'static str {
         Severity::Blocking => "blocking",
     }
 }
+
+/// How the line begins by which the issue that tells a harm is known.
+const LEFT: &str = "<!-- larch:epic-left X";
 
 impl Operation {
     /// What `project` is told of the harm that is left there. Only of a harm's
@@ -215,6 +219,7 @@ impl Operation {
             let is_own = |it: &&Revision| project_in(&it.of).as_deref() == Some(part.project);
             let record = Findings {
                 place: place.clone(),
+                review: None,
                 project: part.project.to_owned(),
                 revisions: revisions.iter().filter(is_own).cloned().collect(),
                 findings: vec![finding],
@@ -256,7 +261,16 @@ impl Operation {
     /// The line by which the issue that tells `epic`'s harm is known.
     #[must_use]
     pub fn marker(&self, epic: &str) -> String {
-        format!("<!-- larch:epic-left X{} in {epic} -->", self.number)
+        format!("{LEFT}{} in {epic} -->", self.number)
+    }
+
+    /// Whether `text` is an issue that tells a harm which a lost review of `epic` left: one
+    /// before its `review`.
+    #[must_use]
+    pub fn is_left_before(text: &str, epic: &str, review: u32) -> bool {
+        let marks = text.lines().filter(|it| it.starts_with(LEFT));
+        let mut marks = marks.filter_map(|it| mark_of(it, epic));
+        marks.any(|(_, of)| of < review)
     }
 
     /// The exit criteria that stay unmet and that `project` may read of.
@@ -311,6 +325,7 @@ impl Operation {
         of: &Series,
         (epic, project): (&str, &str),
         projects: &[String],
+        marker: &str,
     ) -> Result<(String, String), String> {
         let note = self.note(project);
         let note = note.ok_or_else(|| format!("nobody said what {project} is told"))?;
@@ -336,7 +351,7 @@ impl Operation {
         if let Some(remains) = leaving.map(|it| &it.remains).filter(|it| fits(it)) {
             let _ = writeln!(text, "\nWhat remains: {remains}");
         }
-        let _ = writeln!(text, "\n{}", self.marker(epic));
+        let _ = writeln!(text, "\n{marker}");
         let redacted = |text: &str| redact_issue_text_outbound(text);
         let title = redacted(&note.title).map_err(|error| error.to_string())?;
         let text = redacted(&text).map_err(|error| error.to_string())?;
@@ -667,6 +682,7 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
 pub fn repaired(project: &str, epic: &str, number: u16) -> Reference {
     let record = Findings {
         place: operation(epic, number),
+        review: None,
         project: project.to_owned(),
         revisions: Vec::new(),
         findings: Vec::new(),

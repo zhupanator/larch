@@ -164,7 +164,7 @@ impl Responsible {
     pub fn answers(&self, own: &Self) -> Result<(), String> {
         if self.machine != own.machine {
             return Err(format!(
-                "the epic's run {} is on machine {}, and this is machine {}: go on there",
+                "the epic's run {} is on machine {}, and this is machine {}: go on there, since no command takes an epic over on another machine yet",
                 self.run, self.machine, own.machine
             ));
         }
@@ -181,6 +181,9 @@ impl Responsible {
 /// What protocol 3 keeps of an epic beside its tables.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Progress {
+    /// Which final review of the epic it is, from 1. The next one begins when the records
+    /// of this one are lost (#10677).
+    pub review: u32,
     pub position: Position,
     /// References to the work that is outstanding.
     pub outstanding: Vec<String>,
@@ -191,11 +194,54 @@ pub struct Progress {
 pub const PHASE: &str = "Phase: ";
 const OUTSTANDING: &str = "Outstanding: ";
 const RUN: &str = "Run: ";
+/// Only from the second review on.
+const REVIEW: &str = "Review: ";
+
+/// `epic` as the marks of its final review `review` name it, so that none of them is taken
+/// for one of a lost review.
+#[must_use]
+pub fn in_review(epic: &str, review: u32) -> String {
+    match review {
+        0 | 1 => epic.to_owned(),
+        review => format!("{epic}, review {review}"),
+    }
+}
+
+/// What the line `mark` says before the name of `epic`, and of which of its final reviews
+/// it is: [`in_review`] read back. `None` for a line of anything else.
+#[must_use]
+pub fn mark_of<'m>(mark: &'m str, epic: &str) -> Option<(&'m str, u32)> {
+    let (mark, own) = (mark.strip_suffix(" -->")?, format!(" in {epic}"));
+    if let Some(what) = mark.strip_suffix(&own) {
+        return Some((what, 1));
+    }
+    let (what, review) = mark.rsplit_once(", review ")?;
+    let review = review.parse().ok().filter(|it| *it > 1)?;
+    Some((what.strip_suffix(&own)?, review))
+}
+
+/// What the epic and a hand-back are told of `review`, whose records are lost. It has
+/// nobody's words, so everyone may read it.
+#[must_use]
+pub fn lost(review: u32) -> String {
+    format!(
+        "the records of review {review} are gone: its snapshots, conversations, judgments and checks, and the texts of its private findings. Review {} begins with its first cycle. Nothing of the lost one counts as met, and its merged repairs stay",
+        review.saturating_add(1)
+    )
+}
+
+/// Whether `text` is what [`lost`] gives.
+#[must_use]
+pub fn tells_of_loss(text: &str) -> bool {
+    let number = text.strip_prefix("the records of review ");
+    let number = number.and_then(|it| it.split_once(' ')?.0.parse().ok());
+    number.is_some_and(|it| lost(it) == text)
+}
 
 /// Whether `line` begins as one that [`Progress::render`] writes.
 #[must_use]
 pub fn is_progress_line(line: &str) -> bool {
-    [PHASE, OUTSTANDING, RUN]
+    [PHASE, OUTSTANDING, RUN, REVIEW]
         .iter()
         .any(|key| line.starts_with(key))
 }
@@ -209,7 +255,7 @@ fn is_reference(text: &str) -> bool {
 }
 
 impl Progress {
-    /// Its three lines, which [`Self::parse`] reads once [`Self::check`]
+    /// Its lines, which [`Self::parse`] reads once [`Self::check`]
     /// passed it.
     #[must_use]
     pub fn render(&self) -> String {
@@ -219,8 +265,12 @@ impl Progress {
             self.outstanding.join(", ")
         };
         let Responsible { run, machine } = &self.responsible;
+        let review = match self.review {
+            1 => String::new(),
+            review => format!("{REVIEW}{review}\n"),
+        };
         format!(
-            "{PHASE}{}\n{OUTSTANDING}{outstanding}\n{RUN}{run} on {machine}\n",
+            "{PHASE}{}\n{review}{OUTSTANDING}{outstanding}\n{RUN}{run} on {machine}\n",
             self.position
         )
     }
@@ -232,6 +282,9 @@ impl Progress {
     pub fn check(&self) -> Result<(), String> {
         if !self.position.exists() {
             return Err(format!("there is no {}", self.position));
+        }
+        if self.review == 0 {
+            return Err("there is no review 0".to_owned());
         }
         if let Some(bad) = self.outstanding.iter().find(|one| !is_reference(one)) {
             return Err(format!("`{bad}` is no reference to outstanding work"));
@@ -248,11 +301,23 @@ impl Progress {
     /// `None` before the first checkpoint, which begins with the children.
     ///
     /// # Errors
-    /// Refuses another run or machine, and a move that is not legal.
+    /// Refuses another run or machine, and a move that is not legal. Only the loss of its
+    /// records begins another review, with the children, whose repairs land first.
     pub fn follows(&self, written: Option<&Self>) -> Result<(), String> {
         let before = match written {
             Some(written) => {
                 written.responsible.answers(&self.responsible)?;
+                let [had, now] = [written.review, self.review];
+                let is_start = |at| at == Position::START;
+                if now == had + 1 && is_start(self.position) && !is_start(written.position) {
+                    return Ok(());
+                }
+                if now != had {
+                    return Err(format!(
+                        "the epic is in its review {had}, and can't go on at {} of review {now}",
+                        self.position
+                    ));
+                }
                 written.position
             }
             None if self.position == Position::START => return Ok(()),
@@ -275,22 +340,26 @@ impl Progress {
     ///
     /// # Errors
     /// A line missing, there twice or of another form: a state of protocol 3
-    /// always has all three, so an unreadable one is never a new epic's.
+    /// always has those of the phase, the work and the run, so an unreadable one is never a new epic's.
     pub fn parse(content: &str) -> Result<Self, String> {
-        let one = |key: &str| {
+        let any = |key: &str| {
             let mut found = content
                 .lines()
                 .map(str::trim)
                 .take_while(|line| !line.starts_with("```"))
                 .filter_map(|line| line.strip_prefix(key));
             match (found.next(), found.next()) {
-                (Some(value), None) => Ok(value.trim()),
-                (None, _) => Err(format!("the epic's state has no `{}` line", key.trim())),
-                (Some(_), Some(_)) => {
-                    Err(format!("the epic's state has two `{}` lines", key.trim()))
-                }
+                (found, None) => Ok(found.map(str::trim)),
+                (_, Some(_)) => Err(format!("the epic's state has two `{}` lines", key.trim())),
             }
         };
+        let one = |key: &str| {
+            any(key)?.ok_or_else(|| format!("the epic's state has no `{}` line", key.trim()))
+        };
+        let review = any(REVIEW)?.map_or(Ok(1), |text| {
+            let read = text.parse().ok().filter(|it: &u32| *it > 1);
+            read.ok_or_else(|| format!("the epic's state has the unknown review `{text}`"))
+        })?;
         let phase = one(PHASE)?;
         let position = position(phase)
             .ok_or_else(|| format!("the epic's state has the unknown phase `{phase}`"))?;
@@ -303,6 +372,7 @@ impl Progress {
             .split_once(" on ")
             .ok_or_else(|| format!("the epic's state names no run in `{run}`"))?;
         let progress = Self {
+            review,
             position,
             outstanding,
             responsible: Responsible {

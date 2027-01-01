@@ -16,6 +16,7 @@ use super::{
     deciding, elsewhere, ended_by_word, is_token,
     landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
+    phases::tells_of_loss,
     records::parse_anomalies,
     reports::SkillSteps,
     shared_notes, sync,
@@ -709,9 +710,15 @@ pub fn anomalies(text: &str) -> String {
         let _ = writeln!(shown, "{WITHHELD}");
     }
     for entry in entries {
+        // That the review's records are lost is for everyone: the words are larch's own.
+        let what = if tells_of_loss(&entry.what) {
+            &entry.what
+        } else {
+            WITHHELD
+        };
         let _ = writeln!(
             shown,
-            "{}. {WITHHELD}\nWhere: {WITHHELD}\nInstead: {WITHHELD}",
+            "{}. {what}\nWhere: {WITHHELD}\nInstead: {WITHHELD}",
             entry.entry
         );
         let filed = entry.filed.split_whitespace().next().unwrap_or_default();
@@ -1227,6 +1234,11 @@ mod tests {
             ),
             "words withheld\nA1. words withheld\nWhere: words withheld\nInstead: words withheld\nFiled as: o/lib#9\n\
              A2. words withheld\nWhere: words withheld\nInstead: words withheld\nFiled as: - words withheld\n"
+        );
+        let lost = crate::implement_epic::phases::lost(1);
+        assert!(
+            anomalies(&format!("A1. {lost}\nWhere: secret\n"))
+                .starts_with(&format!("A1. {lost}\nWhere: words withheld\n"))
         );
         let width = AGENTS_HEADER.split('\t').count();
         let place = AGENTS_HEADER

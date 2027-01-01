@@ -350,7 +350,8 @@ pub fn start_loop(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    let asked = protocol_setting(lookup)?;
+    let runs = super::bindings::runs();
+    let fresh = protocol_setting(lookup)?.unwrap_or(runs.active);
     let limit = site.limit.map(parse_count).transpose()?;
     // The loop's paths are real, as the run's are; nothing is created yet.
     let scratch = super::real_path(site.scratch)?;
@@ -363,7 +364,6 @@ pub fn start_loop(
         view.map_err(|error| error.to_string())
     })?;
     let (open, body) = (view.open, &view.body);
-    let runs = super::bindings::runs();
     // An epic of another protocol is refused before anything of it is read
     // further; one that is closed needs no larch at all, as is said below.
     let recorded = if open {
@@ -417,8 +417,7 @@ pub fn start_loop(
             ("the epic's state block", recorded),
             (&dir.display().to_string(), pinned),
         ])?
-        .or(asked)
-        .unwrap_or(runs.active);
+        .unwrap_or(fresh);
     if protocol::keeps_phases(protocol) {
         super::progress::admit(blocks::read_state(&body, &runs)?.as_ref())?;
     }

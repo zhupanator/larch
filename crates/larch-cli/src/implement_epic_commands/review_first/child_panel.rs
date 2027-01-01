@@ -11,7 +11,10 @@ use super::{
     child_older::{filed, unfiled},
     child_requests::Request,
     child_review::{Books, Hands, Stand, Stood, repairs_before},
-    dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
+    dispatch::{
+        Effects, IN_JOB, LOCK, START_WAIT, go_on_with, newest_job, start, starting, tell,
+        under_way, wait_line,
+    },
 };
 use crate::{
     implement_epic_commands::{
@@ -195,10 +198,11 @@ pub fn look(
 ) -> Result<Looked, String> {
     refuse_added(args)?;
     let round = Round::of(run, &args.step)?;
+    let _starting = starting(&round.dir, START_WAIT)?;
     let (known, mut lines) = round.taken(args, effects)?;
-    let waits = under_way(run, &args.step, &round.dir, effects)?;
+    let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
-        lines.extend(round.held_up(waits)?);
+        lines.extend(waits);
         let mut request = None;
         if let Some(inputs) = &known {
             request = round.asks_meanwhile()?;
@@ -569,9 +573,25 @@ impl<'a> Round<'a> {
         })
     }
 
-    /// `waits`, and the calls that keep a place of this run though nobody knows
-    /// whether they run: those may be what the job waits for.
-    fn held_up(&self, mut waits: Vec<String>) -> Result<Vec<String>, String> {
+    /// A line for each job to wait for, then the calls that keep a place of this run
+    /// though nobody knows whether they run: those may be what the job waits for.
+    fn waits(
+        &self,
+        args: &ReviewFirstArgs,
+        known: Option<&Inputs>,
+        effects: &Effects<'_>,
+    ) -> Result<Vec<String>, String> {
+        let mut waits = under_way(self.run, self.step, &self.dir, effects)?;
+        if waits.is_empty() {
+            return Ok(waits);
+        }
+        let has = |known: &Inputs| {
+            let prs = known.fixed.prs();
+            known.is_whole() && args.prs.iter().all(|pr| prs.contains(pr))
+        };
+        if !known.is_some_and(has) {
+            go_on_with(args, &mut waits)?;
+        }
         for cli in [VendorProgram::Codex, VendorProgram::Claude] {
             let Some(places) = Places::of(&self.place.subject, cli)? else {
                 continue;
@@ -586,7 +606,7 @@ impl<'a> Round<'a> {
     /// One command at a time fixes the inputs or runs the panel.
     fn held(&self) -> Result<HeldFile, String> {
         let failed = |error| format!("{}: {error}", self.dir.join(LOCK).display());
-        HeldFile::lock(lock_file(&self.dir)?).map_err(failed)
+        HeldFile::lock(lock_file(&self.dir, LOCK)?).map_err(failed)
     }
 
     /// Have the answers of `finder` read again from its replies as answers about
@@ -765,11 +785,10 @@ impl<'a> Round<'a> {
             &run,
             "--step",
             self.step,
-            "--in-job",
+            IN_JOB,
         ];
         let words = words.map(str::to_owned);
-        let started = (effects.start)(&self.dir, &job, &words, BUDGET_SECONDS)?;
-        lines.push(started.trim_end().to_owned());
+        lines.push(start(&self.dir, effects, (&job, &words, BUDGET_SECONDS))?);
         lines.push(wait_line(self.run, self.step, &job));
         Ok((Outcome::ok(lines), true))
     }

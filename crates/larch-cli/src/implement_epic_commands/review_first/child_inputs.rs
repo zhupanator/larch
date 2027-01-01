@@ -17,7 +17,7 @@ use super::{
         round_files::write_durable,
     },
     child_requests::Commits,
-    dispatch::{Effects, LOCK, under_way},
+    dispatch::{Effects, LOCK, START_LOCK, under_way},
 };
 use crate::review_engine_commands::{
     child_rounds::folder,
@@ -739,12 +739,15 @@ fn records(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Hold the first review of the step in `dir`, of an earlier run, so that none
-/// of its calls ends while it is copied.
-fn still(dir: &Path) -> Result<HeldFile, String> {
-    HeldFile::try_lock(lock_file(dir)?).map_err(|(_, error)| match error {
-        TryLockError::WouldBlock => at_work(dir),
-        TryLockError::Error(error) => format!("{}: {error}", dir.join(LOCK).display()),
-    })
+/// of its calls ends, and no job of it starts, while it is copied.
+fn still(dir: &Path) -> Result<[HeldFile; 2], String> {
+    let held = |name: &str| {
+        HeldFile::try_lock(lock_file(dir, name)?).map_err(|(_, error)| match error {
+            TryLockError::WouldBlock => at_work(dir),
+            TryLockError::Error(error) => format!("{}: {error}", dir.join(name).display()),
+        })
+    };
+    Ok([held(START_LOCK)?, held(LOCK)?])
 }
 
 fn at_work(dir: &Path) -> String {
@@ -754,12 +757,12 @@ fn at_work(dir: &Path) -> String {
     )
 }
 
-/// The file of the lock that a step's first review holds.
+/// The file of a lock of a step's first review.
 ///
 /// # Errors
 /// It can't be opened.
-pub fn lock_file(dir: &Path) -> Result<fs::File, String> {
-    let path = dir.join(LOCK);
+pub fn lock_file(dir: &Path, name: &str) -> Result<fs::File, String> {
+    let path = dir.join(name);
     let file = (fs::File::options().create(true).truncate(false).write(true)).open(&path);
     file.map_err(|error| format!("{}: {error}", path.display()))
 }

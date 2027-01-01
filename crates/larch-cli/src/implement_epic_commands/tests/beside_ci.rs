@@ -14,7 +14,7 @@ mod beside_ci_tests {
         AdvanceArgs, Outcome,
         advancing::{Ports, advance_at, beside},
         red_round,
-        review_first::dispatch::{Effects, LiveJob, NO_JOB},
+        review_first::dispatch::{Effects, LiveJob, NO_JOB, STARTED},
     };
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
@@ -365,6 +365,23 @@ mod beside_ci_tests {
         assert!(last.starts_with("review asks nothing: "), "{last}");
         assert_eq!(child.jobs.borrow().len(), started);
         assert!(!has(&child.first(), "request "));
+    }
+
+    /// An owner's look at a review that is due starts no job and puts none on record
+    /// (#10654).
+    #[test]
+    fn a_look_records_no_start() {
+        let child = Child::new();
+        child.first();
+        let record = child.step_dir().join(STARTED);
+        let look = || beside::asks(&child.run, "s1", &[], &NO_JOB).expect("asks");
+        let kept = "first-1-8\n";
+        fs::write(&record, kept).expect("record");
+        look();
+        assert_eq!(fs::read_to_string(&record).expect("record"), kept);
+        fs::remove_file(&record).expect("remove");
+        look();
+        assert!(!record.exists());
     }
 
     /// A red that the owner left holds the agreement up, a rerun with another failure is

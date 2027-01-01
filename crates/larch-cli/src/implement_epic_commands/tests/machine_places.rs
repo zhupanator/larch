@@ -253,13 +253,17 @@ mod machine_places_tests {
             second.host.started("@red-main.1", "id-r", &repair),
             "wait -"
         );
-        // It counts: the end of the other step frees no place beside it.
-        second.host.first.borrow_mut().clear();
+        // It counts: the end of the other step leaves no place for a third run.
         first.ends("a");
         first.lines();
-        assert_eq!(second.lines()[0], "action wait -");
+        let third = machine.run(ForgeKind::GitHub, &["c"], 1);
+        assert_eq!(third.lines()[0], "action wait -");
+        second.host.here(second.pid);
+        second.host.first.borrow_mut().clear();
         second.host.agent("id-r", &repair, Says::Ended);
         assert_eq!(second.lines()[0], "action start b.1");
+        // One of the two has the place now.
+        assert_eq!(third.lines()[0], "action wait -");
     }
 
     /// Two epics that close with one place for both.

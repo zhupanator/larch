@@ -11,10 +11,10 @@ mod repair_children_tests {
         checkpoint::{composed, state_to_write},
         epic_snapshot::folder,
         progress::begin,
-        repair_children::{Next, Reviewed, answered, next},
+        repair_children::{Next, Reviewed, answered, is_kept_private, next},
     };
     use larch_core::implement_epic::{
-        forge::{AccessTier, Account, FailureKind, ForgeKind},
+        forge::{AccessTier, Account, FailureKind, ForgeKind, RunForge},
         grand_review::{Finding, Findings},
         landed::Landed,
         panel_answer::{CLOSE, OPEN},
@@ -534,7 +534,7 @@ mod repair_children_tests {
     #[test]
     fn a_defect_that_comes_back_is_told_to_its_repair() {
         for kind in KINDS {
-            for state in [StepState::Todo, StepState::Doing] {
+            for state in [StepState::Todo, StepState::Doing, StepState::Done] {
                 let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
                 let n = names(kind);
                 let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
@@ -563,6 +563,13 @@ mod repair_children_tests {
                     (state == StepState::Todo, usize::from(!told))
                 );
                 assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
+                // The issue shows each of them, so the step is no private one.
+                let table = rounds.table();
+                let of = (&table, &rounds.step(2, 1));
+                let epic = rounds.epic.world.run.epic();
+                let forge: &dyn RunForge = &*rounds.epic.world.forge;
+                let private = block_on(is_kept_private(forge, (&epic, None), of));
+                assert_eq!(private, Ok(false), "{state:?}");
             }
         }
     }

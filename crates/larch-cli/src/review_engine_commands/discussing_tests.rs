@@ -3,7 +3,7 @@ mod review_engine_discussing_tests {
     use super::super::{
         discussing::{EVIDENCE, Held, Negotiated, Negotiator, Step, keep_evidence},
         driving::{Brought, Out},
-        keeping::Keeper,
+        keeping::{Keeper, Shown},
         keeping_tests::review_engine_keeping_tests::ledger,
         local_findings::Told,
         outages::Waits,
@@ -102,6 +102,7 @@ mod review_engine_discussing_tests {
                     }],
                     older: None,
                     carried: std::collections::BTreeSet::new(),
+                    kept: false,
                 })
                 .collect(),
             known: Vec::new(),
@@ -769,7 +770,12 @@ mod review_engine_discussing_tests {
         // The first machine stayed behind, with a part that was replaced.
         let runtime = LarchRuntime::current_thread().expect("runtime");
         round.keeper(|keeper| {
-            let posted = runtime.block_on(keeper.post_all(&forge, TARGET, round.folder.path()));
+            let posted = runtime.block_on(keeper.post_all(
+                &forge,
+                TARGET,
+                round.folder.path(),
+                Shown::ToReaders,
+            ));
             posted.expect_err("behind");
             let fetched = runtime.block_on(keeper.fetch(&forge, TARGET));
             fetched.expect("fetched");
@@ -819,7 +825,7 @@ mod review_engine_discussing_tests {
         round.keeper(|keeper| {
             let claims = keeper.post_record(&forge, TARGET, &round.inventory);
             runtime.block_on(claims).expect("the claims");
-            let posted = keeper.post_all(&forge, TARGET, round.folder.path());
+            let posted = keeper.post_all(&forge, TARGET, round.folder.path(), Shown::ToReaders);
             let why = runtime.block_on(posted).expect_err("no call");
             assert!(
                 why.contains(&format!("{} was posted", positions.file())),

@@ -1004,26 +1004,33 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     }
 
     /// #10608: the same where the reviewers are out at a check of the owner's repair.
-    #[test]
-    fn a_check_of_repairs_waits_for_its_reviewers() {
-        for kind in KINDS {
-            let whole = Whole::new(kind);
-            disputed(&whole.child);
-            let pr = whole.opened();
-            let mut next = whole.on();
-            while next.starts_with("wake ") {
-                if next == "wake s1.4" {
-                    away(&whole, 3);
-                }
-                whole.owner_answers(&next, &pr);
-                next = whole.on();
+    fn check_waits_for_its_reviewers(kind: ForgeKind) {
+        let whole = Whole::new(kind);
+        disputed(&whole.child);
+        let pr = whole.opened();
+        let mut next = whole.on();
+        while next.starts_with("wake ") {
+            if next == "wake s1.4" {
+                away(&whole, 3);
             }
-            assert_eq!(next, "judge s1");
-            assert_eq!(whole.state(), StepState::Merged);
-            assert_eq!(whole.turns().len(), 4);
-            assert_eq!(whole.child.machine.panel.reads().len(), 2 + 5 + 12);
-            assert_eq!(told(&whole), 1);
+            whole.owner_answers(&next, &pr);
+            next = whole.on();
         }
+        assert_eq!(next, "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(whole.turns().len(), 4);
+        assert_eq!(whole.child.machine.panel.reads().len(), 2 + 5 + 12);
+        assert_eq!(told(&whole), 1);
+    }
+
+    #[test]
+    fn a_check_of_repairs_waits_for_its_reviewers_on_github() {
+        check_waits_for_its_reviewers(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_check_of_repairs_waits_for_its_reviewers_on_gitlab() {
+        check_waits_for_its_reviewers(ForgeKind::GitLab);
     }
 
     /// #10608: a job that stopped between the two notices leaves the missing one alone to

@@ -365,7 +365,7 @@ mod phase_order_tests {
         let rows = fs::read_dir(&rows).expect("rows").next().expect("one");
         fs::write(rows.expect("a file").path(), "1\tB001\tprivate\n").expect("row");
         let told = withheld(&whole.host.run).expect("read");
-        assert_eq!(told, ["it is lost (about security)"]);
+        assert_eq!(told, ["it is lost (may be about security)"]);
         assert_eq!(missing(&whole), Vec::<String>::new());
         // Another session of the loop has these answers, and the first one's files.
         let kept = whole.host.run.dir.join("steps/s1/private-C1-R1-F9.md");
@@ -450,7 +450,7 @@ mod phase_order_tests {
         assert_eq!(filed.count(), 1);
         drop(state);
         let told = withheld(&whole.host.run).expect("read");
-        assert_eq!(told, ["an old security hole (about security)"]);
+        assert_eq!(told, ["an old security hole (may be about security)"]);
     }
 
     #[test]

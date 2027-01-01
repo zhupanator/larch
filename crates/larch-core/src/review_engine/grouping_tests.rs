@@ -51,6 +51,7 @@ mod groups_tests {
                 repair: Repair::Agreed {
                     text: format!("repair {number}"),
                 },
+                fell_short: Vec::new(),
             })),
             defect,
         }

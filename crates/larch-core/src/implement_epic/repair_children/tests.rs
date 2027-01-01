@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod repair_children_tests {
     use super::super::{
-        Beside, Left, Repaired, Waits, left, marked, marker, markers, noted, plan_titles,
-        repaired_by, traced, unmerged, waited,
+        Beside, Left, Repaired, Waits, keeps_back, kept, left, marked, marker, markers, noted,
+        plan_titles, repaired_by, traced, unmerged, waited,
     };
     use crate::{
         implement_epic::{
@@ -56,6 +56,7 @@ mod repair_children_tests {
                 repair: Repair::Agreed {
                     text: "read on".to_owned(),
                 },
+                fell_short: Vec::new(),
             })),
             defect,
         }
@@ -95,6 +96,27 @@ mod repair_children_tests {
         let mut step = Step::new(name, StepKind::Issue, Some(&issue));
         step.note = note.to_owned();
         step
+    }
+
+    /// A note is free text, and what its step repairs stays there.
+    #[test]
+    fn a_new_note_keeps_what_the_step_repairs() {
+        let finding: [Reference; 1] = ["a/app C1-R1-F1".parse().expect("a reference")];
+        let had = step("b1", &noted("first", &finding));
+        for text in ["", "second"] {
+            let now = kept(Some(&had), &step("b1", text));
+            assert!(
+                now.ends_with("repairs C1-R1-F1") && now.starts_with(text),
+                "{now}"
+            );
+            assert_eq!(kept(Some(&had), &step("b1", &now)), now);
+        }
+        let plain = step("b1", "first; second");
+        assert_eq!(kept(Some(&plain), &step("b1", "third")), "third");
+        // The finding of that name in another project is another one.
+        let mut moved = step("b1", "third");
+        moved.issue = Some("b/web#9".to_owned());
+        assert_eq!(kept(Some(&had), &moved), "third");
     }
 
     #[test]
@@ -211,6 +233,16 @@ mod repair_children_tests {
             of(&told, &plain).is_private(),
             "the driver's words are judged too"
         );
+
+        // Its issue alone tells so on another machine, as does one that doesn't show it.
+        let all = names(&["C1-R1-F1"]);
+        let (_, open) = of(&own, &plain).issue(&Beside::default()).expect("issue");
+        let quoting = format!("> Kept private.\n\n{open}");
+        for (text, private) in [(&body, true), (&open, false), (&quoting, false)] {
+            assert_eq!(keeps_back(text, EPIC, "acme/app", &all), private, "{text}");
+        }
+        assert!(keeps_back(&open, EPIC, "acme/app", &names(&["C1-R1-F2"])));
+        assert!(keeps_back(&open, "acme/app#9", "acme/app", &all));
     }
 
     #[test]

@@ -11,20 +11,29 @@ pub mod child_review_tests {
         whole_run::panel::{Call, marked},
     };
     use crate::implement_epic_commands::{
-        Outcome, ReviewFirstArgs, Verb,
+        Outcome, ReviewFirstArgs, Run, Verb,
         advancing::beside::asks as asks_of,
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
+        readers::Readers,
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{dispatch::NO_JOB, older_waiting},
+        round_files,
     };
     use larch_core::{
         implement_epic::{
+            blocks::DurableState,
             ci::{Check, CheckState, Conclusion},
+            epic_snapshot::is_kept_private,
             forge::{ChangeState, ForgeKind, RunForge},
+            grand_review::Reference,
+            landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
+            repair_children::{marker, noted},
+            table::StateTable,
+            withheld_words::{Marks, published},
         },
         review_engine::confirmed::{Demands, LeftToCi},
     };
@@ -202,7 +211,8 @@ pub mod child_review_tests {
         /// Anyone may read its project from now on.
         fn public(&self) {
             let mut state = self.looped.world.forge.state();
-            (state.settings.get_mut("a/app").expect("project")).public_files = true;
+            let app = names(self.kind).app;
+            (state.settings.get_mut(app).expect("project")).public_files = true;
         }
 
         pub fn says(&self, program: &str, body: &str) {
@@ -1548,6 +1558,261 @@ pub mod child_review_tests {
             "{told}"
         );
         assert_eq!(child.machine.panel.reads().len(), 3);
+    }
+
+    /// What tells that the step repairs a private finding, if anything does.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Told {
+        /// The file with the finding's text.
+        File,
+        /// The step's issue, where that file is on another machine.
+        Issue,
+        /// The issue doesn't show the finding at all, so nobody knows.
+        Nothing,
+        /// It is no private one.
+        Public,
+    }
+
+    /// The step repairs a finding of the epic's final review.
+    pub fn repairs(child: &Child, told: Told) {
+        let n = names(child.kind);
+        let finding: [Reference; 1] = [format!("{} C1-R1-F1", n.app).parse().expect("a reference")];
+        let mut table = child.run.table().expect("table");
+        let step = table.get_mut("s1").expect("a step");
+        step.note = noted(&step.note, &finding);
+        child.run.save_table(&table).expect("table");
+        let marker = marker(n.epic, &finding);
+        let body = match told {
+            Told::File => {
+                let file = child.step_dir().join("private-C1-R1-F1.md");
+                fs::write(file, "The finding.").expect("the finding");
+                marker
+            }
+            Told::Issue => format!("## Where\n\nKept private.\n\n{marker}\n"),
+            Told::Nothing => "Repair it.".to_owned(),
+            Told::Public => marker,
+        };
+        let mut state = child.looped.world.forge.state();
+        let issue = state.issues.get_mut(&format!("{}#5", n.app));
+        issue.expect("issue").body = body;
+        drop(state);
+    }
+
+    /// What is said of a private finding's repair tells of it in any words. The review
+    /// stays here whole, and the PR has the names of its records, whoever reads it.
+    #[test]
+    fn the_review_of_a_private_repair_stays_here() {
+        for (kind, told) in KINDS.into_iter().flat_map(|kind| {
+            [Told::File, Told::Issue, Told::Nothing, Told::Public].map(|told| (kind, told))
+        }) {
+            let private = told != Told::Public;
+            let (child, pr) = Child::begun_on(kind);
+            repairs(&child, told);
+            let (_, first) = child.asked();
+            let repair = child.settled(&first);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            child
+                .answers(&repair.id, &repaired(ITEM, &head))
+                .expect("taken");
+            child.checked(&head, ITEM);
+            agreed(&child.first(), 2);
+
+            let said = said(&child, &pr);
+            for words in ["login", "keeps both", "src/auth.rs:1", "harm"] {
+                assert_ne!(said.contains(words), private, "{told:?} {words}: {said}");
+            }
+            let names = posted(&child, &pr);
+            for name in ["sorted.json", "settlement.json", "repairs-1.json"] {
+                let of = |it: &&String| it.ends_with(name);
+                let it = names.iter().find(of).expect("named");
+                assert_eq!(it.starts_with("withheld:"), private, "{names:?}");
+            }
+
+            // Another machine has neither the records nor the finding.
+            moves_away(&child);
+            for name in fs::read_dir(child.step_dir()).expect("the step") {
+                let path = name.expect("a name").path();
+                let name = path.file_name().expect("a name").to_string_lossy();
+                if name.starts_with("private-") {
+                    fs::remove_file(&path).expect("a private file");
+                }
+            }
+            let asked = child.machine.panel.reads().len();
+            let there = child.first_by(&child.args(), &[]);
+            if private {
+                let why = there.map(|it| it.lines).expect_err("no review here");
+                assert!(
+                    why.contains("only the machine that ran the review"),
+                    "{why}"
+                );
+            } else {
+                agreed(&there.expect("goes on"), 2);
+            }
+            assert_eq!(child.machine.panel.reads().len(), asked);
+        }
+    }
+
+    /// The step's file says that the review stays here, also when the note names no finding.
+    /// A note that is written anew keeps what the step repairs. And where the issue can't be
+    /// read, nobody can tell, so its words are withheld.
+    #[test]
+    fn a_step_stays_private_without_its_note_or_its_issue() {
+        let (child, _) = Child::begun();
+        repairs(&child, Told::File);
+        let forge: &dyn RunForge = &*child.looped.world.forge;
+        let epic = child.run.epic();
+        let mut table = child.run.table().expect("table");
+        table.steps[0].note.clear();
+        let is_hidden = |table: &StateTable, run: Option<&Run>| {
+            let state = DurableState {
+                table: table.clone(),
+                ..DurableState::default()
+            };
+            block_on(Readers::new(forge, &epic).hidden(&state, run)).is("s1")
+        };
+        let mut state = child.looped.world.forge.state();
+        let settings = state.settings.get_mut("a/app").expect("project");
+        (settings.public_files, settings.public_items) = (true, true);
+        drop(state);
+        assert!(is_hidden(&table, Some(&child.run)));
+        assert!(!is_hidden(&table, None));
+
+        child.run.save_table(&table).expect("table");
+        let table = child.run.table().expect("table");
+        assert!(table.steps[0].note.contains("repairs C1-R1-F1"));
+        // Without the run's files the issue tells it: this one shows each finding.
+        assert!(!is_hidden(&table, None));
+        let mut state = child.looped.world.forge.state();
+        state.denied.insert("read_issue".to_owned());
+        drop(state);
+        assert!(is_hidden(&table, None));
+    }
+
+    /// Nothing else that the run writes by itself tells of a private finding's repair:
+    /// no issue for an older defect beside it, no round file, and no words on the epic.
+    #[test]
+    fn nothing_else_tells_of_a_private_repair() {
+        for (kind, told) in KINDS
+            .into_iter()
+            .flat_map(|kind| [Told::File, Told::Issue, Told::Public].map(|told| (kind, told)))
+        {
+            let private = told != Told::Public;
+            let (child, pr) = Child::begun_on(kind);
+            repairs(&child, told);
+            let forge = &child.looped.world.forge;
+            let mut state = forge.state();
+            let settings = (state.settings.get_mut(names(kind).app)).expect("project");
+            (settings.public_files, settings.public_items) = (true, true);
+            drop(state);
+            let head = child.head();
+            child.says("codex", &format!("heads: {head}\n{FINDING}"));
+            child.finds_nothing("sonnet", &head);
+            child.says(
+                "claude",
+                "B001 | FILE | older | src/auth.rs:1 lost it before too",
+            );
+            child.job();
+            let before = forge.state().issues.len();
+            let after = child.first();
+            agreed(&after, 1);
+            assert_eq!(
+                has(&after, "private 1 B001: "),
+                private,
+                "{:?}",
+                after.lines
+            );
+            let filed = forge.state().issues.len() - before;
+            assert_eq!(filed, usize::from(!private), "{told:?}");
+
+            let forge: &dyn RunForge = &**forge;
+            let mut state = DurableState {
+                table: child.run.table().expect("table"),
+                ..DurableState::default()
+            };
+            // The rest of the repair is another step for the same issue, without the entry.
+            let mut rest = state.table.steps[0].clone();
+            "s1-rest".clone_into(&mut rest.name);
+            rest.note.clear();
+            state.table.steps.push(rest);
+            child.run.save_table(&state.table).expect("table");
+            let epic = child.run.epic();
+            let mut readers = Readers::new(forge, &epic);
+            let hidden = block_on(readers.hidden(&state, Some(&child.run)));
+            for step in ["s1", "s1-rest"] {
+                assert_eq!(hidden.is(step), private, "{told:?} {step}");
+            }
+            // The epic names no path of what the step landed.
+            let landing = Landing {
+                pr: pr.clone(),
+                step: "s1".to_owned(),
+                branch: "main".to_owned(),
+                how: How::Unseen,
+                reviewed: None,
+                head: None,
+                before: None,
+                last: None,
+                sure: Sure::Unknown("unread".to_owned()),
+                within: None,
+                identity: None,
+                undo: None,
+                paths: Paths {
+                    names: Some(vec!["src/auth.rs".to_owned()]),
+                    ..Paths::default()
+                },
+                text: None,
+                left: Vec::new(),
+            };
+            state.landed = Some(Landed {
+                landings: vec![landing],
+                ..Landed::default()
+            });
+            let shown = published(&state, &hidden, &Marks::new("0123".to_owned()));
+            let shown = shown.landed.expect("landed");
+            assert_eq!(shown.landings[0].paths.names.is_none(), private, "{told:?}");
+            // What was left, the epic's review has as private.
+            let step = state.table.get("s1-rest").expect("a step");
+            let left = block_on(left_by(forge, &child.run, step)).expect("what is left");
+            assert_eq!(left.len(), 1, "{left:?}");
+            for one in &left {
+                assert_eq!(is_kept_private(&one.id), private, "{}", one.id);
+            }
+
+            fs::write(child.step_dir().join("findings-7.md"), "## 1. A hole\n").expect("a file");
+            let file = ("s1", pr.as_str(), "findings-7.md");
+            let put = block_on(round_files::posted(forge, &child.run, file, None));
+            let refused = put.is_err_and(|why| why.to_string().contains("private finding"));
+            assert_eq!(refused, private, "{told:?}");
+        }
+    }
+
+    /// Anyone can read the project, and no word of the review reads like security: then
+    /// nothing but the finding itself tells that the review is to stay here.
+    #[test]
+    fn a_public_project_hears_no_word_of_a_private_repair() {
+        for kind in KINDS {
+            let (child, pr) = Child::begun_on(kind);
+            repairs(&child, Told::File);
+            child.public();
+            let (_, first) = child.asked();
+            let repair = child.settled(&first);
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            child
+                .answers(&repair.id, &repaired(ITEM, &head))
+                .expect("taken");
+            child.checked(&head, ITEM);
+            agreed(&child.first(), 2);
+            let said = said(&child, &pr);
+            for words in ["login", "keeps both", "src/auth.rs:1", "harm"] {
+                assert!(!said.contains(words), "{words}: {said}");
+            }
+            let names = posted(&child, &pr);
+            assert!(
+                names
+                    .iter()
+                    .any(|it| it.starts_with("withheld:") && it.ends_with("sorted.json")),
+                "{names:?}"
+            );
+        }
     }
 
     /// The reviewer's word on the demanded checks comes with the answer that it gives

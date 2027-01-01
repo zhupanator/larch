@@ -8,7 +8,8 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{Carried, Handed},
+    epic_snapshot::{Carried, Handed, is_kept_private},
+    fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
     sorting::record::is_private,
@@ -33,6 +34,10 @@ use std::{collections::BTreeMap, fmt::Write as _};
 pub struct Owed {
     pub finding: Reference,
     pub step: String,
+    /// The evidence of an owner who changed nothing, since it holds that the check
+    /// before this one is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disputed: Option<String>,
 }
 
 /// What one check reads. It is frozen before its first call, so that what lands
@@ -55,6 +60,10 @@ pub struct Subject {
     /// The title and description of each PR that is checked, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
+    /// Whether the review of a step that it checks is kept on this machine, also one that
+    /// left nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 impl Record for Subject {
@@ -249,7 +258,7 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,
-            private: is_private(&why, []),
+            private: is_kept_private(&one.id) || is_private(&why, []),
             findings: Vec::new(),
             why,
             older: false,
@@ -259,6 +268,15 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
 }
 
 impl Subject {
+    /// Whether it has something that is kept on this machine: a step, a repair, or what
+    /// the review of one left.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.kept
+            || self.repairs.iter().any(|it| it.private)
+            || self.left.iter().any(|it| is_kept_private(&it.id))
+    }
+
     fn prs_of(&self, step: &str) -> &[String] {
         if self.repairs.is_empty() {
             return &self.prs;
@@ -285,17 +303,24 @@ impl Subject {
     pub fn repairs(&self, findings: &[Findings]) -> Result<Repairs, String> {
         let mut due = Vec::new();
         let mut answers = Vec::new();
-        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+        for (number, owed) in (1..).zip(&self.owed) {
+            let Owed { finding, step, .. } = owed;
             let told = named(findings, finding).and_then(|it| it.told.as_ref());
             let told = told.ok_or_else(|| format!("{finding} has no text here"))?;
             let one = Due {
                 cause: cause(REPAIR, number)?,
                 ..told.due.clone()
             };
-            let what = format!(
+            let mut what = format!(
                 "It was to be repaired like this: {}",
                 told.repair.text().trim()
             );
+            if !told.fell_short.is_empty() {
+                let _ = write!(what, "\n{}", said(&told.fell_short));
+            }
+            if let Some(evidence) = &owed.disputed {
+                let _ = write!(what, "\n{}", disputed(step, evidence));
+            }
             answers.push(self.landed(step, one.all_cases().len(), &what)?);
             due.push(one);
         }
@@ -359,7 +384,7 @@ impl Subject {
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
-        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+        for (number, Owed { finding, step, .. }) in (1..).zip(&self.owed) {
             let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
         }
         for (number, one) in (1..).zip(self.unsure()) {
@@ -389,7 +414,7 @@ impl Subject {
     /// A verdict that is missing.
     pub fn judged(&self, verdicts: &[Verdict]) -> Result<(Vec<Repaired>, Vec<Condition>), String> {
         let mut conditions = Vec::new();
-        for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
+        for (number, Owed { finding, step, .. }) in (1..).zip(&self.owed) {
             let told = told(verdicts, REPAIR, number)?;
             conditions.push(Condition {
                 finding: finding.clone(),

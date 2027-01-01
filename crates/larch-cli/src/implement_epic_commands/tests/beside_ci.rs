@@ -6,7 +6,7 @@ mod beside_ci_tests {
         check,
         child_panel::child_panel_tests::{Child, has},
         child_review::child_review_tests::{
-            ITEM, REPAIR, Request, ours, repaired, request, second,
+            ITEM, REPAIR, Request, Told, ours, repaired, repairs, request, second,
         },
         names,
     };
@@ -14,7 +14,7 @@ mod beside_ci_tests {
         AdvanceArgs, Outcome,
         advancing::{Ports, advance_at, beside},
         red_round,
-        review_first::dispatch::{Effects, LiveJob, NO_JOB},
+        review_first::dispatch::{Effects, LiveJob, NO_JOB, STARTED},
     };
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
@@ -208,6 +208,28 @@ mod beside_ci_tests {
         assert_eq!(child.machine.panel.reads().len(), 5);
     }
 
+    /// The red CI of a private finding's repair goes on to its owner by the file here. It is
+    /// posted nowhere, and nobody is asked to post it.
+    #[test]
+    fn a_red_of_a_private_repair_stays_here() {
+        for told in [Told::File, Told::Public] {
+            let (child, pr) = Child::begun();
+            repairs(&child, told);
+            let head = child.head();
+            finds_nothing(&child);
+            let red = vec![check("test", Conclusion::Failure)];
+            ci(&child, &head, vec![red]);
+            handed(&child, &pr, "first review");
+            let next = came_to(&child, "next");
+            assert!(next.starts_with("round 1 fix: repair-1-"), "{next}");
+            let state = child.looped.world.forge.state();
+            let posted = state.changes[&pr].comments.iter();
+            let posted = posted.filter(|it| it.body.contains("ci/test")).count();
+            drop(state);
+            assert_eq!(posted > 0, told == Told::Public, "{told:?}: {posted}");
+        }
+    }
+
     /// Acceptance 1: an owner that is lost after its push, and one after its repair,
     /// leave their successor the very request, and no call is made again.
     #[test]
@@ -343,6 +365,23 @@ mod beside_ci_tests {
         assert!(last.starts_with("review asks nothing: "), "{last}");
         assert_eq!(child.jobs.borrow().len(), started);
         assert!(!has(&child.first(), "request "));
+    }
+
+    /// An owner's look at a review that is due starts no job and puts none on record
+    /// (#10654).
+    #[test]
+    fn a_look_records_no_start() {
+        let child = Child::new();
+        child.first();
+        let record = child.step_dir().join(STARTED);
+        let look = || beside::asks(&child.run, "s1", &[], &NO_JOB).expect("asks");
+        let kept = "first-1-8\n";
+        fs::write(&record, kept).expect("record");
+        look();
+        assert_eq!(fs::read_to_string(&record).expect("record"), kept);
+        fs::remove_file(&record).expect("remove");
+        look();
+        assert!(!record.exists());
     }
 
     /// A red that the owner left holds the agreement up, a rerun with another failure is

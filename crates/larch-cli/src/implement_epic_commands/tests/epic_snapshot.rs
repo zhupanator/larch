@@ -157,6 +157,7 @@ pub(super) mod epic_snapshot_tests {
                     step: "s3-15".to_owned(),
                     prs: vec![self.epic.pr(self.projects().0, 15)],
                     boundaries: Vec::new(),
+                    private: false,
                 }],
                 conditions: Vec::new(),
                 new: New::default(),

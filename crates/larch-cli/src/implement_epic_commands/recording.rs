@@ -28,6 +28,7 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     evidence_gate::{self, When},
+    fell_short::{self, By},
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
     named_step,
@@ -42,6 +43,7 @@ use super::{
 use crate::{checks_run_commands::lasting::goes_on, review_engine_commands::child_rounds::Child};
 use larch_core::implement_epic::{
     elsewhere::{self, Standing},
+    fell_short::CHECK_WRONG,
     forge::{ChangeState, RunForge},
     handback::{
         Verdict,
@@ -910,6 +912,7 @@ impl Walk<'_> {
             }
             Move::LogWhy(why) => {
                 self.closing_effect(at)?;
+                self.ended_by(forge, By::Words(why)).await?;
                 note_once(self.run, &step, &format!("done with no PR: {why}"))
                     .map_err(Stop::Refused)
             }
@@ -922,6 +925,7 @@ impl Walk<'_> {
                 if change.state != ChangeState::Merged {
                     return Err(Stop::Refused(format!("{pr} is not merged")));
                 }
+                self.ended_by(forge, By::Change(&change)).await?;
                 self.commit = Some(change.merge_commit.unwrap_or_else(|| "-".to_owned()));
                 Ok(())
             }
@@ -931,6 +935,9 @@ impl Walk<'_> {
                     return Ok(());
                 };
                 let text = match (&self.handback.done_why, &self.handback.owner.done_by) {
+                    (Some(why), _) if why == CHECK_WRONG => format!(
+                        "Step {step} changed nothing: its owner holds that the last check of the epic's repairs is wrong. The next check judges this with the evidence of both. (/implement-epic)"
+                    ),
                     (Some(why), _) => format!(
                         "Step {step} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
                     ),
@@ -959,6 +966,14 @@ impl Walk<'_> {
             }
             _ => self.tried(at + 1).map(drop),
         }
+    }
+
+    /// Refuse the end of a repair child that its own finding's last check contradicts.
+    async fn ended_by(&self, forge: Option<&dyn RunForge>, by: By<'_>) -> Result<(), Stop> {
+        let table = self.run.table().map_err(Stop::Failed)?;
+        let step = named_step(&table, &self.handback.owner.step).map_err(Stop::Refused)?;
+        let why = fell_short::refusal(forge_of(forge)?, self.run, step, by).await;
+        (why.map_err(Stop::Failed)?).map_or(Ok(()), |why| Err(Stop::Refused(why)))
     }
 
     /// The state as it is now, with the first `count` moves made in it and

@@ -265,6 +265,24 @@ struct Green {
     failed_before: Vec<WorkflowRun>,
 }
 
+impl Green {
+    const fn seen(&self) -> Seen {
+        Seen {
+            run: self.run.database_id,
+            attempt: self.run.attempt,
+        }
+    }
+}
+
+/// What main is read for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Use {
+    /// To repair it: GitHub's own failure is tried again.
+    Repair,
+    /// To see whether it is green. That changes nothing, and why it is red isn't read.
+    Look,
+}
+
 struct Red {
     red: RedRun,
     /// `None` while GitHub's own failure is tried again.
@@ -301,6 +319,40 @@ pub async fn enter(
     ))
 }
 
+/// Whether all of the default branch is surely green, without a claim or any other
+/// change.
+///
+/// # Errors
+/// When the forge can't be asked, or the runs kept changing.
+pub async fn is_green(forge: &dyn RepairForge) -> Result<bool, Failure> {
+    for _ in 0..TRIES {
+        let claim = parsed(forge.read_claim().await?.as_ref())?;
+        let runs = forge.runs().await?;
+        let read = read_main(forge, &runs, claim.as_ref(), Use::Look).await?;
+        let Some((read, unread)) = read else {
+            continue;
+        };
+        let Read::Green(green) = read else {
+            return Ok(false);
+        };
+        // An older run says nothing about a failure that was seen since.
+        let mut reds = claim
+            .iter()
+            .flat_map(|claim| &claim.incidents)
+            .flat_map(|one| &one.workflows);
+        let is_newer = reds.all(|(name, red)| {
+            let mut greens = std::iter::once(&*green).chain(&green.beside);
+            let own = greens.find(|own| own.run.workflow_name == *name);
+            own.is_none_or(|own| own.seen() > *red)
+        });
+        return Ok(is_newer && unread.is_none());
+    }
+    Err(Failure::new(
+        FailureKind::Conflict,
+        "the runs of the default branch kept changing",
+    ))
+}
+
 /// [`enter`] once, `None` when somebody else changed the record first.
 async fn enter_once(
     forge: &dyn RepairForge,
@@ -311,7 +363,7 @@ async fn enter_once(
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
     let before = parsed(stored.as_ref())?;
-    let Some((read, unread)) = read_main(forge, runs, before.as_ref()).await? else {
+    let Some((read, unread)) = read_main(forge, runs, before.as_ref(), Use::Repair).await? else {
         return Ok(None);
     };
     let entered = |entry, run, claim| Entered::new(entry, run, claim).with(&read, unread.clone());
@@ -417,10 +469,7 @@ async fn decide_all(
                 everywhere.retain(|one| own.contains(one));
             }
             let proof = Proof {
-                seen: Seen {
-                    run: green.run.database_id,
-                    attempt: green.run.attempt,
-                },
+                seen: green.seen(),
                 retried: green.retried,
                 lost: green.lost.clone(),
                 contained: everywhere.into_iter().map(str::to_owned).collect(),
@@ -632,6 +681,7 @@ async fn read_main(
     forge: &dyn RepairForge,
     runs: &[PushRun],
     claim: Option<&Claim>,
+    purpose: Use,
 ) -> Result<Option<(Read, Option<String>)>, Failure> {
     let incidents = claim.iter().flat_map(|claim| &claim.incidents);
     let named: BTreeSet<&str> = incidents
@@ -650,7 +700,7 @@ async fn read_main(
     for workflow in workflows {
         let own = runs.iter().map(|own| &own.run);
         let own = own.filter(|run| run.workflow_name == workflow);
-        match read_workflow(forge, own.cloned().collect(), claim.is_some()).await? {
+        match read_workflow(forge, own.cloned().collect(), claim.is_some(), purpose).await? {
             None => return Ok(None),
             Some(Read::NoRuns) => {}
             Some(Read::Unknown) => {
@@ -856,6 +906,7 @@ async fn read_workflow(
     forge: &dyn RepairForge,
     runs: Vec<WorkflowRun>,
     is_claimed: bool,
+    purpose: Use,
 ) -> Result<Option<Read>, Failure> {
     let (mut red, seen, jobs) = match settled(forge, runs).await? {
         Settled::Red(red, seen, jobs) => (red, seen, jobs),
@@ -880,7 +931,7 @@ async fn read_workflow(
         Settled::Other(MainState::NoRuns) => return Ok(Some(Read::NoRuns)),
         Settled::Other(_) => return Ok(Some(Read::Unknown)),
     };
-    if !red.run.status.eq_ignore_ascii_case("completed") {
+    if purpose == Use::Look || !red.run.status.eq_ignore_ascii_case("completed") {
         return Ok(Some(Read::Red(vec![Red { red, keys: None }])));
     }
     if red.run.attempt == 1 && only_infra(&jobs) {

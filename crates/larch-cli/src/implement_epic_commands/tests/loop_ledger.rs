@@ -1183,6 +1183,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let first = read(&mark);
         assert_ne!(first, "");
         fs::write(&left, "o/r\n").expect("left");
+        let tries = looped.dir().join("red-main-tries");
+        fs::write(&tries, "o/r 9 a/1 failed\n").expect("tries");
         assert_eq!(looped.end()[0].split('\t').next(), Some("start"));
         session_with(&looped, 2, "next", &[]);
         assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
@@ -1200,6 +1202,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         assert!(looped.start_in_scratch().is_err());
         assert_eq!(read(&left), "o/r\n");
         fs::remove_dir(&mark).expect("removed");
+        assert_ne!(read(&tries), "");
         // So does one that can't take it away.
         let aside = left.with_extension("before");
         fs::create_dir(&aside).expect("in the way");
@@ -1209,6 +1212,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let id = value(&looped.start(), "id").to_owned();
         assert_ne!(id, first);
         assert_eq!((read(&mark), read(&left)), (id, String::new()));
+        assert_eq!(read(&tries), "");
     }
 
     fn answer(looped: &Loop, reference: &str, text: &str) -> Result<Vec<String>, String> {

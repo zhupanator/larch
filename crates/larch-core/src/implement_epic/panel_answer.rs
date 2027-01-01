@@ -179,6 +179,8 @@ pub struct Fault {
     marked: String,
     /// Told to a retry in full.
     whole: bool,
+    /// The form is right, and what it says does not hold.
+    content: bool,
 }
 
 impl std::fmt::Display for Fault {
@@ -193,7 +195,23 @@ impl Fault {
         Self {
             marked,
             whole: false,
+            content: false,
         }
+    }
+
+    /// An answer in its form whose content does not hold.
+    #[must_use]
+    pub const fn of_content(marked: String) -> Self {
+        Self {
+            marked,
+            whole: false,
+            content: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_of_content(&self) -> bool {
+        self.content
     }
 
     /// A list that a retry needs to the end, however long: the checker's words
@@ -203,6 +221,7 @@ impl Fault {
         Self {
             marked: list,
             whole: true,
+            content: false,
         }
     }
 

@@ -5,6 +5,7 @@ use super::{
     Run,
     granting::read_ledger,
     handles::{NO_LOOP, loop_of},
+    ledger::{CANCELLATION, is_cancelled},
 };
 use larch_core::implement_epic::{
     evidence::Evidence,
@@ -60,6 +61,28 @@ pub(super) fn unread(dir: &Path) -> Result<Option<String>, String> {
     let words = parse_words(&read_ledger(&dir.join(WORDS))?)?;
     let word = (words.iter()).find(|word| word.kind == HOLD && word.done == "-");
     Ok(word.map(|word| format!("the session hasn't read the operator's hold {}", word.word)))
+}
+
+/// Why nothing of the run in `dir` may merge now, whatever its step: the operator
+/// cancelled its session, or the session hasn't read a hold of theirs.
+///
+/// # Errors
+/// As [`holds`].
+pub fn stops(dir: &Path) -> Result<Option<String>, String> {
+    let run = Run {
+        dir: dir.to_owned(),
+    };
+    if !dir.is_dir() {
+        return Err(format!("{}: it is no directory", dir.display()));
+    }
+    if is_cancelled(&run)? {
+        return Ok(Some(CANCELLATION.to_owned()));
+    }
+    let dir = loop_of(&run)?;
+    if dir == NO_LOOP {
+        return Ok(None);
+    }
+    Ok(unread(Path::new(&dir))?.map(|what| format!("{HELD}{what}")))
 }
 
 /// Whether a landing of `step` asked `row` itself: the approval, or the lift of it, that

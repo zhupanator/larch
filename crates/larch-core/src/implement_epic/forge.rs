@@ -1419,6 +1419,9 @@ pub trait RunForge: Send + Sync {
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
     /// Stop `issue` being a child of `epic`.
     fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
+    /// Take away the link by which `issue` blocks `epic`, and no other. Writes
+    /// nothing where there is none. Done only when a read shows it gone.
+    fn unblock_epic<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
     fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()>;
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue>;
     /// Move a child to To do, In progress, or closed (reopening it if needed).
@@ -1854,6 +1857,9 @@ macro_rules! impl_run_forge {
 
             fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.remove_child(epic, issue))
+            }
+            fn unblock_epic<'a>(&'a self, epic: &'a str, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.unblock_epic(epic, issue))
             }
 
             fn close_epic<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {

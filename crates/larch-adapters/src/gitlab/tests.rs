@@ -3420,6 +3420,36 @@ mod gitlab_tests {
         );
     }
 
+    /// #10690: a page that doesn't say whether it is the last, and a next page without
+    /// the list, are unread. Only a first answer without the list has none.
+    #[test]
+    fn a_list_ends_only_where_gitlab_says_so() {
+        let page = |info: &str| {
+            format!(
+                r#"{{"data":{{"workItem":{{"widgets":[{{"linkedItems":{{"pageInfo":{info},"nodes":[]}}}}]}}}}}}"#
+            )
+        };
+        let none = r#"{"data":{"workItem":{"widgets":[]}}}"#.to_owned();
+        let more = page(r#"{"hasNextPage":true,"endCursor":"l1"}"#);
+        for (answers, is_read) in [
+            (vec![none.clone()], true),
+            (vec![page(r#"{"hasNextPage":false}"#)], true),
+            (vec![page("null")], false),
+            (vec![page(r#"{"hasNextPage":"no"}"#)], false),
+            (vec![more, none], false),
+        ] {
+            let exchanges = answers
+                .iter()
+                .map(|answer| Exchange::new("POST", GQL, 200, answer))
+                .collect();
+            let harness = Harness::new(exchanges, &["glpat-one"]);
+            let id = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
+            let read = harness.run(harness.client.linked_items(id, &NeverCancelled));
+            assert_eq!(harness.finish().len(), answers.len());
+            assert_eq!(read.is_ok(), is_read, "{answers:?}: {read:?}");
+        }
+    }
+
     #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]

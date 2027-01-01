@@ -16,9 +16,9 @@ use larch_core::{
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabCloser, GitLabIssueLinkType, GitLabLifecycleConfig, GitLabLinkedWorkItem,
-        GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabState,
-        GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemId, GitLabWorkItemState,
-        GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabStateEventInput,
+        GitLabWorkItem, GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType,
+        GitLabWorkItemUpdate, parse_iid,
     },
     is_protected_dependency_target, redact_issue_text_outbound,
 };
@@ -188,7 +188,7 @@ impl<'a> GitLabEpicForge<'a> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Epic, EpicForgeError> {
         let item = self.epic_item(epic, cancellation).await?;
-        Ok(epic_from(epic.clone(), item))
+        epic_from(epic.clone(), item)
     }
 
     async fn children(
@@ -232,8 +232,8 @@ impl<'a> GitLabEpicForge<'a> {
                         .map(|link| blocker(&reference, link))
                         .collect::<Result<_, _>>()?;
                     children.leaves.push(EpicLeaf {
+                        state: item_state(&child.state, &reference)?,
                         reference,
-                        state: item_state(&child.state),
                         blockers,
                     });
                 }
@@ -271,7 +271,7 @@ impl<'a> GitLabEpicForge<'a> {
             group,
             iid: item.iid,
         };
-        Ok(epic_from(epic, item))
+        epic_from(epic, item)
     }
 
     async fn attach(
@@ -401,7 +401,7 @@ impl<'a> GitLabEpicForge<'a> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<EpicMutation, EpicForgeError> {
         let item = self.epic_item(epic, cancellation).await?;
-        if item.state != GitLabWorkItemState::Open {
+        if item_state(&item.state, epic)? == ItemState::Closed {
             return Ok(EpicMutation::AlreadyInDesiredState);
         }
         // What blocks a child decides nothing here, and can be an item that `blocker`
@@ -419,7 +419,11 @@ impl<'a> GitLabEpicForge<'a> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Option<ItemCloser>, EpicForgeError> {
         let (project, iid) = child_parts(item)?;
-        if self.client.issue(project, iid, cancellation).await?.state != GitLabState::Closed {
+        let state = self.client.issue(project, iid, cancellation).await?.state;
+        let open = state
+            .is_open_issue()
+            .ok_or_else(|| unknown_state(item, state.as_wire()))?;
+        if open {
             return Ok(None);
         }
         let events = self
@@ -458,22 +462,32 @@ fn child_parts(child: &EpicChildRef) -> Result<(&GitLabProjectPath, u64), EpicFo
     }
 }
 
-fn epic_from(reference: EpicRef, item: GitLabWorkItem) -> Epic {
-    Epic {
+fn epic_from(reference: EpicRef, item: GitLabWorkItem) -> Result<Epic, EpicForgeError> {
+    Ok(Epic {
+        state: item_state(&item.state, &reference)?,
         reference,
         title: item.title,
         body: item.description.unwrap_or_default(),
-        state: item_state(&item.state),
+    })
+}
+
+/// The state of `item`. One that larch doesn't know is an error, never closed (#10690).
+fn item_state(
+    state: &GitLabWorkItemState,
+    item: &impl std::fmt::Display,
+) -> Result<ItemState, EpicForgeError> {
+    match state {
+        GitLabWorkItemState::Open => Ok(ItemState::Open),
+        GitLabWorkItemState::Closed => Ok(ItemState::Closed),
+        GitLabWorkItemState::Other(state) => Err(unknown_state(item, state)),
     }
 }
 
-/// Treat any state but `OPEN` as closed, so an unknown state never reads as open work.
-fn item_state(state: &GitLabWorkItemState) -> ItemState {
-    if *state == GitLabWorkItemState::Open {
-        ItemState::Open
-    } else {
-        ItemState::Closed
-    }
+fn unknown_state(item: &impl std::fmt::Display, state: &str) -> EpicForgeError {
+    EpicForgeError::new(
+        EpicForgeErrorKind::MalformedResponse,
+        format!("{item} is in the unknown state {state:?}"),
+    )
 }
 
 fn malformed_reference(reference: &str) -> EpicForgeError {
@@ -525,7 +539,7 @@ fn blocker(leaf: &EpicChildRef, link: GitLabLinkedWorkItem) -> Result<LinkedItem
     }
     Ok(LinkedItem {
         reference: child_reference(&item.reference)?,
-        state: item_state(&item.state),
+        state: item_state(&item.state, &item.reference)?,
     })
 }
 

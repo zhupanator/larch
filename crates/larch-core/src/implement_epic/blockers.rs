@@ -6,7 +6,7 @@
 //! only gives an order becomes `merge_after` or goes, with the reason kept.
 
 use super::{
-    forge::Issue,
+    forge::{Failure, Issue},
     table::{StateTable, Step, project_of, reference_step},
 };
 use crate::{parse_prose_blockers, plan_shape::PlanShape, sanitize_diagnostic_line};
@@ -52,6 +52,16 @@ pub struct Link {
     pub blocker: String,
     /// Whether the blocker is still open.
     pub open: bool,
+}
+
+/// `why`, which kept what blocks `child` from being read, with the child's name.
+///
+/// The whole reading of an epic's links fails with it: a plan made without one child's
+/// links can have that child start before what blocks it (#10690).
+#[must_use]
+pub fn links_unread(child: &str, mut why: Failure) -> Failure {
+    why.detail = format!("what blocks {child} can't be read: {}", why.detail);
+    why
 }
 
 /// What stands for a blocker that the forge counts and doesn't show to this

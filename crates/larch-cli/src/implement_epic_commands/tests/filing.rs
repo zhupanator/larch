@@ -69,6 +69,7 @@ pub mod filing_tests {
                 record: Digest::of("the search"),
             }],
             older: Some("the base has it".to_owned()),
+            beside: None,
             carried: std::collections::BTreeSet::new(),
             unseen: None,
             kept: false,

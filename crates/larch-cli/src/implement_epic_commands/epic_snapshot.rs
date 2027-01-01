@@ -50,7 +50,7 @@ use larch_core::{
     review_engine::{
         left::{Gap, Left},
         record::{self, Record},
-        subject::{Commit, Digest, Obligation, Place, Unit},
+        subject::{Commit, Digest, Obligation, Place, SEARCHES, Unit},
     },
 };
 use std::{
@@ -165,6 +165,25 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     let at = place(&run.epic(), cycle);
     let found = saved(&cycle_dir(run, cycle), &at, &relocating::moves(run)?)?;
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
+}
+
+/// The cycle whose snapshot the work of `cycle` reads. One after the last search
+/// freezes none of its own. In the records of an earlier larch it can have one, which
+/// counts once its map says that the search began.
+pub(super) fn searched(run: &Run, cycle: u8) -> u8 {
+    if cycle > SEARCHES && !cycle_dir(run, cycle).join(MAP).exists() {
+        SEARCHES
+    } else {
+        cycle
+    }
+}
+
+/// Whether the snapshot that the work of `cycle` reads is there, whole.
+///
+/// # Errors
+/// As [`of_cycle`].
+pub(super) fn is_frozen(run: &Run, cycle: u8) -> Result<bool, String> {
+    Ok(of_cycle(run, searched(run, cycle))?.is_some())
 }
 
 /// The whole snapshot of `cycle` with its map, the one that its reviewers read, both

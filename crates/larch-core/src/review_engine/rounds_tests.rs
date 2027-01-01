@@ -365,6 +365,7 @@ pub mod review_engine_rounds_tests {
             at: format!("src/{round}.rs:{line}"),
             text: "it reads as empty".to_owned(),
             older: None,
+            reach: None,
         };
         (1..=count).map(at).collect()
     }

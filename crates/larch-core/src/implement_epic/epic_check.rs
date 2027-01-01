@@ -64,6 +64,9 @@ pub struct Subject {
     /// left nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// As in [`Repairs::only_repairs`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_repairs: bool,
 }
 
 impl Record for Subject {
@@ -158,6 +161,8 @@ pub(super) fn told<'a>(
     own.ok_or_else(|| format!("nobody judged {cause}"))
 }
 
+/// What else a repair has to leave in order when no search of the epic follows.
+const CRITERIA: &str = "The last search judged the exit criteria of the epic before this repair: its obligations are in `review/epic/map.json`, the issues beside it. Each that the repair's change touches still holds. Name them with what shows it, or say that it touches none";
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
 const LEFT: &str = "left";
@@ -307,10 +312,14 @@ impl Subject {
             let Owed { finding, step, .. } = owed;
             let told = named(findings, finding).and_then(|it| it.told.as_ref());
             let told = told.ok_or_else(|| format!("{finding} has no text here"))?;
-            let one = Due {
+            let mut one = Due {
                 cause: cause(REPAIR, number)?,
                 ..told.due.clone()
             };
+            if self.only_repairs {
+                one.cases = one.all_cases().to_vec();
+                one.cases.push(CRITERIA.to_owned());
+            }
             let mut what = format!(
                 "It was to be repaired like this: {}",
                 told.repair.text().trim()
@@ -351,6 +360,7 @@ impl Subject {
             revisions: self.revisions.clone(),
             due,
             answers,
+            only_repairs: self.only_repairs,
         })
     }
 
@@ -503,6 +513,21 @@ pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
     format!(
         "\n## What to raise again\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
     )
+}
+
+/// The smaller defects that an earlier check named, for the note of the next one.
+#[must_use]
+pub fn already_named(noted: &[String]) -> String {
+    if noted.is_empty() {
+        return String::new();
+    }
+    let mut text =
+        "\n## What is named already\n\nThe operator is told of these. Don't name them again.\n\n"
+            .to_owned();
+    for one in noted {
+        let _ = writeln!(text, "- {}", inset(one));
+    }
+    text
 }
 
 /// The new defects among `confirmed`.

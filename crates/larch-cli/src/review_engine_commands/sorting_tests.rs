@@ -129,6 +129,7 @@ mod review_engine_sorting_tests {
                 at,
                 text: "Situation: a stop between two writes",
                 older: None,
+                beside: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
                 kept: false,

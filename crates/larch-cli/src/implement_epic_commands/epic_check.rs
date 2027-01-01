@@ -66,7 +66,7 @@ use larch_core::{
         material::{PrChange, revisions},
         panel::Panel,
         remedies::Choice,
-        subject::{Assignment, Commit, LIMIT, Obligation, Party, Place, Revision, Unit},
+        subject::{Assignment, Commit, LIMIT, Obligation, Party, Place, Revision, SEARCHES, Unit},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -278,8 +278,10 @@ pub(super) enum Work {
 /// All that the epic's review has on record, by the names of today.
 struct Known {
     read: Read,
-    /// The snapshot of the last cycle that has a whole one.
+    /// The snapshot of the last search.
     last: Option<Snapshot>,
+    /// The cycle where the epic stands by its record.
+    stands: u8,
     table: StateTable,
     moved: BTreeSet<Reference>,
     late: Vec<Late>,
@@ -412,6 +414,16 @@ pub(super) fn named_unseen(run: &Run) -> Result<Vec<String>, String> {
     Ok(told.collect())
 }
 
+/// A line for each smaller defect that a check saw beside the repairs of `run`'s epic.
+/// Only the operator may read them.
+///
+/// # Errors
+/// Records that can't be read.
+pub(super) fn named_smaller(run: &Run) -> Result<Vec<String>, String> {
+    let verified = epic_snapshot::with_records(run, |records| Ok(records.read()?.verified))?;
+    Ok(verified.into_iter().flat_map(|it| it.noted).collect())
+}
+
 /// Log each decision of `cycle`, the newest one, with its figures, once.
 ///
 /// # Errors
@@ -419,11 +431,11 @@ pub(super) fn named_unseen(run: &Run) -> Result<Vec<String>, String> {
 pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
     let path = dir(run, cycle).join(DECIDED);
     let mut told = read_optional_file(&path)?;
-    let course = course(run)?;
-    if course.position.cycle != cycle {
+    let known = Known::of(run)?;
+    if known.cycle() != cycle {
         return Ok(());
     }
-    for (place, line) in course.decided {
+    for (place, line) in known.review().course()?.decided {
         let own = matches!(place.unit,
             Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle);
         if own && !told.lines().any(|it| it == line) {
@@ -454,6 +466,9 @@ impl Known {
         let mut seen = BTreeSet::new();
         let mut last = None;
         for cycle in 1..=LIMIT {
+            if epic_snapshot::searched(run, cycle) != cycle {
+                break;
+            }
             let Some((snapshot, _)) = epic_snapshot::of_cycle(run, cycle)? else {
                 break;
             };
@@ -485,6 +500,7 @@ impl Known {
             Ok(Self {
                 read: records.read()?,
                 last,
+                stands: at.map_or(0, |at| at.cycle),
                 moved: gone,
                 late,
                 ended: at.filter(|at| matches!(at.phase, Phase::Resolution | Phase::Closing)),
@@ -494,7 +510,28 @@ impl Known {
     }
 
     fn cycle(&self) -> u8 {
-        self.last.as_ref().map_or(0, Snapshot::cycle)
+        let last = self.last.as_ref().map_or(0, Snapshot::cycle);
+        // A snapshot is there before its cycle begins, and the last cycle has none.
+        if self.stands > SEARCHES {
+            self.stands
+        } else {
+            last
+        }
+    }
+
+    /// Each target branch as it was last read before the check of `place`: by the search
+    /// before it, or by the check of the last cycle when nothing was searched since.
+    fn read_before(&self, place: &Place, last: &Snapshot) -> Vec<Revision> {
+        let mut checks = self.read.verified.iter().rev();
+        let before = checks.find(|it| match it.place.unit {
+            Unit::Repairs { cycle, .. } => last.cycle() <= cycle && cycle < self.cycle(),
+            _ => false,
+        });
+        let is_late = matches!(place.unit, Unit::Closing { .. });
+        before.filter(|_| !is_late).map_or_else(
+            || last.revisions.iter().map(Pinned::revision).collect(),
+            |it| it.revisions.clone(),
+        )
     }
 
     fn review(&self) -> going_on::Review<'_> {
@@ -551,12 +588,12 @@ impl Known {
             fs::remove_dir_all(&trees).map_err(|error| unread(&trees, &error))?;
         }
         let last = self.last.as_ref().ok_or("no cycle has a snapshot")?;
-        let before: Vec<Revision> = last.revisions.iter().map(Pinned::revision).collect();
+        let before = self.read_before(&place, last);
         let frozen = with_forge(&run.epic(), async |forge, _| {
             freeze(forge, run, &trees, &before).await
         })?;
         let mut moves = relocating::moves(run)?;
-        let maps = (1..=self.cycle()).map(|cycle| mapped(run, cycle, &moves));
+        let maps = (1..=last.cycle()).map(|cycle| mapped(run, cycle, &moves));
         let mut maps = maps.collect::<Result<Vec<_>, _>>()?;
         moves.truncate(frozen.moves);
         let subject = if let Some(subject) = begun {
@@ -597,6 +634,7 @@ impl Known {
             left: Vec::new(),
             described: BTreeMap::new(),
             kept: false,
+            only_repairs: place.reads_only_repairs(),
             place,
         };
         let landed = landings(run)?;
@@ -906,7 +944,7 @@ impl Job<'_> {
         if known.cycle() != self.cycle {
             let last = known.cycle();
             return Err(format!(
-                "the epic is in cycle {}, and cycle {last} has a snapshot",
+                "the epic is in cycle {}, and its records are of cycle {last}",
                 self.cycle
             ));
         }

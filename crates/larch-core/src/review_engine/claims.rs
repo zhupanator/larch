@@ -83,6 +83,10 @@ pub struct Claim {
     /// The evidence of a finder that marks the defect as older than the
     /// change.
     pub older: Option<String>,
+    /// Where every finder says that it lies beside the repairs that were checked: why it
+    /// is ultra-serious. It gets a repair only if it is critical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
     /// The items that an earlier review settled and handed on, and that still fail
     /// by this claim. No judge decides it again: it goes to the discussion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -174,6 +178,8 @@ pub struct Proposal<'a> {
     pub at: &'a str,
     pub text: &'a str,
     pub older: Option<&'a str>,
+    /// As in [`Claim::beside`].
+    pub beside: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
     /// As in [`Claim::unseen`].
@@ -205,6 +211,19 @@ impl Proposal<'_> {
 }
 
 impl Claim {
+    /// Another finder raised it too. One of them is enough to call it `older`, and all
+    /// have to say that it lies `beside` the repairs.
+    fn also(&mut self, older: Option<String>, beside: Option<String>) {
+        self.older = match (self.older.take(), older) {
+            (Some(before), Some(older)) if before != older => Some(format!("{before}\n{older}")),
+            (before, older) => before.or(older),
+        };
+        self.beside = match (self.beside.take(), beside) {
+            (Some(before), Some(beside)) if before != beside => Some(format!("{before}\n{beside}")),
+            (before, beside) => before.and(beside),
+        };
+    }
+
     /// Whether a judge decides it.
     #[must_use]
     pub fn is_new(&self) -> bool {
@@ -325,7 +344,7 @@ mod words {
 }
 
 /// `text` with its spaces evened out.
-fn even(text: &str) -> String {
+pub(super) fn even(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -483,6 +502,7 @@ impl Inventory {
             let key = (at, even(one.title), failure);
             let text = one.text.trim().to_owned();
             let older = one.older.map(|it| it.trim().to_owned());
+            let beside = one.beside.map(str::to_owned);
             if let Some(at) = seen.get(&key).copied() {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
@@ -491,12 +511,7 @@ impl Inventory {
                 if !claim.texts.contains(&text) {
                     claim.texts.push(text);
                 }
-                claim.older = match (claim.older.take(), older) {
-                    (Some(before), Some(older)) if before != older => {
-                        Some(format!("{before}\n{older}"))
-                    }
-                    (before, older) => before.or(older),
-                };
+                claim.also(older, beside);
                 continue;
             }
             seen.insert(key, claims.len());
@@ -507,6 +522,7 @@ impl Inventory {
                 texts: vec![text],
                 from: vec![one.from],
                 older,
+                beside,
                 carried: one.carried,
                 unseen: one.unseen,
                 kept: one.kept,
@@ -769,6 +785,7 @@ mod carried_tests {
                 at,
                 text: "Actual: the tail is lost",
                 older: None,
+                beside: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
                 unseen: None,
                 kept: false,
@@ -838,6 +855,8 @@ mod carried_tests {
     #[test]
     fn a_claim_is_kept_with_what_says_the_same() {
         let of = |round, number, title, kept| Proposal {
+            beside: None,
+            unseen: None,
             from: FindingRef {
                 place: place(round),
                 finder: call(round).reviewer,
@@ -850,7 +869,6 @@ mod carried_tests {
             text: "Actual: the tail is lost",
             older: None,
             carried: BTreeSet::new(),
-            unseen: None,
             kept,
         };
         for other in ["a loss", "the tail"] {

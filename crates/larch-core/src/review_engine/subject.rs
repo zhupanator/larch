@@ -5,9 +5,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, fmt};
 
-/// The most rounds a child's review and a cycle of an epic's have, and the most
-/// cycles an epic's has (contracts 11 and 19 of #10465).
+/// The most rounds of a child's review and the most cycles of an epic's (contracts 11
+/// and 19 of #10465). A cycle that an earlier larch searched may have as many rounds.
 pub const LIMIT: u8 = 3;
+
+/// The most cycles of an epic's final review that search the epic as a whole, each in
+/// one round (#10655). A cycle after them repairs and checks only what is open.
+pub const SEARCHES: u8 = 2;
 
 /// The assignment of a reviewer that has the whole of its round's work. Names
 /// leave it out.
@@ -181,6 +185,13 @@ impl Place {
     pub fn of_one_review(&self, other: &Self) -> bool {
         let child = |place: &Self| matches!(place.unit, Unit::Child { .. });
         self.subject == other.subject && (self.unit == other.unit || !(child(self) || child(other)))
+    }
+
+    /// Whether it is a check of repairs that no search of the epic follows. It asks
+    /// whether they hold, and a defect beside them has to be ultra-serious.
+    #[must_use]
+    pub const fn reads_only_repairs(&self) -> bool {
+        matches!(self.unit, Unit::Repairs { cycle, .. } if cycle >= SEARCHES)
     }
 
     /// Refuse a blank subject, a step or check of no name, and a round or cycle outside

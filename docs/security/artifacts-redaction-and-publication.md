@@ -956,7 +956,8 @@ nothing by themselves.
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
 finding, of its claims, of what a negotiator said or of the words for any project
-is enough, or that the security specialist raised it. The decision is one for the
+is enough, or that the security specialist raised it, or that a checker gave it the
+ground `private` or `security` in its line `beside:` (#10655). The decision is one for the
 defect: it holds in every project, and each time the defect comes back.
 The text stays in the review's directory on the machine of the run.
 

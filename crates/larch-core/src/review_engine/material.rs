@@ -1,7 +1,7 @@
 //! What a checker of repairs gets (#9830), as the files beside its brief.
 
 use super::{
-    checked::form,
+    checked::{form, only_repairs},
     claims::{Claim, Inventory, Outcome, Sorting},
     conversation::{Began, Launch, Launched},
     panel::{HostRole, Panel},
@@ -111,6 +111,9 @@ pub fn files(
 fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> String {
     let mut text = format!("{}\n\n## Your session\n\n", shared_text(CHECK));
     text.push_str(&session(launch, &Read { goes_on: "Read what changed since. The first review's material is in `review/` where you need it again.", afresh: AFRESH }, refused));
+    if material.repairs.only_repairs {
+        text.push_str(&only_repairs());
+    }
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");

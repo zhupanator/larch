@@ -842,6 +842,7 @@ mod grand_resolution_tests {
             table.steps.push(own);
             run.save_table(&table).expect("saved");
             let check = Verified {
+                noted: Vec::new(),
                 place: Place {
                     subject: run.epic(),
                     unit: Unit::Repairs {

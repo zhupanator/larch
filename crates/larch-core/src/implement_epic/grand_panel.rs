@@ -743,6 +743,7 @@ mod tests {
                     texts: vec!["it is lost".to_owned()],
                     from: Vec::new(),
                     older: None,
+                    beside: None,
                     carried: BTreeSet::new(),
                     unseen: None,
                     kept: false,

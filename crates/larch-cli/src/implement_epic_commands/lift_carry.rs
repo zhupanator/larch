@@ -410,6 +410,26 @@ impl<'a> BareGit<'a> {
 }
 
 impl BareGit<'_> {
+    /// Each commit that `to` has and `from` hasn't, with its message, the newest first.
+    ///
+    /// # Errors
+    /// Commits that can't be read, or are too many.
+    pub(super) fn messages(&self, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
+        let commits = self
+            .repository
+            .commit_messages(Some(&self.id(from)?), &self.id(to)?, OWN_LIMIT)
+            .map_err(text)?;
+        if commits.len() >= OWN_LIMIT {
+            return Err(format!("{from}..{to} has {OWN_LIMIT} commits or more"));
+        }
+        let commits = commits.into_iter();
+        let commits = commits.map(|(id, told)| {
+            let told = String::from_utf8_lossy(&told).into_owned();
+            (id.to_hex(), told)
+        });
+        Ok(commits.collect())
+    }
+
     fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
         // A full id needs no look into the repository.
         let digits = |at: usize| u8::from_str_radix(name.get(at..at + 2)?, 16).ok();

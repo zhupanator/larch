@@ -69,6 +69,7 @@ mod closing_tests {
             },
             findings: vec!["acme/app C1-R1-F1 \"a slow page\": no repair".to_owned()],
             unfiled: vec!["a password is printed (a security matter)".to_owned()],
+            unseen: vec!["requirement R3: nobody saw it".to_owned()],
             private: vec!["steps/b1/private-C1-R1-F2.md".to_owned()],
             taken: BTreeSet::from([item("C1-R1-B001")]),
             resolution: Some(Account {
@@ -271,6 +272,9 @@ The final review: 1 cycle, 1 round.
 What became of each finding, for you alone:
 - acme/app C1-R1-F1 \"a slow page\": no repair
 
+Nobody could examine 1 obligation of the epic, so nothing shows that it is met. For you alone:
+- requirement R3: nobody saw it
+
 The next lines are for you alone: they tell of findings, which other readers may not see.
 
 Settled other than by a whole repair (1):
@@ -304,11 +308,18 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             "the page is slow",
             "loads in a second",
             "password",
+            "nobody saw it",
             "C1-R1-F2",
         ] {
             assert!(!public.contains(private), "{public}");
         }
         assert!(public.contains("- R1 in acme/app, blocking"), "{public}");
+        assert!(
+            public.contains(
+                "Nobody could examine 1 obligation of the epic, so nothing shows that it is met.\n"
+            ),
+            "{public}"
+        );
         assert!(
             public.contains("can read more: 2 private records."),
             "{public}"

@@ -87,6 +87,10 @@ pub struct Claim {
     /// by this claim. No judge decides it again: it goes to the discussion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub carried: BTreeSet<ItemId>,
+    /// What nobody could examine, where the claim says only that. No judge can
+    /// decide it: it goes to the discussion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<Obligation>,
     /// It came of something that is kept on this machine, so it stays here too,
     /// whatever its words are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -172,6 +176,8 @@ pub struct Proposal<'a> {
     pub older: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
+    /// As in [`Claim::unseen`].
+    pub unseen: Option<Obligation>,
     /// As in [`Claim::kept`].
     pub kept: bool,
 }
@@ -202,7 +208,7 @@ impl Claim {
     /// Whether a judge decides it.
     #[must_use]
     pub fn is_new(&self) -> bool {
-        self.carried.is_empty()
+        self.carried.is_empty() && self.unseen.is_none()
     }
 
     fn order(&self) -> (&str, u64, &str, String) {
@@ -343,7 +349,11 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
         };
         for group in groups {
             let rank = group.outcome.rank();
-            for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
+            let claims = group.claims.iter().filter_map(|id| inventory.claim(id));
+            // What nobody saw of one cycle's trees says nothing of another's.
+            let claims =
+                claims.filter(|it| it.unseen.is_none() || inventory.place.same_unit(place));
+            for claim in claims {
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
                     if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
@@ -498,6 +508,7 @@ impl Inventory {
                 from: vec![one.from],
                 older,
                 carried: one.carried,
+                unseen: one.unseen,
                 kept: one.kept,
             });
         }
@@ -759,6 +770,7 @@ mod carried_tests {
                 text: "Actual: the tail is lost",
                 older: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
+                unseen: None,
                 kept: false,
             });
         Inventory::collect(
@@ -838,6 +850,7 @@ mod carried_tests {
             text: "Actual: the tail is lost",
             older: None,
             carried: BTreeSet::new(),
+            unseen: None,
             kept,
         };
         for other in ["a loss", "the tail"] {
@@ -897,6 +910,34 @@ mod carried_tests {
             assert_eq!(both.known.len(), 2 * (1 - told), "{decision:?}");
             let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
             assert_eq!(new.known.len(), 1, "{decision:?}");
+        }
+    }
+
+    /// What nobody saw on one cycle's trees is matched in that cycle alone; what
+    /// somebody found is matched in the next one too.
+    #[test]
+    fn an_unseen_claim_is_matched_in_its_own_cycle_alone() {
+        let all = [("x/a.rs:1", "a loss", false), ("x/b.rs:1", "unseen", false)];
+        let mut first = found(1, &all, &[]);
+        first.claims[1].unseen = Some(Obligation::Requirement("r1".to_owned()));
+        let groups = vec![Group {
+            claims: vec![first.claims[0].id.clone()],
+            outcome: Outcome::Unfiltered,
+        }];
+        let sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups,
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        first.sorting = sorting.with_carried(&first.claims);
+        for (cycle, round, matched) in [(1, 2, 2), (2, 1, 1)] {
+            let later = Place {
+                unit: Unit::Epic { cycle },
+                ..place(round)
+            };
+            let earlier = decided(&later, &[first.clone()]).expect("the earlier ones");
+            assert_eq!(earlier.len(), matched, "cycle {cycle}");
         }
     }
 }

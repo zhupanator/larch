@@ -10,7 +10,7 @@
 
 use super::{
     Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, evidence_gate, posting,
-    round_files, round_inputs, steps,
+    review_first::child_panel, round_files, round_inputs, steps,
 };
 use larch_core::implement_epic::{
     agreement::RECHECK_FILE,
@@ -105,6 +105,12 @@ pub(super) async fn gate(
         });
     }
     if by_evidence(run, step)? {
+        if fetch && let Err(why) = child_panel::restored(forge, run, &step.name).await? {
+            return Ok(Verdict::Blocked {
+                head: heads.join(","),
+                why,
+            });
+        }
         return evidence_gate::judge(forge, run, step, (prs, heads), fetch).await;
     }
     let dir = run.step_dir(&step.name)?;

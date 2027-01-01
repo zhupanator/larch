@@ -11,8 +11,9 @@ use super::{
     Run, all_file_names,
     cleaning::clones_of,
     landed::in_git,
+    lasting,
     lift_carry::{Bare, target_of},
-    one_owner, programs,
+    one_owner, programs, read_file,
     recovering::earlier_dirs,
     red_round, remainders,
     repair_children::is_kept_private,
@@ -66,6 +67,8 @@ use std::{
 
 /// The evidence for the landing, in the step directory.
 const EVIDENCE: &str = "review-landing.json";
+/// What [`lasting::keep`] has of a step whose demanded checks were met.
+const MET: &str = "demands-met.json";
 /// How the file of a red that a landing met begins; its round follows.
 const LANDING_RED: &str = "landing-red-";
 /// How the file of a conflict that larch met begins; its round follows.
@@ -225,9 +228,52 @@ pub(super) async fn judge(
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
     let dir = run.step_dir(&step.name)?;
-    demands_of(run, &step.name, &agreed.left.revisions, repaired)?.map_or(Ok(()), |demands| {
-        confirming::confirmed(&dir, agreed.place(), &demands)
-    })
+    let demands = match demands_of(run, &step.name, &agreed.left.revisions, repaired) {
+        Ok(Some(demands)) => demands,
+        Ok(None) => return Ok(()),
+        Err(why) => {
+            let met = DemandsMet::before(run, step, agreed)?;
+            let stands = met.is_some_and(|it| it.repaired == repaired);
+            return if stands { Ok(()) } else { Err(why) };
+        }
+    };
+    confirming::confirmed(&dir, agreed.place(), &demands)?;
+    let met = DemandsMet {
+        round: agreed.place().round,
+        revisions: demands.revisions,
+        repaired: demands.repaired,
+        left: demands.left,
+    };
+    let met = serde_json::to_string(&met).map_err(|error| error.to_string())?;
+    lasting::keep(run, &step.name, (MET, &met)).map(drop)
+}
+
+/// The demanded checks of a step that were met where its review left it, for a run that
+/// has neither its lists nor its clones, since the loop's folder was lost.
+#[derive(Deserialize, Serialize)]
+struct DemandsMet {
+    round: u8,
+    revisions: Vec<Revision>,
+    repaired: Vec<String>,
+    left: Vec<LeftToCi>,
+}
+
+impl DemandsMet {
+    /// What an earlier run kept of `step` as `agreed` has it. `None` once this run has
+    /// lists of its own: then they count.
+    fn before(run: &Run, step: &Step, agreed: &Agreed) -> Result<Option<Self>, String> {
+        if !confirming::listed(&run.step_dir(&step.name)?)?.is_empty() {
+            return Ok(None);
+        }
+        let kept = lasting::kept(run, &step.name)?;
+        let Some(file) = kept.iter().find(|it| it.ends_with(MET)) else {
+            return Ok(None);
+        };
+        let met: Self = serde_json::from_str(&read_file(file)?)
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        let is_same = met.round == agreed.place().round && met.revisions == agreed.left.revisions;
+        Ok(is_same.then_some(met))
+    }
 }
 
 /// The demanded checks of `step` where its review left it; `None` in a test that
@@ -347,7 +393,10 @@ async fn left_on(
     match demands_of(run, &step.name, &agreed.left.revisions, &[]) {
         Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
         Ok(None) => Ok(None),
-        Err(why) => Ok(Some(one_line(&why))),
+        Err(why) => match DemandsMet::before(run, step, agreed)? {
+            Some(met) => not_green(forge, now, &met.left, when).await,
+            None => Ok(Some(one_line(&why))),
+        },
     }
 }
 

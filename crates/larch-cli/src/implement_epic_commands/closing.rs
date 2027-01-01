@@ -13,7 +13,7 @@ use super::{
     checkpoint::{affected, open_work, timelines, write_comments},
     cost_table, epic_check, epic_resolution,
     finding::judged::{in_dir, of_epic},
-    issuing, landed,
+    issuing, landed, lasting,
     lifting::loop_dir,
     progress,
     readers::{self, Readers},
@@ -173,8 +173,10 @@ pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
     let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
     runs.push(run.dir.clone());
     let mut own = BTreeMap::new();
-    for run in runs {
-        let steps = in_dir(&run.join("steps"))?;
+    // The last one counts: that which outlasts the runs.
+    let all = runs.iter().map(|run| run.join("steps"));
+    for steps in all.chain(lasting::steps(run)) {
+        let steps = in_dir(&steps)?;
         for step in steps.into_iter().filter(|it| it.is_dir()) {
             for file in in_dir(&step)? {
                 let name = file.file_name().unwrap_or_default().to_owned();

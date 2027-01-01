@@ -10,11 +10,12 @@
 
 use super::{
     FoundArgs, Repairs, Run,
+    binding::with_forge,
     checkpoint::marked_by_run,
     epic_driver,
     epic_snapshot::{folder, kept},
     finding::file_found,
-    progress,
+    lasting, progress, read_file,
     recording::StateLock,
     recovering::earlier_dirs,
     relocating,
@@ -34,9 +35,9 @@ use larch_core::{
         protocol,
         relocation::rename_project,
         repair_children::{
-            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, keeps_back,
-            kept_alone, left, marked, marked_ever, marker as repair_marker, markers, noted,
-            outlived, private_file, repaired_by, unmerged, waited,
+            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
+            keeps_back, kept_alone, left, marked, marked_ever, marker as repair_marker, markers,
+            noted, outlived, private_file, repaired_by, unmerged, waited, withholds,
         },
         table::{StateTable, Step, StepState, project_of},
     },
@@ -217,6 +218,7 @@ pub(super) async fn moved_out_before(
 pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
     // The directory of all steps, in each earlier run.
     let mut roots = earlier_dirs(run, ".")?;
+    roots.extend(lasting::steps(run));
     roots.push(run.dir.join("steps"));
     let mut all = BTreeSet::new();
     for root in roots {
@@ -235,6 +237,112 @@ pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(all)
+}
+
+/// Keep the private file `name` with its `text` for the owner of `step`, and for those of
+/// later runs: where it is, by a path that outlasts the run if there is one, and whether
+/// this run's owner had none.
+///
+/// # Errors
+/// It can't be written.
+pub(super) fn keep_text(
+    run: &Run,
+    step: &str,
+    (name, text): &(String, String),
+) -> Result<(PathBuf, bool), String> {
+    let kept = lasting::kept(run, step)?;
+    let lasting = match kept.into_iter().find(|it| it.ends_with(name)) {
+        None => lasting::keep(run, step, (name, text))?,
+        there => there,
+    };
+    let own = run.step_dir(step)?.join(name);
+    let is_new = !own.exists();
+    if is_new {
+        write_atomic(&own, text)?;
+    }
+    Ok((lasting.unwrap_or(own), is_new))
+}
+
+/// Name the private texts of `review`, whose records are lost, for it: the next review
+/// uses the names of its findings again.
+///
+/// # Errors
+/// What can't be read or renamed.
+pub(super) fn of_lost_review(run: &Run, review: u32) -> Result<(), String> {
+    for root in lasting::steps(run)
+        .into_iter()
+        .chain([run.dir.join("steps")])
+    {
+        for step in names_in(&root)? {
+            let dir = root.join(step);
+            if !dir.is_dir() {
+                continue;
+            }
+            for name in names_in(&dir)? {
+                let what = (name.strip_prefix(PRIVATE_FILE)).and_then(|it| it.strip_suffix(".md"));
+                // One of an earlier lost review has its name already.
+                let Some(what) = what.filter(|it| is_entry(&format!("repairs {it}"))) else {
+                    continue;
+                };
+                let to = dir.join(private_file(&format!("review-{review}-{what}")));
+                fs::rename(dir.join(&name), &to)
+                    .map_err(|error| format!("{}: {error}", to.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give this run's owner of `step` the private texts that an earlier run kept for it. The
+/// findings that it repairs and whose text is gone for good: only the machine had it, by
+/// their issue.
+///
+/// # Errors
+/// What can't be read or written, so nobody knows.
+pub(super) async fn lost_texts(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Vec<Reference>, String> {
+    let dir = run.step_dir(&step.name)?;
+    for file in lasting::kept(run, &step.name)? {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with(PRIVATE_FILE) && !dir.join(&*name).exists() {
+            write_atomic(&dir.join(&*name), &read_file(&file)?)?;
+        }
+    }
+    let here = names_in(&dir)?;
+    let mut lost = ever_repaired_by(step);
+    lost.retain(|one| {
+        let of_one = format!("-{}.md", one.name());
+        !(here.iter()).any(|it| it.starts_with(PRIVATE_FILE) && it.ends_with(&of_one))
+    });
+    let Some(issue) = step.issue.as_ref().filter(|_| !lost.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let text = whole(forge, issue).await?.body;
+    lost.retain(|it| withholds(&text, it));
+    Ok(lost)
+}
+
+/// Why no owner can repair what `step` is for: nobody has the text any more.
+///
+/// # Errors
+/// As [`lost_texts`].
+pub(super) fn nothing_told(run: &Run, step: &Step) -> Result<Option<String>, String> {
+    if ever_repaired_by(step).is_empty() {
+        return Ok(None);
+    }
+    let lost = with_forge(&run.epic(), async |forge, _| {
+        lost_texts(forge, run, step).await
+    })?;
+    let names: Vec<String> = lost.iter().map(Reference::name).collect();
+    Ok((!names.is_empty()).then(|| {
+        format!(
+            "{} stays open: its text was kept on the machine alone and is lost, so nobody can say what to repair",
+            names.join(", ")
+        )
+    }))
 }
 
 /// Whether `step`, or another step for the same issue, is one of [`private_steps`].
@@ -1019,8 +1127,8 @@ impl<'a> Work<'a> {
         let name = (table.sharing(&issue).first())
             .map(|it| it.name.clone())
             .ok_or_else(|| format!("{issue} has no step"))?;
-        for (file, _) in repaired.kept_back() {
-            let file = self.run.step_dir(&name)?.join(file);
+        for file in repaired.kept_back() {
+            let (file, _) = keep_text(self.run, &name, &file)?;
             (self.lines).push(format!("private\t{name}\t{}", file.display()));
         }
         Ok(name)
@@ -1028,10 +1136,9 @@ impl<'a> Work<'a> {
 
     /// Write the private `files` for the owner of `step`, those that aren't there.
     fn keep_back(&mut self, step: &str, files: &[(String, String)]) -> Result<(), String> {
-        for (name, text) in files {
-            let file = self.run.step_dir(step)?.join(name);
-            if !file.exists() {
-                write_atomic(&file, text)?;
+        for one in files {
+            let (file, is_new) = keep_text(self.run, step, one)?;
+            if is_new {
                 (self.lines).push(format!("private\t{step}\t{}", file.display()));
             }
         }

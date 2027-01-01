@@ -66,7 +66,7 @@ pub struct Tail {
 
 /// One demanded check that didn't run, since the machine had no room and the repository
 /// leaves it to CI then.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LeftToCi {
     /// The PR.
     pub of: String,

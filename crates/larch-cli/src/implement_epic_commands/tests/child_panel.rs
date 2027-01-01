@@ -15,7 +15,7 @@ pub mod child_panel_tests {
         programs::{handed_on, set_test_programs},
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
-            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB, starting},
+            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB, STARTED, starting},
             review_first_at,
         },
     };
@@ -463,7 +463,13 @@ pub mod child_panel_tests {
             prs: vec![pr.clone()],
             ..child.args()
         };
-        let after = child.first_by(&args, &[]).expect("after");
+        // A call that waits hands the new PR on to the next (#10654).
+        let live = LiveJob {
+            name: "first-1-1".to_owned(),
+            verb: Some("review-first".to_owned()),
+        };
+        let waits = child.first_by(&args, &[live]).expect("waits");
+        let after = child.first_by(&replayed(&waits), &[]).expect("after");
         // Nobody read what is there now.
         assert!(
             after.code != 0 && has(&after, "blocked "),
@@ -670,14 +676,20 @@ pub mod child_panel_tests {
         let (dir, registry) = (child.step_dir(), child.looped.world.scratch().join("jobs"));
         let root = registry.display().to_string();
         set_test_var(larch_core::ENV_BGJOB_REGISTRY_ROOT, &root);
-        let names = ["first-1-7", "mine"];
+        // Names like those that the command gives (#10646).
+        let names = ["first-1-7", "first-1-8"];
         let _calls = names.map(|name| leave_verb(&dir, &registry, name, "review-first"));
         let jobs = processes();
         set_test_processes(None);
         let real = fs::canonicalize(&dir).expect("dir");
         for _ in 0..5 {
-            let _ = fs::remove_dir_all(dir.join("review-1"));
-            let _ = fs::remove_dir_all(dir.join("clones"));
+            for old in ["review-1", "clones", "bgjob"] {
+                let _ = fs::remove_dir_all(dir.join(old));
+            }
+            let _ = fs::remove_file(dir.join(STARTED));
+            for name in names {
+                write(&dir, &format!("bgjob/{name}.stdout.log"), "");
+            }
             let started = Mutex::new(Vec::new());
             let both = Barrier::new(names.len());
             let call = |name: &str, args: ReviewFirstArgs| {
@@ -712,7 +724,7 @@ pub mod child_panel_tests {
             });
             assert_eq!(started.lock().expect("started").len(), 1, "{said:?}");
             for one in &said {
-                assert!(has(one, "wait first-1-1\t"), "{:?}", one.lines);
+                assert!(has(one, "wait first-1-9\t"), "{:?}", one.lines);
             }
         }
     }
@@ -730,24 +742,33 @@ pub mod child_panel_tests {
         starting(&dir, Duration::ZERO).expect("free again");
     }
 
-    /// A call that waits before any inputs are fixed gives a line that goes on as it
-    /// stands (#10654).
-    #[test]
-    fn the_line_of_a_wait_goes_on_before_any_inputs_are_fixed() {
+    /// The arguments of the command that the first `wait` line of `said` ends with.
+    pub fn replayed(said: &Outcome) -> ReviewFirstArgs {
         #[derive(clap::Parser)]
         struct Line {
             #[command(flatten)]
             args: ReviewFirstArgs,
         }
+        let line = said.lines.iter().find(|line| line.starts_with("wait "));
+        let (_, line) = (line.expect("a wait").split_once("PPID\" ")).expect("a command");
+        // No path of a test has a space in it.
+        let words = line.split(' ').map(|word| word.trim_matches('\''));
+        <Line as clap::Parser>::try_parse_from(words)
+            .expect("parses")
+            .args
+    }
+
+    /// A call that waits before any inputs are fixed gives a line that goes on as it
+    /// stands (#10654).
+    #[test]
+    fn the_line_of_a_wait_goes_on_before_any_inputs_are_fixed() {
         let child = Child::new();
         let other = LiveJob {
             name: "codex-1".to_owned(),
             verb: Some("review-cli".to_owned()),
         };
         let waits = child.first_by(&child.args(), &[other]).expect("waits");
-        let (_, line) = waits.lines[0].split_once("PPID\" ").expect("a command");
-        let line = <Line as clap::Parser>::try_parse_from(line.split(' ')).expect("parses");
-        let starts = child.first_by(&line.args, &[]).expect("the same review");
+        let starts = (child.first_by(&replayed(&waits), &[])).expect("the same review");
         assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
     }
 

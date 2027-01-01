@@ -48,12 +48,13 @@ use larch_core::{
         rounds,
         sorting::record::{self, Batch},
     },
+    shell_quote,
 };
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs::{self, TryLockError},
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, absolute},
     thread,
     time::{Duration, Instant},
 };
@@ -71,10 +72,13 @@ const BUDGET_SECONDS: u32 = 7500;
 pub(super) const LOCK: &str = ".review-first.lock";
 /// The lock of the one call that looks whether to start the review's job.
 pub(super) const START_LOCK: &str = ".review-first-start.lock";
-/// How long a call waits for it: the holder may clone a project and ask its forge.
-pub(super) const START_WAIT: Duration = Duration::from_secs(600);
+/// How long a call waits for it: the holder may clone a project and ask its forge, and
+/// an owner's tool call ends after 170 s.
+pub(super) const START_WAIT: Duration = Duration::from_secs(120);
 const START_POLL: Duration = Duration::from_millis(50);
 
+/// The review's job that was started last.
+pub(in crate::implement_epic_commands) const STARTED: &str = ".review-first-started";
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
 /// The word that tells a `review-first` that it is in the review's job.
@@ -240,17 +244,17 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
     name.strip_prefix(&format!("first-{round}-"))?.parse().ok()
 }
 
-/// The newest job of round `round` that ever started, by its files, and the number
-/// of the next. The job that the call is in only takes its number (#10646).
+/// The newest job of round `round` that [`start`] put on record and that left files,
+/// and the number of the next. An owner's own job may have such a name too, and only
+/// takes its number (#10646).
 pub(super) fn newest_job(dir: &Path, round: u32) -> Result<(Option<u32>, u32), String> {
     let files = job_files(dir)?;
-    let numbers = || {
-        let names = files.iter().filter_map(|name| name.split('.').next());
-        names.filter_map(|name| job_number(name, round))
-    };
-    let own = job_number(&own_job(dir), round);
-    let newest = numbers().filter(|number| Some(*number) != own).max();
-    Ok((newest, numbers().max().map_or(1, |number| number + 1)))
+    let names = files.iter().filter_map(|name| name.split('.').next());
+    let taken: Vec<u32> = names.filter_map(|name| job_number(name, round)).collect();
+    let record = read_optional_file(&dir.join(STARTED))?;
+    let newest = job_number(record.trim_end(), round).filter(|number| taken.contains(number));
+    let next = taken.iter().max().map_or(1, |number| number + 1);
+    Ok((newest, next))
 }
 
 /// The names of the files that the jobs of the step directory `dir` left.
@@ -272,6 +276,56 @@ pub(super) fn wait_line(run: &Run, step: &str, job: &str) -> String {
     format!(
         "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
+}
+
+/// Have the lines `waits` go on with what `args` gives, from any folder: nothing else
+/// has it yet.
+///
+/// # Errors
+/// A path that can't be made whole.
+pub(super) fn go_on_with(args: &ReviewFirstArgs, waits: &mut [String]) -> Result<(), String> {
+    let context: Vec<PathBuf> = args.context_file.iter().cloned().collect();
+    let paths = [
+        ("--clone", &args.clone),
+        ("--pr-text", &args.pr_text),
+        ("--context-file", &context),
+    ];
+    let mut given = String::new();
+    let mut add = |name: &str, value: &str| {
+        given.extend([" ", name, " ", &shell_quote(value)]);
+    };
+    for (name, paths) in paths {
+        for path in paths {
+            let whole = absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            add(name, &whole.display().to_string());
+        }
+    }
+    for (name, words) in [("--target", &args.target), ("--add", &args.add)] {
+        for word in words {
+            add(name, word);
+        }
+    }
+    if !args.prs.is_empty() {
+        add("--prs", &args.prs.join(","));
+    }
+    for line in waits {
+        line.push_str(&given);
+    }
+    Ok(())
+}
+
+/// Start a job of the review, its name on record: its `STARTED` line.
+///
+/// # Errors
+/// It could not be started or put on record.
+pub(super) fn start(
+    dir: &Path,
+    effects: &Effects<'_>,
+    (job, words, budget): (&str, &[String], u32),
+) -> Result<String, String> {
+    let line = (effects.start)(dir, job, words, budget)?;
+    write_durable(dir, STARTED, format!("{job}\n").as_bytes(), None)?;
+    Ok(line.trim_end().to_owned())
 }
 
 /// Each job of the step that still runs its first review, of any round, or
@@ -633,11 +687,11 @@ pub(super) fn launch(
         return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
     }
     let job = format!("first-{round}-{next}");
-    lines.push(
-        (effects.start)(dir, &job, &command(prepared), BUDGET_SECONDS)?
-            .trim_end()
-            .to_owned(),
-    );
+    lines.push(start(
+        dir,
+        effects,
+        (&job, &command(prepared), BUDGET_SECONDS),
+    )?);
     lines.push(wait_line(prepared.run, step, &job));
     Ok(Outcome::ok(lines))
 }

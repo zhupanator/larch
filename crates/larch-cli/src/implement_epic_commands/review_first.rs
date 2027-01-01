@@ -567,8 +567,12 @@ fn by_cli(args: &ReviewFirstArgs, root: &str, effects: &Effects<'_>) -> Verb {
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
     if !args.in_job {
-        let waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
+        let mut waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
         if !waits.is_empty() {
+            // Without a round of its own no later call knows what this one gives.
+            if asked(&run, &context, false, None).is_err() {
+                dispatch::go_on_with(args, &mut waits)?;
+            }
             lines.extend(waits);
             return Ok(Outcome::ok(lines));
         }

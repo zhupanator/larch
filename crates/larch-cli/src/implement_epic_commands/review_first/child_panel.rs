@@ -12,7 +12,8 @@ use super::{
     child_requests::Request,
     child_review::{Books, Hands, Stand, Stood, repairs_before},
     dispatch::{
-        Effects, IN_JOB, LOCK, START_WAIT, newest_job, starting, tell, under_way, wait_line,
+        Effects, IN_JOB, LOCK, START_WAIT, go_on_with, newest_job, start, starting, tell,
+        under_way, wait_line,
     },
 };
 use crate::{
@@ -61,11 +62,10 @@ use larch_core::{
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
-    shell_quote,
 };
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf, absolute},
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
@@ -161,27 +161,6 @@ pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
     let round = Round::of(run, step)?;
     let inputs = Inputs::of(&round.dir, &round.place)?;
     Ok(inputs.is_some_and(|it| it.is_whole()))
-}
-
-/// The words of `args` that fix the inputs, for a later call from any folder.
-fn given(args: &ReviewFirstArgs) -> Result<String, String> {
-    let mut words = String::new();
-    let mut add = |name: &str, value: &str| {
-        words.extend([" ", name, " ", &shell_quote(value)]);
-    };
-    for (name, paths) in [("--clone", &args.clone), ("--pr-text", &args.pr_text)] {
-        for path in paths {
-            let whole = absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
-            add(name, &whole.display().to_string());
-        }
-    }
-    args.target
-        .iter()
-        .for_each(|target| add("--target", target));
-    if !args.prs.is_empty() {
-        add("--prs", &args.prs.join(","));
-    }
-    Ok(words)
 }
 
 fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
@@ -548,11 +527,12 @@ impl<'a> Round<'a> {
         if waits.is_empty() {
             return Ok(waits);
         }
-        if known.is_none_or(|it| !it.is_whole()) {
-            let given = given(args)?;
-            for line in &mut waits {
-                line.push_str(&given);
-            }
+        let has = |known: &Inputs| {
+            let prs = known.fixed.prs();
+            known.is_whole() && args.prs.iter().all(|pr| prs.contains(pr))
+        };
+        if !known.is_some_and(has) {
+            go_on_with(args, &mut waits)?;
         }
         for cli in [VendorProgram::Codex, VendorProgram::Claude] {
             let Some(places) = Places::of(&self.place.subject, cli)? else {
@@ -750,8 +730,7 @@ impl<'a> Round<'a> {
             IN_JOB,
         ];
         let words = words.map(str::to_owned);
-        let started = (effects.start)(&self.dir, &job, &words, BUDGET_SECONDS)?;
-        lines.push(started.trim_end().to_owned());
+        lines.push(start(&self.dir, effects, (&job, &words, BUDGET_SECONDS))?);
         lines.push(wait_line(self.run, self.step, &job));
         Ok((Outcome::ok(lines), true))
     }

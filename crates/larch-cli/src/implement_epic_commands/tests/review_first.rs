@@ -3,7 +3,7 @@
 //! `round-review`. On both forges.
 #[cfg(test)]
 mod review_first_tests {
-    use super::super::{World, names};
+    use super::super::{World, child_panel::child_panel_tests::replayed, names};
     use crate::implement_epic_commands::{
         BriefArgs, Outcome, PanelArgs, ReviewFirstArgs, RoundFetchArgs, Verb,
         review_first::{
@@ -310,6 +310,32 @@ mod review_first_tests {
         let capped = first(&world, &prs(&world), &[]).expect("capped");
         stopped(&capped, 3, "capped 3: review rounds 1,2,3");
         assert_eq!(reservations(&world), 0);
+    }
+
+    /// #10654: the line of a wait before any round is prepared goes on as it stands.
+    fn a_wait_before_any_round_goes_on(kind: ForgeKind) {
+        let world = world(kind);
+        let job = LiveJob {
+            name: "codex-1".to_owned(),
+            verb: Some("review-cli".to_owned()),
+        };
+        let effects = Effects {
+            live: &|_| Ok(vec![job.clone()]),
+            ..NO_JOB
+        };
+        let given = prs(&world);
+        let args = ReviewFirstArgs {
+            add: vec!["fable".to_owned()],
+            ..arguments(&world.run.dir, &given)
+        };
+        let call = |args: &ReviewFirstArgs, effects: &Effects<'_>| {
+            review_first_at(args, root().to_str(), effects).expect("review-first")
+        };
+        let again = replayed(&call(&args, &effects));
+        assert_eq!((&again.prs, &again.add), (&given, &args.add));
+        assert_eq!(round(&call(&again, &NO_JOB)), 1);
+        // The round knows them now.
+        assert_eq!(replayed(&call(&args, &effects)).prs, [""; 0]);
     }
 
     /// #10654: a job that another call started while this one prepared the round is found.
@@ -831,6 +857,16 @@ mod review_first_tests {
     #[test]
     fn a_moved_change_and_a_capped_step_are_not_prepared_on_gitlab() {
         a_moved_change_and_a_capped_step_are_not_prepared(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_wait_before_any_round_goes_on_on_github() {
+        a_wait_before_any_round_goes_on(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_wait_before_any_round_goes_on_on_gitlab() {
+        a_wait_before_any_round_goes_on(ForgeKind::GitLab);
     }
 
     #[test]

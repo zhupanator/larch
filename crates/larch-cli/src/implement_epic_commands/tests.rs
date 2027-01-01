@@ -516,7 +516,7 @@ pub fn without_digest(text: &str) -> String {
 }
 
 /// A folder whose name a shell would take apart, and which reads like a round (#10670).
-const ODD_FOLDER: &str = "round 3 of it's \"$5\"";
+const ODD_FOLDER: &str = "round 3, it's \"$5\"";
 
 /// The words that a shell makes of the command `call`, its program by its name.
 fn words(call: &str) -> Result<Vec<String>, String> {

@@ -609,7 +609,7 @@ mod handle_tests {
     /// is no round.
     #[test]
     fn a_line_with_quoted_paths_is_read_as_a_plain_one() {
-        for folder in ["round 3 of it", ODD_FOLDER] {
+        for folder in ["round 3 here", ODD_FOLDER] {
             let mut world = world();
             let to = world.scratch().join(folder);
             fs::rename(&world.run.dir, &to).expect("the run's folder");

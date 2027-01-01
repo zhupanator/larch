@@ -104,8 +104,7 @@ mod debugged_tests {
                         then(&run, &lines, &[]).expect("the answer")
                     } else {
                         let why = [("<what the host answered>", "no such agent")];
-                        let words = failed(&run, &lines, &why).expect("the answer");
-                        words
+                        failed(&run, &lines, &why).expect("the answer")
                     }
                 }
                 "action judge inbox" => {

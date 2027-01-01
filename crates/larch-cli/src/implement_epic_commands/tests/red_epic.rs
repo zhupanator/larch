@@ -359,6 +359,14 @@ mod red_epic_tests {
         );
         assert!(prompt.is_some_and(|it| it.contains(&launcher)));
         assert!(fs::read_to_string(steps).is_ok());
+        // It gives `enter` the skill by the name that the command takes (#10667).
+        let (_, skill) = prompt
+            .and_then(|it| it.split_once("--skill "))
+            .expect("a skill");
+        let skill = skill.split(' ').next().expect("its name");
+        let call = ["larch", "red-main", "enter", "--skill", skill];
+        let taken = <crate::Cli as clap::CommandFactory>::command().try_get_matches_from(call);
+        assert!(taken.is_ok(), "{skill}");
 
         // One claim and one issue. Its project's step waits for it, as the branch
         // was red when the run began, and no second one starts.

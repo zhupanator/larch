@@ -36,7 +36,13 @@ mod phase_order_tests {
         requests::Request,
         table::{MovedRow, Step, StepKind},
     };
-    use larch_core::review_engine::{decision::Decision, record::write, subject::Unit};
+    use larch_core::review_engine::{
+        call::{CallId, Duty},
+        conversation::Launched,
+        decision::Decision,
+        record::write,
+        subject::{Assignment, Party, Place, Unit},
+    };
     use larch_test_support::RecordedGit;
     use std::{
         cell::{Cell, RefCell},
@@ -152,7 +158,8 @@ mod phase_order_tests {
                         verb(&["checkpoint", "--run", &self.host.dir()]).expect("checkpoint");
                     }
                     "judge" if name.starts_with('@') => {
-                        if lines.iter().any(|it| it.contains("--without")) {
+                        let held = |it: &String| it.contains("--without") || it.contains("--lost");
+                        if lines.iter().any(held) {
                             return lines;
                         }
                     }
@@ -456,6 +463,8 @@ mod phase_order_tests {
                 assert_eq!((done.code, done.lines), (1, vec![unfiled.to_owned()]));
             } else {
                 assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+                let then = format!("then session --run {}", whole.host.dir());
+                assert!(lines.contains(&then), "{lines:?}");
                 assert_eq!(done.code, 0, "{:?}", done.lines);
             }
         }
@@ -491,11 +500,70 @@ mod phase_order_tests {
             Some(0)
         }));
         let lines = whole.goes();
-        let way_on = lines.iter().find(|it| it.contains("--without"));
-        let way_on = way_on.expect("the way on");
-        assert!(way_on.contains(" --cycle 2 --without "), "{way_on}");
+        let run = whole.host.dir();
+        let way_on =
+            format!("command epic-snapshot --run {run} --cycle 2 --without <issue> '<why>'");
+        assert!(lines.contains(&way_on), "{lines:?}");
         let told = whole.told_next();
         assert!(told[0].ends_with(" runs epic-snapshot"), "{told:?}");
+    }
+
+    /// The commands of a held round run as they are printed (#10667), and the round goes
+    /// on.
+    #[test]
+    fn a_launch_with_no_known_end_is_settled_by_the_printed_commands() {
+        let mut whole = Whole::new(0);
+        let (plays, run) = (whole.plays.clone(), whole.host.run.clone());
+        let launched = Launched {
+            call: CallId {
+                place: Place {
+                    subject: run.epic(),
+                    unit: Unit::Epic { cycle: 1 },
+                    round: 1,
+                },
+                reviewer: Party::new("epic-generic").expect("party"),
+                stands_for: None,
+                assignment: Assignment::whole(),
+                duty: Duty::Search,
+                part: 1,
+                attempt: 1,
+            },
+            launch: 1,
+        };
+        let name = launched.to_string();
+        let first = Cell::new(true);
+        whole.host.plays = Some(Box::new(move |words| {
+            if words[2] != "grand-review" || !first.replace(false) {
+                plays(words);
+                return Some(0);
+            }
+            let stand = Standing::held("an end is unknown", vec![launched.clone()]);
+            let stand = serde_json::to_string_pretty(&stand).expect("text") + "\n";
+            let dir = epic_snapshot::cycle_dir(&run, 1).join("driver");
+            fs::create_dir_all(&dir).expect("folder");
+            fs::write(dir.join("stand-round-1.json"), stand).expect("written");
+            Some(0)
+        }));
+        let lines = whole.goes();
+        let printed = |label: &str| {
+            let line = lines.iter().find_map(|it| it.strip_prefix(label));
+            line.unwrap_or_else(|| panic!("no {label}: {lines:?}"))
+        };
+        // The launch is one word in quotes, and nothing follows it.
+        let quoted: Vec<&str> = printed("command ").split('"').collect();
+        let [call, launch, ""] = quoted[..] else {
+            panic!("{quoted:?}");
+        };
+        let words: Vec<&str> = call.trim_end().split(' ').chain([launch]).collect();
+        let done = verb(&words).expect("counted");
+        assert_eq!(done.lines, [format!("lost {name}")]);
+        let then = printed("then ");
+        let words = then.strip_prefix(&format!("session --run {} ", whole.host.dir()));
+        let words: Vec<&str> = words.expect("the call").split(' ').collect();
+        assert_eq!(words, ["--done", "@cycle-1:grand-review-1"]);
+        whole.host.call(&words);
+        assert_eq!(whole.goes()[0], "action end phase-done");
+        assert_ne!(whole.phase(), Phase::GrandReview);
     }
 
     /// `next` tells what the session does, though no step is left. The last words of a

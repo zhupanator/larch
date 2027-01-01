@@ -174,6 +174,41 @@ pub(super) mod phases_tests {
         assert_eq!(epic(looped), before, "{why}");
     }
 
+    /// The brief's `start-run` runs as it is printed (#10667), with a limit and
+    /// without one. A loop driver without a transcript gets no brief.
+    #[test]
+    fn a_session_begins_its_run_by_the_command_of_its_brief() {
+        for kind in KINDS {
+            for limit in [None, Some("2")] {
+                let mut looped = looped(kind);
+                larch_runs(3);
+                let start = |it: &Loop| it.start_limited(&it.scratch(), None, &[], None, limit);
+                let brief = looped.dir().join("session-1-brief.md");
+                let transcript = std::mem::replace(&mut looped.transcript, PathBuf::from("-"));
+                let why = start(&looped).expect_err("no transcript");
+                assert!(why.contains("transcript"), "{why}");
+                assert!(!brief.exists());
+
+                looped.transcript = transcript;
+                let given = value(&start(&looped).expect("loop-start"), "limit").to_owned();
+                assert_eq!(given == "none", limit.is_none(), "{given}");
+                let brief = super::super::expanded(&fs::read_to_string(brief).expect("brief"));
+                let call = |it: &&str| it.contains(" implement-epic start-run ");
+                let call = brief.lines().find(call).expect("the command");
+                let (_, call) = call.split_once(' ').expect("larch and its words");
+                let call = call.replace('"', "");
+                let verb = Line::try_parse_from(call.split(' ')).expect("a call").verb;
+                let ImplementEpicCommand::StartRun(args) = verb else {
+                    panic!("{call}");
+                };
+                assert_eq!(args.protocol, 3);
+                assert_eq!(args.transcript.as_ref(), Some(&looped.transcript));
+                let printed = start_run(&args).expect(&call).lines;
+                assert!(printed[0].starts_with("run "), "{printed:?}");
+            }
+        }
+    }
+
     /// Acceptance 1 and 8: an upgrade to a larch that runs protocol 3 as well
     /// changes no epic that was begun on 2, before its first checkpoint, after
     /// it, or once its loop directory is gone.

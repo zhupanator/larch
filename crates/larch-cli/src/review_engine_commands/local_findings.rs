@@ -23,7 +23,7 @@ use larch_core::{
         claims::Inventory,
         discussion::{Earlier, Given, Sources},
         left::Carried,
-        localizing::{Locals, request, take},
+        localizing::{Locals, as_name, request, take},
         position::Positions,
         record::{Fault, RecordRef},
         rounds::disagreements,
@@ -100,7 +100,7 @@ impl Held<'_> {
             findings(&settlement, it, locals.as_ref(), &self.discussion.earlier)
         })?;
         for one in &all {
-            let name = format!("findings-{}.json", one.project.replace('/', "~"));
+            let name = format!("findings-{}.json", as_name(&one.project));
             let id = FindingsId {
                 place: one.place.clone(),
                 project: one.project.clone(),

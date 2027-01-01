@@ -637,7 +637,13 @@ fn go_on(
         Halt::Ends(ending) => ending,
     };
     let rounds = round_files::review_rounds(context)?.len();
-    let mut text = handback(&operation.kept.transfer, &ending, rounds)?;
+    let transfer = &operation.kept.transfer;
+    let rest = if protocol::keeps_owner(run.protocol()?) {
+        super::one_owner::rest(dir)?
+    } else {
+        Some(transfer.left())
+    };
+    let mut text = handback(transfer, &ending, rounds, rest.as_deref())?;
     if protocol::names_requests(run.protocol()?) {
         text = short::of(&format!("{step}:{}", operation.kept.id), &text)?;
     }

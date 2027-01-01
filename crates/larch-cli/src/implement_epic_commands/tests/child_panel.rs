@@ -647,6 +647,28 @@ pub mod child_panel_tests {
         assert!(!starts.lines.iter().any(itself), "{:?}", starts.lines);
     }
 
+    /// The owner's job may have a name like the ones that the command gives (#10646): it
+    /// takes that number, and is no earlier job whose end is told.
+    #[test]
+    fn a_call_in_a_job_of_its_own_names_is_not_told_as_ended() {
+        let child = Child::new();
+        let jobs = child.step_dir().join("bgjob");
+        fs::create_dir_all(&jobs).expect("jobs");
+        fs::write(jobs.join("first-1-1.stdout.log"), "").expect("log");
+        let own = child.step_dir().join("first-1-1");
+        set_test_var(ENV_JOB, &own.display().to_string());
+        let starts = child.first();
+        assert!(has(&starts, "STARTED first-1-2"), "{:?}", starts.lines);
+
+        // Another's end is still told.
+        fs::write(jobs.join("first-1-2.stdout.log"), "").expect("log");
+        fs::write(jobs.join("first-1-3.stdout.log"), "").expect("log");
+        let own = child.step_dir().join("first-1-3");
+        set_test_var(ENV_JOB, &own.display().to_string());
+        let told = child.first();
+        assert!(has(&told, "ended first-1-2 -"), "{:?}", told.lines);
+    }
+
     /// A PR from a fork is its clone's, and no branch of the same name in the
     /// project that it goes to.
     #[test]

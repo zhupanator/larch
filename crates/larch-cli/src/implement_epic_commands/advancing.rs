@@ -4,6 +4,7 @@
 use super::{
     AdvanceArgs, CiWaitArgs, Outcome, ReviewFirstArgs, RoundPostArgs, Run, StepOnlyArgs,
     TransferArgs, Verb, all_file_names,
+    attempts::own_job,
     binding::with_forge,
     bindings, file_names,
     landing::{CiResult, CiStop, ci_wait_at},
@@ -428,10 +429,13 @@ pub fn transfer(args: &TransferArgs) -> Verb {
             "a review of step {step} ran already: go on with it"
         ));
     }
-    let (jobs, unread) = live_jobs(dir);
+    let (mut jobs, unread) = live_jobs(dir);
     if let Some(why) = unread {
         return Err(format!("the step's jobs can't be read: {why}"));
     }
+    // The owner may run this in a job of its own (#10646).
+    let own = own_job(dir);
+    jobs.retain(|job| *job != own);
     if !jobs.is_empty() {
         return Err(format!("end these jobs first: {}", jobs.join(", ")));
     }

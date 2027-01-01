@@ -2,6 +2,7 @@
 //! what refuses its record, and what the record holds.
 
 use super::{Owner, advanced::EVIDENCE, first_job::ready, first_job::to_the_end};
+use crate::bgjob_commands::ENV_JOB;
 use crate::implement_epic_commands::{
     TransferArgs, Verb,
     advancing::transfer,
@@ -101,6 +102,11 @@ fn only_a_completed_push_is_transferred(kind: ForgeKind) {
     refuses(&owner, "the fixer of round 1 may still run", |_| ());
     owner.write("fixer-1.md", "handed back\n");
     let left = leave(&owner.dir, &bgjob_registry_root(), "green-1");
+    refuses(&owner, "end these jobs first: green-1", |_| ());
+    // In a job of its own it still waits for another, and never for itself (#10646).
+    let _own = leave(&owner.dir, &bgjob_registry_root(), "transfer-1");
+    let job = owner.dir.join("transfer-1").display().to_string();
+    set_test_var(ENV_JOB, &job);
     refuses(&owner, "end these jobs first: green-1", |_| ());
     drop(left);
 

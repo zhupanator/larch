@@ -154,7 +154,7 @@ mod waitlist_v2_tests {
             for reference in [other, format!("{}#2", names(kind).app), "q1".to_owned()] {
                 assert_eq!(
                     try_add(&world, "author", &reference, "s1", "x").map(|o| o.lines),
-                    Err("waiting-add refused: an author's ref is its PR".to_owned()),
+                    Err("waiting-add: an author's ref is its PR".to_owned()),
                     "{reference}"
                 );
             }
@@ -227,7 +227,7 @@ mod waitlist_v2_tests {
             let before = world.run.read("waiting.tsv");
             assert_eq!(
                 try_add(&world, "question", "", "s9", "x").map(|o| o.lines),
-                Err("waiting-add refused: no step s9".to_owned())
+                Err("waiting-add: no step s9".to_owned())
             );
             assert_eq!(world.run.read("waiting.tsv"), before);
         }

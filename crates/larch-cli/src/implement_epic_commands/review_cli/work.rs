@@ -45,7 +45,7 @@ struct WorkCall {
 fn check(run: &Run, args: &ReviewCliArgs, pins: &PanelPins) -> Result<WorkCall, String> {
     let text = |value: Option<&String>, name: &str| super::required(value, name).cloned();
     if args.step.is_some() {
-        return Err("--work is refused with --step: give one of them".to_owned());
+        return Err("--work and --step exclude each other: give one of them".to_owned());
     }
     let mut options = vec![
         (args.clone.is_some(), "--clone"),

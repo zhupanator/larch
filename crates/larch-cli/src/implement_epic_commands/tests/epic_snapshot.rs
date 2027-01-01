@@ -371,7 +371,7 @@ pub(super) mod epic_snapshot_tests {
             let there = git(&dir.join("trees").join(tree), &["rev-parse", "HEAD"]);
             assert_eq!(there, *head);
         }
-        let file = format!("{}-12.patch", app.replace('/', "~"));
+        let file = format!("{}+12.patch", app.replace('/', "~"));
         let patch = fs::read_to_string(dir.join("changes").join(file)).expect("a patch");
         assert!(patch.contains("\n+e2"), "{patch}");
 

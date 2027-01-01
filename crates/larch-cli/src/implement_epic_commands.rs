@@ -2039,6 +2039,10 @@ pub struct LoopEndArgs {
     /// as `cancelled` (protocol 2).
     #[arg(long)]
     cancel: bool,
+    /// The host, or the operator, has said that the session's agent ended or
+    /// never started, whatever the host's records show (#10624).
+    #[arg(long)]
+    ended: bool,
 }
 
 #[derive(Args)]
@@ -2164,6 +2168,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
     }
     // Some verbs refuse with a result of their own.
     let refused = result.as_ref().map_or(true, |outcome| outcome.code == 1);
+    let said = result.is_err();
     let result = result.map_err(|why| call_forms::hide_values(&why));
     let code = emit(result.map(|mut outcome| {
         if refused {
@@ -2174,7 +2179,7 @@ pub fn run(command: ImplementEpicCommand) -> ExitCode {
         outcome
     }));
     let beside = if refused {
-        call_forms::beside()
+        call_forms::beside(said)
     } else {
         Vec::new()
     };
@@ -2191,6 +2196,15 @@ fn refused_terminal<T>(result: &Result<T, String>) -> Option<String> {
     result.is_err().then(|| failed.line())
 }
 
+/// The line that tells a refusal. It alone says `refused`: an error that names
+/// its verb begins `<verb>: `.
+fn refusal(error: &str) -> String {
+    format!(
+        "refused {}",
+        handles::shown(&error.replace(['\r', '\n'], " "))
+    )
+}
+
 /// Print a verb's lines on stdout and exit with its code, or print
 /// `refused <why>` on stderr and exit 1.
 pub fn emit(result: Verb) -> ExitCode {
@@ -2203,10 +2217,7 @@ pub fn emit(result: Verb) -> ExitCode {
             ExitCode::from(outcome.code)
         }
         Err(error) => {
-            eprintln!(
-                "refused {}",
-                handles::shown(&error.replace(['\r', '\n'], " "))
-            );
+            eprintln!("{}", refusal(&error));
             ExitCode::from(1)
         }
     }

@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod fixer_limit_tests {
     use super::super::publishing::publishing_tests::inputs;
+    use super::super::refusals::refusals_tests::once;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome,
@@ -135,6 +136,7 @@ mod fixer_limit_tests {
         assert_eq!(second[1], "description s4 fix 3");
         let third = fixer_brief(&world, Some(3)).expect_err("third");
         assert!(third.contains("no third fixer"), "{third}");
+        once(&third);
 
         // A new owner's own line: its predecessor's reading no longer counts;
         // a hand-back reading of its own does.

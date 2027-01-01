@@ -1367,6 +1367,38 @@ fn read_handback(
     Ok(handback)
 }
 
+/// A session whose end nothing shows (#10624).
+pub struct OpenEnd {
+    /// Its id.
+    id: String,
+    /// What is open.
+    pub why: String,
+}
+
+/// Why a `loop-end` comes too early for the last session of the loop in
+/// `dir`, if it does: the session has no end and no valid hand-back, and its
+/// agent may still work.
+///
+/// # Errors
+/// A ledger that can't be read.
+pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
+    let rows = ledger(dir)?;
+    let Some(last) = rows.last().filter(|last| last.verdict == "-") else {
+        return Ok(None);
+    };
+    let n = last.session;
+    let epic = read(dir, "epic").trim().to_owned();
+    let limited = !matches!(loop_limit(dir, &epic, &rows), Ok(None));
+    if read_handback(dir, &epic, n, &last.id, limited).is_ok() {
+        return Ok(None);
+    }
+    let why = super::addressing::may_work(n, &last.id, &epic);
+    Ok(why.map(|why| OpenEnd {
+        id: last.id.clone(),
+        why: format!("session {n} has not handed back, and {}", one_line(&why)),
+    }))
+}
+
 /// Keep the question rows of the session's `run` for the operator's answers
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
@@ -1673,8 +1705,9 @@ pub fn conclude(
     pace: &Pace,
     root: Option<&str>,
     cancel: bool,
+    told: Option<&OpenEnd>,
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
-    conclude_as(dir, epic_now, pace, root, cancel, None)
+    conclude_as(dir, epic_now, pace, root, (cancel, told), None)
 }
 
 /// What `loop-relocate` gives the end of a session: the proved move, and how
@@ -1694,7 +1727,17 @@ pub(super) fn conclude_moved(
     keep: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(), String> {
     let unread = |_: &str| Err(Unread::Moved(Box::new(now.clone())));
-    conclude_as(dir, &unread, pace, None, false, Some((now, keep))).map(|_| ())
+    conclude_as(dir, &unread, pace, None, (false, None), Some((now, keep))).map(|_| ())
+}
+
+/// What the why of a session says after it when `--ended` gave its end (#10624). It is
+/// fixed: words of the records could be taken for the session's own.
+const TOLD: &str = "; ended by --ended";
+
+/// `why`, with [`TOLD`] when the end was `told`, or was by the `earlier` why.
+fn told_why(why: &str, earlier: &str, told: bool) -> String {
+    let told = told || earlier.ends_with(TOLD);
+    format!("{}{}", one_line(why), if told { TOLD } else { "" })
 }
 
 /// The lines, verdict, why and continuation of the end that a move gives a
@@ -1728,7 +1771,7 @@ fn conclude_as(
     epic_now: EpicNow<'_>,
     pace: &Pace,
     root: Option<&str>,
-    cancel: bool,
+    (cancel, told): (bool, Option<&OpenEnd>),
     relocated: Option<Relocated<'_>>,
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
     let epic = read(dir, "epic").trim().to_owned();
@@ -1771,7 +1814,7 @@ fn conclude_as(
                 .then(|| left().map(|left| left.line(&now.reference(), "")))
                 .transpose()?;
             keep()?;
-            let why = one_line(&why);
+            let why = told_why(&why, &rows[at].why, told.is_some_and(|open| open.id == id));
             let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
         }
@@ -1857,7 +1900,8 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
     };
     super::granting::end_at_loop_end(&grants, done)?;
     done.clone_into(&mut last.verdict);
-    "the epic is closed, and the session broke off".clone_into(&mut last.why);
+    let why = "the epic is closed, and the session broke off";
+    last.why = told_why(why, &last.why, false);
     remove_file(&dir.join(TRIPWIRE))?;
     remove_file(&dir.join(STOPPED))?;
     remove_asked(dir)?;

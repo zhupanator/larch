@@ -11,16 +11,19 @@ use super::{
     binding::{Pace, with_forge},
     cleaning::still_owned,
     lifting::loop_dir,
-    named_step,
+    named_step, one_owner,
     operator_answers::{settle_question, withdrawn},
-    recording::StateLock,
+    read_optional_file,
+    recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
     waitlist::{ask_once_locked, finish_ask, log_missing},
+    write_atomic,
 };
 use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, RunForge},
+    handback::remainder::{self, LEFT_TSV},
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
     reviewed::{LastReading, Verdict},
@@ -44,7 +47,7 @@ pub fn settle_merged(args: &StepOnlyArgs) -> Verb {
 /// all its PRs merged, one somebody may still work on, one whose review covers
 /// what merged, a failed read, and an answer in other words.
 pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
-    let refused = |why: String| format!("settle-merged refused: {why}");
+    let refused = |why: String| format!("settle-merged: {why}");
     run.protocol()?;
     let step = named_step(&run.table()?, name)?.clone();
     let settled_by = unreviewed::of(&step)
@@ -285,19 +288,19 @@ fn answered(
             };
             if !says_accept_unread(answer) {
                 return Err(format!(
-                    "settle-merged refused: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
+                    "settle-merged: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
                 ));
             }
             if let Some(dir) = &dir
                 && withdrawn(dir, row)?
             {
                 return Err(format!(
-                    "settle-merged refused: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
+                    "settle-merged: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
                 ));
             }
         }
         let lock = StateLock::take(run, name)?;
-        let changed = || format!("settle-merged refused: {name} or {reference} changed meanwhile");
+        let changed = || format!("settle-merged: {name} or {reference} changed meanwhile");
         settle_reads(run)?;
         let mut rows = run.waiting()?;
         let mut table = run.table()?;
@@ -311,6 +314,17 @@ fn answered(
             if table.get(name) != Some(step) || reviewing::last_reading(run, step)? != read.reading
             {
                 return Err(changed());
+            }
+            // Work that its owner left keeps the issue open, as after an agreement.
+            let dir = run.step_dir(name)?;
+            if let Some(rest) = one_owner::standing(run, &dir)? {
+                let path = dir.join(LEFT_TSV);
+                let tsv = read_optional_file(&path)?;
+                let (_, chosen) = remainder::link(&mut table, name, &rest, &tsv)?;
+                write_atomic(
+                    &path,
+                    &remainder::keep(&tsv, &rest, &remainder::names(&chosen)),
+                )?;
             }
             let op = Op::SettleMerged(read.facts.accepted(reference));
             apply(&mut table, &mut lists, name, &op)?;
@@ -346,7 +360,7 @@ fn same_issue(step: &Step) -> Result<(), String> {
     let other = |entry: &unreviewed::Accepted| step.issue.as_ref() != Some(&entry.issue);
     unreviewed::of(step).find(other).map_or(Ok(()), |entry| {
         Err(format!(
-            "settle-merged refused: the operator's word was about {}, and `{}` has another issue now",
+            "settle-merged: the operator's word was about {}, and `{}` has another issue now",
             entry.issue, step.name
         ))
     })
@@ -360,6 +374,11 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     same_issue(step)?;
     let mut lines = vec![format!("step {name} {}", step.state)];
     lines.extend(unreviewed::lines(step));
+    let dir = run.step_dir(name)?;
+    if let Some(rest) = one_owner::standing(run, &dir)? {
+        let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
+        lines.extend(replay_left(run, name, &dir, &rest, &tsv)?);
+    }
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {
         let text = format!("{} (/implement-epic)", unreviewed::lines(step).join("\n"));

@@ -307,7 +307,7 @@ mod split_tests {
         let unchanged = table.clone();
         assert_eq!(
             apply(&mut table, &mut lists, "s4", &Op::Close),
-            Err("close refused: parts s4-p2 not merged".to_owned())
+            Err("close: parts s4-p2 not merged".to_owned())
         );
         assert_eq!(table, unchanged);
 

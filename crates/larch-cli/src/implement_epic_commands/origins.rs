@@ -111,7 +111,7 @@ pub(super) fn need_two(verb: &str, dir: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{verb} refused: {} is no protocol-2 loop directory",
+            "{verb}: {} is no protocol-2 loop directory",
             dir.display()
         ))
     }
@@ -139,7 +139,7 @@ pub fn record_word(
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     need_two("loop-word", dir)?;
-    let refused = |why: String| format!("loop-word refused: {why}; nothing recorded");
+    let refused = |why: String| format!("loop-word: {why}; nothing recorded");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
     let word = add_word(dir, "word", &input.id, &input.text).map_err(refused)?;
@@ -192,9 +192,11 @@ pub fn record_report(
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     need_two("loop-report", dir)?;
-    let refused = |why: String| format!("loop-report refused: {why}; nothing recorded");
+    let refused = |why: String| format!("loop-report: {why}; nothing recorded");
     if !larch_core::implement_epic::is_token(agent) {
-        return Err(refused(format!("`{agent}` is no agent id")));
+        return Err(refused(format!(
+            "`{agent}` is no agent id: take it from the notice of the agent's end, or from `agent-id`"
+        )));
     }
     if text.trim().is_empty() {
         return Err(refused("the report is blank".to_owned()));

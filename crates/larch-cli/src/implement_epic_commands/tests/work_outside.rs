@@ -4,6 +4,7 @@
 //! both fake forges, with fake CLIs and fake transcripts.
 #[cfg(test)]
 mod work_outside_tests {
+    use super::super::refusals::refusals_tests::once;
     use super::super::{
         World, block_on, names,
         review_cli::review_cli_tests::programs::{Called, Programs, Reply},
@@ -400,7 +401,7 @@ mod work_outside_tests {
                 ),
                 (
                     setup.brief_args(Some("q6"), "q6", "review"),
-                    "refused with --step",
+                    "exclude each other",
                 ),
                 (setup.brief_args(Some("q6"), "", "own"), "a step's role"),
                 (
@@ -413,7 +414,15 @@ mod work_outside_tests {
             ] {
                 let error = steps::brief_at(&args, Some(ROOT)).expect_err(why);
                 assert!(error.contains(why), "{error}");
+                once(&error);
             }
+            let both = ReviewCliArgs {
+                step: Some("q6".to_owned()),
+                ..setup.args("codex", 1, 1)
+            };
+            let error = setup.call(&both).expect_err("both");
+            assert!(error.contains("exclude each other"), "{error}");
+            once(&error);
             // A step named q6 keeps its own directory, and its own reviewer
             // `q6 review`: the work takes another role.
             let named = setup_with(kind, 2, "q6");

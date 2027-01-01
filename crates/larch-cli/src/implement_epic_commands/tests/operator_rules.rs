@@ -4,6 +4,7 @@
 //! writes nothing for an entry already there, and reads the entry back.
 #[cfg(test)]
 mod operator_rules_tests {
+    use super::super::refusals::refusals_tests::once;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         RuleArgs,
@@ -120,6 +121,7 @@ mod operator_rules_tests {
                 for _ in 0..2 {
                     let why = rule(&args(&world, kind, &private)).expect_err("private");
                     assert_eq!(why, NEEDS_PUBLIC_WORDING);
+                    once(&why);
                 }
             }
             assert_eq!(body(&world, kind), start);

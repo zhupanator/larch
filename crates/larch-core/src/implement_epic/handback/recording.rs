@@ -39,19 +39,22 @@ pub fn known_count(step: &Step, name: &str, count: u32) -> Option<u32> {
     (count > 0 || !is_count_unknown(step, name)).then_some(count)
 }
 
+/// Whether `part` of a note names such counts, and nothing else.
+#[must_use]
+pub fn is_entry(part: &str) -> bool {
+    part.strip_prefix(COUNTS_UNKNOWN)
+        .is_some_and(|counts| counts.split(' ').all(|name| COUNTS.contains(&name)))
+}
+
 /// The note of `row` with the counts that `handback` couldn't tell, beside those
 /// of earlier ones: the row has no other cell for them. No later hand-back shows
 /// what an earlier one didn't know.
 fn with_unknown(row: &Step, handback: &OwnerHandbackV2) -> String {
-    let own = |part: &str| {
-        let counts = part.strip_prefix(COUNTS_UNKNOWN);
-        counts.is_some_and(|counts| counts.split(' ').all(|name| COUNTS.contains(&name)))
-    };
     let unknown: Vec<&str> = COUNTS
         .into_iter()
         .filter(|count| handback.is_unknown(count) || is_count_unknown(row, count))
         .collect();
-    let note = super::super::lift::note_without(&row.note, own);
+    let note = super::super::lift::note_without(&row.note, is_entry);
     super::super::lift::with_note(&note, &format!("{COUNTS_UNKNOWN}{}", unknown.join(" ")))
 }
 

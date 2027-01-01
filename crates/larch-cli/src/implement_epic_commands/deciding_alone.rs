@@ -10,7 +10,7 @@ use super::{
     Outcome, Run, SettleAloneArgs, Verb,
     account::INFRASTRUCTURE,
     binding::Pace,
-    checkpoint, landing, ledger, outcomes, posting,
+    checkpoint, declined, landing, ledger, outcomes, posting,
     recording::StateLock,
     recovering::{self, is_answered, loop_of},
     review_first::child_panel::SIGNED_OUT,
@@ -142,7 +142,7 @@ fn open(run: &Run) -> Result<Vec<WaitingRow>, String> {
 }
 
 /// Keep `line` for the hand-back, once.
-fn tell(run: &Run, line: &str) -> Result<(), String> {
+pub(super) fn tell(run: &Run, line: &str) -> Result<(), String> {
     let (mut told, line) = (run.read_kept(ALONE)?, one_line(line));
     if told.lines().any(|had| had == line) {
         return Ok(());
@@ -215,7 +215,12 @@ pub(super) fn given_up(run: &Run) -> Result<Vec<(String, String)>, String> {
 
 /// Give up each of `steps` for `why`: a row holds it, and with it what depends on it. `of`
 /// names the question, where there is one.
-fn give_up_steps(run: &Run, steps: &[String], of: &str, why: &str) -> Result<(), String> {
+pub(super) fn give_up_steps(
+    run: &Run,
+    steps: &[String],
+    of: &str,
+    why: &str,
+) -> Result<(), String> {
     // Of several, the words can be of another one's project: each names them all.
     let why = if steps.len() > 1 {
         format!("{of} {why}")
@@ -234,7 +239,7 @@ fn give_up_steps(run: &Run, steps: &[String], of: &str, why: &str) -> Result<(),
 }
 
 /// Take the question `row` back, unless the operator has answered it.
-fn withdraw(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
+pub(super) fn withdraw(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
     withdraw_after(run, row, why, &|| Ok(()))
 }
 
@@ -249,7 +254,11 @@ fn withdraw_after(
 }
 
 /// How often `step` was asked about in words that `is` takes, by its timeline.
-fn asked_before(run: &Run, step: &str, is: impl Fn(&str) -> bool) -> Result<usize, String> {
+pub(super) fn asked_before(
+    run: &Run,
+    step: &str,
+    is: impl Fn(&str) -> bool,
+) -> Result<usize, String> {
     let log = log_text(run, step)?;
     let asks = log.lines().filter_map(|line| line.split_once(" ask: "));
     let asks = asks.filter_map(|(_, text)| timeline::Ask::parse(text));
@@ -546,7 +555,9 @@ pub(super) fn try_again(run: &Run, at_start: bool) -> Result<bool, String> {
     for row in run.waiting()? {
         let key = format!("{person}\t{when}\t{}\n", row.reference);
         let is_closed = deciding::given_up(&row).is_none_or(is_any_closed_early_question);
-        if is_closed || text.contains(&key) {
+        // The same session's host declines the same call again.
+        let is_declined = !at_start && deciding::is_declined_again(&row);
+        if is_closed || is_declined || text.contains(&key) {
             continue;
         }
         text.push_str(&key);
@@ -613,11 +624,15 @@ fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
 }
 
 /// Take `line` of `step`'s recorded result where it waits for what passes by itself, for
-/// a login, or for a post that nobody knows the end of. Whether it is one.
+/// a login, for a declined call, or for a post that nobody knows the end of. Whether it is
+/// one.
 ///
 /// # Errors
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
+    if let Some(said) = line.strip_prefix("escalate declined ") {
+        return declined::of_owner(run, step, said).map(|()| true);
+    }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
         if is_signed_out(why) {
             return ask_login(run, step, why).map(|()| true);

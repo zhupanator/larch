@@ -4,11 +4,11 @@
 //! off, or whose checkpoint failed, is made again as the same one.
 
 use super::{
-    Act, Driver, Kind, approvals_left, argument,
+    Act, Driver, ENDS, Kind, approvals_left, argument,
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, debugging, deciding_alone, instructions, outcomes, outside, progress,
+    Run, debugging, deciding_alone, declined, instructions, outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -53,6 +53,7 @@ impl Ending {
             "limit" => SessionVerdict::Limit,
             "tripwire" => SessionVerdict::Tripwire,
             "phase-done" => SessionVerdict::Done,
+            // `declined` too: only the operator can allow the call.
             _ => SessionVerdict::Blocked,
         }
     }
@@ -88,7 +89,7 @@ impl Ending {
                 .to_owned(),
         );
         lines.push(format!("then session --run {}", argument(&run.dir)));
-        Act::new(Kind::Judge, "ending", "-", lines)
+        Act::new(Kind::Judge, ENDS, "-", lines)
     }
 }
 
@@ -130,13 +131,19 @@ impl Driver<'_> {
                 return Ok(self.unfinished(ending));
             }
             self.run.write(ENDING, &ending.render())?;
+            // What keeps it from being complete was declined: it ends with what there is.
+            let goes_on = declined::open(self.run)?.iter().any(|one| one.of == ENDS);
             let unanswered = match self.wind_down() {
                 Ok(lines) => lines,
+                Err(why) if goes_on => vec![format!("what still runs is unknown: {why}")],
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
             let asked = match self.last_records(&ending) {
                 Ok(asked) => asked,
                 Err(why) if self.run.exists(SUPERSEDED) => return Err(why),
+                Err(why) if goes_on && self.run.exists("continue.md") => {
+                    vec![format!("the last checkpoint isn't made: {why}")]
+                }
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
             // The checkpoint restores approvals and prices the run: what it found
@@ -392,6 +399,7 @@ impl Driver<'_> {
         report.extend(super::super::assignments::differences(self.run)?);
         report.extend(outside::links_left(self.run)?);
         report.extend(deciding_alone::told(self.run)?);
+        report.extend(declined::told(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;
         if report.len() > most {

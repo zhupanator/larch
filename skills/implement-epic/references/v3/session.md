@@ -47,6 +47,7 @@ The first line is `action <kind> <name>`. Do that one thing, then run what its `
 | `end` | *The end*. |
 
 - **When a call fails**, answer with `--failed <name> --why <what the host said>`. The command decides what follows.
+- **When the host or a person declines a call**, never try it another way, and have nobody else make it: `session --run <run> --declined <action> --call <verb or tool> --why <what the host said>`. For a line of the inbox add `--word <its id>` and `--holds <the steps its words forbid>`: the words hold all the same.
 - **An agent's return or notice** needs nothing from you: the command reads the host's records.
 - **`note` lines** say what a checkpoint left: act on `nostep <issue>` by adding a step (`add`), on a refused comment by putting right what it names. `note model …` says that an agent runs on another version than larch assigned. Nothing stops for it, and the hand-back tells the operator.
 - **When a verb refuses**, its message names what is missing and the call's form. When you can't put it right, log an `anomaly` and go on with the rest. `session <n> has ended` means that the operator cancelled or another session took over: end your turn at once, and start, send and write nothing more.

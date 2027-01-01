@@ -698,6 +698,10 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
             lines.push(format!("step-note changed: {what}"));
         }
     }
+    let binding = super::declined::binding(run)?;
+    lines.extend(binding.iter().map(|words| {
+        format!("note the operator's words bind you, and nothing public may have them: {words}")
+    }));
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
         let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);

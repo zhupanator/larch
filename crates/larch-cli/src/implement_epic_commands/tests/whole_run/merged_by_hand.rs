@@ -97,6 +97,13 @@ pub fn merged_by_hand(kind: ForgeKind) -> Harness {
     assert_eq!((step.state, step.review), (StepState::Done, Review::None));
     assert!(step.note.contains(&head), "{}", step.note);
     assert!(waiting.is_empty(), "{waiting:?}");
+    let owed = session.verb("next", &[]);
+    let app = names(kind).app;
+    assert!(
+        owed.contains(&format!("post-merge s1 {app} {} owed", "c".repeat(40))),
+        "{owed:?}"
+    );
+    session.post_green(app, &"c".repeat(40));
     session.end_done(1, "s1 merged by hand.\n");
     drop(session);
     harness.loop_end().expect("loop-end");

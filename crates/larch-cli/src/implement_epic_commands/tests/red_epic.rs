@@ -583,30 +583,35 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
-    /// The state of the issue (#10666): all steps are finished and the epic's review is
-    /// due when a session first sees that the branch is red.
+    /// A session whose repair works on `id-red` in the state of the issue (#10666): all
+    /// steps are finished and the epic's review is due when it first sees the red branch.
+    fn repairing_last(kind: ForgeKind) -> (Whole, DefaultBranch, String) {
+        let app = names(kind).app;
+        let mut whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
+        let branch = DefaultBranch::new(kind, false);
+        answers(&branch);
+        TEST_REAL_PROCESSES.set(true);
+        called_by(&whole, i32::try_from(id()).expect("a process"));
+        *whole.halts.borrow_mut() = Box::new(|it| it.contains("epic-snapshot-"));
+        whole.goes();
+        let table = whole.host.run.table().expect("the steps");
+        assert!(table.steps.iter().all(|step| step.state.is_finished()));
+        branch.merges(true);
+        whole.takes_over();
+
+        *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start @red-main."));
+        assert_eq!(whole.goes()[0], "action start @red-main.1");
+        let described = format!("red-main {app}");
+        whole.host.agent("id-red", &described, Says::Working);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        whole.waits.set(whole.waits.get() + 1);
+        (whole, branch, described)
+    }
+
     #[test]
     fn a_red_branch_is_repaired_beside_the_last_review() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let app = names(kind).app;
-            let mut whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
-            let branch = DefaultBranch::new(kind, false);
-            answers(&branch);
-            TEST_REAL_PROCESSES.set(true);
-            called_by(&whole, i32::try_from(id()).expect("a process"));
-            *whole.halts.borrow_mut() = Box::new(|it| it.contains("epic-snapshot-"));
-            whole.goes();
-            let table = whole.host.run.table().expect("the steps");
-            assert!(table.steps.iter().all(|step| step.state.is_finished()));
-            branch.merges(true);
-            whole.takes_over();
-
-            *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start @red-main."));
-            assert_eq!(whole.goes()[0], "action start @red-main.1");
-            let described = format!("red-main {app}");
-            whole.host.agent("id-red", &described, Says::Working);
-            assert_eq!(whole.host.after(&GIVEN), "wait -");
-            whole.waits.set(whole.waits.get() + 1);
+            let (whole, branch, described) = repairing_last(kind);
             branch.repaired();
             whole.host.agent("id-red", &described, Says::Ended);
             assert_eq!(whole.goes()[0], "action end phase-done");
@@ -618,6 +623,35 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             whole.finishes();
             assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
         }
+    }
+
+    /// The branch is green again and the epic's review is done, but the repair's agent of
+    /// a session that broke off still works: the next one doesn't end before it.
+    #[test]
+    fn a_session_ends_after_the_repair_of_an_earlier_one() {
+        let (mut whole, branch, described) = repairing_last(ForgeKind::GitHub);
+        whole.takes_over();
+        branch.repaired();
+        *whole.halts.borrow_mut() =
+            Box::new(|it| it == "action wait -" || it.starts_with("action end "));
+        let why = "an agent of an earlier session may still repair it";
+        let waits = format!("outstanding {} {why}", described.replace(' ', ":"));
+        let mut lines = whole.host.call(&[]);
+        let is_hold = |it: &&String| it.starts_with("outstanding ");
+        loop {
+            lines = whole.goes_on(lines);
+            assert_eq!(lines[0], "action wait -", "{lines:?}");
+            let holds: Vec<_> = lines.iter().filter(is_hold).collect();
+            assert!(holds.contains(&&waits), "{lines:?}");
+            if holds.len() == 1 && whole.host.live_jobs().is_empty() {
+                break;
+            }
+            whole.runs_jobs();
+            lines = whole.host.call(&[]);
+        }
+        assert_eq!(branch.open(), [false]);
+        whole.host.agent("id-red", &described, Says::Ended);
+        assert_eq!(whole.goes()[0], "action end phase-done");
     }
 
     #[test]

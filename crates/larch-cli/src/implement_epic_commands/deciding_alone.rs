@@ -205,7 +205,7 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
         let why = unsettled(&failed, step).map_or("it wasn't tried yet", |fails| fails.why);
         format!("{step}: nobody read its merge, and its issue doesn't say so yet: {why}")
     }));
-    let red = run.read_kept("red-main-left")?;
+    let red = super::red_main::left(run)?;
     let red = red.lines().filter(|project| !project.trim().is_empty());
     lines.extend(red.map(|project| format!("given up the red default branch of {project}")));
     Ok(lines)

@@ -5,11 +5,12 @@
 //! `checks same`.
 
 use super::{
-    CheckWorkerArgs, Outcome, Verb, all_file_names,
+    CheckWorkerArgs, Outcome, Run, Verb, all_file_names,
     binding::with_forge,
     file_names, locks, read_file,
     red_round::{TargetArgs, red as whole_red},
     same::{SameArgs, same},
+    session_requests::RED_MAIN,
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
@@ -277,9 +278,19 @@ fn exhausted(args: &ExhaustedArgs) -> Verb {
     Ok(Outcome::ok(vec![args.dir.join(name).display().to_string()]))
 }
 
+/// The run whose repair of a red default branch has the directory `dir`, which is no
+/// step's: `<run>/red-main/<request>`.
+fn repairs_of(dir: &Path) -> Option<&Path> {
+    let all = dir.parent().filter(|all| all.ends_with(RED_MAIN))?;
+    all.parent()
+}
+
 fn red(args: &RedArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
-    let (run, _) = protocol_two(&args.dir)?;
+    let run = match repairs_of(&args.dir) {
+        Some(run) => Run::open(run)?,
+        None => protocol_two(&args.dir)?.0,
+    };
     if protocol::reads_every_fault(run.protocol()?) {
         let target = args.target.red()?.ok_or(
             "protocol 3 reads the red run itself: `--pr <PR> --head <commit>`, or `--project <project> --branch <branch> --head <commit>`",

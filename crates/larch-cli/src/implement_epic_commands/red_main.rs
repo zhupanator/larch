@@ -178,7 +178,10 @@ pub fn before_steps(
 }
 
 /// What the session and the loop's earlier ones gave up.
-fn left(run: &Run) -> Result<String, String> {
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn left(run: &Run) -> Result<String, String> {
     let own = run.read_kept(LEFT)?;
     let Some(file) = loop_of(run).map(|dir| dir.join(LEFT)) else {
         return Ok(own);
@@ -321,9 +324,9 @@ pub(super) fn tries_of(run: &Run, project: &str) -> Result<usize, String> {
 }
 
 /// Why the next repair of `project` begins later than `now`, if it does. The project is
-/// named in small letters, its emergency issues are `issues`, and no agent repairs it. Each failure has tries of its own, and a
-/// try without an issue counts for each. The pause counts from the last one's end,
-/// whichever session of the loop had it.
+/// named in small letters, its emergency issues are `issues`, and no agent repairs it.
+/// Each failure has tries of its own, and a try without an issue counts for each. The
+/// pause counts from the last one's end, whichever session of the loop had it.
 ///
 /// # Errors
 /// Tries that can't be read or written.

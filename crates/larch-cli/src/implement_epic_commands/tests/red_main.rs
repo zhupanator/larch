@@ -5,7 +5,10 @@ mod red_main_tests {
     use crate::implement_epic_commands::{
         Outcome,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
-        red_main::{IsGreen, IsOpen, before_steps, forget_try, next_waits, note_try, tries_of},
+        deciding_alone,
+        red_main::{
+            IsGreen, IsOpen, LEFT, before_steps, forget_try, next_waits, note_try, tries_of,
+        },
     };
     use larch_core::{
         implement_epic::{
@@ -224,6 +227,25 @@ mod red_main_tests {
         assert!(!waits(&later, "90,91", 1_002));
         assert!(!waits(&later, "91", 1_003));
         assert!(!waits(&later, "90", 1_000 + 86_400));
+    }
+
+    /// A later session's end names what an earlier one left.
+    #[test]
+    fn what_an_earlier_session_left_is_told_at_the_end() {
+        let root = tempfile::tempdir().expect("a loop");
+        let of_loop = || {
+            let world = world(ForgeKind::GitHub);
+            let own = format!("loop\t{}\n", root.path().display());
+            world.run.write("run.tsv", &own).expect("run.tsv");
+            world
+        };
+        let (first, later) = (of_loop(), of_loop());
+        first.run.write(LEFT, "x/one\n").expect("left");
+        for world in [&first, &later] {
+            let told = deciding_alone::told(&world.run).expect("told");
+            let of = "given up the red default branch of x/one";
+            assert!(told.iter().any(|line| line == of), "{told:?}");
+        }
     }
 
     /// An emergency issue that can't be written is told of once, and the repair goes on.

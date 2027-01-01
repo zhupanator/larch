@@ -924,19 +924,19 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             let first = whole.host.run.session().1;
             fs::write(whole.host.looped.dir().join("by-person"), first).expect("the mark");
             whole.host.agent("id-red", &described, Says::Working);
-            whole.host.call(&GIVEN);
+            assert_eq!(whole.host.after(&GIVEN), "start s2.1");
+            whole.host.agent("id-s2", "s2 own", Says::Ended);
+            whole.host.started("s2.1", "id-s2", "s2 own");
+            whole.host.agent("id-s2", "s2 own", Says::Ended);
             whole.takes_over();
-            let mut began = Vec::new();
-            let mut next = whole.goes().remove(0);
-            while let Some(name) = next.strip_prefix("action start ").map(str::to_owned) {
-                let id = format!("id-{}", began.len());
-                whole.host.agent(&id, &format!("agent {id}"), Says::Working);
-                next = whole.host.after(&["--started", &name, "--agent", &id]);
-                next.insert_str(0, "action ");
-                began.push(name);
-            }
-            assert!(began.contains(&"s2.1".to_owned()), "{began:?} {next}");
-            assert!(!began.contains(&"s1.1".to_owned()), "{began:?} {next}");
+            *whole.halts.borrow_mut() = Box::new(|it| it.contains(" s2."));
+            assert_eq!(whole.goes()[0], "action wake s2.2");
+            whole.host.agent("id-s2", "s2 own", Says::Working);
+            let next = whole.host.after(&["--started", "s2.2", "--agent", "id-s2"]);
+            assert_eq!(next, "wait -");
+            let lines = whole.host.call(&[]);
+            let waits = |it: &String| it.starts_with(&format!("outstanding red-main:{app} "));
+            assert!(lines.iter().any(waits), "{lines:?}");
         }
     }
 
@@ -1179,16 +1179,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(given_up.poll(&mut context).is_ready());
         assert!(!whole.host.next().contains("red-main"));
         assert_eq!(branch.open(), [false, false, false, true]);
-        // A person repairs it, and its issue stays open.
+        // A person repairs it, which ends the tries, and its issue stays open: nobody has
+        // to wait for the pause any more.
         branch.merges(false);
-        whole.host.call(&[]);
-        branch.merges(true);
         let agent = repair(6);
-        assert_eq!(branch.open(), [false, false, false, true, true]);
+        assert_eq!(branch.open(), [false, false, false, true]);
         branch.repaired();
         whole.host.call(&[]);
         ends(agent);
-        assert_eq!(branch.open(), [false, false, false, true, false]);
+        assert_eq!(branch.open(), [false; 4]);
     }
 
     #[test]

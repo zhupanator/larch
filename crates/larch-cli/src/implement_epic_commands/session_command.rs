@@ -2220,9 +2220,11 @@ impl Driver<'_> {
             }
             earlier.retain(|of| of.eq_ignore_ascii_case(project));
             let earlier = earlier.len();
-            let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
+            let logs = dir.join(request.number.to_string());
+            let id = repair_id(&request);
+            let launch = red_launch(self.ports.root, project, (&id, &logs), earlier);
             request.launch = Some(launch);
-            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_repair(&request));
             requests.push(request);
@@ -3109,8 +3111,10 @@ fn repair_id(request: &Request) -> String {
 }
 
 /// The call that repairs the red default branch of `project` as `id`, after `made`
-/// others, whose descriptions are never its own.
-fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
+/// others, whose descriptions are never its own. What is read of the failed jobs goes
+/// into `logs`.
+fn red_launch(root: &str, project: &str, (id, logs): (&str, &Path), made: usize) -> Launch {
+    let logs = logs.display();
     let again = if made == 0 {
         String::new()
     } else {
@@ -3120,7 +3124,7 @@ fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, --may-merge on enter and land, and --why \"<the reason>\" on give-up, which only the person sees. For the logs of step 2, run \"{root}/scripts/larch.sh\" implement-epic checks red --dir {logs} --round <1, or the next number for each further commit> --project {project} --branch <the default branch> --head <a red commit>, again while it exits 3, and read the file that it names: it lists each failure of each failed job. Read a log yourself where it says that it isn't read in full. Return what it says to tell the person."
         ),
         ..Launch::default()
     }

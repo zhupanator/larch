@@ -459,6 +459,27 @@ mod red_round_tests {
             let text = red.text("findings-1.md");
             assert!(text.contains("main::broken"), "{text}");
             assert!(text.contains("- ci/other: cancelled"), "{text}");
+
+            // The agent that repairs it has a directory that is no step's.
+            let run = &red.world.run.dir;
+            let call = |dir: PathBuf| {
+                let words = words.iter().map(ToString::to_string);
+                let all = ["checks", "red", "--round", "1", "--dir"].map(str::to_owned);
+                let dir = dir.display().to_string();
+                checks::checks(
+                    &ChecksCli::parse_from(all.into_iter().chain([dir]).chain(words)).args,
+                )
+            };
+            let dir = run.join("red-main/1");
+            fs::create_dir_all(&dir).expect("its directory");
+            let why = call(run.join("other/1"))
+                .map(drop)
+                .expect_err("no such place");
+            assert!(why.contains("is no step directory of a run"), "{why}");
+            let lines = call(dir.clone()).expect("read").lines;
+            assert_eq!(lines[0], "wrote findings-1.md", "{lines:?}");
+            let text = fs::read_to_string(dir.join("red-1.md")).expect("all of it");
+            assert!(text.contains("main::broken"), "{text}");
         }
     }
 

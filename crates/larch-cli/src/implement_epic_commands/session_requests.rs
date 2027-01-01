@@ -44,9 +44,12 @@ pub(super) const SKILL: &str = "skill";
 /// step has such a name.
 pub(super) const RED: &str = "@red-main";
 
+/// The run's directory of what repairs a red default branch.
+pub(super) const RED_MAIN: &str = "red-main";
+
 /// The directory of the requests that repair a red default branch.
 pub(super) fn red_dir(run: &Run) -> PathBuf {
-    run.dir.join("red-main")
+    run.dir.join(RED_MAIN)
 }
 
 /// The directory of the requests of `step`, which may be [`RED`] or the key of an

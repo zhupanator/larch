@@ -3190,10 +3190,12 @@ impl GitLabRunForge<'_> {
         let (checks, retries) = self
             .default_branch_checks(&project, pipeline.id, traces)
             .await?;
+        let url = self.pipeline_url(&project, &pipeline);
         Ok(Some(DefaultCi {
             pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
-            url: self.pipeline_url(&project, &pipeline),
+            own: Some(pipeline_check(&pipeline, &url)),
+            url,
             ended: pipeline.finished_at.as_deref().and_then(parse_utc),
             checks,
             retries,

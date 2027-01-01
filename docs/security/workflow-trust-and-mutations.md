@@ -785,12 +785,16 @@ job is proven gone.
 The registry root must be a directory of the current user that no other user can
 write; otherwise no row or stop journal in it is trusted. Each row and stop
 journal must itself be a regular file of the current user that no other user can
-write, and one that is not counts as unreadable. While a row is unreadable,
+write, and one that is not counts as unreadable. A registry that can't be listed
+whole is no empty one: a run may then have a live job, and `reap` says so and
+exits 2, as it does for a row that it can't remove. While a row is unreadable,
 `wait` reports neither `DONE` nor `DEAD`: it prints `WAIT` with
 `BGJOB_RECOVERY=retryable`. `adapt` returns or clears a published result only
 once the job of a row without a live daemon is proven gone. It passes such a row
 to the shared recovery, and starts a replacement only when that has proven every
-process group gone and no result is left to return. A caller that names its inputs gets neither the running job nor
+process group gone and no result is left to return. With
+`--replace-completed-result` a recovered result is returned only for
+`--reuse-recovered-result` and the same fingerprint, and replaced otherwise. A caller that names its inputs gets neither the running job nor
 the result of other ones: `input-fingerprint-mismatch` refuses it while that job has
 its row. An `adapt` start without a fingerprint removes the one of an earlier start. Without `HOME` and
 without an explicit root, larch refuses instead of using a shared path.

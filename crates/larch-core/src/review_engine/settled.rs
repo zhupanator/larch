@@ -249,7 +249,8 @@ pub struct Stand {
     pub against: Vec<Answer>,
     /// What changed its mind.
     pub changed: Option<Evidence>,
-    /// Whether it takes each claim beside the item for the same defect.
+    /// Whether it takes each claim beside the item for the same defect, and what
+    /// it says so of other items.
     pub same: Vec<Same>,
 }
 

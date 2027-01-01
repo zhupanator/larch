@@ -4,7 +4,7 @@ mod review_engine_discussion_tests {
         asking::LABELS,
         call::{CallId, Duty},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        discussion::{Discussion, Earlier, Given, Seat, Sources, Table},
+        discussion::{Discussion, Earlier, Given, Seat, Sources, Table, item_id, led_by},
         position::{Positions, Refutation, StandsFor, Wording},
         record::{RecordRef, write},
         repairs::Due,
@@ -16,6 +16,7 @@ mod review_engine_discussion_tests {
     };
     use crate::implement_epic::sorting::Decision;
     use Severity::{Blocking, Critical};
+    use std::fmt::Write as _;
 
     const ASTRA: &str = "child-generic";
     const STAND_IN: &str = "child-generic-substitute";
@@ -151,7 +152,10 @@ mod review_engine_discussion_tests {
         fn grand_of(count: u32) -> Self {
             let numbers: Vec<[u32; 1]> = (1..=count).map(|number| [number]).collect();
             let groups: Vec<_> = numbers.iter().map(|it| (it.as_slice(), KEEP)).collect();
-            let mut inventory = sorted(&groups, &[]);
+            Self::grand_from(sorted(&groups, &[]))
+        }
+
+        fn grand_from(mut inventory: Inventory) -> Self {
             let place = Place {
                 unit: Unit::Epic { cycle: 1 },
                 ..place()
@@ -242,6 +246,22 @@ mod review_engine_discussion_tests {
                 (table.take(request, (&role, None), &answer)).map_err(|it| it.to_string())?;
             self.add(positions);
             Ok(())
+        }
+
+        /// What Astra's retry is told of its first answer `items`.
+        fn correction(&self, items: &str) -> String {
+            self.told(ASTRA, items)
+        }
+
+        /// What the retry of `role` is told of its first answer `items`.
+        fn told(&self, role: &str, items: &str) -> String {
+            let table = self.table();
+            let request = &table.requests(&party(role), 1).expect("asked")[0];
+            let binding = request.text.lines().next().expect("binding");
+            let answer =
+                format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>");
+            let refused = table.take(request, (&party(role), None), &answer);
+            refused.expect_err("refused").correction()
         }
 
         fn say(&mut self, role: &str, exchange: u8, items: &str) {
@@ -948,7 +968,7 @@ mod review_engine_discussion_tests {
                 "owner",
                 1,
                 &simple(ONE, "no defect"),
-                "each claim beside it",
+                "Missing: R1-B001 B002. Too many, since the request names no such claim or item there: none",
             );
             for exchange in 1..=exchanges {
                 talk.say("owner", exchange, &same(answers[0]));
@@ -961,6 +981,215 @@ mod review_engine_discussion_tests {
             assert_eq!(item.finders.len(), item.claims.len());
             assert_eq!(settled.released().len(), usize::from(!one_defect));
             assert_eq!(item.disagreement.is_some(), exchanges == 2);
+        }
+    }
+
+    /// What may be the same as each of five items, and as claim 21, which goes to
+    /// an issue of its own (#10639).
+    const HINTS: [(u32, u32); 10] = [
+        (5, 26),
+        (5, 33),
+        (5, 41),
+        (26, 31),
+        (26, 21),
+        (31, 33),
+        (31, 41),
+        (33, 41),
+        (33, 21),
+        (41, 21),
+    ];
+
+    fn hinting() -> Inventory {
+        let kept: [&[u32]; 5] = [&[5], &[26], &[31], &[33], &[41]];
+        let mut groups: Vec<_> = kept.iter().map(|it| (*it, KEEP)).collect();
+        groups.push((&[21], FILE));
+        sorted(&groups, &HINTS)
+    }
+
+    /// A view of each item of [`hinting`] with the line that it needs on claim
+    /// 21, and one on each hinted item, by its name with the first of `hint` in
+    /// front, that says the second.
+    fn hinted(round: &str, view: &str, hint: Option<(&str, &str)>) -> String {
+        let one = |number: u32| {
+            let name = format!("{round}B{number:03}");
+            let mut text = match view {
+                "repair" => repair(&name, "blocking", "keep it"),
+                view => simple(&name, view),
+            };
+            for other in HINTS.iter().filter_map(|(a, b)| match number {
+                it if it == *a => Some(*b),
+                it if it == *b => Some(*a),
+                _ => None,
+            }) {
+                if other == 21 {
+                    text += "same as B021: no\n";
+                } else if let Some((before, says)) = hint {
+                    let _ = writeln!(text, "same as {before}B{other:03}: {says}");
+                }
+            }
+            text
+        };
+        [5, 26, 31, 33, 41].map(one).concat()
+    }
+
+    /// Its reviewer was replaced because it answered the hints too (#10639).
+    #[test]
+    fn a_word_on_a_hinted_item_is_taken_and_decides_nothing() {
+        let settled = |epic: bool, hints: [Option<bool>; 2]| {
+            let (mut talk, round, roles) = if epic {
+                let talk = Talk::grand_from(hinting());
+                (talk, "C1-R1-", vec!["driver", GRAND, PEER])
+            } else {
+                (Talk::new(hinting()), "R1-", vec!["owner", ASTRA])
+            };
+            let mut say = |exchange: u8, last: &str, hint: Option<bool>| {
+                for role in &roles {
+                    let view = if role == roles.last().expect("a role") {
+                        last
+                    } else {
+                        "repair"
+                    };
+                    // The names whole or short, and not all say the same.
+                    let says = if *role == roles[0] { "no" } else { "yes" };
+                    let hint = hint.map(|full| (if full { round } else { "" }, says));
+                    talk.say(role, exchange, &hinted(round, view, hint));
+                }
+            };
+            say(1, "no defect", hints[0]);
+            say(2, "no defect", hints[1]);
+            let told = talk.asked(roles[0], 2).contains("> same as B026: yes");
+            assert_eq!(told, hints[0].is_some(), "the others are shown it");
+            let of = |it: Item| (it.id, it.claims, it.beside, it.disagreement.is_some());
+            let items = if epic {
+                // The driver still has to choose each repair.
+                talk.table().unchosen().expect("discussed")
+            } else {
+                talk.settle().items
+            };
+            items.into_iter().map(of).collect::<Vec<_>>()
+        };
+        for epic in [false, true] {
+            let plain = settled(epic, [None, None]);
+            assert_eq!(plain.len(), 5);
+            for full in [true, false] {
+                for hints in [
+                    [Some(full), Some(full)],
+                    [Some(full), None],
+                    [None, Some(full)],
+                ] {
+                    assert_eq!(settled(epic, hints), plain, "{epic} {hints:?}");
+                }
+            }
+        }
+        let mut agreed = Talk::new(hinting());
+        agreed.say("owner", 1, &hinted("R1-", "no defect", Some(("", "no"))));
+        agreed.say(ASTRA, 1, &hinted("R1-", "no defect", Some(("", "yes"))));
+        assert_eq!(agreed.disputed(), 0, "a hint opens no dispute");
+    }
+
+    #[test]
+    fn a_refusal_names_each_same_as_line_that_is_missing_or_too_many() {
+        let mut talk = Talk::new(hinting());
+        let good = hinted("R1-", "no defect", Some(("R1-", "no")));
+        let wrong = good
+            .replacen("same as B021: no\n", "", 1)
+            // Shown, but not as what may be the same as the first item.
+            .replacen(
+                "same as R1-B026: no\n",
+                "same as B031: no\nsame as B099: yes\n",
+                1,
+            );
+        for role in ["owner", ASTRA] {
+            for why in [
+                "Missing: R1-B026 B021. Too many",
+                "there: R1-B005 B031, R1-B005 B099",
+            ] {
+                talk.refused(role, 1, &wrong, why);
+            }
+            for (line, why) in [
+                (
+                    "same as R1-B026: perhaps",
+                    "`same as B026` is neither yes nor no",
+                ),
+                (
+                    "same as R1-Bprivate: yes",
+                    "begins with no label of the form",
+                ),
+                (
+                    "same as C2-R1-B026: yes",
+                    "begins with no label of the form",
+                ),
+            ] {
+                let wrong = good.replacen("same as R1-B026: no", line, 1);
+                talk.refused(role, 1, &wrong, why);
+            }
+        }
+        let private = good.replacen("same as R1-B026: no", "same as R1-Bprivate: yes", 1);
+        let told = talk.correction(&private);
+        assert!(!told.contains("private"), "{told}");
+    }
+
+    #[test]
+    fn a_long_list_of_wrong_same_as_lines_reaches_the_retry_whole() {
+        let items = 1..=60;
+        let one = |it| simple(&format!("R1-B{it:03}"), "no defect") + "same as B099: yes\n";
+        let told = Talk::kept(60).correction(&items.clone().map(one).collect::<String>());
+        for it in items {
+            assert!(told.contains(&format!("R1-B{it:03} B099")), "{told}");
+        }
+        assert!(!told.contains('…'), "{told}");
+        // No other refusal is without a bound.
+        let text = simple("C1-R1-B001", "no defect") + "known: " + &"x".repeat(1000);
+        let told = Talk::grand().told(GRAND, &text);
+        assert!(told.chars().count() < 700, "{told}");
+        assert!(told.contains("no earlier defect"), "{told}");
+    }
+
+    /// The names that items get are those that a `same as` line is read by.
+    #[test]
+    fn an_item_is_known_by_the_claim_it_is_named_after() {
+        let units = [
+            place().unit,
+            Unit::Epic { cycle: 1 },
+            Unit::Repairs {
+                cycle: 2,
+                check: "late-1".to_owned(),
+            },
+            Unit::Resolution {
+                check: "late-3".to_owned(),
+            },
+            Unit::Closing {
+                check: "late-4".to_owned(),
+            },
+        ];
+        for unit in units {
+            let place = Place { unit, ..place() };
+            let name = item_id(&place, &id(26)).expect("a name");
+            let (before, claim) = led_by(name.as_str()).expect("a claim");
+            assert_eq!(claim, id(26));
+            assert_eq!(format!("{before}{claim}"), name.as_str());
+        }
+    }
+
+    #[test]
+    fn a_request_says_of_each_hint_whether_it_wants_an_answer() {
+        let mut talk = Talk::new(hinting());
+        for exchange in [1, 2] {
+            for role in ["owner", ASTRA] {
+                let text = talk.asked(role, exchange);
+                let count = |part: &str| text.matches(part).count();
+                assert_eq!(count("\nIt may be the same defect as "), 14, "{text}");
+                assert_eq!(count(". That is a hint, and needs no answer.\n"), 14);
+                assert_eq!(
+                    count("That needs an answer: say `same as B021: yes` or `no`"),
+                    3
+                );
+                assert_eq!(count("stays on record and joins nothing"), 1);
+            }
+            if exchange == 1 {
+                talk.say("owner", 1, &hinted("R1-", "no defect", None));
+                talk.say(ASTRA, 1, &hinted("R1-", "repair", None));
+            }
         }
     }
 

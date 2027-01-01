@@ -34,12 +34,13 @@ use larch_core::{
         first_parents::FirstParents,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
-            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
-            CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, JobStep, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, StepEnd, UpdateResult, base64_content, cached_account, is_github_login,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
+            Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
+            Gate, Issue, IssueClosure, IssueText, JobStep, LastEditor, LiftReport, LiftRequest,
+            MergeResult, Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult,
+            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, StepEnd, UpdateResult, base64_content,
+            cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -724,6 +725,39 @@ pub fn change_size_of(pull: &Value) -> Option<ChangeSize> {
         additions: pull.get("additions")?.as_u64()?,
         deletions: pull.get("deletions")?.as_u64()?,
     })
+}
+
+/// Whether `account` opened the PR of a GraphQL answer and made every edit of its
+/// title and description. An edit without an editor, or a page that isn't the last,
+/// is a "no".
+///
+/// # Errors
+/// An answer without the PR or its edits.
+pub fn pull_text_is_of(data: &Value, account: &Account) -> Result<bool, Failure> {
+    let pull = data
+        .pointer("/repository/pullRequest")
+        .filter(|pull| pull.is_object())
+        .ok_or_else(|| failure(FailureKind::NotFound, "GitHub returned no such PR"))?;
+    let is_own = |it: Option<&Value>| {
+        it.and_then(self::account)
+            .is_some_and(|it| it.id == account.id)
+    };
+    let mut is_all = is_own(pull.get("author"));
+    for (list, who) in [("userContentEdits", "editor"), ("timelineItems", "actor")] {
+        let untold = || {
+            failure(
+                FailureKind::Other,
+                format!("GitHub does not say who edited the PR: no `{list}`"),
+            )
+        };
+        let list = pull.get(list).ok_or_else(untold)?;
+        let more = list.pointer("/pageInfo/hasNextPage");
+        let more = more.and_then(Value::as_bool).ok_or_else(untold)?;
+        let nodes = list.get("nodes").and_then(Value::as_array);
+        let mut nodes = nodes.ok_or_else(untold)?.iter();
+        is_all &= !more && nodes.all(|it| is_own(it.get(who)));
+    }
+    Ok(is_all)
 }
 
 /// An issue's text from its GraphQL answer.
@@ -3975,6 +4009,34 @@ impl GitHubRunForge<'_> {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn is_text_of(&self, change: &str, account: &Account) -> Result<bool, Failure> {
+        let (repository, number) = parts(change)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){author{login ... on User{databaseId} ... on Bot{databaseId}} userContentEdits(first:100){pageInfo{hasNextPage} nodes{editor{login ... on User{databaseId} ... on Bot{databaseId}}}} timelineItems(first:100,itemTypes:[RENAMED_TITLE_EVENT]){pageInfo{hasNextPage} nodes{... on RenamedTitleEvent{actor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        pull_text_is_of(&self.graphql(query, variables).await?, account)
+    }
+
+    async fn write_change_text(
+        &self,
+        change: &str,
+        before: &ChangeText,
+        after: &ChangeText,
+    ) -> Result<(), Failure> {
+        let (repository, number) = parts(change)?;
+        let after = after.public()?;
+        let pull = route(&repository, &format!("pulls/{number}"));
+        let now = self.get(&pull).await?;
+        let now = ChangeText {
+            title: text(&now, "title"),
+            description: text(&now, "body"),
+        };
+        now.still(before)?;
+        let body = json!({"title": after.title, "body": after.description});
+        self.json(Method::Patch, &pull, Some(&body))
+            .await
+            .map(|_| ())
     }
 
     async fn branch(&self, project: &str, name: &str) -> Result<Option<Branch>, Failure> {

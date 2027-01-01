@@ -14,7 +14,7 @@ mod review_engine_discussion_tests {
             Place, Revision, Severity, Unit,
         },
     };
-    use crate::implement_epic::sorting::Decision;
+    use crate::implement_epic::{grand_review::private_item, sorting::Decision};
     use Severity::{Blocking, Critical};
     use std::fmt::Write as _;
 
@@ -899,6 +899,42 @@ mod review_engine_discussion_tests {
         assert!(refused.contains("R1-B001 differs"), "{refused}");
         altered.items.clear();
         assert!(talk.table().verify(&altered).is_err());
+    }
+
+    /// A position on the whole item knew each claim of it, so a part that one of them
+    /// is none of is kept as they are.
+    #[test]
+    fn each_part_of_a_kept_item_is_kept() {
+        for kept in [false, true] {
+            let mut inventory = sorted(&[(&[1, 2], KEEP)], &[]);
+            inventory.claims[1].kept = kept;
+            let mut talk = Talk::new(inventory);
+            let part = |claim: u8| {
+                let name = ["R1-B001a", "R1-B001b"][usize::from(claim) - 1];
+                repair(name, "blocking", name) + &format!("split: two causes\nclaims: B00{claim}\n")
+            };
+            talk.say("owner", 1, &(part(1) + &part(2)));
+            talk.say(ASTRA, 1, &repair(ONE, "blocking", "theirs"));
+            let last: String = ["R1-B001a", "R1-B001b"]
+                .map(|item| repair(item, "blocking", "last"))
+                .concat();
+            talk.say("owner", 2, &last);
+            talk.say(ASTRA, 2, &last);
+            let settled = talk.settle();
+            let positions = |record: &RecordRef| {
+                let found = talk.given.iter().find(|it| it.record == *record);
+                Ok(found.expect("known").positions.clone())
+            };
+            let sources = Sources {
+                inventory: &talk.inventory,
+                positions: &positions,
+            };
+            assert_eq!(settled.items.len(), 2);
+            for item in &settled.items {
+                let private = private_item(item, (&settled, &sources), &[]);
+                assert_eq!(private, Ok(kept), "{}", item.id);
+            }
+        }
     }
 
     #[test]

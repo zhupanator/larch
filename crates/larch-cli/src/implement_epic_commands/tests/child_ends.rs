@@ -8,7 +8,9 @@ mod child_ends_tests {
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, verb},
     };
-    use crate::implement_epic_commands::{binding::Pace, looping::record_answer};
+    use crate::implement_epic_commands::{
+        binding::Pace, closing::kept_private, looping::record_answer,
+    };
     use larch_core::implement_epic::{
         brief::lint_filled,
         epic_snapshot::said,
@@ -224,11 +226,50 @@ mod child_ends_tests {
         };
         assert_eq!(row.holds, ["a"]);
         assert!(
-            row.why.contains("rule.md of the step's directory"),
+            row.why.contains(".md of the step's directory"),
             "{}",
             row.why
         );
         assert!(!row.why.contains("attacker") && !row.why.contains("login"));
+    }
+
+    /// So does one of a step that repairs a private finding, in any words, and one whose
+    /// file has a telling name. What is quoted is redacted before it is cut.
+    #[test]
+    fn a_question_on_a_rule_quotes_what_everyone_may_read() {
+        let host = at_work(ForgeKind::GitHub, &["a", "b"]);
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        let text = format!("Allow it\n\n{} {secret} more\n", "x".repeat(570));
+        fs::write(host.step_dir("b").join("rule.md"), text).expect("the rule");
+        answers(&host, "b", "escalate", "escalate: rule rule.md");
+        let file = host.step_dir("a").join("how-to-get-in.md");
+        fs::write(&file, RULE).expect("the rule");
+        fs::write(host.step_dir("a").join("private-C1-R1-F1.md"), "x").expect("private");
+        let line = format!("escalate: rule {}", file.display());
+        answers(&host, "a", "escalate", &line);
+        host.next();
+        let rows = host.run.waiting().expect("rows");
+        let why = |step: &str| {
+            let row = rows.iter().find(|it| it.holds == [step]);
+            row.expect("a question").why.clone()
+        };
+        assert!(!why("b").contains("ghp_"), "{}", why("b"));
+        let kept = why("a");
+        assert!(
+            !kept.contains("login") && !kept.contains("get-in"),
+            "{kept}"
+        );
+        let name = kept
+            .split("machine: ")
+            .nth(1)
+            .and_then(|it| it.split(' ').next());
+        let whole = fs::read_to_string(host.step_dir("a").join(name.expect("a file")));
+        assert_eq!(whole.expect("the change"), RULE);
+        let report = kept_private(&host.run).expect("files");
+        assert!(
+            report.iter().any(|it| it.contains("/a/rule-")),
+            "{report:?}"
+        );
     }
 
     /// What the command can't file stays the session's, with why.

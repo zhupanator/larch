@@ -23,7 +23,7 @@ use larch_core::{
         found::{FoundKind, labels_for},
         phases::mark_of,
         sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
-        table::{StateTable, project_of},
+        table::{StateTable, epic_for, project_of},
     },
     review_engine::{
         claims::Inventory,
@@ -94,8 +94,7 @@ impl By {
                 (format!("while {pr} was reviewed"), "change")
             }
             Self::Epic { what, epic } => {
-                let epic = Some(epic).filter(own).map_or("an epic", String::as_str);
-                (format!("in {what} of {epic}"), "work")
+                (format!("in {what} of {}", epic_for(epic, project)), "work")
             }
         };
         format!("Found {by}: older than that {older}, so not repaired there. The review says:")
@@ -221,7 +220,7 @@ pub async fn file_judged(
 ) -> Verb {
     run.protocol()?;
     let review = review(run, due.inventory)?;
-    let projects = projects(&run.table()?, due.inventory);
+    let projects = projects(&run.table()?, due.inventory, &run.epic());
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
@@ -255,10 +254,12 @@ fn withheld(older: &Older, why: &str) -> String {
     format!("private {round} {}: {why}, so not filed", claim.id)
 }
 
-/// Every project that the epic's steps or the review's revisions are of.
-fn projects(table: &StateTable, inventory: &Inventory) -> Vec<String> {
+/// Every project that the `epic`, its steps or the review's revisions are of.
+fn projects(table: &StateTable, inventory: &Inventory, epic: &str) -> Vec<String> {
     let steps = (table.steps.iter()).flat_map(|step| step.issue.iter().chain(&step.mr));
     let all: BTreeSet<String> = steps
+        .map(String::as_str)
+        .chain([epic])
         .filter_map(|it| project_of(it).map(str::to_owned))
         .chain(inventory.revisions.iter().filter_map(project_read))
         .collect();
@@ -362,7 +363,7 @@ async fn file_one(
         let why = if one.shared {
             "its report holds more than this defect"
         } else {
-            "the epic lands in several projects"
+            "the epic is of several projects"
         };
         lines.push(format!(
             "word {round} {id}: not filed yet, say it for {project} alone, since {why}"

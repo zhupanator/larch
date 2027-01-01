@@ -11,7 +11,7 @@ use super::{
     debugging::hold_run,
     epic_driver,
     recording::StateLock,
-    repair_children::{has_private, keep_text},
+    repair_children::{is_kept_private, keep_text},
     room::{Unfiled, unfiled},
     steps::{add_anomaly, question_reads},
     waitlist::add_row_locked,
@@ -27,7 +27,9 @@ use larch_core::implement_epic::{
     ops::add_step,
     sorting::record::is_private,
     sync::NotChild,
-    table::{ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, list, project_of},
+    table::{
+        ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, epic_for, list, project_of,
+    },
     utc_now,
     waiting::note_holding,
 };
@@ -35,6 +37,9 @@ use larch_core::is_public_comment_of;
 
 use larch_core::redact_issue_text_outbound;
 use std::collections::BTreeMap;
+
+/// How the name begins of a file with work that is not filed, in the step's directory.
+pub(super) const OUTSIDE: &str = "outside-";
 
 /// What the checks before filing settled.
 struct Checked {
@@ -139,7 +144,9 @@ async fn file_outside(
         digest(body)
     );
     let told = format!("{}\n{body}", args.title);
-    if is_private(&told, []) || has_private(run, &args.step)? {
+    let (epic, step) = (run.epic(), step.ok_or("no step")?);
+    let is_kept = is_kept_private(forge, (&epic, Some(run)), (table, step));
+    if is_private(&told, []) || is_kept.await? {
         return kept_outside(run, args, body);
     }
     let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
@@ -160,7 +167,7 @@ async fn file_outside(
         "{}\n\nFound by step {} of {}, and outside that epic.\n\n{marker}\n",
         body.trim(),
         args.step,
-        run.epic()
+        epic_for(&epic, &args.project)
     );
     let target = checked.target.as_deref();
     let (line, _) = file(forge, (run, &own), kind, &redacted(&text)?, target).await?;
@@ -173,7 +180,7 @@ fn kept_outside(run: &Run, args: &FoundArgs, body: &str) -> Verb {
     let text = format!("{}\n\n{}\n", args.title.trim(), body.trim());
     let file = run
         .step_dir(&args.step)?
-        .join(format!("outside-{}.md", digest(&text)));
+        .join(format!("{OUTSIDE}{}.md", digest(&text)));
     write_atomic(&file, &text)?;
     let what = format!(
         "Work that step {} found outside the epic is not filed: it stays on this machine",

@@ -14,6 +14,7 @@ pub mod filing_tests {
         implement_epic::{
             forge::{Account, ForgeKind},
             sorting::record::Words,
+            table::epic_for,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -682,6 +683,36 @@ pub mod filing_tests {
                 assert!(body.contains(&format!("Found while {lib} was")), "{body}");
                 assert!(!body.contains(&app), "{body}");
             }
+        }
+    }
+
+    /// An epic that is tracked in a project of its own counts among the projects, and an
+    /// issue of another one doesn't name it.
+    #[test]
+    fn an_issue_of_another_project_names_no_epic() {
+        let epic = in_one_project(ForgeKind::GitHub);
+        let mut table = epic.world.run.table().expect("table");
+        let own = format!("{}#", epic.names().app);
+        for step in &mut table.steps {
+            for of in step.issue.iter_mut().chain(&mut step.mr) {
+                *of = of.replace(&own, "a/elsewhere#");
+            }
+        }
+        epic.world.run.save_table(&table).expect("table");
+        epic.world.forge.add_project("a/elsewhere");
+        let unit = Unit::Child {
+            step: "s1".to_owned(),
+        };
+        let claims = [("src/a.rs:2", "an old stop", FILE)];
+        let of = ["a/elsewhere#9".to_owned()];
+        let one = round(&epic.world.run.epic(), unit, &of, &claims);
+        let told = send(&epic, &one, None, &[]).expect("told");
+        assert!(told[0].starts_with("word 1 B001: "), "{told:?}");
+        for (project, named) in [("a/elsewhere", false), (epic.names().app, true)] {
+            assert_eq!(
+                epic_for(&epic.world.run.epic(), project).contains('#'),
+                named
+            );
         }
     }
 

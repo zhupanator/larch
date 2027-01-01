@@ -15,10 +15,11 @@ use super::{
     panel::{ROLES, Role},
     position::Positions,
     record::{Record, RecordRef, read, take, write},
-    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
+    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
 };
 use crate::{
     implement_epic::{
+        epic_snapshot::is_kept_private,
         panel_answer::{Fault, no_key_mark},
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
@@ -665,6 +666,14 @@ fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
     ))
 }
 
+/// Whether `value` is a claim that came of what is kept on this machine.
+fn is_kept(value: &serde_json::Map<String, Value>) -> bool {
+    let carried = value.get("carried").and_then(Value::as_array);
+    let mut carried = carried.into_iter().flatten().filter_map(Value::as_str);
+    value.get("kept") == Some(&Value::Bool(true))
+        || carried.any(|it| ItemId::new(it).is_ok_and(|it| is_kept_private(&it)))
+}
+
 /// Whether `value` is a reviewer's judgment on what has no name among the claims, and
 /// about security: on a failed job, a conflict, a demanded check or an obligation. What
 /// was judged is named by others, so only the reviewer's own words count.
@@ -683,7 +692,7 @@ fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
         Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
         Value::Object(all) => {
             if let Some(name) = told_of(all) {
-                if is_sensitive(value) {
+                if is_sensitive(value) || is_kept(all) {
                     claims.insert(name);
                 }
             } else if judged_in_private(all) {

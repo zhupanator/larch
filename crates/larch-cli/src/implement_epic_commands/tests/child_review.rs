@@ -22,6 +22,7 @@ pub mod child_review_tests {
         review_first::{dispatch::NO_JOB, older_waiting},
         round_files,
     };
+    use crate::review_engine_commands::confirming::told_in_private;
     use larch_core::{
         implement_epic::{
             blocks::DurableState,
@@ -1931,15 +1932,19 @@ pub mod child_review_tests {
         child.public();
         let head = child.head();
         let revisions = child.fixed().revisions();
-        TEST_DEMANDS.set(Some(Arc::new(move |_| {
-            Ok(Demands {
-                lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
-                words: Vec::new(),
-                left: Vec::new(),
-                repaired: Vec::new(),
-                revisions: revisions.clone(),
-            })
-        })));
+        let lists = |digest: &str| {
+            let (digest, revisions) = (digest.to_owned(), revisions.clone());
+            TEST_DEMANDS.set(Some(Arc::new(move |_| {
+                Ok(Demands {
+                    lists: vec![("demanded.json".to_owned(), Some(digest.clone()))],
+                    words: Vec::new(),
+                    left: Vec::new(),
+                    repaired: Vec::new(),
+                    revisions: revisions.clone(),
+                })
+            })));
+        };
+        lists("one");
         child.says(
             "codex",
             &format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0\n## lists. fails: an attacker steals the credential"),
@@ -1955,6 +1960,19 @@ pub mod child_review_tests {
             (names.iter()).any(|it| it.starts_with("withheld:confirm-")),
             "{names:?}"
         );
+        // A later word that holds takes nothing back.
+        let place = child.fixed().place;
+        let told = || told_in_private(&child.step_dir(), &place).expect("read");
+        assert!(told());
+        lists("two");
+        assert!(has(&child.first(), "STARTED first-1-"));
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## lists. holds: it is there"),
+        );
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        assert!(told());
         TEST_DEMANDS.set(None);
     }
 

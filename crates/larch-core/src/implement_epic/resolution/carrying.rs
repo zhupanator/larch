@@ -14,7 +14,7 @@ use crate::{
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
         phases::mark_of,
         sorting::record::is_private,
-        table::{one_line, project_of},
+        table::{epic_for, one_line, project_of},
     },
     redact_issue_text_outbound,
     review_engine::{
@@ -333,8 +333,10 @@ impl Operation {
         let own: Vec<Open> = own.cloned().collect();
         let grade = grade(severity(&own));
         let mut text = format!(
-            "The final review of epic {epic} left this harm.\n\nSeverity: {grade}\n\n## What fails\n\n{}\n\n## What you can do\n\n{}\n",
-            note.effect, note.mitigation
+            "The final review of {} left this harm.\n\nSeverity: {grade}\n\n## What fails\n\n{}\n\n## What you can do\n\n{}\n",
+            epic_for(epic, project),
+            note.effect,
+            note.mitigation
         );
         text.push_str(&self.left(of, epic, project));
         let _ = write!(

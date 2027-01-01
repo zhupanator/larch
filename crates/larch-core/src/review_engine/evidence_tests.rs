@@ -423,6 +423,11 @@ mod by_reviewer_tests {
                 r#"{"due": [{"cause": {"item": "R1-B004"}}], "answers": [{"fixed": {"change": "no attacker gets in"}}]}"#,
                 "R1-B004",
             ),
+            // What came of something kept is private in any words.
+            (
+                r#"{"claims": [{"id": "B006", "kept": true, "texts": ["x"]}]}"#,
+                "B006",
+            ),
             // What a reviewer says of a job, a conflict, a demanded check or an
             // obligation has no name of its own.
             (

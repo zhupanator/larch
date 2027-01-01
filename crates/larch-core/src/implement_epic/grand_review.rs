@@ -633,6 +633,11 @@ fn settled_private(
                 if let View::Repair { condition, .. } = &one.view {
                     strings(&json(&sources.condition(condition)?)?, &mut texts);
                 }
+                // On an item that was split later, it can tell of the other parts, and
+                // each part can have its words.
+                if told_in_private(sources.inventory, one.claims.iter().map(|it| &it.claim)) {
+                    return Ok(true);
+                }
             }
         }
     }

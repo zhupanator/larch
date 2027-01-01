@@ -321,6 +321,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             step.head = vec![head('a')];
             table(&run, step);
             lines(waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: run.clone(),
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
@@ -379,6 +380,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             step.head = vec![head('a')];
             table(&run, step);
             let added = lines(waiting_add(&WaitingAddArgs {
+                wall: None,
                 run,
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
@@ -822,6 +824,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     fn ask(run: &Path) {
         table(run, Step::new("s1", StepKind::Issue, None));
         lines(waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.to_path_buf(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),
@@ -1237,6 +1240,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             table(&run, step);
             let ask = |lift: Option<String>| {
                 lines(waiting_add(&WaitingAddArgs {
+                    wall: None,
                     run: run.clone(),
                     kind: "question".to_owned(),
                     reference: "-".to_owned(),

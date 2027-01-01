@@ -393,6 +393,7 @@ mod scheduler_v2_tests {
             }
             let approval = pr(kind, "app", 9);
             lines(steps::waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: world.run.dir.clone(),
                 kind: "approval".to_owned(),
                 reference: approval,

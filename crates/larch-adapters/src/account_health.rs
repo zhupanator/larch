@@ -105,6 +105,24 @@ impl AccountReport {
     }
 }
 
+/// Whether `line`, which begins as [`AccountReport::line`] does, names a state that only a
+/// person ends, who signs in. One that says to try again names none.
+#[must_use]
+pub fn needs_login(line: &str) -> bool {
+    let state = line
+        .strip_prefix("account ")
+        .and_then(|rest| rest.split_once(' '))
+        .map_or("", |(_, rest)| rest);
+    let state = state.split([':', ' ']).next().unwrap_or("");
+    let needing = [
+        AccountHealth::SignedOut,
+        AccountHealth::IdentityMismatch,
+        AccountHealth::Unconfirmed,
+        AccountHealth::Unsupported,
+    ];
+    state == "duplicate-identity" || needing.iter().any(|health| state == health.as_str())
+}
+
 /// The operator's private evidence file.
 #[must_use]
 pub fn evidence_path(variable: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {

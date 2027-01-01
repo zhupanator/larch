@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     approvals::{
         self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
     },
-    blockers::Link,
+    blockers::{Blocker, Link},
     ci::{self, ChangedFile, Check, HeadPipeline},
     ci_absence::{Evidence, Expected, Unshown},
     first_parents::FirstParents,
@@ -1603,6 +1603,31 @@ impl RunForge for FakeRunForge {
         }
         drop(state);
         boxed(Ok(links))
+    }
+
+    fn outside_blockers<'a>(&'a self, epic: &'a str, item: &'a str) -> RunFuture<'a, Vec<Blocker>> {
+        if let Err(failure) = self.check("outside_blockers") {
+            return boxed(Err(failure));
+        }
+        let state = self.state();
+        let Some(blocked) = state.issues.get(item) else {
+            return boxed(Err(not_found(item)));
+        };
+        let mut open = Vec::new();
+        for reference in &blocked.blocked_by {
+            match state.issues.get(reference) {
+                None => open.push(Blocker::hidden()),
+                Some(issue) if issue.open && issue.parent.as_deref() != Some(epic) => {
+                    open.push(Blocker {
+                        reference: reference.clone(),
+                        title: issue.title.clone(),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        drop(state);
+        boxed(Ok(open))
     }
 
     fn every_child<'a>(&'a self, epic: &'a str) -> RunFuture<'a, (Vec<Issue>, Vec<String>)> {

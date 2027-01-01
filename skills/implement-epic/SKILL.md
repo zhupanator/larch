@@ -72,7 +72,7 @@ Act on its first line:
 
 - `working <why>`: the agent still works, or larch can't tell, and nothing ended. Wait as in Step 2. Only when the host or the operator has said that this session's agent ended or never started, run it again with `--ended`.
 - `start <file>`: relay the hand-back's report in a few lines, then go to Step 1's later pass (`loop-start` with the epic alone).
-- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session records the broken one's costs and holds its steps until its agents and jobs have ended, and may ask the operator to confirm that an agent stopped.
+- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session records the broken one's costs and holds its steps until its agents and jobs have ended, and may ask the operator to confirm that a job, or under protocol 2 an agent, stopped.
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
 - `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line and the `terminal` line, which hold only when no question gets an answer: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
 - `stop <blocked|tripwire|denied|limit|cancelled> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends.

@@ -12,10 +12,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
-        binding::Pace,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        approvals::set_test_lift,
+        binding::{Pace, set_test_forge},
+        bindings::{
+            TEST_NEWEST_PROTOCOL, bgjob_registry_root, set_test_env, set_test_var, test_env,
+        },
         checkpoint::start_run,
-        dispatch, epic_driver, outcomes, progress,
+        dispatch, epic_driver,
+        locks::set_test_locks,
+        outcomes, progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -39,6 +44,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -89,24 +95,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
     type Plays = Box<dyn Fn(&[String]) -> Option<i32>>;
 
-    /// The operator answers the only question of `run`, and the session settles it.
-    pub(in super::super) fn operator_answers(run: &Run, looped: &Loop) {
-        let rows = run.waiting().expect("rows");
-        assert_eq!(rows.len(), 1);
-        let of = &rows[0].reference;
-        let words = format!("answer {of}: ask them again");
-        crate::implement_epic_commands::looping::record_answer(
-            &looped.dir(),
-            of,
-            &words,
-            None,
-            &Pace::fake(0),
-        )
-        .expect("the answer");
-        let run = run.dir.display().to_string();
-        verb(&["waiting-settle", "--run", &run, "--reference", of]).expect("settled");
-    }
-
     /// The host of a session: it makes the calls that the command asks for.
     pub(in crate::implement_epic_commands) struct Host {
         pub looped: Rc<Loop>,
@@ -119,8 +107,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
         given: RefCell<Vec<String>>,
+        /// The thread's settings when it was made.
+        pub env: BTreeMap<String, String>,
         /// The lines that `next` has first, as of a red default branch.
-        first: RefCell<Vec<String>>,
+        pub first: RefCell<Vec<String>>,
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
@@ -194,6 +184,17 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             TEST_REPAIRS.set(Some(Arc::new(DefaultBranch::default())));
         }
 
+        /// The thread's next calls are this host's, whose session runs in `pid`, where a
+        /// test has several hosts.
+        pub fn here(&self, pid: i32) {
+            let world = &self.looped.world;
+            set_test_forge(Some(world.forge.clone()));
+            set_test_lift(Some((world.forge.clone(), "forge.test".to_owned())));
+            set_test_locks(Some(world.scratch().join("locks")));
+            set_test_env(Some(self.env.clone()));
+            set_test_var(ENV_CLAUDE_PID, &pid.to_string());
+        }
+
         /// The host of `run`, a session of `looped`.
         pub fn over(looped: Rc<Loop>, run: Run) -> Self {
             Self {
@@ -208,6 +209,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 },
                 root: root(),
                 given: RefCell::default(),
+                env: test_env().expect("the settings"),
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
@@ -312,7 +314,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 if let Some(why) = self.no_job.take() {
                     return Err(why.to_owned());
                 }
-                let registry = self.looped.scratch().join("registry");
+                let registry = bgjob_registry_root();
                 let own = epic_driver::dirs(&self.run).into_iter();
                 let own = own.filter(|(_, own)| own == dir).map(|(key, _)| key).next();
                 let step = || dir.file_name().expect("step").display().to_string();
@@ -368,6 +370,29 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub fn refused(&self, words: &[&str]) -> String {
             let pace = Pace::fake(Self::now());
             self.call_at(&pace, words).expect_err("refused")
+        }
+
+        /// The owner of `step` ends with a PR whose CI runs: `advance` watches it.
+        pub fn leaves_its_check(&self, kind: ForgeKind, step: &str) {
+            let own = format!("{step} own");
+            let n = names(kind);
+            let pr = format!("{}{}7", n.app, n.change);
+            let head = "a".repeat(40);
+            self.looped.world.forge.add_change(&pr, "leaf", &head);
+            let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            let run_name = self.run.dir.file_name().expect("run").to_string_lossy();
+            let made = Transfer::new(
+                (&run_name, step, &own),
+                vec![(pr.clone(), head.clone(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings.concat(),
+            )
+            .expect("transfer");
+            let text = serde_json::to_string(&made).expect("text");
+            fs::write(self.step_dir(step).join(TRANSFER_FILE), text).expect("transfer");
+            self.hand_back(step, "more", "first review", Some((&pr, &head)));
+            self.agent(&format!("id-{step}"), &own, Says::Ended);
         }
 
         /// The agent `id`, described `description`, as the host's records say.
@@ -554,7 +579,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 reference: "q1".to_owned(),
                 holds: vec![step.to_owned()],
                 since: "2026-01-01T00:00:00Z".to_owned(),
-                why: "May it go on?".to_owned(),
+                why: "Wall (order): May it go on?".to_owned(),
             };
             self.run.save_waiting(&[row]).expect("row");
         }
@@ -625,24 +650,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
         // b's owner finishes before its CI: a job of the session goes on, and
         // no owner starts for it.
-        let n = names(kind);
-        let pr = format!("{}{}7", n.app, n.change);
-        let head = "a".repeat(40);
-        host.looped.world.forge.add_change(&pr, "leaf", &head);
-        let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
-        let run_name = host.run.dir.file_name().expect("run").to_string_lossy();
-        let made = Transfer::new(
-            (&run_name, "b", "b own"),
-            vec![(pr.clone(), head.clone(), "main".to_owned())],
-            Vec::new(),
-            "",
-            &headings.concat(),
-        )
-        .expect("transfer");
-        let text = serde_json::to_string(&made).expect("text");
-        fs::write(host.step_dir("b").join(TRANSFER_FILE), text).expect("transfer");
-        host.hand_back("b", "more", "first review", Some((&pr, &head)));
-        host.agent("id-b", "b own", Says::Ended);
+        host.leaves_its_check(kind, "b");
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
         assert_eq!(host.jobs.borrow().started[0].0, "b:advance-1");
@@ -911,7 +919,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         );
         assert_eq!(
             host.after(&["--failed", "a.2", "--why", "no slot"]),
-            "end infrastructure"
+            "end host"
         );
         assert_eq!(host.how("a"), [Some(How::Failed); 2]);
         // Neither brief stands for an agent.
@@ -1042,6 +1050,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let n = names(kind);
         row.mr = vec![format!("{}{}7", n.app, n.change)];
         row.head = vec!["a".repeat(40)];
+        let forge = &host.looped.world.forge;
+        forge.add_change(&row.mr[0], "a", &row.head[0]);
         host.run.save_table(&table).expect("table");
         // Its owner's result is recorded, and the session has settled its lines.
         let dir = host.step_dir("a");
@@ -1516,17 +1526,16 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let again = format!("{repair} 2");
         assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
         host.agent("id-r2", &again, Says::Ended);
+        // And again all the same, after a pause.
         let lines = host.call(&[]);
-        assert_eq!(lines[0], "action judge red-main");
-        let app = names(ForgeKind::GitHub).app;
-        let (root, run) = (root(), host.dir());
-        for line in [
-            format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {app}"),
-            format!("write {app} on a line of its own at the end of {run}/red-main-left"),
-            format!("then session --run {run}"),
-        ] {
-            assert!(lines.contains(&line), "{line}: {lines:?}");
-        }
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert!(
+            lines.iter().any(|it| it.contains("red after 2 repairs")),
+            "{lines:?}"
+        );
+        let later = Pace::fake(Host::now() + 700);
+        let lines = host.call_at(&later, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action start @red-main.3", "{lines:?}");
     }
 
     /// The tries of the loop's earlier sessions count, and one that was never given
@@ -1555,8 +1564,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         host.started("@red-main.2", "id-r", &again);
         host.agent("id-r", &again, Says::Ended);
         let lines = host.call(&[]);
-        assert_eq!(lines[0], "action judge red-main", "{lines:?}");
-        assert!(lines[1].contains("after 2 repairs"), "{lines:?}");
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert!(
+            lines.iter().any(|it| it.contains("red after 2 repairs")),
+            "{lines:?}"
+        );
     }
 
     /// Without the session's process nobody could claim a repair: the session is told,
@@ -1768,7 +1780,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     fn an_unmatched_answer_stops_nobody_else() {
         let host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
         host.ask("b");
-        let row = "/an/earlier/run\tq1\t-\t-\t-\t-\tYes.\tMay it go on?";
+        let row = "/an/earlier/run\tq1\t-\t-\t-\t-\tYes.\tWall (order): May it go on?";
         let answers = host.looped.dir().join("answered.tsv");
         fs::write(&answers, format!("{ANSWERED_HEADER_60}\n{row}\n")).expect("answered");
         assert_eq!(host.next(), "start a.1");
@@ -1940,25 +1952,6 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             assert_eq!(host.next(), "wake a.2");
             assert_eq!(host.how("a"), [Some(How::NoResult), None]);
         }
-    }
-
-    /// A hold of a broken session that the operator was asked about is no work
-    /// to wait for.
-    #[test]
-    fn a_hold_that_was_asked_about_ends_the_session() {
-        let mut host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
-        assert_eq!(host.next(), "start a.1");
-        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
-        host.agent("id-a", "a own", Says::Quiet);
-        host.broken_off_quietly(2);
-        host.read_on();
-        let lines = host.call(&[]);
-        assert_eq!(lines[0], "action end operator", "{lines:?}");
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.starts_with("recovering a session 1 "))
-        );
     }
 
     /// The reply is asked for once, however long something of it may still act.

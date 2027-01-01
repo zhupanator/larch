@@ -43,6 +43,15 @@ pub struct SkillHandback {
     pub request: Option<String>,
 }
 
+/// How the question of a skill's stop begins, before the request it answers.
+const STOPPED: &str = "skill stopped (";
+
+/// Whether `why` is the question of a skill's stop: the rest is in its words.
+#[must_use]
+pub fn is_stop(why: &str) -> bool {
+    why.starts_with(STOPPED)
+}
+
 impl SkillHandback {
     /// The words that begin the question of this stop, and the question: the
     /// request it answers tells it from another stop in the same words
@@ -50,7 +59,7 @@ impl SkillHandback {
     #[must_use]
     pub fn stop(&self) -> Option<(String, String)> {
         let request = self.request.as_ref()?;
-        let begins = format!("skill stopped ({request}): ");
+        let begins = format!("{STOPPED}{request}): ");
         let question = format!("{begins}{}", self.stopped.join(", "));
         (!self.stopped.is_empty()).then_some((begins, question))
     }

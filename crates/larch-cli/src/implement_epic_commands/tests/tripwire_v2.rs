@@ -855,6 +855,7 @@ mod tripwire_v2_tests {
             first.run().write("tripwire", "100.00\n").expect("limit");
             let ask = |run: &Run| {
                 waiting_add(&WaitingAddArgs {
+                    wall: None,
                     run: run.dir.clone(),
                     kind: "question".to_owned(),
                     reference: "-".to_owned(),

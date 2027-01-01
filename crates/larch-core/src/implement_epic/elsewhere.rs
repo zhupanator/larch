@@ -208,6 +208,24 @@ pub fn all(note: &str) -> impl Iterator<Item = Elsewhere> {
     note_parts(note).filter_map(Elsewhere::parse)
 }
 
+/// How [`Standing::Settled`] begins where nobody read the merge yet: the epic's final
+/// review does.
+const LATER: &str = "later-";
+
+/// What settles a merge for the final review to read, by the `question` about it.
+#[must_use]
+pub fn later(question: &str) -> Standing {
+    Standing::Settled(format!("{LATER}{question}"))
+}
+
+/// The questions of the merges in `note` that the final review still reads.
+pub fn unread(note: &str) -> impl Iterator<Item = String> {
+    all(note).filter_map(|entry| match entry.standing {
+        Standing::Settled(by) => by.strip_prefix(LATER).map(str::to_owned),
+        _ => None,
+    })
+}
+
 /// The first one neither shown to be the reviewed change nor settled: while
 /// there is one the step frees nothing.
 #[must_use]

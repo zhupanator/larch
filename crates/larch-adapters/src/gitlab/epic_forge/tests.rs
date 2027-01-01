@@ -5,12 +5,18 @@
 #[cfg(test)]
 mod gitlab_epic_forge_tests {
     use super::super::{GitLabEpicForge, child_reference, epic_reference, item_state};
-    use crate::gitlab::{GitLabClient, GitLabCredentialSource, GlabCredentialSource};
+    use crate::gitlab::{
+        GitLabClient, GitLabCredentialSource, GitLabRunForge, GlabCredentialSource,
+    };
     use larch_core::{
         ExternalProcessRunner,
         epic_forge::{EpicForge, EpicForgeError, EpicForgeErrorKind, ItemCloser, ItemState},
         forge::{EpicChildRef, EpicRef},
         gitlab::{GitLabHost, GitLabTransportPolicy, GitLabWorkItemState},
+        implement_epic::{
+            blockers::{Blocker, HIDDEN},
+            forge::RunForge,
+        },
     };
     use larch_test_support::{
         EpicScenarioWorld, FakeProcessRunner, HttpResponse, HttpResponseBuilder, IssueServiceStub,
@@ -699,6 +705,71 @@ mod gitlab_epic_forge_tests {
             kind(forge.capabilities(&world.project, cancel).await),
             EpicForgeErrorKind::Unavailable
         );
+        stub.finish().expect("stub");
+    }
+
+    /// What `/implement-epic` reads of blocking links (#10673): an epic or a hidden item
+    /// as a blocker keeps neither the children nor the other links from being read.
+    #[tokio::test]
+    async fn a_run_reads_what_blocks_an_epic_or_a_child_from_outside() {
+        let mut seeded = Model::seeded();
+        seeded.hidden.push(208);
+        let (model, stub, client) = start(seeded).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let lifecycle = larch_core::gitlab::GitLabLifecycleConfig::default();
+        let forge = GitLabRunForge::new(&client, lifecycle, &cancellation);
+        let set = |links: &[(u64, u64)]| {
+            model.lock().expect("model").blocked_by = links.to_vec();
+        };
+        let named = |blockers: Vec<Blocker>| -> Vec<String> {
+            blockers.iter().map(Blocker::named).collect()
+        };
+        // The epic g&1 has the children 2, 3 and 4, which is closed.
+        for (item, id) in [("g&1", 101), ("g/p#2", 202)] {
+            set(&[]);
+            let found = forge.outside_blockers("g&1", item).await;
+            assert_eq!(found, Ok(vec![]), "{item}");
+            set(&[(id, 203), (id, 204), (id, 205), (id, 106), (id, 208)]);
+            let found = forge.outside_blockers("g&1", item).await.expect("links");
+            let title = model.lock().expect("model").items[&205].title.clone();
+            let outside = [
+                format!("g/p#5 \"{title}\""),
+                "g&6 \"Parent\"".to_owned(),
+                HIDDEN.to_owned(),
+            ];
+            assert_eq!(named(found), outside, "{item}");
+        }
+        // The blocker of a child is an epic, which is closed, and a hidden item.
+        model
+            .lock()
+            .expect("model")
+            .items
+            .get_mut(&106)
+            .expect("epic")
+            .open = false;
+        set(&[(202, 106), (203, 208), (204, 205)]);
+        let found = forge.outside_blockers("g&1", "g/p#2").await;
+        assert_eq!(found, Ok(vec![]));
+        let links = forge.epic_links("g&1").await.expect("links");
+        let links: Vec<_> = links
+            .iter()
+            .map(|link| (link.issue.as_str(), link.blocker.as_str(), link.open))
+            .collect();
+        assert_eq!(links, [("g/p#2", "g&6", false), ("g/p#3", HIDDEN, true)]);
+        // Neither keeps the epic open once the children are closed.
+        for child in [202, 203] {
+            model
+                .lock()
+                .expect("model")
+                .items
+                .get_mut(&child)
+                .expect("child")
+                .open = false;
+        }
+        assert_eq!(forge.close_epic("g&1").await, Ok(()));
+        assert!(!model.lock().expect("model").items[&101].open);
+        assert!(forge.outside_blockers("g&1", "g/p#77").await.is_err());
+        assert!(forge.outside_blockers("g&77", "g/p#2").await.is_ok());
         stub.finish().expect("stub");
     }
 

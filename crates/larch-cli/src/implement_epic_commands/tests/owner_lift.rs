@@ -232,6 +232,7 @@ mod owner_lift_tests {
         // The session asks the PR's lift question, bound to its agreed head.
         assert_eq!(
             lines(waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: run.dir.clone(),
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
@@ -279,6 +280,7 @@ mod owner_lift_tests {
     /// The session's lift question for `pr`, bound to its agreed head: its ref.
     fn ask_lift(run: &Run, pr: &str, why: &str) -> String {
         let added = lines(waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.dir.clone(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),

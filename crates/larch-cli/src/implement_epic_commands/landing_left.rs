@@ -5,8 +5,8 @@ use super::{
     Run, bindings,
     checkpoint::under_way,
     landing::{
-        MERGE_SENT, landed_lines, note_lifts, proven_landed, reviewed_gate, unchanged_since_asked,
-        unstarted,
+        MERGE_SENT, PR_UNREAD, landed_lines, note_lifts, proven_landed, reviewed_gate,
+        unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -420,7 +420,7 @@ pub(super) async fn reconciled(
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
             Err(error) => {
-                unjudged.get_or_insert_with(|| format!("{pr} can't be read: {error}: land again"));
+                unjudged.get_or_insert_with(|| format!("{pr}{PR_UNREAD}{error}: land again"));
                 continue;
             }
         };

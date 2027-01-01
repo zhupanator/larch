@@ -403,6 +403,10 @@ pub fn start_loop(
     if protocol::keeps_phases(protocol) {
         super::progress::admit(blocks::read_state(&body, &runs)?.as_ref())?;
     }
+    // A loop under way isn't asked again: a person's next start is.
+    if protocol::drives_session(protocol) && (new_loop || site.started_by == StartedBy::Person) {
+        super::outside::admit_epic(site.epic, &body)?;
+    }
     let kept = installation::Start {
         body: &body,
         ..kept

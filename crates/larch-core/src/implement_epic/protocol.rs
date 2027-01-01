@@ -202,6 +202,13 @@ pub const fn keeps_owner(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether the run decides what is no wall itself, and asks the operator nothing else
+/// (#10679).
+#[must_use]
+pub const fn decides_alone(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2

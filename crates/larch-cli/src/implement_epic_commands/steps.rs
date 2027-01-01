@@ -21,7 +21,8 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    already_done, answers, blockers, blocks, brief, capped, caps, chore, draft, elsewhere,
+    already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
+    elsewhere,
     forge::{ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
@@ -44,7 +45,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -644,10 +645,10 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 
 /// The refusal of a note the description's redaction would change: a rule in
 /// it would reach the next session in other words than the operator's.
-pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, ask the operator for wording that can be published";
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, ask the operator for wording that can be published, or from protocol 3 on leave those words out and say that they aren't shown";
 
 /// Refuse a note the description's redaction would change.
-fn check_note(note: &str) -> Result<(), String> {
+pub(super) fn check_note(note: &str) -> Result<(), String> {
     if redact_issue_description_outbound(note).is_ok_and(|text| text == note) {
         Ok(())
     } else {
@@ -789,27 +790,44 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
-    let unstartable = super::session_requests::unstartable(run, &table)?;
+    let mut unstartable = super::session_requests::unstartable(run, &table)?;
     let repaired = super::session_requests::repaired(run, &table);
-    let (mut lines, held_back) = scheduler::pass(scheduler::Inputs {
-        unstartable: &unstartable,
-        repaired: &repaired,
-        recovering: &recovering,
-        unfinished: &unfinished,
-        table: &table,
-        waiting: &waiting,
-        running: &running,
-        agents: settings.agents,
-        draining: run.drains(),
-        no_skill_steps: run.exists("no-skill-steps"),
-        handed_back: &handed_back,
-        scripted: &scripted,
-        operations: &operations,
-        caps: &caps,
-        limit: limit
-            .as_ref()
-            .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
-    })?;
+    let looks_outside = protocol::drives_session(table.protocol);
+    let (mut looked, mut outside) = (BTreeSet::new(), Vec::new());
+    let (mut lines, held_back) = loop {
+        let passed = scheduler::pass(scheduler::Inputs {
+            unstartable: &unstartable,
+            repaired: &repaired,
+            recovering: &recovering,
+            unfinished: &unfinished,
+            table: &table,
+            waiting: &waiting,
+            running: &running,
+            agents: settings.agents,
+            draining: run.drains(),
+            no_skill_steps: run.exists("no-skill-steps"),
+            handed_back: &handed_back,
+            scripted: &scripted,
+            operations: &operations,
+            caps: &caps,
+            limit: limit
+                .as_ref()
+                .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
+        })?;
+        // Others get the places of the steps that something outside the epic blocks.
+        let kept = if looks_outside {
+            super::outside::kept_back(run, &table, &passed.0, &mut looked)
+        } else {
+            Vec::new()
+        };
+        if kept.is_empty() {
+            break passed;
+        }
+        unstartable.extend(kept.iter().map(|kept| kept.step.clone()));
+        outside.extend(kept);
+    };
+    super::outside::note(run, &outside)?;
+    held.extend(outside.into_iter().map(|kept| kept.line));
     for note in capped::changes(&run.read("log.md"), &held_back) {
         run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
     }
@@ -914,7 +932,7 @@ pub(super) fn at_current_heads(
         return Ok(step);
     }
     let names = super::file_names(dir);
-    if step.state == StepState::Todo && has_predecessor(&step, &names, &step_log(dir)) {
+    if step.state == StepState::Todo && has_predecessor(&step, &names, &step_log(run, dir)?) {
         step.state = StepState::Doing;
     }
     if !matches!(step.state, StepState::Doing | StepState::Review) {
@@ -1536,7 +1554,7 @@ fn owner_number(
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(u32, Option<String>), String> {
-    let log = step_log(dir);
+    let log = step_log(&Run::open(&args.run)?, dir)?;
     let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
     if let Some(start) = start {
         if values.contains_key("start_line") {
@@ -1554,8 +1572,14 @@ fn owner_number(
     Ok((number, line))
 }
 
-fn step_log(dir: &Path) -> String {
-    fs::read_to_string(dir.join("log.md")).unwrap_or_default()
+/// The step's log, without what the run decided by itself.
+fn step_log(run: &Run, dir: &Path) -> Result<String, String> {
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    Ok(if protocol::decides_alone(run.protocol()?) {
+        brief::undecided(&log)
+    } else {
+        log
+    })
 }
 
 /// Whether an owner of `step` was at work before, by its state, or by the
@@ -2653,7 +2677,14 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
     if let Some(pr) = &args.lift {
         return super::lifting::add(&run, kind, args, pr, &Pace::real());
     }
-    super::waitlist::waiting_add(&run, kind, args)
+    if protocol::decides_alone(run.protocol()?) && kind == WaitingKind::Question {
+        let wall = args.wall.as_deref().ok_or(
+            "waiting-add: the operator is asked at a wall alone: name it with --wall, or decide with `settle-alone`",
+        )?;
+        let why = deciding::at_wall(wall, &args.why)?;
+        return super::waitlist::waiting_add(&run, kind, args, &why);
+    }
+    super::waitlist::waiting_add(&run, kind, args, &args.why)
 }
 
 /// Check an `author` row: its ref is a PR in the epic's forge's
@@ -2754,6 +2785,31 @@ pub fn settle_two(
     withdrawn: Option<&str>,
     pace: &Pace,
 ) -> Verb {
+    settle_after(run, reference, (given, withdrawn), pace, None)
+}
+
+/// [`settle_two`] of a question that the run decides by itself (#10679): what follows from
+/// that is done `first`, under the same ledger lock, so that no answer comes between.
+///
+/// # Errors
+/// As [`settle_two`] and `first`, and, with nothing done, where the operator has answered.
+pub(super) fn settle_undecided(
+    run: &Run,
+    reference: &str,
+    why: &str,
+    pace: &Pace,
+    first: &dyn Fn() -> Result<(), String>,
+) -> Verb {
+    settle_after(run, reference, (None, Some(why)), pace, Some(first))
+}
+
+fn settle_after(
+    run: &Run,
+    reference: &str,
+    (given, withdrawn): (Option<&str>, Option<&str>),
+    pace: &Pace,
+    first: Option<&dyn Fn() -> Result<(), String>>,
+) -> Verb {
     let row = run
         .waiting()?
         .into_iter()
@@ -2762,24 +2818,35 @@ pub fn settle_two(
     settle_reads(run)?;
     let now = utc_now();
     let asks = answerable(row.kind);
+    let read = |now: &WaitingRow| {
+        now.reference == reference
+            && now.kind == row.kind
+            && now.why == row.why
+            && now.since == row.since
+    };
+    let changed =
+        || format!("waiting-settle: `{reference}` changed while it was settled; nothing settled");
     // Under the ledger lock when an answer may settle the row, the state
     // lock is taken second, and the row is read again under it.
     let settle = |answer: Option<&str>,
                   used: &dyn Fn() -> Result<(), String>|
      -> Result<WaitingRow, String> {
+        if let Some(first) = first {
+            if answer.is_some() {
+                return Err(format!(
+                    "the operator answered {reference}: act on that, and `waiting-settle` it"
+                ));
+            }
+            if !run.waiting()?.iter().any(&read) {
+                return Err(changed());
+            }
+            first()?;
+        }
         let lock = StateLock::take(run, reference)?;
         let mut rows = run.waiting()?;
         let mut parked = settle_reads(run)?;
-        let read = |now: &&WaitingRow| {
-            now.reference == reference
-                && now.kind == row.kind
-                && now.why == row.why
-                && now.since == row.since
-        };
-        if !rows.iter().any(|now| read(&now)) {
-            return Err(format!(
-                "waiting-settle: `{reference}` changed while it was settled; nothing settled"
-            ));
+        if !rows.iter().any(&read) {
+            return Err(changed());
         }
         if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(
@@ -2813,7 +2880,8 @@ pub fn settle_two(
         // short is made again, and writes only what is missing.
         super::waitlist::log_missing(run, &logs, &row.since)?;
         if answer.is_some() {
-            settle_elsewhere(run, &row)?;
+            let by = elsewhere::Standing::Settled(row.reference.clone());
+            settle_elsewhere(run, &row, &by)?;
         }
         keep_count(run, reference)?;
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
@@ -2847,9 +2915,13 @@ pub fn settle_two(
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
-/// Keep that the operator's answer to `row` settled the merge at another head
-/// it asked about (#9788), before the row that holds the step leaves the list.
-fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
+/// Keep that the merge at another head which `row` asked about is settled as `by` says
+/// (#9788), before the row that holds the step leaves the list.
+pub(super) fn settle_elsewhere(
+    run: &Run,
+    row: &WaitingRow,
+    by: &elsewhere::Standing,
+) -> Result<(), String> {
     let mut table = run.table()?;
     let mut changed = false;
     for step in &mut table.steps {
@@ -2858,7 +2930,7 @@ fn settle_elsewhere(run: &Run, row: &WaitingRow) -> Result<(), String> {
         });
         if let Some(merge) = asked.filter(|_| row.holds.contains(&step.name)) {
             let settled = elsewhere::Elsewhere {
-                standing: elsewhere::Standing::Settled(row.reference.clone()),
+                standing: by.clone(),
                 ..merge
             };
             step.note = settled.noted(&step.note);

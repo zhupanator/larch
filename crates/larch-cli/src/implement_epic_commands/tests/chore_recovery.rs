@@ -4,11 +4,12 @@
 #[cfg(test)]
 mod chore_recovery_tests {
     use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::bindings::{TEST_NEWEST_PROTOCOL, set_test_var};
     use crate::implement_epic_commands::scripted::run_chore;
     use larch_core::implement_epic::{
-        chore,
+        chore, deciding,
         forge::{AccessTier, Account, Branch, ChangeState, Comment, ForgeKind},
-        table::{StateTable, Step, StepKind},
+        table::{StateTable, Step, StepKind, WaitingRow},
     };
     use larch_test_support::{CallHook, FakeRunForge};
 
@@ -484,6 +485,18 @@ mod chore_recovery_tests {
                 ["uncertain 1", "uncertain 2", "uncertain 3", "chore s1"],
                 "{text}"
             );
+            // Where the run decides alone, that is read again after a pause.
+            let run = &chore.world.run;
+            run.write("protocol", "3\n").expect("protocol 3");
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            chore.fail("comments", 0);
+            block_on(run_chore(chore.world.dyn_forge(), run, "s1")).expect("held");
+            let rows = run.waiting().expect("rows");
+            let passes = |row: &WaitingRow| deciding::is_passing(&row.why);
+            assert!(rows.iter().any(passes), "{rows:?}");
+            run.save_waiting(&[]).expect("none");
+            run.write("protocol", "2\n").expect("protocol 2");
+            set_test_var(TEST_NEWEST_PROTOCOL, "2");
             assert_eq!(chore.calls(""), written);
             assert_eq!(chore.run().0[0], "adopted 1");
             chore.assert_whole();

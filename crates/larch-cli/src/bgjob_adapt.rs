@@ -47,6 +47,8 @@ use nix::{
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 
+/// Says that the fingerprint names the whole request.
+pub const REUSE_RECOVERED_FLAG: &str = "--reuse-recovered-result";
 const DESIGN_SESSION_ENV_KEYS: &[&str] = &[
     "DESIGN_TMPDIR",
     "SESSION_TMPDIR",
@@ -301,7 +303,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<ParsedArguments, String> {
             "--replace-completed-result" if inline.is_none() => {
                 parsed.replace_completed_result = true;
             }
-            "--reuse-recovered-result" if inline.is_none() => {
+            REUSE_RECOVERED_FLAG if inline.is_none() => {
                 parsed.reuse_recovered_result = true;
             }
             _ => return Err("invalid-input".to_owned()),

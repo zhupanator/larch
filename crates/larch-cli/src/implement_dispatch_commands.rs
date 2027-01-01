@@ -12,20 +12,20 @@ use std::{
 
 use larch_adapters::{
     GixRepository, SystemProcessIdentityHost,
-    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_abandoned_entry},
+    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_claimed_slot},
 };
 use larch_core::{
     CHECKS_TERMINAL_ACTIONS, ChildEnvironment, CommentPolicy, DuplicateInputPolicy,
     DuplicatePolicy, ExternalProgram, KvDocument, LarchProgram, ParseOptions, ProcessError,
     ProcessErrorKind, ProcessIdentityHost, ProcessOutput, ProcessRequest, ProcessStatus,
-    RecoveryPorcelainInputs, RegistryEntry, StatusOptions, bgjob_dir, compute_recovery_paths,
-    ensure_under,
+    RecoveryPorcelainInputs, RegistryRow, SlotLock, StatusOptions, bgjob_dir,
+    compute_recovery_paths, ensure_under,
     implement::{
         ChecksIdentityError, ChecksInputIdentity, checks_run_relevant_args,
         classify_completed_result, classify_live_seed, identities_match, parse_porcelain_z,
         session_repo_root, sha256_file,
     },
-    job_is_gone, owner_pid_candidate, private_atomic_write, read_for, resolve_run_id,
+    job_is_gone, owner_pid_candidate, private_atomic_write, read_for_at, resolve_run_id,
     resolve_step_and_budget, resolve_tmpdir_path, result_env_path, validate_merge_result_env,
     write_bytes_atomic,
 };
@@ -34,6 +34,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     argparse_compat::{ParsedCommandLine, choice_error, parse_required_with_help, usage_error},
+    bgjob_adapt::REUSE_RECOVERED_FLAG,
     checks_identity_commands::{live_identity, validate_repo_root},
     child_process::{bounded_request_in, run_bounded_detailed},
     implement_child_seam::resolve_plugin_root,
@@ -569,7 +570,7 @@ pub fn run_bgjob_adapt_with_owner(
     if !input_fingerprint.is_empty() {
         argv.extend(["--input-fingerprint".into(), input_fingerprint.into()]);
         if replace_completed_result {
-            argv.push("--reuse-recovered-result".into());
+            argv.push(REUSE_RECOVERED_FLAG.into());
         }
     }
     argv.extend([
@@ -829,27 +830,35 @@ pub fn prepare_checks_rejoin(
     merge_env: &Path,
     identity: &LaunchIdentity,
 ) -> Result<(), String> {
-    let row = read_for(tmpdir, step, None)
-        .ok()
-        .and_then(|(registry, entry)| Some((registry, entry?)));
+    // A unit test has no home, and so no registry of its own.
+    let root = cfg!(test).then(|| env::temp_dir().join("registry"));
+    let found = read_for_at(tmpdir, step, None, root.as_deref()).map_err(|e| e.to_string())?;
     let host = SystemProcessIdentityHost::new();
-    prepare_rejoin_of(&host, row, tmpdir, step, merge_env, identity)
+    prepare_rejoin_of(&host, found, tmpdir, step, merge_env, identity)
 }
 
-/// [`prepare_checks_rejoin`] with the step's registry row, if it has one.
+/// [`prepare_checks_rejoin`] with the step's registry path and what is there.
 fn prepare_rejoin_of(
     host: &dyn ProcessIdentityHost,
-    row: Option<(PathBuf, RegistryEntry)>,
+    (registry, row): (PathBuf, RegistryRow),
     tmpdir: &Path,
     step: &str,
     merge_env: &Path,
     identity: &LaunchIdentity,
 ) -> Result<(), String> {
     let result_env = result_env_path(tmpdir, step).map_err(|e| e.to_string())?;
+    let entry = match row {
+        RegistryRow::Present(entry) => Some(entry),
+        RegistryRow::Missing => None,
+        // It may be of finished checks, or of some that still run.
+        RegistryRow::Unreadable => {
+            return Err(format!("unreadable registry row: {}", registry.display()));
+        }
+    };
     // A job that could not be checked may still run, so it counts as live.
-    if row
+    if entry
         .as_ref()
-        .is_some_and(|(_, entry)| !job_is_gone(host, entry))
+        .is_some_and(|entry| !job_is_gone(host, entry))
     {
         let (seed, _) = classify_seed(identity, merge_env)?;
         if seed != "matching" {
@@ -865,13 +874,15 @@ fn prepare_rejoin_of(
     }
     // Finished checks of a dead daemon have their outcome in the envelope only,
     // so they are published, and then judged like any result, before it goes.
-    if let Some((registry, entry)) = &row {
+    if let Some(entry) = &entry {
         let request = RecoveryRequest {
             caller: "checks-rejoin",
             context: "checks-daemon-dead",
             until: None,
         };
-        match recover_abandoned_entry(host, registry, entry, request) {
+        // Another recovery of the job may have the slot: wait for its end.
+        let slot = SlotLock::acquire(&registry).map_err(|e| e.to_string())?;
+        match recover_claimed_slot(host, &slot, entry, request) {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}
             BgjobRecoveryOutcome::Busy => return Err("checks job is being recovered".into()),
             BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {
@@ -1374,7 +1385,9 @@ mod tests {
         session_key, status_byte, stdout_is_merge_rows, terminal_action_in_output, unlink_safe,
         worker_deadline,
     };
-    use larch_core::{ChangeKind, ProcessOutput, ProcessStatus, write_entry_at};
+    use larch_core::{
+        ChangeKind, ProcessOutput, ProcessStatus, RegistryRow, SlotLock, write_entry_at,
+    };
     use larch_test_support::{FakeProcessHost, GitFixture, GitRepository, fake_registry_entry};
     use std::{
         ffi::{OsStr, OsString},
@@ -1633,8 +1646,8 @@ mod tests {
 
     /// The checks ended and wrote `merged`, and then their daemon died. What of
     /// it a second launch of the step leaves: the result, the merge envelope and
-    /// the registry row.
-    fn rejoin_finished_checks(merged: &str, worker_status: &str) -> [Option<String>; 3] {
+    /// the registry row. And whether that launch goes on.
+    fn rejoin_finished_checks(merged: &str, worker_status: &str) -> ([Option<String>; 3], bool) {
         let (repository, root) = (git_repository(), TempDir::new().expect("temp"));
         let step = "implement-step3-checks";
         let mut entry = fake_registry_entry(root.path(), "run-1", step);
@@ -1648,8 +1661,15 @@ mod tests {
         let files = [entry.result_env.clone(), merge.clone(), row.clone()];
         let host = FakeProcessHost::new(&[]);
         let launch = live(repository.root());
-        let _ = prepare_rejoin_of(&host, Some((row, entry)), &tmp, step, &merge, &launch);
-        files.map(|file| fs::read_to_string(file).ok())
+        // A reap of another session has the slot for a moment.
+        let held = SlotLock::acquire(&row).expect("slot");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(held);
+        });
+        let found = (row, RegistryRow::Present(Box::new(entry)));
+        let goes_on = prepare_rejoin_of(&host, found, &tmp, step, &merge, &launch).is_ok();
+        (files.map(|file| fs::read_to_string(file).ok()), goes_on)
     }
 
     #[test]
@@ -1661,7 +1681,8 @@ mod tests {
         };
         let repository = git_repository();
         let present = live(repository.root());
-        let [result, _, row] = rejoin_finished_checks(&rows(&present), ended);
+        let ([result, _, row], goes_on) = rejoin_finished_checks(&rows(&present), ended);
+        assert!(goes_on);
         let result = result.expect("the recovered result");
         assert!(result.starts_with("BGJOB_RC=0\n"), "{result}");
         assert!(result.contains(&rows(&present)), "{result}");
@@ -1674,14 +1695,38 @@ mod tests {
         };
         assert_eq!(
             rejoin_finished_checks(&rows(&other), ended),
-            [const { None }; 3]
+            ([const { None }; 3], true)
         );
 
         // What can't be recovered stays for a later attempt.
-        let [result, merge, row] = rejoin_finished_checks(&rows(&present), "damaged\n");
+        let ([result, merge, row], goes_on) = rejoin_finished_checks(&rows(&present), "damaged\n");
+        assert!(!goes_on);
         assert_eq!(result, None);
         assert_eq!(merge, Some(rows(&present)));
         assert!(row.is_some());
+        clear_hooks();
+    }
+
+    /// A row that can't be read may be of finished checks, whose outcome only
+    /// the merge envelope has.
+    #[test]
+    fn checks_of_an_unreadable_row_keep_their_files() {
+        clear_hooks();
+        let (repository, root) = (git_repository(), TempDir::new().expect("temp"));
+        let step = "implement-step3-checks";
+        let tmp = root.path().canonicalize().expect("root");
+        fs::create_dir(tmp.join("bgjob")).expect("bgjob");
+        let merge = tmp.join(format!("bgjob/{step}.merge.env"));
+        fs::write(&merge, "NEXT_ACTION=continue\n").expect("merge");
+        let result = tmp.join(format!("bgjob/{step}.result.env"));
+        fs::write(&result, "STEP=other\n").expect("result");
+        let host = FakeProcessHost::new(&[]);
+        let found = (tmp.join("row.env"), RegistryRow::Unreadable);
+        let launch = live(repository.root());
+        let error = prepare_rejoin_of(&host, found, &tmp, step, &merge, &launch)
+            .expect_err("nothing may start");
+        assert!(error.contains("row.env"), "{error}");
+        assert!(merge.exists() && result.exists());
         clear_hooks();
     }
 

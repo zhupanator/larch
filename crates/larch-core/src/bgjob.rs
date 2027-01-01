@@ -51,6 +51,8 @@ pub const BGJOB_COMPLETION_ENV_SUFFIX: &str = ".completion.env";
 pub const BGJOB_COMPLETION_STAGE_SUFFIX: &str = ".completion-stage.env";
 /// Daemon-startup marker suffix.
 pub const BGJOB_STARTUP_ENV_SUFFIX: &str = ".startup.env";
+/// Why a row of a job that is gone is still there.
+pub const BGJOB_UNLINK_FAILED: &str = "registry-unlink-failed";
 /// Input-fingerprint sidecar suffix.
 pub const BGJOB_INPUT_FP_SUFFIX: &str = ".input-fp";
 /// Durable worker-completion witness suffix.
@@ -1869,6 +1871,11 @@ pub fn unlink_entry(path: &Path) -> std::io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
+    }
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+        Ok(_) => return Err(std::io::Error::other("the registry row is there again")),
     }
     let _ = fs::remove_file(stop_evidence_path(path));
     Ok(())
@@ -3931,13 +3938,12 @@ mod tests {
             job.child = live_identity(12);
             let row = write_entry_at(&job, Some(&registry)).expect("row");
             let text = fs::read_to_string(&row).expect("text");
-            fs::write(&row, "RUN_ID=run-1\n").expect("damaged row");
-            // The listing reads the row of another run next, and meanwhile the
-            // first is whole again.
-            job.run_id = "run-2".to_owned();
-            job.stdout_log = job.log_dir.join("other.stdout.log");
+            let damaged = text.replace("BUDGET_S=30\n", "BUDGET_S=\n");
+            assert_ne!(damaged, text);
             fs::write(&job.stdout_log, "").expect("log");
-            write_entry_at(&job, Some(&registry)).expect("the other row");
+            fs::write(&row, damaged).expect("damaged row");
+            assert!(read_entry(&row).is_none());
+            // The listing has the damaged text when it looks at the row's log.
             let heal = move || fs::write(&row, text).expect("whole row");
             AFTER_SEEN.set(Some((job.stdout_log.clone(), Box::new(heal))));
             let host = LivenessHost {

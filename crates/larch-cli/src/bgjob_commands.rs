@@ -28,13 +28,13 @@ use larch_core::{
     BGJOB_DAEMON_EXIT_KEY, BGJOB_DAEMON_SIGNAL_KEY, BGJOB_LOG_TAIL_BYTES, BGJOB_RC_KEY,
     BGJOB_RC_ORPHANED, BGJOB_RC_STOPPED, BGJOB_RC_TIMEOUT, BGJOB_STATUS_DEAD, BGJOB_STATUS_DONE,
     BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED, BGJOB_STATUS_WAIT, BGJOB_STDERR_TAIL_KEY,
-    BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
-    BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
-    ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
-    MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions, ProcessBirthIdentity,
-    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, RegistryScan,
-    SlotLock, StrandedEntry, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir,
-    child_liveness, clear_completion_residue, collect_process_group_members_checked,
+    BGJOB_STDOUT_TAIL_KEY, BGJOB_UNLINK_FAILED, BGJOB_WAIT_DEFAULT_CHUNK_S,
+    BGJOB_WAIT_HARD_DEADLINE_GRACE_S, BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError,
+    DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec,
+    JobStopRequest, LaunchGate, MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions,
+    ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow,
+    RegistryScan, SlotLock, StrandedEntry, ValidationResult, bgjob_dir, check_monitor_liveness,
+    checked_dir, child_liveness, clear_completion_residue, collect_process_group_members_checked,
     daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
     entry_stop_grace, epic_stop_grace_from_env, epoch_now, finish_completion_transaction,
     is_epic_command, is_same_job, job_budget, job_groups, log_paths, log_tail_bytes, merge_rows,
@@ -617,9 +617,6 @@ pub fn status(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Why a row of a job that is gone is still there.
-const UNLINK_FAILED: &str = "registry-unlink-failed";
-
 /// A row that a reap kept though no live daemon has it.
 #[derive(Debug, Eq, PartialEq)]
 struct KeptRow {
@@ -820,7 +817,7 @@ fn reap_unread(
     match unlink_entry(path) {
         Ok(()) => Ok(true),
         Err(error) => Err(KeptRow::telling(
-            UNLINK_FAILED,
+            BGJOB_UNLINK_FAILED,
             path,
             &format!("its job is gone, but the row can't be removed ({error})"),
             "make it removable, then run `larch.sh bgjob reap` again",
@@ -1951,7 +1948,7 @@ fn teardown_registered_startup(
     match teardown {
         Ok(()) => {
             if let Err(error) = unlink_entry(registry) {
-                append_teardown_diagnostic(spec, UNLINK_FAILED, &one_line(&error));
+                append_teardown_diagnostic(spec, BGJOB_UNLINK_FAILED, &one_line(&error));
             }
             if let Some(startup) = startup {
                 let _ = fs::remove_file(startup);
@@ -2222,7 +2219,7 @@ fn monitor(
         let _ = remove_result_residue(&path);
     }
     if let Err(error) = unlink_entry(registry) {
-        append_teardown_diagnostic(spec, UNLINK_FAILED, &one_line(&error));
+        append_teardown_diagnostic(spec, BGJOB_UNLINK_FAILED, &one_line(&error));
     }
     Ok(())
 }

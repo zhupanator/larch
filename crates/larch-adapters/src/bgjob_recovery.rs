@@ -1,15 +1,15 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BGJOB_RC_STOPPED, BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim,
-    RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock, claim_recovery,
-    clear_completion_residue, completion_result_is_visible, ensure_under, entry_stop_grace,
-    epoch_now, finish_completion_transaction, is_same_job, job_groups, merge_rows, ordered_rows,
-    ordinary_stop_grace, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
-    read_completion_transaction, read_confined_regular_tail, read_confined_result_env,
-    read_merge_result_env, read_row, recovery_claim_entry_path, release_recovery_claim,
-    render_rows, result_rows, startup_env_path, stop_is_requested, unlink_entry,
-    worker_status_path,
+    BGJOB_RC_STOPPED, BGJOB_UNLINK_FAILED, BgjobError, JobStopRequest, ParseOptions,
+    ProcessIdentityHost, RecoveryClaim, RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock,
+    claim_recovery, clear_completion_residue, completion_result_is_visible, ensure_under,
+    entry_stop_grace, epoch_now, finish_completion_transaction, is_same_job, job_groups,
+    merge_rows, ordered_rows, ordinary_stop_grace, parse_single_kv_row, phase_barrier,
+    prepare_completion_transaction, read_completion_transaction, read_confined_regular_tail,
+    read_confined_result_env, read_merge_result_env, read_row, recovery_claim_entry_path,
+    release_recovery_claim, render_rows, result_rows, startup_env_path, stop_is_requested,
+    unlink_entry, worker_status_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -502,7 +502,7 @@ fn unlink_claimed_entry(
             BgjobRecoveryOutcome::Recovered
         }
     } else {
-        failed(entry, context, "registry-unlink-failed".to_owned())
+        failed(entry, context, BGJOB_UNLINK_FAILED.to_owned())
     }
 }
 

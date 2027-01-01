@@ -7,15 +7,18 @@ pub(super) mod epic_check_tests {
     };
     use crate::{
         implement_epic_commands::{
-            GrandReviewArgs, Run, Verb,
+            GrandReviewArgs, Run, StepOnlyArgs, Verb,
             binding::Pace,
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, works},
             epic_driver::{dir, open, position, review_at, stand_file, standing, take},
             epic_resolution,
             epic_snapshot::{cycle_dir, folder, of_cycle},
+            fell_short::{By, refusal, tell_owner},
             programs::set_test_programs,
             progress,
+            session_requests::{requests_of, save},
+            steps::{record, step_op},
         },
         review_engine_commands::{
             driving::Brought,
@@ -29,16 +32,19 @@ pub(super) mod epic_check_tests {
     };
     use larch_core::{
         implement_epic::{
+            advance::HEADINGS,
             epic_snapshot::{
                 Missing, Pinned, Snapshot,
                 map::{Answer, Judged},
                 tree_name,
             },
-            forge::ForgeKind,
+            forge::{ForgeKind, RunForge as _},
             going_on::{Action, check_place},
             grand_driver::asked_in,
             grand_review::Finding,
+            ops::Op,
             phases::{Phase, Position},
+            requests::{Cause, Request},
             resolution::{Event, Harm, Resolution},
             settings::Settings,
             table::{Step, StepKind, StepState},
@@ -75,6 +81,8 @@ pub(super) mod epic_check_tests {
         pub judge: fn() -> Brought,
         /// The calls so far.
         launched: Mutex<Vec<String>>,
+        /// What the checkers were told.
+        briefs: Mutex<Vec<String>>,
         /// How many of the next calls are answered, and how many after them fail.
         away: Mutex<(usize, usize)>,
         /// The clock of the jobs.
@@ -109,6 +117,7 @@ pub(super) mod epic_check_tests {
                 new: "",
                 judge: kept,
                 launched: Mutex::default(),
+                briefs: Mutex::default(),
                 away: Mutex::default(),
                 pace: Pace::fake(1_000_000),
             };
@@ -175,7 +184,7 @@ pub(super) mod epic_check_tests {
             let app = self.epic.app();
             let main = self.epic.repo(app).join("src/a.rs");
             let there = tree_name(app, "main");
-            let (launched, away) = (&self.launched, &self.away);
+            let (launched, away, briefs) = (&self.launched, &self.away, &self.briefs);
             check_at(
                 &self.args(),
                 &|trees, begin, lost, act| {
@@ -194,6 +203,9 @@ pub(super) mod epic_check_tests {
                             if call.duty != Duty::Check {
                                 return Ok(agrees(call, stage));
                             }
+                            let told = fs::read_to_string(stage.join("answers.md"));
+                            let told = told.expect("the answers");
+                            briefs.lock().expect("briefs").push(told);
                             let code = trees(call)?.join(&there).join("src/a.rs");
                             let read = |path: &Path| fs::read_to_string(path).expect("code");
                             assert_eq!(read(&code), read(&main));
@@ -598,10 +610,9 @@ pub(super) mod epic_check_tests {
         run.save_table(&table).expect("saved");
     }
 
-    /// Acceptance 7, 8 and 9: a repair that fell short is a finding of the check. The
-    /// next cycle searches while it is filed again, and neither waits.
-    #[test]
-    fn a_failed_repair_is_filed_beside_the_next_round() {
+    /// An epic whose repair fell short, which is a finding of the check. The next cycle
+    /// searched while it was filed again, and neither waited. The new child.
+    fn fallen_short() -> (Reviewed, Step) {
         let mut epic = Reviewed::new();
         epic.repaired();
         epic.holds = false;
@@ -636,7 +647,14 @@ pub(super) mod epic_check_tests {
         assert!(epic.review(false).contains(&"done".to_owned()));
         let again = epic.last(3);
         assert_eq!(epic.due(), [Action::Wait(vec![again.name.clone()])]);
+        (epic, again)
+    }
 
+    /// Acceptance 7, 8 and 9.
+    #[test]
+    fn a_failed_repair_is_filed_beside_the_next_round() {
+        let (mut epic, again) = fallen_short();
+        let run = epic.epic.run.clone();
         // The first cycle's map alone has the interface that this repair changes.
         epic.moved(Phase::Repairs, (2, 1));
         epic.lands(&again.name, 14, "one\nfour\n");
@@ -645,6 +663,75 @@ pub(super) mod epic_check_tests {
         let said = course(&run).expect("a course").decided;
         let line = &said.last().expect("a line").1;
         assert!(line.contains("boundaries changed by 1"), "{line}");
+    }
+
+    /// #10649: what the check found insufficient ends no child of it. A PR that landed
+    /// later does, and so does the owner's evidence that the check is wrong, which the
+    /// next check reads.
+    #[test]
+    fn a_child_isnt_done_by_what_fell_short() {
+        let (mut epic, again) = fallen_short();
+        let run = epic.epic.run.clone();
+        let step = run.step_dir(&again.name).expect("its folder");
+        let record = |done_by: &str| {
+            let name = &again.name;
+            let number = requests_of(&step).expect("requests").len() + 1;
+            let number = u32::try_from(number).expect("few");
+            let (session, key) = run.session();
+            let of = run.dir.display().to_string();
+            let by = (of.as_str(), session, key.as_str());
+            let mut request = Request::start(by, (name, number, "owner"), Cause::Begin, 1);
+            request.given = Some(1);
+            save(&step, &request).expect("a request");
+            let text = format!(
+                "handback: 3\nrequest: {name}.{number}\nstep: {name}\nverdict: already-done\nmr: -\nhead: -\ndone_by: {done_by}\nend: handback\n"
+            );
+            let account = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            fs::write(step.join("account.md"), account.concat()).expect("account");
+            fs::write(step.join("handback.md"), &text).expect("hand-back");
+            // The owner hears of it in its own turn already.
+            let heard = tell_owner(&run, &again, &text);
+            let run = run.dir.clone();
+            let step = again.name.clone();
+            let done = record(&StepOnlyArgs { run, step });
+            assert_eq!(heard.is_err(), done.is_err(), "{heard:?} {done:?}");
+            done
+        };
+        let refused = |done_by: &str, why: &str| {
+            let done = record(done_by);
+            let said = done.map_or_else(|why| why, |it| it.lines.join("\n"));
+            assert!(said.contains(why), "{said}");
+            assert!(said.contains("hand back `done_by: check wrong`"), "{said}");
+            assert!(!said.contains("line 1"), "its words may be private: {said}");
+        };
+        let old = epic.epic.pr(APP, 12);
+        refused(&old, "a/app#12 had landed before that check");
+        refused("nothing to change", "no PR is named");
+        refused("check wrong", "has no evidence");
+        for op in [Op::AlreadyDone(old), Op::Done("nothing".to_owned())] {
+            let forge = &epic.epic.looped.world.forge;
+            let done = block_on(step_op(forge.as_ref(), &run, &again.name, &op));
+            assert!(done.expect_err("refused").contains("still open"));
+        }
+        epic.epic.squashed(APP, 14, &[("src/a.rs", "one\nfour\n")]);
+        let later = epic.epic.pr(APP, 14);
+        let change = block_on(epic.epic.looped.world.forge.read_change(&later)).expect("the PR");
+        let forge = epic.epic.looped.world.forge.as_ref();
+        let by = refusal(forge, &run, &again, By::Change(&change));
+        assert_eq!(block_on(by), Ok(None));
+
+        fs::write(step.join("check-wrong.md"), "The cut is refused.\n").expect("evidence");
+        let done = record("check wrong").expect("recorded");
+        assert!(
+            done.lines.contains(&"next already-done".to_owned()),
+            "{done:?}"
+        );
+        epic.moved(Phase::Repairs, (2, 1));
+        epic.holds = true;
+        epic.to_the_end(2, || epic.checked());
+        let told = epic.briefs.lock().expect("briefs").join("\n");
+        assert!(told.contains("holds that this check was wrong"), "{told}");
+        assert!(told.contains("Its evidence: The cut is refused."), "{told}");
     }
 
     /// Acceptance 9 and 10: what lands once the last cycle is over gets its check by

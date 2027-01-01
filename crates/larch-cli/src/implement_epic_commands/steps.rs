@@ -9,7 +9,7 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
-    finding,
+    fell_short, finding,
     handles::Holder,
     named_step, posting, read_file, read_optional_file, read_unchanged,
     recording::{StateLock, keep_line},
@@ -336,6 +336,10 @@ pub fn step(args: &StepArgs) -> Verb {
 /// is not merged.
 pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Verb {
     if let Op::Done(why) = op {
+        let (table, by) = (run.table()?, fell_short::By::Words(why));
+        if let Some(why) = fell_short::refusal(forge, run, named_step(&table, name)?, by).await? {
+            return Err(why);
+        }
         return done_op(forge, run, name, why).await;
     }
     let table = run.table()?;
@@ -363,6 +367,10 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
             .map_err(|error| error.to_string())?;
         if change.state != ChangeState::Merged {
             return Err(format!("{pr} is not merged"));
+        }
+        let by = fell_short::By::Change(&change);
+        if let Some(why) = fell_short::refusal(forge, run, named_step(&table, name)?, by).await? {
+            return Err(why);
         }
         let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
         Some(format!(

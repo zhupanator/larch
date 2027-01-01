@@ -45,6 +45,7 @@ mod resolution_tests {
                     repair: Repair::Agreed {
                         text: "repair it".to_owned(),
                     },
+                    fell_short: Vec::new(),
                 })),
                 defect,
             },

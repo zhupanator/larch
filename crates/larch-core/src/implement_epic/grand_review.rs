@@ -9,7 +9,7 @@
 //! A record never changes once it is posted. What becomes of a finding later is
 //! told in records of its own, which name it by its [`Reference`].
 
-use super::{phases::LIMIT, sorting::record::is_private, table::project_of};
+use super::{fell_short::FellShort, phases::LIMIT, sorting::record::is_private, table::project_of};
 use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
@@ -66,6 +66,9 @@ pub struct Told {
     /// The condition that a repair has to meet, and the evidence.
     pub due: Due,
     pub repair: Repair,
+    /// What each check said that still found it open. No part of its condition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fell_short: Vec<FellShort>,
 }
 
 /// The repair that was settled on.
@@ -292,6 +295,11 @@ impl Finding {
                 }
             }
             told.due.adds(&one.due);
+            for why in &one.fell_short {
+                if !told.fell_short.contains(why) {
+                    told.fell_short.push(why.clone());
+                }
+            }
         }
         told.due.adds(&new.due);
         told.due.cause = new.due.cause.clone();
@@ -388,15 +396,19 @@ impl Findings {
         }
     }
 
-    /// The record as it may be posted: without the text of what is private, and
-    /// without secrets.
+    /// The record as it may be posted: without the text of what is private, without
+    /// secrets, and without what a check said of a repair. The child's issue has that.
     ///
     /// # Errors
     /// A text whose secrets can't be taken out.
     pub fn public(&self) -> Result<Self, String> {
         let mut own = self.clone();
-        for finding in own.findings.iter_mut().filter(|it| it.private) {
-            finding.told = None;
+        for finding in &mut own.findings {
+            if finding.private {
+                finding.told = None;
+            } else if let Some(told) = &mut finding.told {
+                told.fell_short.clear();
+            }
         }
         public(&own).map_err(|fault| fault.to_string())
     }
@@ -508,6 +520,7 @@ fn derived(defect: &Defect<'_>, sources: &Sources<'_>) -> Result<Told, String> {
         title: title(item, sources).ok_or_else(|| format!("{} has no claim", item.id))?,
         due,
         repair: Repair::of(defect.choice, text),
+        fell_short: Vec::new(),
     })
 }
 
@@ -528,6 +541,7 @@ fn worded(defect: &Defect<'_>, project: &str, locals: Option<&Locals>) -> Option
             evidence: own.evidence.clone(),
         },
         repair: Repair::of(defect.choice, own.repair.clone()),
+        fell_short: Vec::new(),
     })
 }
 

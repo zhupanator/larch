@@ -188,6 +188,7 @@ impl Operation {
                     repair: Repair::Agreed {
                         text: part.what.clone(),
                     },
+                    fell_short: Vec::new(),
                 })),
             };
             let is_own = |it: &&Revision| project_in(&it.of).as_deref() == Some(part.project);
@@ -611,6 +612,7 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
                 repair: Repair::Open {
                     why: "no repair was settled".to_owned(),
                 },
+                fell_short: Vec::new(),
             })),
         },
     });

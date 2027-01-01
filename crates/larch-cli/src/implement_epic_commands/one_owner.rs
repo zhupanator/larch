@@ -12,6 +12,7 @@ use super::{
     advancing::{beside, note_words},
     all_file_names,
     binding::Pace,
+    fell_short,
     handles::{self, Holder},
     ledger::ledger,
     named_step, read_file, read_optional_file,
@@ -485,6 +486,11 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             let text = read_file(file)?;
             evidence(&text).map_err(|why| unread(file, &why))?;
             beside::hand_over(&run, &args.step, &dir, &text)?;
+            if let Some(open) = open {
+                let text = read_file(&dir.join(&open.expects))?;
+                let table = run.table()?;
+                fell_short::tell_owner(&run, named_step(&table, &args.step)?, &text)?;
+            }
             // Before the account, by which the hand-back is recorded.
             turn_ended(&dir)?;
             write_atomic(&dir.join(ACCOUNT), &text)?;

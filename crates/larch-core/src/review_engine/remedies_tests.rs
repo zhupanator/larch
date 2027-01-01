@@ -36,6 +36,7 @@ mod asked_tests {
                     repair: Repair::Open {
                         why: "none".to_owned(),
                     },
+                    fell_short: Vec::new(),
                 })),
                 defect,
             },

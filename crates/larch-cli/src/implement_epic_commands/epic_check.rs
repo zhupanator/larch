@@ -15,6 +15,7 @@ use super::{
     },
     epic_resolution,
     epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
+    fell_short,
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
     programs::programs,
@@ -41,15 +42,16 @@ use larch_core::{
             map::{Interface, Map},
             renamed,
         },
-        forge::RunForge,
+        forge::{ChangeRequest, RunForge},
         going_on::{self, Action, Course, Late, Repaired, boundaries, check_place, late_place},
         grand_driver::Standing,
-        grand_review::Reference,
+        grand_review::{Reference, named},
         landed::{Landed, merged_prs, owed as unrecorded},
+        lift_carry::CarryGit as _,
         phases::{Phase, Position},
         repair_children::{repaired_by, traced},
         settings::Settings,
-        table::StateTable,
+        table::{StateTable, project_of},
     },
     read_optional_text,
     review_engine::{
@@ -73,7 +75,7 @@ use std::{
 /// The work of the job as a whole: what holds it, and its lines.
 pub(super) const CHECKS: &str = "checks";
 /// The folder of what a check reads, in its own.
-const FROZEN: &str = "frozen";
+pub(super) const FROZEN: &str = "frozen";
 /// The decisions that a cycle's log has.
 const DECIDED: &str = "decided.txt";
 /// The commits there.
@@ -157,6 +159,46 @@ pub(super) async fn freeze(
         changes,
         trees: dir.join(TREES),
         moves: kept.moves,
+    })
+}
+
+/// Whether `change`, which merged, is in a branch as it is frozen in `dir`. `None` where
+/// no branch of its project is.
+///
+/// # Errors
+/// The frozen branches are gone, or the commit can't be read.
+pub(super) async fn had_landed(
+    forge: &dyn RunForge,
+    run: &Run,
+    dir: &Path,
+    change: &ChangeRequest,
+) -> Result<Option<bool>, String> {
+    let kept = kept(dir)?.ok_or_else(|| format!("{} is gone", dir.join(PINNED).display()))?;
+    let moves = relocating::moves(run)?;
+    let since = moves.get(kept.moves..);
+    let since = since.ok_or("the run lost a change of name")?;
+    let pinned: Vec<&Pinned> = kept.targets.iter().map(|it| &it.pinned).collect();
+    let clones = clones(forge, pinned.iter().map(|it| it.project.as_str()), since).await;
+    let project = project_of(&change.reference);
+    let commit = landed::commit_of(change).unwrap_or(&change.head);
+    in_git(|| {
+        let mut found = None;
+        for pinned in pinned {
+            let now = clones.get(&pinned.project);
+            let (_, now) = now.ok_or("a project's settings were not read")?.as_ref()?;
+            if project != Some(now.as_str()) {
+                continue;
+            }
+            let bare = tree(dir, pinned, &clones)?;
+            let commit = (bare.read(commit)).ok_or_else(|| {
+                format!("the commit {commit} of {} can't be read", change.reference)
+            })?;
+            if BareGit::open(&bare)?.is_ancestor(&commit, pinned.head.as_str())? {
+                return Ok(Some(true));
+            }
+            found = Some(false);
+        }
+        Ok(found)
     })
 }
 
@@ -529,9 +571,15 @@ impl Known {
             };
             let owed = repaired_by(step).into_iter();
             let owed = owed.filter(|it| !self.moved.contains(it));
-            subject.owed.extend(owed.map(|finding| Owed {
-                finding,
-                step: step.name.clone(),
+            let disputed = fell_short::disputed(run, step)?;
+            subject.owed.extend(owed.map(|finding| {
+                let told = named(&self.read.findings, &finding).and_then(|it| it.told.as_ref());
+                let is_told = told.is_some_and(|it| !it.fell_short.is_empty());
+                Owed {
+                    disputed: disputed.clone().filter(|_| is_told),
+                    finding,
+                    step: step.name.clone(),
+                }
             }));
             subject.repairs.push(Repaired {
                 step: step.name.clone(),

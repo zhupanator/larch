@@ -15,7 +15,7 @@ use super::{
 use larch_core::implement_epic::{
     authority::session_comments,
     closing::phase_of,
-    cost::{Pricing, render_agents, without_directories},
+    cost::{Pricing, render_agents},
     cost_table::{self, Charged, Inputs, Spent, StepInput, none_line, render},
     forge::RunForge,
     handback::recording::known_count,
@@ -105,9 +105,7 @@ fn priced_now(run: &Run) -> Option<PricedNow> {
         Pricing::Table(table) => Some(table.read_date().to_owned()),
         Pricing::Compiled => None,
     };
-    // The table may be posted.
-    let gaps = found.gaps.iter().map(|gap| without_directories(gap));
-    Some((costs.rows, date, gaps.collect()))
+    Some((costs.rows, date, found.gaps))
 }
 
 /// One session's comments, read.

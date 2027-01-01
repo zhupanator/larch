@@ -304,6 +304,13 @@ mod accounts_tests {
             }
         }
 
+        /// No text that others can read has `word`.
+        pub(in super::super) fn tells_no_word(&self, word: &str) {
+            let texts = self.public_texts();
+            assert!(!texts.iter().any(|it| it.contains(word)), "{word}");
+            assert!(texts.iter().any(|it| it.contains(" note: review: s2 ")));
+        }
+
         /// Item 6 of #9576: the summary counts each defect that the judge of the epic's own
         /// review kept, and tells its end. No text names one that the judge discarded, but for
         /// the records of the review itself.

@@ -118,10 +118,11 @@ impl Hidden {
         self.any
     }
 
-    /// Whether those of `step` are, or of anything that is no such step.
+    /// Whether those of `step` are, or of anything that is no such step. `run` is the
+    /// session itself, also where an older state has a step of that name.
     #[must_use]
     pub fn is(&self, step: &str) -> bool {
-        self.any && !self.shown.contains(step)
+        self.any && (step == "run" || !self.shown.contains(step))
     }
 
     /// What the plan says in place of the words of `step`, and why.

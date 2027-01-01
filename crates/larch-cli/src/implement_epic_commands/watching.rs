@@ -1226,13 +1226,16 @@ fn reviewed(run: &Run, session: &str) -> CliCosts {
 /// `review` by number, and what can't be read.
 fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
     let mut faults = Vec::new();
-    // The epic shows a fault, so it names its place from `reviews/` on.
+    // The epic shows a fault, so it names its place from `reviews/` on, and which of the
+    // epic's reviews it is in.
     let place = |path: &Path| {
         let above = root.parent().unwrap_or(root);
-        path.strip_prefix(above)
-            .unwrap_or(path)
-            .display()
-            .to_string()
+        let path = path.strip_prefix(above).unwrap_or(path).display();
+        if review > 1 {
+            format!("review {review}, {path}")
+        } else {
+            path.to_string()
+        }
     };
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.

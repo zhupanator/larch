@@ -465,10 +465,12 @@ fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
     let mut clauses = Vec::new();
     for session in &inputs.sessions {
         if !session.missing.is_empty() {
+            // The table may be posted, and an older comment can name a whole path.
+            let missing = session.missing.iter().map(|it| without_directories(it));
             clauses.push(format!(
                 "session {} lacks {}",
                 session.key,
-                session.missing.join(", ")
+                missing.collect::<Vec<_>>().join(", ")
             ));
         }
         for row in session.rows.iter().filter(|row| !row.cost.is_known()) {

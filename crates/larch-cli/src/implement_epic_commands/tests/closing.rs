@@ -12,6 +12,7 @@ mod closing_tests {
         Outcome, Run,
         closing::{finish, kept_private},
         epic_resolution::{folder, private_lost},
+        ledger,
         lifting::loop_dir,
         progress::advance,
         urgent,
@@ -546,15 +547,23 @@ mod closing_tests {
             let session = ended.run.dir.join("steps/@session");
             fs::create_dir_all(&session).expect("folder");
             fs::write(session.join("private-1.md"), "").expect("text");
-            let earlier = ended.looped.run(0, "20250101T000000Z");
+            let name = ended.run.dir.file_name().expect("a name").to_string_lossy();
+            let earlier = ended.run.dir.with_file_name(format!("{name}-earlier"));
+            fs::create_dir(&earlier).expect("folder");
+            for file in ["epic", "session", ledger::RUN_TSV] {
+                fs::copy(ended.run.path(file), earlier.join(file)).expect("copied");
+            }
             let of_earlier = earlier.join("steps/@session");
             fs::create_dir_all(&of_earlier).expect("folder");
             fs::write(of_earlier.join("private-1.md"), "").expect("text");
             let kept = kept_private(&ended.run).expect("read");
-            assert_eq!(kept.len(), 3, "{kept:?}");
-            assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
-            assert!(kept[1].ends_with("@session/private-1.md"));
-            assert!(kept[2].ends_with("/left-x1-app.md"));
+            assert_eq!(kept.len(), 4, "{kept:?}");
+            assert_ne!(kept[0], kept[1]);
+            for own in &kept[..2] {
+                assert!(own.ends_with("/steps/@session/private-1.md"), "{own}");
+            }
+            assert!(kept[2].ends_with("s1/private-C1-R1-F1.md"), "{kept:?}");
+            assert!(kept[3].ends_with("/left-x1-app.md"), "{kept:?}");
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");

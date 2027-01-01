@@ -987,6 +987,41 @@ to `private-<finding>.md` in the step's directory on the machine of the run, for
 the step's owner alone, before the step can start. If it is missing there and
 the text is on another machine, a line says so.
 
+What is said of such a repair tells of the finding in any words, so the
+repairing step's own review stays on that machine too, in a private project as
+well. The forge gets the names of the records, the conversations without words,
+the commits, the digests and the counts. What the review left names each item
+with its grade and commits alone, and no path. An older defect that the review
+found is not filed. `round-post` refuses the step's files. The findings of a red
+CI stay in the step's directory, and its owner reads them there. The epic shows
+the step, what it landed, and the session's own words, as it does those of a
+project that not all its readers can read.
+
+A step is such a one when a directory of it, in any run of the loop, has a
+`private-` file, or else when its issue says that something is kept back. An
+issue that doesn't show every finding of the step counts as one that does. The
+step's note keeps what it repairs when it is written anew, as long as its issue
+stays in the same project. If the issue can't be read, no record is posted, and
+the review waits. The epic then withholds the step's words, and the command says
+why on its error output. Where only the issue told it, `private-review.md` in the
+step's directory keeps that.
+
+The same holds for each other step for that issue, such as one for the rest of the
+repair. What the review of such a step left goes on to the epic's own review as
+private: `kept-private` in the item's name says so. A finding that answers such an
+item is private, whatever its words, and so is what a check finds wrong in such a
+repair, in each later cycle and in the resolution. Nobody can tell which new claim
+of such a check is about that repair, so all of them are private, and in the
+resolution each harm that the check finds still there. A claim that only repeats an
+earlier one makes that one private when it answers such an item. A disagreement on
+a private defect is handed on as private. A new claim that names no such item is
+sorted by its own words, like every other one.
+
+Another machine can't go on with such a review. It stops and names a record that
+it lacks, and never takes the review for one without findings. What the owner
+writes itself, such as the commits, the PR's text and the answers in a public
+thread, goes by its brief: it says nothing there of what the finding was.
+
 What a check said of a repair that wasn't enough (#10649) goes into the next
 child's issue, or only into the private file. Nobody judged those words, so the
 finding becomes private when they may be about security, name another project of

@@ -16,6 +16,7 @@ use crate::{
         read_optional_file,
         recovering::earlier_dirs,
         relocating,
+        repair_children::has_private,
         round_files::write_durable,
     },
     review_engine_commands::{
@@ -45,6 +46,8 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
     let mut dirs = earlier_dirs(run, step)?;
     dirs.push(run.dir.join("steps").join(step));
     let moves = relocating::moves(run)?;
+    // What lies beside a private finding can tell of it.
+    let private = has_private(run, step)?;
     for dir in dirs.iter().rev() {
         let child = loaded(dir, &run.epic(), step, &moves)?;
         let rounds = child.rounds().iter();
@@ -59,8 +62,13 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
                     positions: &positions,
                 };
                 let talk = folder(dir, claims.place.round);
+                let mut filings =
+                    Due::of(claims, settled.map(|it| (it, &sources, &[][..])))?.filings;
+                for one in &mut filings {
+                    one.private |= private;
+                }
                 let one = Sent {
-                    filings: Due::of(claims, settled.map(|it| (it, &sources, &[][..])))?.filings,
+                    filings,
                     claims: claims.clone(),
                     report: talk.join(SORTED),
                     talk,

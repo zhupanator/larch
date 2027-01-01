@@ -5,7 +5,7 @@
 //! the check of the repairs ran and what failed there.
 
 use super::{
-    epic_snapshot::is_harm,
+    epic_snapshot::{bare_name, is_harm},
     going_on::{Repaired, Verified},
     grand_review::{Findings, named},
     sorting::record::is_private,
@@ -62,7 +62,7 @@ pub fn disputed(step: &str, evidence: &str) -> String {
 /// with the step's.
 fn left_by<'a>(check: &'a Verified, harm: &ItemId) -> Option<&'a Repaired> {
     let own = |it: &&Repaired| {
-        let rest = harm.as_str().strip_prefix(&it.step);
+        let rest = bare_name(harm).strip_prefix(&it.step);
         rest.is_some_and(|rest| rest.starts_with('.'))
     };
     check
@@ -94,10 +94,12 @@ pub fn tell(
         };
         let projects = check.revisions.iter();
         let projects: Vec<String> = projects.filter_map(|it| project_in(&it.of)).collect();
-        let secret: Vec<&str> = (check.conditions.iter())
+        let secret = check.conditions.iter();
+        let secret = secret
             .filter(|it| named(known, &it.finding).is_none_or(|it| it.private))
-            .map(|it| it.step.as_str())
-            .collect();
+            .map(|it| it.step.as_str());
+        let kept = check.repairs.iter().filter(|it| it.private);
+        let secret: Vec<&str> = secret.chain(kept.map(|it| it.step.as_str())).collect();
         for record in own.iter_mut() {
             let here = record.place == check.place;
             for finding in &mut record.findings {

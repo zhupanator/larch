@@ -25,6 +25,7 @@ use crate::{
         ledger::not_cancelled,
         named_step,
         outage::Waiting,
+        repair_children::reviewed_in_private,
         review_cli::{
             call_environment,
             launching::{Launching, stoppable},
@@ -36,7 +37,7 @@ use crate::{
     review_engine_commands::{
         child_rounds::Child,
         driving::{Admit, Out, missed},
-        keeping::{Keeper, REVIEWS},
+        keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
         sorting::Launcher,
@@ -532,12 +533,23 @@ impl<'a> Round<'a> {
         };
         let root = self.root();
         let keeper = self.keeper(&root);
+        let table = self.run.table()?;
+        let step = named_step(&table, self.step)?;
         with_forge(&self.run.epic(), async |forge, pace| {
+            let post = async || {
+                let private = reviewed_in_private(forge, self.run, (&table, step)).await?;
+                let shown = if private {
+                    Shown::NamesAlone
+                } else {
+                    Shown::ToReaders
+                };
+                keeper.post_all(forge, pr, &self.dir, shown).await
+            };
             let mut left = POSTS;
             loop {
                 left -= 1;
                 not_cancelled(self.run)?;
-                match keeper.post_all(forge, pr, &self.dir).await {
+                match post().await {
                     Err(_) if left > 0 => pace.sleep(POST_SECONDS).await,
                     ended => {
                         return ended.map_err(|why| {

@@ -390,6 +390,7 @@ new: 1";
                 }],
                 older: None,
                 carried: std::collections::BTreeSet::new(),
+                kept: false,
             }],
             known: Vec::new(),
             sorting: Sorting::Ended {

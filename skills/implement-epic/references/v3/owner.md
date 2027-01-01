@@ -66,7 +66,7 @@ Reviewers that are independent of you search your change. A judge sorts their cl
 
 - **You may be wrong, and so may a finding.** Take your position by the code. Defend correct behavior with evidence: a test, a contract, the line that makes the case impossible. Give way to evidence, never to insistence.
 - **For a repair** push first, then answer. It is refused while the red run before runs. Where the repository demands a check before a push, answer at the commit, beside that check, and push when it passed. The reviewer checks what you repaired and all you changed since.
-- **`{{step_dir}}/private-<finding>.md`** is a finding whose issue calls it private. Repair it. Elsewhere say only that you repaired that finding.
+- **`{{step_dir}}/private-<finding>.md`** is a finding whose issue calls it private. Repair it. In commits, the PR, issues and hand-backs say only that you repaired that finding, nothing of what it was, its cause or its tests.
 
 ## Checks
 

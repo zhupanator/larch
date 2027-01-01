@@ -5,7 +5,7 @@ mod resolution_tests {
     use crate::{
         implement_epic::{
             epic_check::Confirmed,
-            epic_snapshot::{Carried, Handed, TreePath, map::Kind},
+            epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
             grand_review::{Finding, Findings, Reference, Repair, Told},
         },
         review_engine::{
@@ -181,6 +181,7 @@ mod resolution_tests {
                         project: it.project.clone(),
                         done,
                         why: "seen".to_owned(),
+                        private: false,
                     })
                     .collect(),
                 unmet: Vec::new(),
@@ -585,6 +586,42 @@ mod resolution_tests {
         assert!(run.state().account().left[0].private);
     }
 
+    /// A target that still fails becomes private in every project at once, and in its own
+    /// series, also when it is what an earlier remedy did.
+    #[test]
+    fn a_target_that_still_fails_can_become_private() {
+        let fails = |run: &Run, number| {
+            let mut checked = run.check(number, false, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                for one in conditions {
+                    one.private = true;
+                }
+            }
+            checked
+        };
+        let mut two = harm("H", &["a"]);
+        two.open.push(Open {
+            project: "acme/web".to_owned(),
+            ..open("H")
+        });
+        let mut run = Run::new(&[two]);
+        let number = run.choose("h1", Some(Choice::Repair));
+        run.add(fails(&run, number));
+        let own = run.series("h1");
+        assert_eq!(own.left.len(), 2);
+        let all = own.left.iter().chain(&own.harm.open);
+        assert!(all.into_iter().all(|it| it.finding.private));
+
+        let mut run = Run::new(&[harm("H", &["a"])]);
+        let number = run.choose("h1", Some(Choice::Repair));
+        run.add(run.check(number, true, &["R"]));
+        let number = run.choose("h1", Some(Choice::Undo));
+        run.add(fails(&run, number));
+        assert_eq!(run.state().series.expect("frozen").len(), 1);
+        let did = run.series("h1").did;
+        assert!(did.len() == 1 && did[0].finding.private, "{did:?}");
+    }
+
     #[test]
     fn a_later_harm_has_no_other_change_reverted() {
         let mut run = Run::new(&[]);
@@ -905,12 +942,9 @@ mod resolution_tests {
         assert!(run.state().is_over());
     }
 
-    /// A check names a defect that nobody worded anew, one that is open already, now in
-    /// another project and private, and what the child's review left.
-    #[test]
-    fn a_check_accounts_for_everything_that_it_names() {
-        let mut run = Run::new(&[harm("H", &["a"])]);
-        let number = run.choose("h1", Some(Choice::Repair));
+    /// What the check of operation `number` reads, for one target and one thing that a
+    /// child's review left.
+    fn owing(number: u16) -> Owing {
         let left = Carried {
             id: ItemId::new("s1.no-remainder").expect("item"),
             step: Some("s1".to_owned()),
@@ -918,7 +952,7 @@ mod resolution_tests {
             demands: None,
         };
         let head = Commit::new(&"a".repeat(40)).expect("commit");
-        let owing = Owing {
+        Owing {
             described: std::collections::BTreeMap::new(),
             place: operation("acme/app#7", number),
             revisions: vec![Revision {
@@ -931,8 +965,57 @@ mod resolution_tests {
             criteria: Vec::new(),
             left: vec![left],
             beside: vec!["acme/app#102".to_owned()],
+            kept: false,
             disputed: vec!["> the page comes".to_owned()],
+        }
+    }
+
+    /// Whatever a check reads of what is kept on this machine, and a target that still fails
+    /// there.
+    #[test]
+    fn a_check_knows_what_is_kept_here() {
+        let run = Run::new(&[harm("H", &["a"])]);
+        let mut owing = owing(1);
+        assert!(!owing.is_kept());
+        let mut kept = owing.clone();
+        kept.left[0].id = kept_private(&kept.left[0].id).expect("item");
+        assert!(kept.is_kept());
+        owing.targets[0].finding.private = true;
+        assert!(owing.is_kept());
+        owing.targets[0].finding.private = false;
+        // So is a step that landed for it.
+        owing.kept = true;
+        assert!(owing.is_kept());
+        owing.kept = false;
+        let due = owing.repairs().expect("repairs").due;
+        let verdict = |at: usize, done| Verdict {
+            cause: due[at].cause.clone(),
+            done,
+            why: "seen".to_owned(),
         };
+        // Why a target still fails can tell of what is kept here.
+        for kept in [false, true] {
+            owing.kept = kept;
+            for (done, private) in [(false, kept), (true, false)] {
+                let verdicts = [verdict(0, done), verdict(1, true)];
+                let given = (&verdicts[..], &[][..], &[][..]);
+                let events = owing.events(1, given, &[], (&run.state(), &[APP.to_owned()]));
+                let events = events.expect("events");
+                let [Event::Checked { conditions, .. }] = &events[..] else {
+                    panic!("{events:?}");
+                };
+                assert_eq!(conditions[0].private, private);
+            }
+        }
+    }
+
+    /// A check names a defect that nobody worded anew, one that is open already, now in
+    /// another project and private, and what the child's review left.
+    #[test]
+    fn a_check_accounts_for_everything_that_it_names() {
+        let mut run = Run::new(&[harm("H", &["a"])]);
+        let number = run.choose("h1", Some(Choice::Repair));
+        let owing = owing(number);
         assert!(owing.note().contains("acme/app#102"));
         assert!(owing.note().contains("\n> the page comes\n"));
         let due = owing.repairs().expect("repairs").due;

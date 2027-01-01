@@ -706,7 +706,7 @@ mod broken_session_tests {
             note: "broke off".to_owned(),
             keeps_note: false,
             is_lost: false,
-            launches_gone: false,
+            review: 1,
         };
         let now = jiff::Timestamp::now().as_millisecond();
         lines(block_on(record(looped.world.dyn_forge(), now, &late)))

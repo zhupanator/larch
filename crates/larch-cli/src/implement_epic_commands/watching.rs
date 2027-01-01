@@ -1192,18 +1192,31 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     }
     if protocol::names_reviewers(run.protocol()?) {
         // The epic's own review is shared by the sessions of the loop.
-        let of_steps = conversed(&run.dir.join(REVIEWS), &session, 1);
-        let of_epic = in_reviews(&super::epic_snapshot::folder(run), &session);
-        for launched in [of_steps, of_epic] {
-            rows.extend(launched.rows);
-            gaps.extend(launched.gaps);
-        }
+        let launched = reviewed(run, &session)?;
+        rows.extend(launched.rows);
+        gaps.extend(launched.gaps);
     }
     Ok(CliCosts {
         rows,
         gaps,
         under_way,
     })
+}
+
+/// The launches of `session` in the reviews of the steps of `run` and of the epic.
+fn reviewed(run: &Run, session: &str) -> Result<CliCosts, String> {
+    let mut all = conversed(&run.dir.join(REVIEWS), session, 1);
+    let folder = super::epic_snapshot::folder(run);
+    all.add(in_reviews(&folder, session, super::progress::review(run)?));
+    match super::review_anew::launches_gone(run) {
+        Ok(false) => {}
+        Ok(true) => all.gaps.push(format!(
+            "{}: the records of the epic's review are gone",
+            cli::CALLS_GAP
+        )),
+        Err(why) => all.gaps.push(cli::review_gap(&why)),
+    }
+    Ok(all)
 }
 
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
@@ -1254,14 +1267,14 @@ fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
     }
 }
 
-/// The launches that the session `key` made in the epic's review, whose records are in
-/// `folder`, and in those whose records were lost in part and set aside (#10725).
-fn in_reviews(folder: &Path, key: &str) -> CliCosts {
-    let mut all = in_present(folder, key);
-    match super::review_anew::lost_ones(folder) {
-        Ok(lost) => {
-            for (review, aside) in lost {
-                all.add(conversed(&aside.join(REVIEWS), key, review));
+/// The launches that the session `key` made in the epic's reviews, whose records are in
+/// `folder`, of the `present` one, and in those set aside (#10725).
+fn in_reviews(folder: &Path, key: &str, present: u32) -> CliCosts {
+    let mut all = CliCosts::default();
+    match super::review_anew::all(folder, present) {
+        Ok(folders) => {
+            for (review, at) in folders {
+                all.add(conversed(&at.join(REVIEWS), key, review));
             }
         }
         Err(why) => all.gaps.push(cli::review_gap(&why)),
@@ -1269,25 +1282,18 @@ fn in_reviews(folder: &Path, key: &str) -> CliCosts {
     all
 }
 
-/// Those in the review that goes on. Each lost one before it has left a folder.
-fn in_present(folder: &Path, key: &str) -> CliCosts {
-    let lost = super::review_anew::lost_ones(folder).unwrap_or_default();
-    let review = lost.last().map_or(1, |(number, _)| number + 1);
-    conversed(&folder.join(REVIEWS), key, review)
-}
-
-/// The launches that the session `key` made in the epic's reviews, as the place that
-/// outlasts the loop in `dir` has them (#10696).
-pub(super) fn launched_by(dir: &Path, key: &str) -> CliCosts {
+/// The same, as the place that outlasts the loop in `dir` has them (#10696).
+pub(super) fn launched_by(dir: &Path, key: &str, present: u32) -> CliCosts {
     let place = super::lasting::of_loop(dir);
-    place.map_or_default(|place| in_reviews(&super::epic_snapshot::in_loop(&place), key))
+    place.map_or_default(|place| in_reviews(&super::epic_snapshot::in_loop(&place), key, present))
 }
 
-/// Why those launches may still come to more, if they may: [`unsettled`] in the review that
-/// goes on. Nobody settles one of a lost review any more.
+/// Why they may still come to more, if they may: [`unsettled`] in the review that goes on.
+/// Nobody settles one of a lost review any more.
 pub(super) fn awaited_of(dir: &Path, key: &str) -> Option<String> {
     let place = super::lasting::of_loop(dir)?;
-    unsettled(&in_present(&super::epic_snapshot::in_loop(&place), key))
+    let present = super::epic_snapshot::in_loop(&place).join(REVIEWS);
+    unsettled(&conversed(&present, key, 1))
 }
 
 /// Why `launches` may still come to more: a conversation that can't be read, or a launch

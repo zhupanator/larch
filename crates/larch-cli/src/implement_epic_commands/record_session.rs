@@ -15,7 +15,6 @@ use super::{
     moving::{self, Ran},
     readers::{self, Readers},
     recovering::run_gone,
-    review_anew::launches_gone,
     watching::{
         CliCosts, agent_files, agents_of_session, calls_of, check_transcript, launched_by,
         prices_of, recorded_agents, session_dir_of, step_names,
@@ -470,8 +469,6 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
-    let of_run = run.as_ref().map(|run| launches_gone(run, args.session));
-    let launches_gone = of_run.transpose()?.unwrap_or_default();
     let late = Late {
         epic: epic.clone(),
         session: args.session,
@@ -482,7 +479,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         note: args.note.clone(),
         keeps_note: false,
         is_lost: false,
-        launches_gone,
+        review: 1,
     };
     with_forge(&epic, async |forge, pace| {
         record(forge, pace.now_millis(), &late).await
@@ -531,8 +528,8 @@ pub struct Late {
     pub keeps_note: bool,
     /// Whether it was of a loop whose directory is lost.
     pub is_lost: bool,
-    /// Whether launches that it made in the epic's review may be on no record.
-    pub launches_gone: bool,
+    /// Which final review the epic is in, for the launches of one whose run is gone.
+    pub review: u32,
 }
 
 impl Late {
@@ -629,7 +626,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
     // Those of a run that is there are among its calls.
     let launches = (late.loop_dir.as_deref())
         .filter(|_| run.is_none() && protocol::names_reviewers(protocol))
-        .map_or_default(|dir| launched_by(dir, key));
+        .map_or_default(|dir| launched_by(dir, key, late.review));
     let mut members = match price_session(
         run.iter().chain(&others),
         &steps,
@@ -643,10 +640,6 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
     members.gaps.extend(gaps.iter().cloned());
-    if late.launches_gone {
-        let gone = format!("{CALLS_GAP}: the records of the epic's review are gone");
-        members.gaps.push(gone);
-    }
     let driver = match recorded_late(
         run.as_ref(),
         epic,

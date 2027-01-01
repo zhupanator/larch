@@ -11,9 +11,9 @@ use super::{
     ledger::{ledger, session_runs},
     lifting::loop_dir,
     open_costs::{self, Open},
+    progress,
     record_session::{Late, loops_of, never_began, record},
     recovering::{COSTS, settle, still_acting, uncounted},
-    review_anew::launches_gone,
     watching::awaited_of,
 };
 use larch_core::implement_epic::{
@@ -204,7 +204,7 @@ async fn record_one(
         note: NOTE.to_owned(),
         keeps_note: true,
         is_lost: false,
-        launches_gone: launches_gone(run, row.session)?,
+        review: progress::review(run)?,
     };
     let one = record_late(forge, dir, &late, at_work).await?;
     settle(dir, &row.id, COSTS, "recorded")?;
@@ -231,7 +231,7 @@ async fn record_lost(
         note: NOTE_LOST.to_owned(),
         keeps_note: true,
         is_lost: true,
-        launches_gone: launches_gone(run, lost.session)?,
+        review: progress::review(run)?,
     };
     record_late(forge, dir, &late, None).await
 }

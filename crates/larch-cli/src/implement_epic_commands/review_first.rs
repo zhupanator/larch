@@ -256,6 +256,20 @@ enum Asked {
     Not(String, u8),
 }
 
+/// Whether the step's first review is still to come and no round on record has its PRs.
+///
+/// # Errors
+/// As [`asked`], for a record that can't be read.
+fn without_prs(context: &Context) -> Result<bool, String> {
+    let (files, names, reservations) = round_files::round_state(context)?;
+    let first = first_review(&files, &names, &reservations, context.migrated, None)?;
+    Ok(match first {
+        First::New => true,
+        First::Open(round) => prs_of(&files, reservations.get(&round), round)?.is_empty(),
+        First::Capped(_) | First::Later(_) => false,
+    })
+}
+
 /// The PRs of the call, else those the open round was given. `owing` is the
 /// round with a file that is not on the PR.
 fn asked(run: &Run, context: &Context, given: bool, owing: Option<u32>) -> Result<Asked, String> {
@@ -567,8 +581,12 @@ fn by_cli(args: &ReviewFirstArgs, root: &str, effects: &Effects<'_>) -> Verb {
         .map_err(|why| format!("step {} has no owner: {why}", args.step))?;
     let mut lines = vec![format!("owner {owner}")];
     if !args.in_job {
-        let waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
+        let mut waits = dispatch::under_way(&run, &args.step, &context.dir, effects)?;
         if !waits.is_empty() {
+            // Without a round of its own no later call knows what this one gives.
+            if without_prs(&context)? {
+                dispatch::go_on_with(args, &mut waits)?;
+            }
             lines.extend(waits);
             return Ok(Outcome::ok(lines));
         }

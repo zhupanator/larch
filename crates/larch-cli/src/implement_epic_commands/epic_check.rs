@@ -764,14 +764,21 @@ pub(super) fn with_messages(
     (landed, frozen): (&Landed, &Frozen),
 ) -> Result<(), String> {
     let known = snapshot.map_or(&[][..], |it| &it.told);
+    // A snapshot of an older build has no messages.
+    for one in snapshot.iter().flat_map(|it| &it.gathered.changes) {
+        if !known.iter().any(|it| it.pr == one.pr) && !described.contains_key(&one.pr) {
+            described.insert(one.pr.clone(), one.description.clone());
+        }
+    }
     in_git(|| {
         for (pr, text) in described {
-            let Some(landing) = landed.get(pr) else {
-                continue;
-            };
             if known.iter().any(|it| it.pr == *pr) {
                 continue;
             }
+            let Some(landing) = landed.get(pr) else {
+                text.push_str("\n\n# Its commits are in no record of a landing\n");
+                continue;
+            };
             let of = tree_name(landing.project(), &landing.branch);
             let bare = match frozen.revisions.iter().find(|it| it.of == of) {
                 Some(it) => Some(frozen_tree(frozen, landing.project(), it)?),

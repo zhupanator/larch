@@ -9,7 +9,10 @@
 //! it as a failed attempt; one whose answer was saved is made whole instead.
 //! With a call whose charge can't be recorded, nobody is called.
 
-use super::{OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, no_panel, not_lacking};
+use super::{
+    OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, child_inputs::lock_file, no_panel,
+    not_lacking,
+};
 use crate::{
     bgjob_commands::{entries_left_under, start_output},
     implement_epic_commands::{
@@ -31,8 +34,9 @@ use crate::{
         work::usage_rows,
     },
 };
+use larch_adapters::remove_file_if_present;
 use larch_core::{
-    HeldFile, entry_epic_verb,
+    HeldFile, RegistryEntry, entry_epic_verb,
     implement_epic::{
         calls::Calls,
         checks::Files,
@@ -45,12 +49,15 @@ use larch_core::{
         rounds,
         sorting::record::{self, Batch},
     },
+    shell_quote,
 };
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
+    fs::{self, TryLockError},
+    path::{Path, PathBuf, absolute},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Exit status of a refusal no call was spent on, a clone's among them.
@@ -64,9 +71,19 @@ const BUDGET_SECONDS: u32 = 7500;
 
 /// The dispatcher's lock in the step's directory: one job of it at a time.
 pub(super) const LOCK: &str = ".review-first.lock";
+/// The lock of the one call that looks whether to start the review's job.
+pub(super) const START_LOCK: &str = ".review-first-start.lock";
+/// How long a call waits for it: the holder may clone a project and ask its forge, and
+/// an owner's tool call ends after 170 s.
+pub(super) const START_WAIT: Duration = Duration::from_secs(120);
+const START_POLL: Duration = Duration::from_millis(50);
 
+/// The review's job that was started last.
+pub(in crate::implement_epic_commands) const STARTED: &str = ".review-first-started";
 /// The job whose lines were given last.
 const TOLD: &str = ".review-first-told";
+/// The word that tells a `review-first` that it is in the review's job.
+pub(super) const IN_JOB: &str = "--in-job";
 
 /// Starts a job of the step's directory by its name, its command's words and its
 /// longest time in seconds.
@@ -76,7 +93,9 @@ type Start<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, Strin
 pub struct Effects<'a> {
     /// Start the job `name` with the command's words: its `STARTED` line.
     pub start: Start<'a>,
-    /// The step's jobs that may still run, without the one that the call is in.
+    /// The step's jobs that may still run, without the one that the call is in and
+    /// without a `review-first` that only starts the review's job: [`START_LOCK`]
+    /// orders those.
     pub live: &'a dyn Fn(&Path) -> Result<Vec<LiveJob>, String>,
     pub clone: &'a dyn Fn(&CloneArgs) -> Verb,
     /// Run the panel, calling none of the reviewers named.
@@ -158,7 +177,8 @@ fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
     // A call that waited for the job it runs in would wait for itself (#10646).
     let own = own_job(dir);
-    let others = jobs.into_iter().filter(|entry| entry.step != own);
+    // Two calls that waited for each other would both start nothing (#10654).
+    let others = (jobs.into_iter()).filter(|entry| entry.step != own && !only_starts(entry));
     let live = others.map(|entry| LiveJob {
         verb: entry_epic_verb(&entry).map(str::to_owned),
         name: entry.step,
@@ -168,6 +188,45 @@ fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
         || Ok(live.collect()),
         |why| Err(format!("the step's jobs can't be read: {why}")),
     )
+}
+
+/// Whether the job of `entry` is a `review-first` outside of the review's job.
+fn only_starts(entry: &RegistryEntry) -> bool {
+    let mut words = entry.child.command_signature.split(' ');
+    entry_epic_verb(entry) == Some("review-first") && words.all(|word| word != IN_JOB)
+}
+
+/// Hold the step in `dir` from the look for a job at work to the start of one, so that
+/// of calls made together one starts the review and the others find its job. A holder
+/// that dies frees it.
+///
+/// # Errors
+/// Another call holds it for all of `wait`, or it can't be taken.
+pub(in crate::implement_epic_commands) fn starting(
+    dir: &Path,
+    wait: Duration,
+) -> Result<HeldFile, String> {
+    let since = Instant::now();
+    let mut file = lock_file(dir, START_LOCK)?;
+    loop {
+        let (again, error) = match HeldFile::try_lock(file) {
+            Ok(held) => return Ok(held),
+            Err(failed) => failed,
+        };
+        let path = dir.join(START_LOCK);
+        match error {
+            TryLockError::WouldBlock if since.elapsed() < wait => thread::sleep(START_POLL),
+            TryLockError::WouldBlock => {
+                return Err(format!(
+                    "another review-first of this step has held {} for {} s, and nothing was started here: run the same review-first again once that one has ended",
+                    path.display(),
+                    wait.as_secs()
+                ));
+            }
+            TryLockError::Error(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        file = again;
+    }
 }
 
 /// Round `round` of the step that `args` names, once it is prepared.
@@ -186,17 +245,19 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
     name.strip_prefix(&format!("first-{round}-"))?.parse().ok()
 }
 
-/// The newest job of round `round` that ever started, by its files, and the number
-/// of the next. The job that the call is in only takes its number (#10646).
+/// The newest job of round `round` that [`start`] put on record and that left files,
+/// and the number of the next. An owner's own job may have such a name too, even that
+/// of an ended one, and only takes its number (#10646).
 pub(super) fn newest_job(dir: &Path, round: u32) -> Result<(Option<u32>, u32), String> {
     let files = job_files(dir)?;
-    let numbers = || {
-        let names = files.iter().filter_map(|name| name.split('.').next());
-        names.filter_map(|name| job_number(name, round))
-    };
+    let names = files.iter().filter_map(|name| name.split('.').next());
+    let taken: Vec<u32> = names.filter_map(|name| job_number(name, round)).collect();
     let own = job_number(&own_job(dir), round);
-    let newest = numbers().filter(|number| Some(*number) != own).max();
-    Ok((newest, numbers().max().map_or(1, |number| number + 1)))
+    let record = read_optional_file(&dir.join(STARTED))?;
+    let newest = job_number(record.trim_end(), round)
+        .filter(|number| taken.contains(number) && Some(*number) != own);
+    let next = taken.iter().max().map_or(1, |number| number + 1);
+    Ok((newest, next))
 }
 
 /// The names of the files that the jobs of the step directory `dir` left.
@@ -218,6 +279,66 @@ pub(super) fn wait_line(run: &Run, step: &str, job: &str) -> String {
     format!(
         "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
+}
+
+/// Have the lines `waits` go on with what `args` gives, from any folder: nothing else
+/// has it yet.
+///
+/// # Errors
+/// A path that can't be made whole.
+pub(super) fn go_on_with(args: &ReviewFirstArgs, waits: &mut [String]) -> Result<(), String> {
+    let context: Vec<PathBuf> = args.context_file.iter().cloned().collect();
+    let paths = [
+        ("--clone", &args.clone),
+        ("--pr-text", &args.pr_text),
+        ("--context-file", &context),
+    ];
+    let mut given = String::new();
+    let mut add = |name: &str, value: &str| {
+        given.extend([" ", name, " ", &shell_quote(value)]);
+    };
+    for (name, paths) in paths {
+        for path in paths {
+            let whole = absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            add(name, &whole.display().to_string());
+        }
+    }
+    for (name, words) in [("--target", &args.target), ("--add", &args.add)] {
+        for word in words {
+            add(name, word);
+        }
+    }
+    if !args.prs.is_empty() {
+        add("--prs", &args.prs.join(","));
+    }
+    for line in waits {
+        line.push_str(&given);
+    }
+    Ok(())
+}
+
+/// Start a job of the review, its name on record first, so that no end of one is lost:
+/// its `STARTED` line. A look that starts none ([`Effects::start`] gives no line) leaves
+/// the record as it was.
+///
+/// # Errors
+/// It could not be started or put on record.
+pub(super) fn start(
+    dir: &Path,
+    effects: &Effects<'_>,
+    (job, words, budget): (&str, &[String], u32),
+) -> Result<String, String> {
+    let before = read_optional_file(&dir.join(STARTED))?;
+    write_durable(dir, STARTED, format!("{job}\n").as_bytes(), None)?;
+    let line = (effects.start)(dir, job, words, budget)?;
+    if line.is_empty() {
+        if before.is_empty() {
+            remove_file_if_present(&dir.join(STARTED))?;
+        } else {
+            write_durable(dir, STARTED, before.as_bytes(), None)?;
+        }
+    }
+    Ok(line.trim_end().to_owned())
 }
 
 /// Each job of the step that still runs its first review, of any round, or
@@ -544,6 +665,13 @@ pub(super) fn launch(
 ) -> Verb {
     let (dir, round) = (prepared.dir, prepared.round);
     let step = &prepared.args.step;
+    let _starting = starting(dir, START_WAIT)?;
+    // Another call may have started the job while this one prepared the round.
+    let waits = under_way(prepared.run, step, dir, effects)?;
+    if !waits.is_empty() {
+        lines.extend(waits);
+        return Ok(Outcome::ok(lines));
+    }
     // A call another command has under way is the job's to wait for.
     if let Some(why) = unrecorded(&outstanding::settle(dir), round) {
         lines.extend(why);
@@ -572,11 +700,11 @@ pub(super) fn launch(
         return Ok(Outcome::with_code(lines, UNCERTAIN_EXIT));
     }
     let job = format!("first-{round}-{next}");
-    lines.push(
-        (effects.start)(dir, &job, &command(prepared), BUDGET_SECONDS)?
-            .trim_end()
-            .to_owned(),
-    );
+    lines.push(start(
+        dir,
+        effects,
+        (&job, &command(prepared), BUDGET_SECONDS),
+    )?);
     lines.push(wait_line(prepared.run, step, &job));
     Ok(Outcome::ok(lines))
 }
@@ -597,7 +725,7 @@ fn command(prepared: &Prepared<'_>) -> Vec<String> {
     if let Some(file) = &prepared.args.context_file {
         words.extend(["--context-file".to_owned(), file.display().to_string()]);
     }
-    words.push("--in-job".to_owned());
+    words.push(IN_JOB.to_owned());
     words
 }
 

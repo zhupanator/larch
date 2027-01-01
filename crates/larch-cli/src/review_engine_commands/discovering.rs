@@ -464,7 +464,10 @@ fn looked(given: &Discovering<'_>, answers: &[Findings]) -> Vec<Vec<Looked>> {
                 given.material.iter().any(|(name, _)| name == file)
             };
             // Its author's words show nothing of what the code does.
-            let has = |kind| evidence.iter().any(|it| it.kind == kind);
+            let has = |kind| {
+                let mut own = evidence.iter().filter(|it| it.kind == kind);
+                own.any(|it| it.reference != NONE)
+            };
             let of_words = || {
                 let mut carried = given.snapshot.gathered.carried.iter();
                 let own = carried.find(|it| looked.what == Obligation::Carried(it.id.clone()));

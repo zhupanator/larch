@@ -740,10 +740,7 @@ pub mod whole_epic_tests {
                     let lines: Vec<String> = items.map(|it| format!("{it}: state")).collect();
                     lines.join("\n") + "\n"
                 }
-                name if name.starts_with("positions") => {
-                    let met = self.plot.lock().expect("the plot").met;
-                    wants(request, "driver", met == Some(cycle))
-                }
+                name if name.starts_with("positions") => wants(request, "driver"),
                 _ if request.contains("\n# The harm `") => {
                     weighs(request, &self.plot.lock().expect("the plot").remedies)
                 }
@@ -808,7 +805,7 @@ pub mod whole_epic_tests {
                 }
                 answer
             } else {
-                wants(&text, "owner", false)
+                wants(&text, "owner")
             };
             let file = change.own.with_file_name(format!("{step}-answer.md"));
             fs::write(&file, answer).expect("the answer");
@@ -1094,8 +1091,6 @@ pub mod whole_epic_tests {
         pub away: Vec<&'static str>,
         /// What no reviewer of the epic can examine, by a word of its line.
         pub unseen: Option<&'static str>,
-        /// The cycle whose negotiators see that it is met.
-        pub met: Option<&'static str>,
         /// What was handed on is about what a landed PR says of itself: these words.
         pub told: &'static [&'static str],
         /// The last repair of a child may stay unchecked: its rounds were used up.
@@ -1185,7 +1180,7 @@ pub mod whole_epic_tests {
     }
 
     /// The position of `by` on each item of `request`: it is to be repaired.
-    fn wants(request: &str, by: &str, is_met: bool) -> String {
+    fn wants(request: &str, by: &str) -> String {
         let binding = request.lines().next().expect("binding");
         let mut text = format!("{binding}\n");
         for item in items(request) {
@@ -1195,14 +1190,9 @@ pub mod whole_epic_tests {
             let is_vital = title.is_some_and(|it| it.contains("Every order"));
             let severity = if is_vital { "critical" } else { "blocking" };
             if title.is_some_and(|it| it.contains("Nobody could examine")) {
-                let view = if is_met {
-                    "no defect"
-                } else {
-                    "not needed: nobody could examine it"
-                };
                 let _ = writeln!(
                     text,
-                    "## {item}. {view}\nevidence: code lib/shop.ex:1: that is what it shows"
+                    "## {item}. not needed: nobody could examine it\nevidence: code lib/shop.ex:1: that is what it shows"
                 );
                 continue;
             }
@@ -1388,8 +1378,7 @@ pub mod whole_epic_tests {
             return if request.contains("\n# The harm `") {
                 weighs(&request, &plot.remedies)
             } else {
-                let cycle = place.split_once('-').map(|it| it.0);
-                wants(&request, program, plot.met.is_some() && plot.met == cycle)
+                wants(&request, program)
             };
         }
         let claims = brief.lines().filter_map(|it| it.strip_prefix("## B"));
@@ -1450,27 +1439,36 @@ pub mod whole_epic_tests {
         if found.is_empty() {
             body += "result: none\n";
         }
-        let assigned = file(stage, "assigned.md");
-        if let Some((_, owed)) = assigned.split_once("## Examine\n") {
-            body += "## Examined\n";
-            for line in owed.lines() {
-                if let Some(number) = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok()) {
-                    body += &if plot.unseen.is_some_and(|it| line.contains(it)) {
-                        format!("{number}: unseen\nno file shows it\n")
-                    } else if line.contains("The item `") && !plot.told.is_empty() {
-                        says_of_itself(stage, number, plot.told)
-                    } else {
-                        format!(
-                            "{number}: holds\ncode {tree}lib/shop.ex:1: it is\ntest {tree}lib/shop.ex:2: it is\n"
-                        )
-                    };
-                }
-            }
-        }
+        body += &examined(plot, stage, &tree);
         marked(&format!(
             "{body}read: lib/shop.ex\nfindings: {}",
             found.len()
         ))
+    }
+
+    /// What the answer says of each thing that it was to examine.
+    fn examined(plot: &Plot, stage: &Path, tree: &str) -> String {
+        let assigned = file(stage, "assigned.md");
+        let Some((_, owed)) = assigned.split_once("## Examine\n") else {
+            return String::new();
+        };
+        let mut all = vec!["## Examined\n".to_owned()];
+        for line in owed.lines() {
+            let number = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok());
+            let Some(number) = number else {
+                continue;
+            };
+            all.push(if plot.unseen.is_some_and(|it| line.contains(it)) {
+                format!("{number}: unseen\nno file shows it\n")
+            } else if line.contains("The item `") && !plot.told.is_empty() {
+                says_of_itself(stage, number, plot.told)
+            } else {
+                format!(
+                    "{number}: holds\ncode {tree}lib/shop.ex:1: it is\ntest {tree}lib/shop.ex:2: it is\n"
+                )
+            });
+        }
+        all.concat()
     }
 
     fn one_is_told(name: &str) -> bool {

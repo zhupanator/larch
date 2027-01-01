@@ -1232,6 +1232,18 @@ After the list.
             reviewed: Vec::new(),
             changes: Vec::new(),
         };
+        // What the author says of a repair doesn't make it one of the PR's words.
+        let mut code = repair(Cause::Job("CI".to_owned()));
+        code.fix.change = "the call, and the PR description too".to_owned();
+        let of = |it: LastRepair| Carried {
+            id: ItemId::new("s1.q3").expect("an item"),
+            step: None,
+            what: Handed::Repair(it),
+            demands: None,
+        };
+        assert!(!of(code.clone()).is_about_words());
+        code.due.failure = "the PR description is wrong".to_owned();
+        assert!(of(code).is_about_words());
         let left = Left {
             place: Place {
                 unit: Unit::Child {
@@ -1295,6 +1307,9 @@ After the list.
             ("The description of a product is cut off", false),
             ("The pull request loses an order", false),
             ("The prose of the title is wrong", false),
+            ("The PR body omits the issue", true),
+            ("The title of pull request a/app#14 is cut off", true),
+            ("A PR loses an order. Its title says so", false),
         ] {
             let item = Carried {
                 id: ItemId::new("s1.q3").expect("an item"),

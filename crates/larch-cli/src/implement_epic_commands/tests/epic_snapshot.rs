@@ -4,6 +4,7 @@
 pub(super) mod epic_snapshot_tests {
     use super::super::{landed::landed_tests::Epic, names};
     use crate::implement_epic_commands::{
+        epic_check::{Frozen, with_messages},
         epic_snapshot::{self, and_left, folder},
         programs::set_test_programs,
     };
@@ -18,6 +19,7 @@ pub(super) mod epic_snapshot_tests {
             forge::{Branch, ForgeKind},
             going_on::{Harm, Repaired, Verified, check_place},
             grand_review::New,
+            landed::Landed,
             table::{Step, StepKind},
         },
         review_engine::{
@@ -30,6 +32,7 @@ pub(super) mod epic_snapshot_tests {
     };
     use larch_test_support::{RecordedGit, git};
     use std::{
+        collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
         sync::Arc,
@@ -758,5 +761,29 @@ pub(super) mod epic_snapshot_tests {
         let mut all = vec![item("s1.gap.1")];
         and_left(&mut all, &[item("s1.gap.1"), item("cycle-1.open.1a-1")]);
         assert_eq!(all, [item("s1.gap.1"), item("cycle-1.open.1a-1")]);
+    }
+
+    /// A snapshot of an older build has no commit messages: a check says so of each PR.
+    #[test]
+    fn a_check_tells_what_an_older_snapshot_lacks() {
+        let review = Review::landed(ForgeKind::GitHub);
+        let mut snapshot = review.snapshot(1);
+        snapshot.told.clear();
+        let frozen = Frozen {
+            revisions: Vec::new(),
+            changes: Vec::new(),
+            trees: PathBuf::new(),
+            moves: 0,
+        };
+        let mut described = BTreeMap::new();
+        let landed = Landed::default();
+        with_messages(&mut described, Some(&snapshot), (&landed, &frozen)).expect("their words");
+        let all: Vec<&String> = described.keys().collect();
+        let prs = snapshot.gathered.changes.iter().map(|it| &it.pr);
+        let prs: BTreeSet<&String> = prs.collect();
+        assert_eq!(all, prs.into_iter().collect::<Vec<_>>());
+        for text in described.values() {
+            assert!(text.contains("\n# Its commits "), "{text}");
+        }
     }
 }

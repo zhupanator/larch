@@ -928,4 +928,32 @@ mod carried_tests {
             assert_eq!(new.known.len(), 1, "{decision:?}");
         }
     }
+
+    /// What nobody saw on one cycle's trees is matched in that cycle alone; what
+    /// somebody found is matched in the next one too.
+    #[test]
+    fn an_unseen_claim_is_matched_in_its_own_cycle_alone() {
+        let all = [("x/a.rs:1", "a loss", false), ("x/b.rs:1", "unseen", false)];
+        let mut first = found(1, &all, &[]);
+        first.claims[1].unseen = Some(Obligation::Requirement("r1".to_owned()));
+        let groups = vec![Group {
+            claims: vec![first.claims[0].id.clone()],
+            outcome: Outcome::Unfiltered,
+        }];
+        let sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups,
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        first.sorting = sorting.with_carried(&first.claims);
+        for (cycle, round, matched) in [(1, 2, 2), (2, 1, 1)] {
+            let later = Place {
+                unit: Unit::Epic { cycle },
+                ..place(round)
+            };
+            let earlier = decided(&later, &[first.clone()]).expect("the earlier ones");
+            assert_eq!(earlier.len(), matched, "cycle {cycle}");
+        }
+    }
 }

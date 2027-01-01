@@ -116,6 +116,12 @@ mod review_engine_discovering_tests {
                 entry.code_evidence = Answer::Found(vec![format!("{}:1", path(area))]);
                 entry.test_evidence = entry.code_evidence.clone();
             }
+            // Nobody but the judge can tell what an item of no step is about.
+            let carried = epic.snapshot.gathered.carried.iter();
+            for item in carried.filter(|it| it.step.is_none()) {
+                let none = Answer::None(String::new());
+                judged.about.insert(item.id.to_string(), none);
+            }
             for about in judged.about.values_mut() {
                 *about = Answer::None("it is about nothing here".to_owned());
             }

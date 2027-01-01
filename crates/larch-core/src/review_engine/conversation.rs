@@ -263,7 +263,7 @@ impl Call {
     fn refusal(&self) -> Option<&str> {
         match &self.state {
             State::Ended {
-                end: End::Refused { why },
+                end: End::Refused { why, .. },
             } => Some(why),
             _ => None,
         }
@@ -323,11 +323,25 @@ pub enum End {
     /// It gave no answer.
     Failed { why: String },
     /// It answered in a form that can't be read. The next attempt is told why.
-    Refused { why: String },
+    Refused {
+        why: String,
+        /// What of it was refused. An older record doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<Lack>,
+    },
     /// Its session is gone or can't be used.
     SessionLost { why: String },
     /// Another attempt began first. An answer of it is never taken.
     Superseded,
+}
+
+/// What of an answer was refused.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lack {
+    Form,
+    /// Its form was right, and what it says does not hold.
+    Content,
 }
 
 /// What a call used.
@@ -969,6 +983,41 @@ impl Conversation {
         (!all.is_empty()).then(|| all.join("; and another one: "))
     }
 
+    /// Why the answer before the call `id`, which is chosen, was refused, where that
+    /// call goes on in the session that gave it, and so has only to correct it.
+    #[must_use]
+    pub fn corrects(&self, id: &CallId) -> Option<&str> {
+        let now = self.calls.iter().find(|it| it.id == *id)?;
+        let before = self.before(id)?;
+        let goes_on = now.resumes.is_some() && now.generation == before.generation;
+        before.refusal().filter(|_| goes_on)
+    }
+
+    /// Whether the call `id` is made again since the answer before it was refused for
+    /// its form.
+    #[must_use]
+    pub fn repeats_for_form(&self, id: &CallId) -> bool {
+        self.before(id).is_some_and(|it| {
+            matches!(
+                it.state,
+                State::Ended {
+                    end: End::Refused {
+                        of: Some(Lack::Form),
+                        ..
+                    }
+                }
+            )
+        })
+    }
+
+    /// The attempt of the same reviewer before `id`.
+    fn before(&self, id: &CallId) -> Option<&Call> {
+        let attempt = id.attempt.checked_sub(1)?;
+        self.calls.iter().find(|it| {
+            it.id.reviewer == id.reviewer && it.id.attempt == attempt && same_work(&it.id, id)
+        })
+    }
+
     /// The different reasons for which answers to the work of `id` were refused, whoever
     /// gave them. They hold no text of an answer.
     #[must_use]
@@ -1036,7 +1085,7 @@ impl Conversation {
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
-                end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
+                end: End::Failed { why } | End::Refused { why, .. } | End::SessionLost { why },
             } = &mut call.state
             {
                 LOCAL.clone_into(why);

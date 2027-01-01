@@ -1210,6 +1210,14 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
 /// can't be read.
 fn conversed(root: &Path, session: &str) -> CliCosts {
     let mut faults = Vec::new();
+    // The epic shows a fault, so it names its place from `reviews/` on.
+    let place = |path: &Path| {
+        let above = root.parent().unwrap_or(root);
+        path.strip_prefix(above)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
     for _ in 0..3 {
@@ -1219,7 +1227,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    faults.push(format!("{}: {error}", dir.display()));
+                    faults.push(format!("{}: {error}", place(&dir)));
                     continue;
                 }
             };
@@ -1227,7 +1235,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
                 match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
                     Ok((kind, path)) if kind.is_dir() => below.push(path),
                     Ok(_) => {}
-                    Err(error) => faults.push(format!("{}: {error}", dir.display())),
+                    Err(error) => faults.push(format!("{}: {error}", place(&dir))),
                 }
             }
         }
@@ -1236,7 +1244,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
     dirs.sort();
     let mut rows = Vec::new();
     for path in dirs.iter().map(|dir| dir.join(CONVERSATION)) {
-        let name = path.display().to_string();
+        let name = place(&path);
         match fs::read_to_string(&path) {
             Ok(text) => match costs::conversation(&name, &text) {
                 Ok(conversation) => rows.extend(costs::rows(&conversation, session)),

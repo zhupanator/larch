@@ -743,7 +743,7 @@ mod review_engine_covering_tests {
         // The step's log tells of the next attempt, and the epic shows the log.
         let why = own.to_owned();
         assert_eq!(
-            untaken(&End::Refused { why }),
+            untaken(&End::Refused { why, of: None }),
             "its answer was refused: an entry that is missing or refused"
         );
     }

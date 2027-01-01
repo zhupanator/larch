@@ -16,7 +16,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             session_requests::{red_dir, requests_of},
         },
         red_main_commands::{
-            RedMainCommand, TEST_REAL_PROCESSES, TEST_REPAIRS, agree, enter_for_epic, told,
+            RedMainCommand, TEST_REAL_PROCESSES, TEST_REPAIRS, agree, enter_for_epic,
+            give_to_agent, told,
         },
     };
     use clap::Parser;
@@ -234,7 +235,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         }
 
         fn change(&self, _: u64) -> RunFuture<'_, ChangeNow> {
-            let head = self.state(|own| own.change.clone().filter(|_| own.is_queued));
+            let head = self.state(|own| own.change.clone());
             done(head.map_or(ChangeNow::Closed, |head| ChangeNow::Open { head }))
         }
 
@@ -329,6 +330,11 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                     checks: Checks::Passed,
                 }
             }))
+        }
+
+        fn leave_queue(&self, _: u64) -> RunFuture<'_, ()> {
+            self.state(|own| own.is_queued = false);
+            done(())
         }
 
         fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
@@ -592,6 +598,63 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(!whole.host.run.dir.join("red-main").exists());
     }
 
+    /// The silent agent of a broken session counts as ended after an hour. It can't act on
+    /// the repair any more, and its successor has a branch of its own.
+    fn a_repair_of_a_broken_session_is_made_anew(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (mut whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Quiet);
+        whole.host.call(&GIVEN);
+        let first = named(&whole, 0);
+        let generation = || {
+            let text = branch.state(|own| own.claim.as_ref().expect("a claim").text.clone());
+            Claim::parse(&text).expect("a record").generation
+        };
+        let before = generation();
+        whole.takes_over();
+        assert_eq!(whole.goes()[0], "action wait -");
+        let silent = whole.host.looped.dir().join("silent.tsv");
+        let since = || fs::read_to_string(&silent).expect("who is silent");
+        let text = since();
+        let (who, at) = text.trim_end().rsplit_once('\t').expect("a line");
+        let past = at.parse::<i64>().expect("a time") - 3_601;
+        let past = format!("{who}\t{past}\n");
+
+        // The merge that it asked for decides first.
+        let record = branch.state(|own| own.claim.as_ref().expect("a claim").text.clone());
+        branch.state(|own| {
+            let mut claim = Claim::parse(&record).expect("a record");
+            let head = commit(900);
+            claim.repair = Repair::Submitted {
+                change: Change { number: 5, head },
+            };
+            own.stores(&claim.render().expect("a record"));
+            (own.change, own.is_queued) = (Some(commit(900)), true);
+        });
+        fs::write(&silent, &past).expect("an hour");
+        let lines = whole.goes();
+        let why = "agent-id-red: the merge it asked for hasn't ended";
+        assert!(lines.iter().any(|line| line.ends_with(why)), "{lines:?}");
+        assert_eq!(generation(), before);
+        assert_eq!(since(), past);
+        branch.state(|own| own.is_queued = false);
+        whole.goes();
+        assert_ne!(generation(), before);
+        let give_up = ["give-up"];
+        assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=not-mine");
+        assert_eq!(of_repair(app, &ENTER, &first), "RED_MAIN=claimed");
+    }
+
+    #[test]
+    fn a_repair_of_a_broken_session_is_made_anew_on_github() {
+        a_repair_of_a_broken_session_is_made_anew(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_repair_of_a_broken_session_is_made_anew_on_gitlab() {
+        a_repair_of_a_broken_session_is_made_anew(ForgeKind::GitLab);
+    }
+
     /// The repair's agent of this session falls silent. After an hour a second one makes
     /// the repair anew, and whatever the first one still does changes nothing (#10695).
     fn a_silent_repair_is_made_anew(kind: ForgeKind) {
@@ -694,6 +757,81 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         whole.finishes();
         assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    /// The name of the repairing agent of the request at `at`, as its call gives it.
+    fn named(whole: &Whole, at: usize) -> String {
+        let requests = requests_of(&red_dir(&whole.host.run)).expect("the repairs");
+        let prompt = &requests[at].launch.as_ref().expect("its call").prompt;
+        let (_, id) = prompt.split_once("--repair ").expect("its name");
+        id.split(' ').next().expect("a word").to_owned()
+    }
+
+    /// The first line that `red-main` prints for `words` of the repair `repair` of `app`.
+    fn of_repair(app: &str, words: &[&str], repair: &str) -> String {
+        let line = [&["red-main"], words, &["--repo", app, "--repair", repair]].concat();
+        let text = told(&Line::try_parse_from(line).expect("a command").command);
+        text.lines().next().expect("a line").to_owned()
+    }
+
+    const LAND: [&str; 6] = [
+        "land",
+        "--change",
+        "5",
+        "--may-merge",
+        "--wait-seconds",
+        "0",
+    ];
+
+    /// An agreement is for the agent that had the review made, and nobody else.
+    #[test]
+    fn an_agreement_is_for_one_agent_alone() {
+        let kind = ForgeKind::GitHub;
+        let app = names(kind).app;
+        let (whole, branch, _) = repairing(kind, &[("s1", app, "")]);
+        let first = named(&whole, 0);
+        let head = commit(900);
+        branch.state(|own| own.change = Some(head.clone()));
+        agree(app, 5, &head);
+        give_to_agent(app, false, "another", &whole.host.run.dir).expect("given");
+        assert_eq!(of_repair(app, &LAND, "another"), "RED_MAIN_LAND=unreviewed");
+        give_to_agent(app, false, &first, &whole.host.run.dir).expect("given");
+        assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=merged");
+    }
+
+    /// The operator cancels while the repair's pull request waits in the merge queue, or
+    /// before it was sent: it merges no more.
+    #[test]
+    fn a_cancelled_run_merges_no_repair() {
+        for (kind, is_queued) in [
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitLab, true),
+            (ForgeKind::GitLab, false),
+        ] {
+            let app = names(kind).app;
+            let (whole, branch, _) = repairing(kind, &[("s1", app, "")]);
+            let first = named(&whole, 0);
+            let head = commit(900);
+            branch.state(|own| own.change = Some(head.clone()));
+            agree(app, 5, &head);
+            if is_queued {
+                branch.state(|own| {
+                    let stored = own.claim.as_ref().expect("a claim");
+                    let mut claim = Claim::parse(&stored.text).expect("a record");
+                    let change = Change { number: 5, head };
+                    claim.repair = Repair::Submitted { change };
+                    own.stores(&claim.render().expect("a record"));
+                    own.is_queued = true;
+                });
+                assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=waiting");
+            }
+            whole.host.looped.end_as(true).expect("loop-end");
+            let before = branch.state(|own| own.newest);
+            assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
+            assert!(!branch.state(|own| own.is_queued));
+            assert_eq!(branch.state(|own| own.newest), before);
+        }
     }
 
     /// The file that says that the agent `repair` has the repair.

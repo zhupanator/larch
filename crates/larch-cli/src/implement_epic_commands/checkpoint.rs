@@ -72,6 +72,11 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     let limit = run_limit(args)?;
     if let Some(dir) = &args.loop_dir {
         allowance::check_issued(dir, args.session, limit.as_ref())?;
+        if let Some(id) = &args.session_id
+            && super::ledger::is_session_cancelled(dir, id)?
+        {
+            return Err(super::ledger::CANCELLATION.to_owned());
+        }
     }
     let view = with_forge(&epic, async |forge, _| {
         forge
@@ -970,23 +975,20 @@ async fn timeline(readers: &mut Readers<'_>, run: &Run, hidden: &Hidden) -> Resu
         .filter(|row| hidden.asks(&row.reference, &row.holds))
         .map(|row| row.reference)
         .collect();
-    // The session's log is of no step, also where a step has its heading for a name.
-    let is_hidden =
-        |step: &Option<String>| (step.as_ref()).map_or_else(|| hidden.any(), |it| hidden.is(it));
-    for (step, log) in &logs.parts {
+    for (label, log) in &logs.parts {
         let refs = withheld_words::held_refs(log);
         held.extend(readers.closed(&refs).await);
         held.extend(
             refs.into_iter()
-                .filter(|of| is_hidden(step) || hidden.asks(of, step.as_slice())),
+                .filter(|of| hidden.is(label) || hidden.asks(of, std::slice::from_ref(label))),
         );
     }
-    for (step, log) in &mut logs.parts {
-        if is_hidden(step) {
+    for (label, log) in &mut logs.parts {
+        if hidden.is(label) {
             *log = withheld_words::log(log);
             continue;
         }
-        if !names_paths(readers, step.as_ref().and_then(|it| table.get(it)), log).await {
+        if !names_paths(readers, table.get(label), log).await {
             *log = withheld_paths::withheld(log);
         }
         *log = withheld_words::shown_log(log, hidden, &held);
@@ -1098,8 +1100,8 @@ fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
 /// The run's log and each step's.
 #[derive(Default)]
 struct Logs {
-    /// Each log with text, after its step; `None` for the session's own.
-    parts: Vec<(Option<String>, String)>,
+    /// Each log with text, after its label.
+    parts: Vec<(String, String)>,
     /// Whether any log was read, a blank one too.
     any: bool,
     /// The first log, or the steps directory, that is there but can't be read.
@@ -1116,23 +1118,22 @@ impl Logs {
         }
     }
 
-    /// The log `file` of the run directory `dir`, of `step` or the session's own.
-    fn add(&mut self, step: Option<&str>, dir: &std::path::Path, file: &str) {
+    /// The log `file` of the run directory `dir`, under `label`.
+    fn add(&mut self, label: &str, dir: &std::path::Path, file: &str) {
         let log = match std::fs::read_to_string(dir.join(file)) {
             Ok(log) => log,
             Err(error) => return self.failed(file, &error),
         };
         self.any = true;
         if !log.trim().is_empty() {
-            self.parts.push((step.map(str::to_owned), log));
+            self.parts.push((label.to_owned(), log));
         }
     }
 
     /// The logs, each under its heading.
     fn text(&self) -> String {
         let mut text = String::new();
-        for (step, log) in &self.parts {
-            let label = step.as_deref().unwrap_or("run");
+        for (label, log) in &self.parts {
             let end = if log.ends_with('\n') { "" } else { "\n" };
             let _ = write!(text, "### {label}\n{log}{end}");
         }
@@ -1142,12 +1143,12 @@ impl Logs {
 
 fn read_logs(run: &Run) -> Logs {
     let mut logs = Logs::default();
-    logs.add(None, &run.dir, "log.md");
+    logs.add("run", &run.dir, "log.md");
     match super::all_file_names(&run.dir.join("steps")) {
         Ok(mut names) => {
             names.sort();
             for name in names {
-                logs.add(Some(&name), &run.dir, &format!("steps/{name}/log.md"));
+                logs.add(&name, &run.dir, &format!("steps/{name}/log.md"));
             }
         }
         Err(error) => logs.failed("steps", &error),

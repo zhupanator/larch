@@ -316,6 +316,35 @@ mod closing_tests {
         }
     }
 
+    /// A run that no longer says its form gets no summary printed that may be the operator's.
+    #[test]
+    fn a_run_that_cannot_be_read_has_its_summary_only_named() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        ended.finish().expect("finish");
+        let summary = ended.run.dir.join("summary.md").display().to_string();
+        fs::remove_file(ended.run.dir.join("epic")).expect("lost");
+        (ended.looped).hand_back(1, "done", &ended.run.dir, "none", &summary);
+        let printed = ended.looped.end();
+        assert!(printed.contains(&format!("own\t{summary}")), "{printed:?}");
+        assert!(!printed.join("\n").contains(WORDS), "{printed:?}");
+    }
+
+    /// The copy that may be posted is the epic's to the letter, without a secret.
+    #[test]
+    fn the_copy_for_all_is_as_the_epic_has_it() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        let secret = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+        let mut state = ended.looped.world.forge.state();
+        let epic = state.issues.get_mut(ended.looped.epic).expect("epic");
+        epic.title = format!("[EPIC] Ship {secret}");
+        drop(state);
+        ended.finish().expect("finish");
+        let for_all = ended.run.read("summary-for-all.md");
+        assert!(!for_all.contains(&secret), "{for_all}");
+        let kept = ended.kept();
+        assert!(kept[0].contains(for_all.trim_end()), "{kept:?}");
+    }
+
     #[test]
     fn a_recovered_close_leaves_other_records_alone() {
         let ended = Ended::new(ForgeKind::GitHub);
@@ -367,7 +396,7 @@ mod closing_tests {
                 let mut table = ended.run.table().expect("table");
                 table.steps[0].issue = Some(format!("{lib}#2"));
                 table.steps[0].note = format!("post-merge unknown {app} {} hush", "a".repeat(40));
-                ended.run.save_table(&table).expect("table");
+                ended.run.save_accepting(&table).expect("table");
                 ended.looped.world.forge.add_project(app);
                 ended.looped.world.forge.add_project(lib);
                 let mut state = ended.looped.world.forge.state();
@@ -514,13 +543,17 @@ mod closing_tests {
             fs::create_dir_all(&step).expect("folder");
             fs::write(step.join("private-C1-R1-F1.md"), "").expect("text");
             // So is what the session had for the operator alone.
-            let session = ended.run.step_dir("session").expect("folder");
+            let session = ended.run.dir.join("steps/@session");
             fs::create_dir_all(&session).expect("folder");
             fs::write(session.join("private-1.md"), "").expect("text");
+            let earlier = ended.looped.run(0, "20250101T000000Z");
+            let of_earlier = earlier.join("steps/@session");
+            fs::create_dir_all(&of_earlier).expect("folder");
+            fs::write(of_earlier.join("private-1.md"), "").expect("text");
             let kept = kept_private(&ended.run).expect("read");
             assert_eq!(kept.len(), 3, "{kept:?}");
             assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
-            assert!(kept[1].ends_with("session/private-1.md"));
+            assert!(kept[1].ends_with("@session/private-1.md"));
             assert!(kept[2].ends_with("/left-x1-app.md"));
 
             // The run is ahead of what the epic holds.

@@ -10,6 +10,7 @@ use super::{
     checkpoint::unadopt,
     epic_driver,
     recording::StateLock,
+    repair_children::keep_text,
     room::{Unfiled, unfiled},
     steps::question_reads,
     waitlist::add_row_locked,
@@ -90,8 +91,8 @@ pub async fn file_found(
             step.note = note_holding(&step.note, &held_steps(args));
         }
         add_step(&mut table, step, true)?;
-        for (file, text) in args.repairs.iter().flat_map(|it| &it.kept) {
-            write_atomic(&run.step_dir(&name)?.join(file), text)?;
+        for file in args.repairs.iter().flat_map(|it| &it.kept) {
+            keep_text(run, &name, file)?;
         }
         run.save_table(&table)?;
         if kind == FoundKind::Person {

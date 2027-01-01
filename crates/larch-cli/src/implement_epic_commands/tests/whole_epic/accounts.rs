@@ -52,6 +52,13 @@ mod accounts_tests {
     /// of the resolution that it carries out.
     const MARKS: [&str; 2] = ["<!-- implement-epic:repairs ", "<!-- larch:epic-left "];
 
+    /// What the epic tells of a reviewer's refused answer.
+    const REFUSALS: [&str; 3] = [
+        "no answer in the form asked for",
+        "an entry that is missing or refused",
+        "no answer in the form asked for, and an entry that is missing or refused",
+    ];
+
     fn each_once<T: Ord + Debug>(what: &str, all: &[T]) {
         let mut seen = BTreeSet::new();
         for one in all {
@@ -280,9 +287,16 @@ mod accounts_tests {
                     .map(|it| it.1)
                     .collect();
                 assert_eq!(whys.len(), 1, "{key} in {log}");
+                // The epic shows the log, so no word of an answer is in it.
+                let is_plain = match whys[0].strip_prefix("its answer was refused: ") {
+                    Some(kind) => REFUSALS.contains(&kind),
+                    None => whys[0].starts_with("it") || whys[0].starts_with("nobody"),
+                };
+                assert!(is_plain, "{whys:?}");
+                let shown = format!("{why}{}", whys[0]);
                 assert!(
-                    whys[0].starts_with("it") || whys[0].starts_with("nobody"),
-                    "{whys:?}"
+                    self.public_texts().iter().any(|it| it.contains(&shown)),
+                    "{shown}"
                 );
             }
         }

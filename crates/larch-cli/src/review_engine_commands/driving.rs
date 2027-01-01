@@ -17,11 +17,11 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
-            Ran, Reply, RunsOn, Silence, Spent, State, Terms,
+            Call, Conversation, ConversationId, End, Execution, Lack, Launch, Launched, Missed,
+            Next, Ran, Reply, RunsOn, Silence, Spent, State, Terms,
         },
         ledger::bounded,
-        material::earlier_file,
+        material::{correction, earlier_file},
         record::{Record, read, take, write},
         subject::Unit,
     },
@@ -199,7 +199,7 @@ pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, St
 /// or names a file here. The reason of a refusal can have words of the answer.
 pub(super) fn untaken(end: &End) -> String {
     match end {
-        End::Refused { why } => format!("its answer was refused: {}", causes(&[why])),
+        End::Refused { why, .. } => format!("its answer was refused: {}", causes(&[why])),
         End::SessionLost { .. } => "its session was lost".to_owned(),
         End::Failed { why } => {
             let kind = why.split(": ").next().unwrap_or_default();
@@ -280,7 +280,7 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
             Next::Ended(end) => {
                 let last = kept.conversation.last_end(&id).cloned();
                 return Ok(match last.unwrap_or(end) {
-                    End::Refused { why } => Ended::Refused(why),
+                    End::Refused { why, .. } => Ended::Refused(why),
                     End::Failed { why } | End::SessionLost { why } => Ended::Failed(why),
                     End::Superseded | End::Answered => {
                         Ended::Failed("nobody knows how it ended".to_owned())
@@ -483,6 +483,11 @@ impl<'a> Kept<'a> {
             };
             files.push((earlier_file(of), answer));
         }
+        if let Some(why) = self.conversation.corrects(id)
+            && let Some((_, brief)) = files.iter_mut().find(|(name, _)| name == "brief.md")
+        {
+            *brief = correction(id.duty, why);
+        }
         let stage = stage(self.dir, id, &files)?;
         // One without a price is never launched.
         let on = &chosen.runs_on;
@@ -522,6 +527,11 @@ impl<'a> Kept<'a> {
                 Ok(_) => End::Answered,
                 Err(fault) => End::Refused {
                     why: fault.correction(),
+                    of: Some(if fault.is_of_content() {
+                        Lack::Content
+                    } else {
+                        Lack::Form
+                    }),
                 },
             },
             Ran::SessionLost { why } => End::SessionLost { why: why.clone() },

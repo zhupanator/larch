@@ -13,7 +13,7 @@ use super::{
     checkpoint::{affected, open_work, timelines, write_comments},
     cost_table, epic_check, epic_resolution,
     finding::judged::{in_dir, of_epic},
-    issuing, landed,
+    issuing, landed, lasting,
     lifting::loop_dir,
     progress,
     readers::{self, Readers},
@@ -41,7 +41,7 @@ use larch_core::{
         timeline::Entry,
         unreviewed, utc_now, withheld_words,
     },
-    read_optional_text,
+    read_optional_text, redact_issue_text_outbound,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +51,10 @@ use std::{
 
 /// The loop's copy of the decision, the summary with all that the operator is told.
 const FILE: &str = "closing.md";
+
+/// The folder of a run's notes for the operator alone, which the session's text names. No
+/// step has such a name.
+const NOTES: &str = "@session";
 
 /// The run's copy of the summary that the epic has, for all who can read the epic. The
 /// operator's own is its `summary.md`.
@@ -165,9 +169,9 @@ fn told(for_all: Option<&str>, own: Option<&Path>) -> Vec<String> {
 }
 
 /// [`told`] for the epic that the session of `run` closed, whose hand-back names `summary`.
-pub(super) fn told_of(run: &Run, summary: &Path) -> Vec<String> {
-    let for_all = run.read(FOR_ALL);
-    told(Some(&for_all), Some(summary))
+pub(super) fn told_of(run: Option<&Run>, summary: &Path) -> Vec<String> {
+    let for_all = run.map(|run| run.read(FOR_ALL));
+    told(for_all.as_deref(), Some(summary))
 }
 
 /// What the records of the final review of `run`'s epic say. `gone` are the findings
@@ -201,14 +205,18 @@ pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
     let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
     runs.push(run.dir.clone());
     let mut own = BTreeMap::new();
-    for run in runs {
-        let steps = in_dir(&run.join("steps"))?;
+    // The last one counts: that which outlasts the runs.
+    let all = runs.iter().map(|run| run.join("steps"));
+    for steps in all.chain(lasting::steps(run)) {
+        let steps = in_dir(&steps)?;
         for step in steps.into_iter().filter(|it| it.is_dir()) {
             for file in in_dir(&step)? {
                 let name = file.file_name().unwrap_or_default().to_owned();
                 if name.to_string_lossy().starts_with(PRIVATE_FILE) {
                     let step = step.file_name().unwrap_or_default().to_owned();
-                    own.insert((step, name), file);
+                    // Each session has notes of its own.
+                    let of = (step == NOTES).then(|| file.clone());
+                    own.insert((step, name, of), file);
                 }
             }
         }
@@ -300,7 +308,9 @@ pub(super) async fn finish(
     let text = of(Some(said))?;
     // Both copies are there before the close is asked for, the loop's last: with it
     // alone nobody would make the other again.
-    let for_all = of(None)?;
+    // As the comment has it, and a resumed loop reads it there.
+    let for_all = redact_issue_text_outbound(&of(None)?)
+        .map_err(|error| format!("the summary can't be made public: {error}"))?;
     let public = format!("{end}\n{for_all}");
     write_comments(forge, &epic, DECISION, &run.session().1, &public).await?;
     write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;

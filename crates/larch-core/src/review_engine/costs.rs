@@ -32,6 +32,11 @@ use std::{
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
+/// What the description of a launch has that was made again for the form of the
+/// answer before it.
+const FOR_FORM: &str = ", again for the form,";
+/// How a launch is described that brought no answer, and whose attempt goes on.
+const STOPPED: &str = "stopped";
 /// How a launch is described whose end nobody recorded yet.
 const OUTSTANDING: &str = "outstanding";
 
@@ -125,8 +130,11 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
                 Charge::Unknown => (PanelUsage::default(), false),
             };
             let last = one.ended.as_ref().unwrap_or(&one.began);
+            let ended = ended(call, launch, one);
+            // A launch that was stopped or refused is made again, as the same attempt.
+            let for_form = ended != STOPPED && conversation.repeats_for_form(&call.id);
             Some(AgentRow {
-                description: described(&key, ended(call, launch, one), whole),
+                description: described(&key, for_form, ended, whole),
                 item: unit_name(&key.unit),
                 role: format!("{}-{}", key.duty(), key.of.reviewer),
                 cli_key: Some(key.to_string()),
@@ -231,31 +239,33 @@ fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
             End::Superseded => "late",
         },
         State::Started if is_last => OUTSTANDING,
-        State::Ended { .. } | State::Started | State::Planned => "stopped",
+        State::Ended { .. } | State::Started | State::Planned => STOPPED,
     }
 }
 
-fn described(key: &ExecutionKey, ended: &str, whole: bool) -> String {
+fn described(key: &ExecutionKey, for_form: bool, ended: &str, whole: bool) -> String {
     let of = &key.of;
     let stands_for =
         (of.stands_for.as_ref()).map_or_else(String::new, |role| format!(" for {role}"));
     format!(
-        "{} {} {} {}{stands_for} {ended}{}",
+        "{} {} {} {}{stands_for}{} {ended}{}",
         unit_name(&key.unit),
         key.duty(),
         of.round,
         of.reviewer,
+        if for_form { FOR_FORM } else { "" },
         if whole { "" } else { INCOMPLETE }
     )
 }
 
 /// The columns of [`table`].
-const COLUMNS: [&str; 10] = [
+const COLUMNS: [&str; 11] = [
     "Reviewer",
     "Looks for",
     "Duty",
     "Launches",
     "Retries",
+    "For the form",
     "Usage incomplete",
     "k in/cached/out",
     "Dollars",
@@ -268,6 +278,8 @@ const COLUMNS: [&str; 10] = [
 struct Figures {
     launches: usize,
     retries: usize,
+    /// Attempts after an answer that was refused for its form.
+    misformed: usize,
     incomplete: usize,
     metered: [u64; 3],
     dollars: Amount,
@@ -294,6 +306,7 @@ pub fn table<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<Vec<String>
         let figures = by.entry((role, key.of.duty)).or_default();
         figures.launches += 1;
         figures.retries += usize::from(key.attempt > 1);
+        figures.misformed += usize::from(row.description.contains(FOR_FORM));
         figures.incomplete += usize::from(row.description.ends_with(INCOMPLETE));
         let tokens = if row.column("billing") == Billing::Subscription.as_str() {
             figures.subscribed += 1;
@@ -327,6 +340,7 @@ fn cells(role: &Role, duty: Duty, figures: &Figures) -> Vec<String> {
         word(duty),
         figures.launches.to_string(),
         figures.retries.to_string(),
+        figures.misformed.to_string(),
         figures.incomplete.to_string(),
         tokens(figures.metered),
         figures.dollars.show(dollars),

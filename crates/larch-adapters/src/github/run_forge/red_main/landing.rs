@@ -11,7 +11,7 @@ use larch_core::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
             Mergeability, RunForge, RunFuture,
         },
-        landing::{MergeCall, settle_merge},
+        landing::{MergeCall, leave_queue, settle_merge},
         timeline::is_full_sha,
     },
     red_main::{
@@ -279,6 +279,10 @@ impl LandForge for GitHubRepair<'_> {
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
         Box::pin(self.merge_at(number, head))
+    }
+
+    fn leave_queue(&self, number: u64) -> RunFuture<'_, ()> {
+        Box::pin(async move { leave_queue(self.forge, &self.issue_name(number)).await })
     }
 }
 

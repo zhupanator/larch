@@ -307,21 +307,27 @@ fn are_steps(text: &str) -> bool {
     text.split(',').all(|step| is_token(step.trim()))
 }
 
+/// Whether `text` is a number from 1 on, as it is written.
+fn is_count(text: &str) -> bool {
+    (text.parse::<usize>()).is_ok_and(|count| count > 0 && count.to_string() == text)
+}
+
 /// The length and the id of the mark that `text` begins with.
 fn mark_at(text: &str) -> Option<(usize, &str)> {
     let inner = &text[..text.find(']')?];
     let (what, rest) = inner.strip_prefix('[')?.split_once(" withheld ")?;
-    let counted = |what: &str| {
-        what.strip_suffix(" paths")
-            .is_some_and(|count| count.parse::<usize>().is_ok())
-    };
+    let counted = |what: &str| what.strip_suffix(" paths").is_some_and(is_count);
     let (id, acted) = rest
         .split_once(": ")
         .map_or((rest, None), |(id, acted)| (id, Some(acted)));
     // Nobody but larch writes a mark, so one that says anything else is words like others.
     let is_ours = acted.map_or_else(
         || what == "words" || counted(what),
-        |acted| what == "words" && acted.split(", ").all(|it| ACTED_ON.contains(&it)),
+        |acted| {
+            let named = |it: &&str| acted.split(", ").any(|one| one == *it);
+            let as_written: Vec<&str> = ACTED_ON.into_iter().filter(named).collect();
+            what == "words" && !acted.is_empty() && acted == as_written.join(", ")
+        },
     );
     (is_ours && is_id(id)).then_some((inner.len() + 1, id))
 }
@@ -1025,6 +1031,9 @@ mod tests {
             format!("[words withheld {id}: secret plan]"),
             format!("[words withheld {id}: commits kept, secret plan]"),
             format!("[words withheld {id}: commits kept: secret plan]"),
+            format!("[words withheld {id}: after the merge, commits kept]"),
+            format!("[words withheld {id}: ]"),
+            format!("[02 paths withheld {id}]"),
             format!("[2 paths withheld {id}: commits kept]"),
         ] {
             assert!(marks_in(&words).is_empty(), "{words}");

@@ -1766,7 +1766,8 @@ pub fn missing_line(item: &str, what: &str) -> String {
 
 /// `text` with each path from the root cut to its last name. A path begins a word, may have
 /// spaces, and ends with its last `/` before the next `: `.
-fn without_directories(text: &str) -> String {
+#[must_use]
+pub fn without_directories(text: &str) -> String {
     let begins = |part: &str| {
         (part.match_indices('/').map(|(at, _)| at)).find(|at| {
             !part[..*at].ends_with(|it: char| it.is_alphanumeric() || "/.-_~".contains(it))

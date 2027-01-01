@@ -839,7 +839,7 @@ refused answer it says what kind of fault it had, and no word of it. A `missing`
 of the costs names a file of this machine without its directories.
 
 An entry that only the operator may read isn't an `anomaly`. The session writes it to
-`steps/session/private-<n>.md` in the run directory. `finish` names that file in the
+`steps/@session/private-<n>.md` in the run directory. `finish` names that file in the
 operator's copy of the summary, and the epic's copy counts it. `loop-end` prints the
 epic's copy, and names the file that has the operator's.
 
@@ -988,7 +988,9 @@ The text stays in the review's directory on the machine of the run.
 
 Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
-read, and a posted record is never changed.
+read, and only under a name as larch writes it: lowercase letters, digits and
+hyphens, then `.md`. Any other is skipped, and the command says so. A posted
+record is never changed.
 
 ## Repair children of a final review
 
@@ -1010,12 +1012,18 @@ the reason, the files, the reasons for the order and any related issue are
 withheld too. Other
 findings of that group that aren't private keep their text. The private text goes
 to `private-<finding>.md` in the step's directory on the machine of the run, for
-the step's owner alone, before the step can start. If it is missing there and
-the text is on another machine, a line says so.
+the step's owner alone, before the step can start. The same file is in
+`steps/<step>/` of [the epic's lasting folder](../implement-epic.md#what-outlasts-the-loops-folder),
+where a later run of the epic on the machine finds it. If it is missing there and
+the text is on another machine, a line says so. No owner starts while an issue
+withholds a finding whose text is nowhere, and the step's reason has the finding's
+name alone.
 
 What is said of such a repair tells of the finding in any words, so the
 repairing step's own review stays on that machine too, in a private project as
-well. The forge gets the names of the records, the conversations without words,
+well. `review.json` beside that file has it whole, as it has any review of which a
+PR shows names alone. Of any step's agreement, `demands-met.json` there has the owner's lists of
+checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. The forge gets the names of the records, the conversations without words,
 the commits, the digests and the counts. What the review left names each item
 with its grade and commits alone, and no path. An older defect that the review
 found is not filed. `round-post` refuses the step's files. The findings of a red
@@ -1023,8 +1031,8 @@ CI stay in the step's directory, and its owner reads them there. The epic shows
 the step, what it landed, and the session's own words, as it does those of a
 project that not all its readers can read.
 
-A step is such a one when a directory of it, in any run of the loop, has a
-`private-` file, or else when its issue says that something is kept back. An
+A step is such a one when a directory of it, in any run of the loop or in the
+lasting folder, has a `private-` file, or else when its issue says that something is kept back. An
 issue that doesn't show every finding of the step counts as one that does. The
 step's note keeps what it repairs when it is written anew, as long as its issue
 stays in the same project. If the issue can't be read, no record is posted, and

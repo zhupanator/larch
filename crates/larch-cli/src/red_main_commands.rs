@@ -485,9 +485,13 @@ fn make_private(directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{Sessions, answer, live, wait};
-    use larch_core::red_main::{
-        claim::{Seen, short_hash},
-        enter::{Entered, Entry},
+    use larch_adapters::{SystemProcessIdentityHost, runtime::LarchRuntime};
+    use larch_core::{
+        ProcessBirthIdentity,
+        red_main::{
+            claim::{Seen, short_hash},
+            enter::{Entered, Entry},
+        },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
     use std::{
@@ -523,6 +527,28 @@ mod tests {
         sessions.clean(one, None);
         assert!(!file.exists() && sessions.directory.join(token).exists());
         assert_eq!((live(one, ""), live(one, "0")), (None, None));
+    }
+
+    /// A claim with an owner is read, and its owner's process asked about, while
+    /// the forge is being talked to (#10666).
+    #[test]
+    fn a_session_is_looked_up_while_the_forge_is_asked() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("r"),
+        };
+        let host = SystemProcessIdentityHost::new;
+        let own = live(&host(), &std::process::id().to_string()).expect("live");
+        let mut ended = own.clone();
+        ended.birth_identity = Some(ProcessBirthIdentity::Darwin {
+            seconds: 1,
+            microseconds: 1,
+        });
+        let [own, ended] = [own, ended].map(|it| sessions.start(&it).expect("a token"));
+        let runtime = LarchRuntime::new().expect("a runtime");
+        let gone = runtime
+            .block_on(async { [&own, &ended].map(|token| sessions.is_gone(&host(), token)) });
+        assert_eq!(gone, [false, true]);
     }
 
     #[test]

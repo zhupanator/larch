@@ -854,9 +854,10 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     }
 
     /// Two repairs failed: the next one begins after a pause, and the steps of the project
-    /// wait no longer.
+    /// wait no longer, nor does the only slot stay empty for them.
     #[test]
     fn steps_go_on_while_the_next_repair_pauses() {
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
             whole.host.agent("id-red", &described, Says::Ended);

@@ -442,7 +442,11 @@ pub fn unwritten(run: &Path, epic: &str, n: u32, id: &str, file: &Path, body_now
     let text = read(Path::new(""), &file.display().to_string());
     let kept = read(run, "epic.md");
     let held = blocks::read_block(&kept, "continuation");
-    let whole = super::readers::whole(run.parent(), &kept);
+    let of = Run {
+        dir: run.to_path_buf(),
+    };
+    let looped = super::lifting::loop_dir(&of);
+    let whole = super::readers::whole(run.parent(), looped.as_deref(), &kept);
     let written = blocks::read_block(&whole, "continuation");
     written.as_deref().map(str::trim) != Some(text.trim())
         && blocks::read_block(body_now, "continuation") == held
@@ -864,7 +868,7 @@ pub fn start_session(
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let body = super::readers::whole(dir.parent(), start.body);
+    let body = super::readers::whole(dir.parent(), Some(dir), start.body);
     let state = blocks::read_state(&body, &super::bindings::runs())?;
     let steps = state
         .as_ref()
@@ -1123,7 +1127,7 @@ pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let answered = Evidence::<Answered>::read(dir)?;
-    let body = &super::readers::whole(dir.parent(), body);
+    let body = &super::readers::whole(dir.parent(), Some(dir), body);
     let state = blocks::read_state(body, &super::bindings::runs())?;
     let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
     for row in open.iter().filter(|row| answerable(row.kind)) {
@@ -1192,6 +1196,9 @@ fn open_dir(start: &SessionStart) -> Result<(), String> {
     }
     if !dir.join("protocol").exists() {
         write_atomic(&dir.join("protocol"), &format!("{}\n", start.protocol))?;
+    }
+    if protocol::keeps_remainders(start.protocol) {
+        super::lasting::begin(dir, start.key)?;
     }
     Ok(())
 }
@@ -1765,13 +1772,17 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 }
 
 /// The rows of `run`'s waiting list the operator answers: its question
-/// rows and its person rows (#9408).
+/// rows and its person rows (#9408). A question whose words this machine lacks is the
+/// session's to settle (#10678).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
         parse_waiting_for(&read(run, "waiting.tsv"), 2)
             .unwrap_or_default()
             .into_iter()
-            .filter(|row| answerable(row.kind))
+            .filter(|row| {
+                answerable(row.kind)
+                    && !larch_core::implement_epic::withheld_words::is_unreadable(row)
+            })
             .collect()
     })
 }
@@ -2092,6 +2103,7 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
     remove_file(&dir.join(TRIPWIRE))?;
     remove_file(&dir.join(STOPPED))?;
     remove_asked(dir)?;
+    super::lasting::done(dir, jiff::Timestamp::now().as_second())?;
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))
 }
 

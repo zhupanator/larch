@@ -66,7 +66,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         pub(in crate::implement_epic_commands::tests) world: World,
         root: tempfile::TempDir,
         /// The folder of its scratch directory.
-        folder: &'static str,
+        pub(in crate::implement_epic_commands::tests) folder: Cell<&'static str>,
         pub(in crate::implement_epic_commands::tests) transcript: PathBuf,
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
         /// `--parent-context` of each `loop-start` (#9915).
@@ -111,7 +111,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             Self {
                 world,
                 root,
-                folder,
+                folder: Cell::new(folder),
                 transcript,
                 epic,
                 parent: RefCell::new(None),
@@ -120,7 +120,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
 
         pub(in crate::implement_epic_commands::tests) fn scratch(&self) -> PathBuf {
-            self.world.scratch().join(self.folder)
+            self.world.scratch().join(self.folder.get())
         }
 
         pub(in crate::implement_epic_commands::tests) fn dir(&self) -> PathBuf {

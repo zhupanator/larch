@@ -26,7 +26,7 @@ use larch_core::{
     read_optional_text,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -184,6 +184,8 @@ pub(super) fn save_operation(dir: &Path, operation: &Operation) -> Result<(), St
 pub(super) struct Evidence {
     key: String,
     own: Result<Vec<SessionAgent>, String>,
+    /// Those of them that count as ended.
+    ended: BTreeSet<String>,
     earlier: recovering::Earlier,
 }
 
@@ -194,6 +196,7 @@ impl Evidence {
         Ok(Self {
             key: run.session().1,
             own: recovering::own_agents(run),
+            ended: recovering::counted_ended(run)?,
             earlier: recovering::of_earlier(run)?,
         })
     }
@@ -247,7 +250,10 @@ impl Evidence {
     /// still act: each project, in small letters, with the agent's id.
     pub(super) fn red_agents(&self) -> Vec<(String, String)> {
         let agents = self.own.iter().flatten();
-        let live = agents.filter(|agent| !matches!(agent.end, AgentEnd::Ended));
+        let live = agents.filter(|agent| {
+            let is_counted = self.ended.contains(&format!("agent-{}", agent.id()));
+            !matches!(agent.end, AgentEnd::Ended) && !is_counted
+        });
         live.filter_map(|agent| Some((project_repaired(agent)?, agent.id().to_owned())))
             .collect()
     }

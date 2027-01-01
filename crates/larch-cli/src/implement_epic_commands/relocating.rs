@@ -17,6 +17,7 @@ use super::{
     clone::{Git, failed},
     granting, installation,
     landing::MERGE_SENT,
+    lasting,
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     lifting, locks,
     migrating::write_body,
@@ -106,7 +107,7 @@ fn is_history(name: &str) -> bool {
 }
 
 /// The changes of name that the loop in `dir` records.
-fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
+pub(super) fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
     read_optional(&dir.join(RELOCATIONS))?.map_or_else(
         || Ok(Vec::new()),
         |text| Relocation::parse_all(&text).map_err(|why| format!("{}: {why}", dir.display())),
@@ -386,6 +387,9 @@ impl Change {
             return Ok(());
         }
         let Ok(text) = String::from_utf8(fs::read(path).map_err(failed)?) else {
+            if path.ends_with(readers::PUBLISHED) {
+                eprintln!("{} keeps the old name: it is no text", path.display());
+            }
             return Ok(());
         };
         let now = change(self, &text);
@@ -623,6 +627,10 @@ impl Change {
     }
 }
 
+fn key_of(epic: &str) -> Result<String, String> {
+    Ok(loop_key(&epic_host(epic)?, epic))
+}
+
 /// `loop-relocate --loop <dir> [--from <owner/repo>] --to <owner/repo>`.
 ///
 /// # Errors
@@ -669,6 +677,9 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
         .iter()
         .any(|one| one.from == from && one.to == to);
     if open.is_none() && (project == Some(to) || (step.is_some() && done)) {
+        // A stop may have come between the two records of it.
+        lasting::to_move(&dir, (&key_of(&epic)?, &key_of(&now)?))?;
+        lasting::note_moves(&dir, !args.dry_run)?;
         return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
     }
     let target = dir.with_file_name(loop_name(&loop_key(&epic_host(&now)?, &now)));
@@ -691,6 +702,8 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
             },
         };
         let begun = open.is_some();
+        // Another loop may have recorded more since: they agree before anything changes.
+        lasting::note_moves(&dir, false)?;
         let (mut roots, unended) = at_rest(&dir, &epic, step.is_some())?;
         if begun && step.is_none() {
             roots.extend(at_rest(&dir, &now, false)?.0);
@@ -738,12 +751,14 @@ impl Change {
         if epic != now && accounts.0.moves_to(&accounts.1, self.begun)? {
             self.lines.push(format!("account\t{now}"));
         }
+        let records = lasting::to_move(dir, (&key_of(epic)?, &key_of(now)?))?;
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }
         self.lines.push(format!("loop\t{}", self.dir.display()));
         let mut place = dir.to_path_buf();
         if self.write {
+            lasting::note_moves(dir, true)?;
             self.record(dir)?;
             if *dir != self.dir {
                 fs::rename(dir, &self.dir)
@@ -751,11 +766,26 @@ impl Change {
                 wrote()?;
             }
             place.clone_from(&self.dir);
+            if let Some((from, to)) = &records {
+                lasting::relocate(&place, (from, to))?;
+                wrote()?;
+            }
         }
         for root in roots {
             self.run(root, roots)?;
         }
         self.files_in(&place)?;
+        if let Some(words) = lasting::all_words(&place) {
+            let named = |error: std::io::Error| format!("{}: {error}", words.display());
+            match fs::read_dir(&words) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                runs => {
+                    for run in runs.map_err(named)? {
+                        self.files_in(&run.map_err(named)?.path())?;
+                    }
+                }
+            }
+        }
         if !self.write {
             self.lines.push("nothing was changed".to_owned());
             return Ok(());
@@ -776,6 +806,7 @@ impl Change {
         self.file(&place.join("epic"), Self::renamed)?;
         self.one.done = true;
         self.record(&place)?;
+        lasting::note_moves(&place, true)?;
         let resume = read_optional(&place.join("resume"))?.unwrap_or_default();
         let resume = resume.trim();
         self.lines.push(if resume.is_empty() {

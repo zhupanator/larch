@@ -4,7 +4,7 @@
 //! What is withheld, and how, is [`withheld_words`]'s alone.
 
 use super::{
-    Run,
+    Run, lasting,
     repair_children::{is_one_kept_private, private_steps},
 };
 use larch_core::implement_epic::{
@@ -23,8 +23,8 @@ use std::{
 
 /// The run's file with the key of its marks, which only its owner may read.
 const KEY: &str = "words.key";
-/// The run's file with what it published and withheld. It never leaves this
-/// machine, and only its owner may read it.
+/// The file with what a run published and withheld, where [`lasting::words`] says. It
+/// never leaves this machine, and only its owner may read it.
 pub(super) const PUBLISHED: &str = "as-published.json";
 /// The blocks of a description that marks stand in.
 const BLOCKS: [&str; 2] = ["state", "continuation"];
@@ -306,8 +306,60 @@ fn blocks_of(body: &str) -> Result<String, String> {
 /// outcome isn't known yet.
 type Published = Vec<(String, String)>;
 
-fn published(run: &Run) -> Option<Published> {
-    serde_json::from_str(&run.read_kept(PUBLISHED).ok()?).ok()
+/// What `run` published. A damaged record of it is named, and kept beside the new one.
+///
+/// # Errors
+/// One that can't be read or put aside.
+fn published(run: &Run) -> Result<Published, String> {
+    let words = lasting::words(run);
+    let text = words.read_kept(PUBLISHED)?;
+    parsed(&words, &text).or_else(|why| {
+        let aside = words.path(&format!("{PUBLISHED}.damaged"));
+        let moved = fs::rename(words.path(PUBLISHED), &aside);
+        moved.map_err(|error| format!("{why}; {}: {error}", aside.display()))?;
+        eprintln!("{why}: it is kept as {}", aside.display());
+        Ok(Published::new())
+    })
+}
+
+/// What `text`, the record in the directory of `words`, says was published.
+fn parsed(words: &Run, text: &str) -> Result<Published, String> {
+    // One that was cut to nothing is damaged.
+    if text.is_empty() && !words.exists(PUBLISHED) {
+        return Ok(Published::new());
+    }
+    serde_json::from_str(text)
+        .map_err(|error| format!("{}: {error}", words.path(PUBLISHED).display()))
+}
+
+/// What the runs in `root` published, each in its directory. A record that is there and
+/// can't be read is named: its words count as missing, and nobody takes it for none.
+fn all_published(root: &Path) -> Vec<(String, String)> {
+    let named = |why: &str| eprintln!("the words that a run withheld can't be read: {why}");
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            named(&format!("{}: {error}", root.display()));
+            return Vec::new();
+        }
+    };
+    let mut all = Vec::new();
+    for entry in entries {
+        let read = entry.map_err(|error| format!("{}: {error}", root.display()));
+        let read = read.and_then(|entry| {
+            let words = Run { dir: entry.path() };
+            if !words.dir.is_dir() {
+                return Ok(Vec::new());
+            }
+            parsed(&words, &words.read_kept(PUBLISHED)?)
+        });
+        match read {
+            Ok(own) => all.extend(own),
+            Err(why) => named(&why),
+        }
+    }
+    all
 }
 
 /// Keep in `run` what the write of `body` over `before` withholds from
@@ -317,7 +369,7 @@ fn published(run: &Run) -> Option<Published> {
 /// Names a file that can't be written.
 pub(super) fn publishing(run: &Run, before: &str, body: &str, whole: &str) -> Result<(), String> {
     let (before, now, whole) = (blocks_of(before)?, blocks_of(body)?, blocks_of(whole)?);
-    let mut kept = published(run).unwrap_or_default();
+    let mut kept = published(run)?;
     kept.retain(|(shown, _)| *shown == before && *shown != now);
     if now != whole {
         kept.push((now, whole));
@@ -331,23 +383,29 @@ pub(super) fn publishing(run: &Run, before: &str, body: &str, whole: &str) -> Re
 /// Names a file that can't be written.
 pub(super) fn confirmed(run: &Run, body: &str) -> Result<(), String> {
     let now = blocks_of(body)?;
-    let mut kept = published(run).unwrap_or_default();
+    let mut kept = published(run)?;
     kept.retain(|(shown, _)| *shown == now);
     keep(run, &kept)
 }
 
 fn keep(run: &Run, kept: &Published) -> Result<(), String> {
-    if kept.is_empty() && !run.exists(PUBLISHED) {
+    let words = lasting::words(run);
+    if kept.is_empty() && !words.exists(PUBLISHED) {
         return Ok(());
     }
     let text = serde_json::to_string(kept).map_err(|error| error.to_string())?;
-    super::round_files::write_durable(&run.dir, PUBLISHED, text.as_bytes(), None)
+    fs::create_dir_all(&words.dir).map_err(|error| format!("{}: {error}", words.dir.display()))?;
+    super::round_files::write_durable(&words.dir, PUBLISHED, text.as_bytes(), None)
 }
 
 /// `text`, a run's [`PUBLISHED`], with `change` made in each description of it.
 pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
-    let Ok(kept) = serde_json::from_str::<Published>(text) else {
-        return text.to_owned();
+    let kept = match serde_json::from_str::<Published>(text) {
+        Ok(kept) => kept,
+        Err(error) => {
+            eprintln!("a {PUBLISHED} keeps the old name, since it is damaged: {error}");
+            return text.to_owned();
+        }
     };
     let kept: Published = kept
         .iter()
@@ -357,21 +415,21 @@ pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
 }
 
 /// `body`, an epic's whole description, with the words back in its state and
-/// continuation, when both are what a run in `root`, the directory of this
-/// machine's runs, published. Any others stay as they are: a mark says nothing
-/// of where it belongs.
-pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
-    let own = |root: &Path| {
+/// continuation, when both are what a run of this machine published: one in `root`,
+/// the directory of the runs, or an earlier one of the loop in `looped`, whose own
+/// may be gone. Any others stay as they are: a mark says nothing of where it belongs.
+pub(super) fn whole(root: Option<&Path>, looped: Option<&Path>, body: &str) -> String {
+    let own = || {
         let shown = blocks_of(body).ok()?;
         if !shown.contains(withheld_words::HELD) {
             return None;
         }
-        let entries = fs::read_dir(root).ok()?.flatten();
-        let whole = entries
-            .filter_map(|entry| published(&Run { dir: entry.path() }))
-            .flatten()
-            .find(|(had, _)| *had == shown)?
-            .1;
+        let roots = [
+            root.map(Path::to_owned),
+            looped.and_then(lasting::all_words),
+        ];
+        let all = roots.iter().flatten().flat_map(|root| all_published(root));
+        let whole = { all }.find(|(had, _)| *had == shown)?.1;
         let mut body = body.to_owned();
         for name in BLOCKS {
             if let Some(content) = blocks::read_block(&whole, name) {
@@ -380,7 +438,7 @@ pub(super) fn whole(root: Option<&Path>, body: &str) -> String {
         }
         Some(body)
     };
-    root.and_then(own).unwrap_or_else(|| body.to_owned())
+    own().unwrap_or_else(|| body.to_owned())
 }
 
 /// The line that names what of `body` this machine lacks the words of, once
@@ -404,13 +462,13 @@ pub(super) fn missing_line(state: Option<&DurableState>, continuation: bool) -> 
         asked.any(|row| row.kind == WaitingKind::Question && has(&row.why))
     });
     let again = if asks {
-        "; a question among them can't be answered as it is: take it back with `waiting-settle --withdrawn <why>`, and ask it anew where it is still open"
+        "; nobody can answer a question among them: find out yourself whether what it was about still holds, and take it back with `waiting-settle --withdrawn <why>`. Ask anew, in words of your own, only where nobody but the operator can help"
     } else {
         ""
     };
     (!named.is_empty()).then(|| {
         format!(
-            "words-missing {}: this machine has no record of them that fits the epic as it is; go on from the state, the issues and the PRs{again}",
+            "words-missing {}: this machine has no record of them that fits the epic as it is, only that of the run that withheld them, which the epic doesn't name; go on from the state, the issues and the PRs{again}",
             named.join(", ")
         )
     })

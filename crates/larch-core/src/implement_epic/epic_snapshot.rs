@@ -1082,6 +1082,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
 }
 
 /// What the posted `records` of lost reviews say that no landed step of `table` repaired.
+///
 /// Nothing tells whether it still holds, so the new review is handed it. What is private
 /// was posted without its text, and nobody has that.
 ///

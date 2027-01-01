@@ -276,18 +276,18 @@ impl Progress {
         let before = match written {
             Some(written) => {
                 written.responsible.answers(&self.responsible)?;
-                let again = written.position != Position::START && self.position == Position::START;
-                if self.review == written.review + u32::from(again) {
-                    if again {
-                        return Ok(());
-                    }
-                    written.position
-                } else {
+                let [had, now] = [written.review, self.review];
+                let is_start = |at| at == Position::START;
+                if now == had + 1 && is_start(self.position) && !is_start(written.position) {
+                    return Ok(());
+                }
+                if now != had {
                     return Err(format!(
-                        "the epic is in its review {}, and can't go on at {} of review {}",
-                        written.review, self.position, self.review
+                        "the epic is in its review {had}, and can't go on at {} of review {now}",
+                        self.position
                     ));
                 }
+                written.position
             }
             None if self.position == Position::START => return Ok(()),
             None => {

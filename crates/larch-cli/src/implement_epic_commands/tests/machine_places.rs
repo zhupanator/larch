@@ -46,7 +46,8 @@ mod machine_places_tests {
             Self {
                 root,
                 processes: processes(),
-                clock: Rc::new(Cell::new(Host::now())),
+                // In the past, since an agent's answer waits for its request's time.
+                clock: Rc::new(Cell::new(Host::now() - 1_000)),
             }
         }
 
@@ -268,10 +269,16 @@ mod machine_places_tests {
     fn the_checks_of_a_step_go_on_beside_a_repair_of_its_project() {
         let kind = ForgeKind::GitHub;
         let machine = Machine::new();
-        let run = machine.run(kind, &["a"], 1);
+        let mut run = machine.run(kind, &["a"], 1);
         let app = names(kind).app;
         assert_eq!(run.starts().0, ["a"]);
         run.host.leaves_its_check(kind, "a");
+        // The next session has no request of the step that keeps its place.
+        run.host.broken_off_quietly(2);
+        machine.processes.end(run.pid);
+        run.pid = machine.processes.start(Path::new("/"), OnTerm::Ends);
+        run.host.here(run.pid);
+        run.host.read_on();
         *run.host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
         assert_eq!(run.lines()[0], "action start @red-main.1");
         assert_eq!(run.host.jobs(), ["a:advance-1"]);
@@ -335,7 +342,7 @@ mod machine_places_tests {
         };
         let asks = |after: i64| {
             let wants = std::slice::from_ref(&work);
-            let turn = register.renew(&asker, (&[], wants), Host::now() + after);
+            let turn = register.renew(&asker, (&[], wants), machine.clock.get() + after);
             turn.expect("a turn")
         };
         let turn = asks(0);

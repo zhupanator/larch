@@ -45,7 +45,7 @@ the limits below, and returns once they are confirmed gone.
 
 ## A repeated `bgjob adapt`
 
-It joins the step's running job or returns its result, with `--input-fingerprint` only for the same inputs. `BGJOB_ERROR=input-fingerprint-mismatch`: a job of other inputs still has the step; `bgjob wait` for its end, then ask again. A dead daemon's job is recovered first: finished work is returned, not repeated, but with `--replace-completed-result` only if `--reuse-recovered-result` says that the fingerprint names the whole request. `BGJOB_ERROR=registry-recovery-failed`: that failed; nothing started.
+It joins the step's running job or returns its result, with `--input-fingerprint` only for the same inputs. `BGJOB_ERROR=input-fingerprint-mismatch`: a job of other inputs still has the step; `bgjob wait` for its end, then ask again. A dead daemon's job is recovered first: finished work is returned, not repeated. `BGJOB_ERROR=registry-recovery-failed`: that failed; nothing started.
 
 ## Logs of each start
 

@@ -249,10 +249,10 @@ pub(super) async fn left_by(
         return Ok(Vec::new());
     }
     let left = remainders::read(forge, run, &step.name).await?;
-    let mut all = left.map_or_else(
-        || Ok(vec![unknown_rest(&step.name)?]),
-        |left| carried_from(&with_words(run, step, left)?),
-    )?;
+    let mut all = match left {
+        Some(left) => carried_from(&with_words(forge, run, step, left).await?)?,
+        None => vec![unknown_rest(&step.name)?],
+    };
     let table = run.table()?;
     if reviewed_in_private(forge, run, (&table, step)).await? {
         for one in &mut all {

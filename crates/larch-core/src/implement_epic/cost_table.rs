@@ -445,6 +445,16 @@ fn shown<'a>(inputs: &'a Inputs, charged: &BTreeSet<&str>) -> Vec<&'a StepInput>
         .collect()
 }
 
+/// The `name` of a row as a line outside the tables has it: one that begins with the name
+/// of a review or a work, such as `@cycle-1`, in code, or a forge reads it as somebody's.
+fn in_prose(name: &str) -> String {
+    if name.starts_with('@') {
+        format!("`{name}`")
+    } else {
+        name.to_owned()
+    }
+}
+
 /// What each session's costs lack (#9526).
 fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
     let mut clauses = Vec::new();
@@ -459,7 +469,8 @@ fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
         for row in session.rows.iter().filter(|row| !row.cost.is_known()) {
             clauses.push(format!(
                 "session {} lacks some of the cost of {}",
-                session.key, row.description
+                session.key,
+                in_prose(&row.description)
             ));
         }
     }
@@ -749,6 +760,7 @@ fn reviewer_lines(inputs: &Inputs) -> Vec<String> {
     let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
     let retried = costs::retried(rows);
     if !retried.is_empty() {
+        let retried: Vec<String> = retried.iter().map(|name| in_prose(name)).collect();
         lines.push(format!("Tried again: {}.", retried.join(", ")));
     }
     lines

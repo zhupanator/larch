@@ -879,6 +879,27 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
+    /// `record --reply` takes an owner's reply alone, so a skill step's agent that ends
+    /// without its hand-back isn't asked for one (#10667).
+    #[test]
+    fn a_skill_steps_agent_without_a_hand_back_is_followed_at_once() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            host.started("k.1", "id-k", "k skill");
+            host.agent("id-k", "k skill", Says::Ended);
+            assert_eq!(host.next(), "start k.2");
+            assert_eq!(host.how("k"), [Some(How::NoResult), None]);
+        }
+    }
+
     /// The host that can start no agent ends the session, and nothing loops.
     #[test]
     fn a_step_whose_starts_fail_twice_gets_no_third() {

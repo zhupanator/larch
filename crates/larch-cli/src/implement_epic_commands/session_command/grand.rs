@@ -401,24 +401,27 @@ impl Driver<'_> {
             let said = said.unwrap_or_default();
             let missing = said.lines().filter(|it| it.starts_with("missing "));
             lines.extend(missing.map(one_line));
+            lines.push(
+                "when an issue no longer exists or has nothing to do with the epic:".to_owned(),
+            );
             lines.push(format!(
-                "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>', for an issue that no longer exists or has nothing to do with the epic"
+                "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>'"
             ));
         }
-        lines.extend(uncertain.iter().map(|one| {
-            format!(
-                "command {verb} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
-            )
-        }));
+        for one in uncertain {
+            lines.push(format!(
+                "when you know that {one} doesn't run, count it as a failed attempt:"
+            ));
+            lines.push(format!("command {verb} --run {run} --lost \"{one}\""));
+        }
         for end in ["stdout.log", "stderr.log"] {
             lines.push(format!(
                 "output {}",
                 job_file(dir, operation, end).display()
             ));
         }
-        lines.push(format!(
-            "then session --run {run} --done {name}, once that is put right: it goes on from the records"
-        ));
+        lines.push("when that is put right, it goes on from the records:".to_owned());
+        lines.push(format!("then session --run {run} --done {name}"));
         Act::new(Kind::Judge, &name, "-", lines)
     }
 

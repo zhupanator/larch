@@ -4,14 +4,16 @@
 use super::{
     checks::CHECKS,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
-    enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
+    enter::{
+        FailedJobs, KnownIssue, RepairForge, Reported, TRIES, keys_of, only_infra, parsed, write,
+    },
     issue::{self, Kind},
 };
 use crate::{
     WorkflowRun,
     implement_epic::forge::{Failure, FailureKind},
 };
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// The most attempts that one call reports. The next call goes on.
 const REPORTS: usize = 3;
@@ -245,7 +247,7 @@ async fn end(
 pub(super) async fn report(
     forge: &dyn RepairForge,
     runs: &[&WorkflowRun],
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
 ) -> Result<(), Failure> {
     let mut known = None;
     let (mut looks, mut left) = (LOOKS, REPORTS);
@@ -256,14 +258,14 @@ pub(super) async fn report(
                 attempt,
             };
             let is_over = attempt < run.attempt || run.status.eq_ignore_ascii_case("completed");
-            if !is_over || reported.contains(&seen) {
+            if !is_over || matches!(reported.get(&seen), Some(None)) {
                 continue;
             }
             if looks == 0 || left == 0 {
                 return Ok(());
             }
             looks -= 1;
-            let jobs = match forge.failed_jobs(seen).await {
+            let FailedJobs { jobs, is_partial } = match forge.failed_jobs(seen).await {
                 // It may never be known, and the others don't wait for it.
                 Err(failure) if failure.kind == FailureKind::Contradicted => continue,
                 jobs => jobs?,
@@ -276,18 +278,26 @@ pub(super) async fn report(
             let is_jobless =
                 attempt == run.attempt && run.conclusion.as_deref().is_some_and(is_failure);
             if only_infra(&jobs) || (jobs.is_empty() && !is_jobless) {
-                reported.insert(seen);
+                reported.insert(seen, None);
+                continue;
+            }
+            // What was reported while another job showed no end isn't reported again.
+            let told = reported.get(&seen).cloned().flatten().unwrap_or_default();
+            let now = is_partial.then(|| jobs.iter().map(|job| job.name.clone()).collect());
+            if !told.is_empty() && jobs.iter().all(|job| told.contains(&job.name)) {
+                reported.insert(seen, now);
                 continue;
             }
             left -= 1;
-            let keys = keys_of(forge, seen, &jobs).await?;
+            let mut keys = keys_of(forge, seen, &jobs).await?;
+            keys.retain(|key| !told.contains(&key.job));
             let failures = keys.iter().map(Broken::from).collect();
             if known.is_none() {
                 known = Some(without_twins(forge, forge.issues().await?).await?);
             }
             let known = known.get_or_insert_default();
             report_one(forge, known, &run.head_sha, seen, failures).await?;
-            reported.insert(seen);
+            reported.insert(seen, now);
         }
     }
     Ok(())

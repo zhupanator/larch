@@ -988,7 +988,7 @@ impl Driver<'_> {
     }
 
     /// Whether the agent of the repair `request` has been silent for so long that it
-    /// counts as ended. Another one then makes the repair anew, in a clone and a branch of
+    /// counts as ended. Another one then makes the repair anew, in a worktree and a branch of
     /// its own, and no command of the first is answered as the owner's any more.
     fn replaces(&self, dir: &Path, request: &mut Request, seen: &Seen) -> Result<bool, String> {
         let (Seen::Unread(_), Some(agent)) = (seen, request.agent_id()) else {

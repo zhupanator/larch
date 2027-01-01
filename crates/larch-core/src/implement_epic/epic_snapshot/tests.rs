@@ -121,7 +121,10 @@ mod epic_snapshot_tests {
         landed.left = vec!["unread:q3".to_owned(), "capped:2".to_owned()];
         let items = carried_by(&landed).expect("items");
         let facts = |at: usize| items[at].what.facts().join("\n");
-        assert_eq!(items[0].id, item_id(&["s2", "unread:q3", "a/app#12"]).expect("id"));
+        assert_eq!(
+            items[0].id,
+            item_id(&["s2", "unread:q3", "a/app#12"]).expect("id")
+        );
         for told in [
             "unread:q3",
             "a/app#12",

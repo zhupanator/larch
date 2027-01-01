@@ -451,6 +451,33 @@ pub mod child_review_tests {
         }
     }
 
+    /// Acceptance 1 of #10645: a finding is about the description itself, and the owner
+    /// repairs that text alone. The check reads the new one.
+    #[test]
+    fn a_repair_of_the_description_alone_is_checked() {
+        const WRONG: &str = "It keeps one login.";
+        let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{WRONG}\n"));
+        let asks = child.settled(&child.asked().1);
+        child.reword(&pr, &format!("{TEXT}\nIt keeps both logins.\n"));
+        let says = "Correct the description";
+        git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+        child.served();
+        child.stands(&child.own, &pr);
+        let head = child.head();
+        let answer = repaired(ITEM, &head);
+        child.answers(&asks.id, &answer).expect("taken");
+        (child.machine.panel).answer_by(move |_, stage| {
+            let note = fs::read_to_string(stage.join("note.md")).expect("the note");
+            let is_right = note.contains("It keeps both logins.") && !note.contains(WRONG);
+            let done = if is_right { "done" } else { "not done" };
+            Some(marked(&format!(
+                "heads: {head}\n## {ITEM}. {done}: the text\nnew: 0"
+            )))
+        });
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 2);
+    }
+
     /// Acceptance 2 and 4 of #10626: only the exception by its name saves a departure.
     /// Without the files a finding that names one is judged as any other.
     #[test]

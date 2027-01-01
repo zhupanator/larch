@@ -842,7 +842,7 @@ pub mod review_engine_grand_tests {
         let has_them = |stage: &Path| {
             let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
             assert_eq!(rules, "### I-1: Lose nothing\n");
-            let told = fs::read_to_string(stage.join("epic/changes/a~app-11.md"));
+            let told = fs::read_to_string(stage.join("epic/changes/a~app+11.md"));
             assert_eq!(told.expect("the PR"), "Keep it\n\nAs asked.");
         };
         let negotiators = Mutex::new(0);

@@ -345,7 +345,7 @@ pub mod review_engine_verifying_tests {
             };
             for (file, text) in [
                 (format!("rules/{TREE}/{name}"), "### G-1: Say why\n"),
-                ("epic/changes/a~app-12.md".to_owned(), "# It holds\n"),
+                ("epic/changes/a~app+12.md".to_owned(), "# It holds\n"),
             ] {
                 let read = fs::read_to_string(review.join(&file));
                 assert_eq!(read.expect("beside the brief"), text, "{call}: {file}");

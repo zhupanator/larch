@@ -602,7 +602,8 @@ pub struct Change {
 
 /// A reference as the name of a file: `acme~app+12`. A project's name can't go on
 /// with the [`MARK`], so a text with the file's name is seen to name the project.
-fn file_name(reference: &str) -> String {
+#[must_use]
+pub fn file_name(reference: &str) -> String {
     as_name(reference).replace(['#', '!', '&'], &MARK.to_string())
 }
 

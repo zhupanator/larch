@@ -46,7 +46,7 @@ use larch_core::implement_epic::{
     parse_utc, protocol, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars},
-    table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for},
+    table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for, render_waiting},
     utc_seconds,
 };
 use std::{
@@ -1507,10 +1507,19 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
 /// `answers.md`. Those that the operator is still to answer, and whether another has an
-/// answer that came too late for this session (#10686).
+/// answer that came too late for this session (#10686). Of a list that can't be read, those
+/// that the epic had last; where that can't be read either, none, and [`unread_line`] says it.
 fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bool), String> {
-    let mut asked = questions(run);
-    if let (Some(run), false) = (run, asked.is_empty()) {
+    let Some(run) = run else {
+        return Ok((Vec::new(), false));
+    };
+    if questions(run).is_err() {
+        let _ = list_from_epic(run);
+    }
+    let Ok(mut asked) = questions(run) else {
+        return Ok((Vec::new(), false));
+    };
+    if !asked.is_empty() {
         let mut kept = asked_rows(&asked, &run.display().to_string());
         let mut occurrences = Vec::new();
         for (row, kept) in asked.iter().zip(&mut kept) {
@@ -1527,7 +1536,7 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
         }
     }
     // The next session decides by itself what is no wall (#10679).
-    let own = run.and_then(|run| Run::open(run).ok());
+    let own = Run::open(run).ok();
     asked.retain(|row| own.as_ref().is_none_or(|run| is_operators(run, row)));
     let Some(run) = own.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
         return Ok((asked, false));
@@ -1776,17 +1785,52 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 /// The rows of `run`'s waiting list the operator answers: its question
 /// rows and its person rows (#9408). A question whose words this machine lacks is the
 /// session's to settle (#10678).
-pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
-    run.map_or_default(|run| {
-        parse_waiting_for(&read(run, "waiting.tsv"), 2)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| {
-                answerable(row.kind)
-                    && !larch_core::implement_epic::withheld_words::is_unreadable(row)
-            })
-            .collect()
-    })
+///
+/// # Errors
+/// Names a list that is there and can't be read: it isn't one without questions (#10714).
+pub fn questions(run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let file = run.join("waiting.tsv");
+    let mut rows = list_of(&file)?;
+    rows.retain(|row| {
+        answerable(row.kind) && !larch_core::implement_epic::withheld_words::is_unreadable(row)
+    });
+    Ok(rows)
+}
+
+fn list_of(file: &Path) -> Result<Vec<WaitingRow>, String> {
+    parse_waiting_for(&super::granting::read_ledger(file)?, 2)
+        .map_err(|why| format!("{}: {why}", file.display()))
+}
+
+/// The waiting list of a run as it was when `loop-end` couldn't read it.
+const DAMAGED_LIST: &str = "waiting-damaged.tsv";
+
+/// Put the list that the epic last had, as the ended `run` read or wrote it, in the place
+/// of `run`'s own, which can't be read and is kept beside it.
+fn list_from_epic(run: &Path) -> Result<(), String> {
+    let epic = super::granting::read_ledger(&run.join("epic.md"))?;
+    let state = blocks::read_state(&epic, &super::bindings::runs())?
+        .ok_or_else(|| "the run has no state of its epic".to_owned())?;
+    let file = run.join("waiting.tsv");
+    // The copy comes first: cut short here, the next end finds the damaged list again.
+    fs::copy(&file, run.join(DAMAGED_LIST)).map_err(|why| format!("{}: {why}", file.display()))?;
+    write_atomic(&file, &render_waiting(&state.waiting))
+}
+
+/// The line of an end whose `run` has, or had, a waiting list that can't be read.
+fn unread_line(run: &Path) -> Option<String> {
+    if let Err(why) = questions(run) {
+        return Some(format!(
+            "unread\t{}; what it asks is not known here",
+            one_line(&why)
+        ));
+    }
+    let damaged = run.join(DAMAGED_LIST);
+    let why = list_of(&damaged).err()?;
+    Some(format!(
+        "unread\t{}; the questions are those that the epic had last",
+        one_line(&why)
+    ))
 }
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
@@ -2056,6 +2100,7 @@ fn conclude_as(
         moved: now.line(dir),
     };
     let (waits, held) = ended.tell(&mut lines);
+    let unread = ended.run.as_deref().and_then(unread_line);
     let moved = ended.moved.is_some();
     let ended = ended.run;
     if held {
@@ -2073,6 +2118,7 @@ fn conclude_as(
         rows[at].continuation = file;
     }
     close_row(dir, &rows[at], (ended, &mut lines), stop)?;
+    lines.splice(1..1, unread);
     if let Some((_, keep_lines)) = relocated {
         keep_lines(&lines)?;
     }

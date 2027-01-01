@@ -10,7 +10,9 @@ use super::{
 use crate::implement_epic_commands::{
     Run,
     carrying::{self, CONTINUED},
-    debugging, deciding_alone, declined, instructions, outcomes, outside, progress,
+    debugging, deciding_alone, declined, instructions,
+    instructions::WHOLE,
+    outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -360,7 +362,7 @@ impl Driver<'_> {
         } else {
             Vec::new()
         };
-        let stands = |why: &str| -> Result<Vec<String>, String> {
+        let stands = |why: &str, unread: &[String]| -> Result<Vec<String>, String> {
             let mut lines = Vec::new();
             if let Some(progress) = progress::of_run(self.run)? {
                 lines.push(format!("{PHASE}{}", progress.position));
@@ -398,7 +400,7 @@ impl Driver<'_> {
             }
             let entry = format!("- {UNSETTLED}{open}");
             let held = holds(&render([
-                stands(&ending.cause)?,
+                stands(&ending.cause, &unread)?,
                 vec![entry.clone()],
                 Vec::new(),
             ]));
@@ -425,7 +427,7 @@ impl Driver<'_> {
         let mut text = String::new();
         for why in [&ending.why, &short] {
             for open in [&unsettled, &joined] {
-                let mut parts = [stands(why)?, first.clone(), rest.clone()];
+                let mut parts = [stands(why, &unread)?, first.clone(), rest.clone()];
                 parts[1].extend(open.iter().cloned());
                 text = render(parts.clone());
                 if text.lines().count() > CONTINUATION_LINES {
@@ -438,6 +440,29 @@ impl Driver<'_> {
                 if holds(&text) {
                     return Ok(text);
                 }
+            }
+        }
+        // What doesn't fit stays here, and the continuation names it. What it says of where
+        // the run stood names directories that the next session takes files from.
+        let whole = self.run.dir.join(WHOLE);
+        let all = [first, rest].concat();
+        let count = all.len();
+        let parts = [unread.clone(), all, Vec::new()];
+        self.run.write(WHOLE, &render(parts))?;
+        let unread = match unread.as_slice() {
+            [] => unread,
+            _ => vec![unread.join("; ")],
+        };
+        for why in [&ending.why, &short] {
+            let mut first = vec![format!(
+                "- Read `{}` whole: its {count} entries don't fit here and hold as if they stood \
+                 here. This one is done when all of them are.",
+                whole.display()
+            )];
+            first.extend(joined.iter().cloned());
+            text = render([stands(why, &unread)?, first, Vec::new()]);
+            if holds(&text) {
+                break;
             }
         }
         Ok(text)

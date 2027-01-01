@@ -7,7 +7,8 @@ mod telling_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
-        Verb, binding::Pace, looping::record_answer, telling::due, waitlist::ask_once,
+        Verb, binding::Pace, looping::record_answer, origins::read_inbox, telling::due,
+        waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -17,6 +18,7 @@ mod telling_tests {
 
     const MESSAGE: &str = "send notice:questions";
     const DONE: [&str; 2] = ["--done", "notice:questions"];
+    const CONTINUATION: &str = "#### Where the run stands\nPhase: children cycle 0 round 0\n#### First\nx\n#### Instructions\nnone.\n";
     const ASKED: &str = "question\tq1\tc\tWall (order): May it go on?";
 
     /// `a` is at work, and the operator is asked whether `c` may start.
@@ -253,5 +255,57 @@ mod telling_tests {
         assert_eq!(open(&host), [ASKED]);
         host.run.write("waiting.tsv", "damaged\n").expect("damaged");
         assert!(open_of(&host, "q1").is_err());
+    }
+
+    /// A list that can't be read is named and holds no answer back unseen. The end asks what
+    /// the epic had last, or says that it doesn't know what there is to ask (#10714).
+    #[test]
+    fn a_damaged_list_is_no_empty_one() {
+        for (kind, published) in [
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, true),
+            (ForgeKind::GitHub, false),
+        ] {
+            let host = Host::new(kind, &[("c", "")]).begun();
+            host.ask("c");
+            verb(&["checkpoint", "--run", &host.dir()]).expect("checkpoint");
+            if !published {
+                fs::remove_file(host.run.dir.join("epic.md")).expect("no copy");
+            }
+            let (dir, damaged) = (host.looped.dir(), "kind\tref\nquestion\tq1\n");
+            host.run.write("waiting.tsv", damaged).expect("damaged");
+            let pace = Pace::fake(0);
+            let why = record_answer(&dir, "q1", "go ahead", None, &pace).expect_err("damaged");
+            assert!(why.contains("/waiting.tsv: "), "{why}");
+            let why = read_inbox(&host.run, &[], &pace).expect_err("damaged");
+            assert!(why.contains("/waiting.tsv: "), "{why}");
+            let (n, _) = host.run.session();
+            let file = host.run.dir.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            let file = file.display().to_string();
+            (host.looped).hand_back(n, "blocked", &host.run.dir, &file, "none");
+            let ended = host.looped.end();
+            let asked = ended
+                .iter()
+                .any(|line| line.starts_with("question\tq1\tc\t"));
+            assert_eq!(asked, published, "{ended:?}");
+            let first = if published {
+                "ask\tblocked"
+            } else {
+                "stop\tblocked"
+            };
+            assert!(ended[0].starts_with(first), "{ended:?}");
+            assert!(ended[1].starts_with("unread\t"), "{ended:?}");
+            assert!(ended[1].contains("/waiting"), "{ended:?}");
+            let kept = if published {
+                "waiting-damaged.tsv"
+            } else {
+                "waiting.tsv"
+            };
+            assert_eq!(host.run.read(kept), damaged);
+            if published {
+                record_answer(&dir, "q1", "go ahead", None, &pace).expect("recorded");
+            }
+        }
     }
 }

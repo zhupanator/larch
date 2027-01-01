@@ -359,6 +359,10 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
         && posting::asks(why)
     {
         why.to_owned()
+    } else if let Some(why) = line.strip_prefix(&format!("blocked {step} "))
+        && (why.contains(" is queued at ") || why.contains(" can't be read"))
+    {
+        format!("{PASSES}{why}")
     } else {
         return Ok(false);
     };

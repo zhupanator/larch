@@ -13,7 +13,8 @@ mod round_files_tests {
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         WaitingAddArgs,
         binding::{Pace, set_test_forge},
-        bindings::set_test_var,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        deciding_alone,
         looping::{record_answer, record_answer_from},
         origins::answered_here,
         posting,
@@ -1100,6 +1101,38 @@ mod round_files_tests {
         fn waiting(&self) -> Vec<String> {
             let rows = self.run.waiting().expect("waiting");
             rows.into_iter().map(|row| row.reference).collect()
+        }
+    }
+
+    /// #10679: under protocol 3 larch posts once more without an answer, where two whole
+    /// readings don't show the post, and waits before the send after that.
+    #[test]
+    fn an_unknown_post_is_settled_without_the_operator() {
+        for kind in KINDS {
+            let asked = Asked::unanswered(kind, |_| {});
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            for dir in [&asked.run.dir, &asked.looped.dir()] {
+                fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
+            }
+            let forge = &asked.looped.world.forge;
+            let posted = || forge.state().changes[&asked.pr].comments.len();
+            let now = jiff::Timestamp::now().as_second();
+            let settle = |ahead: i64| {
+                let pace = Pace::fake(now + ahead);
+                let notes = deciding_alone::settle_rows(&asked.run, &pace).expect("settled");
+                assert_eq!(notes, Vec::<String>::new());
+            };
+            let fails = ("post_comment".to_owned(), 1);
+            forge.state().fail_times.extend([fails]);
+            settle(0);
+            assert_eq!((posted(), asked.waiting().len()), (0, 1));
+            // The third send waits for the first pause.
+            settle(0);
+            assert_eq!((posted(), asked.waiting().len()), (0, 1));
+            settle(700);
+            assert_eq!((posted(), asked.waiting().len()), (1, 0));
+            settle(9000);
+            assert_eq!(posted(), 1);
         }
     }
 

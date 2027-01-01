@@ -1185,10 +1185,11 @@ impl Driver<'_> {
         if retired.lines().any(|own| own == step) {
             return Ok(true);
         }
-        if cycle_of(step).is_some() || self.pace.now() - asked < recovering::SILENT_SECONDS {
+        if self.pace.now() - asked < recovering::SILENT_SECONDS {
             return Ok(false);
         }
         recovering::retire(self.run, &format!("agent-{agent}"), step)?;
+        self.off_the_list(step)?;
         self.run.write(RETIRED, &format!("{retired}{step}\n"))?;
         Ok(true)
     }

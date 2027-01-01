@@ -239,6 +239,55 @@ mod deciding_alone_tests {
         KINDS.into_iter().for_each(passes);
     }
 
+    /// The owner whose result waited for the forge is woken once the pause is over.
+    fn wakes(kind: ForgeKind) {
+        let host = Host::new(kind, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        host.agent("id-a", "a own", Says::Ended);
+        host.hand_back("a", "escalate", "-", None);
+        let file = host.step_dir("a").join("handback.md");
+        let text = fs::read_to_string(&file).expect("the hand-back");
+        let line = "escalate: infra the forge's CI is down\nend: handback";
+        fs::write(&file, text.replace("end: handback", line)).expect("its reason");
+        host.after_given("a", &file);
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert!(lines.iter().any(|it| it.contains("--rest")), "{lines:?}");
+        let later = Pace::fake(Host::now() + 620);
+        let lines = host.call_at(&later, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action wake a.2", "{lines:?}");
+    }
+
+    #[test]
+    fn an_owner_goes_on_after_the_pause() {
+        KINDS.into_iter().for_each(wakes);
+    }
+
+    /// An owner of this session that is silent for an hour after its time was over counts
+    /// as ended, and the next session goes on with its step.
+    #[test]
+    fn a_silent_owner_ends_with_its_session() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
+        let at = |minutes: i64| {
+            let pace = Pace::fake(Host::now() + minutes * 60);
+            host.call_at(&pace, &[]).expect("session").lines
+        };
+        assert_eq!(at(31)[0], "action stop a.1");
+        assert_eq!(at(60)[0], "action judge a");
+        host.agent("id-a", "a own", Says::Quiet);
+        // What may still act is told anew where that has changed.
+        at(80);
+        assert_eq!(at(85)[0], "action wait -");
+        let lines = at(100);
+        assert_eq!(lines[0], "action end host", "{lines:?}");
+        assert_eq!(questions(&host), 0);
+        let settled = fs::read_to_string(host.looped.dir().join("recovered.tsv"));
+        assert!(settled.expect("its end").contains("agent-id-a"));
+    }
+
     /// Another account is never tried: a login that is gone waits for a person.
     #[test]
     fn a_login_that_is_gone_is_a_wall() {

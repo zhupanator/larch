@@ -5,7 +5,7 @@ mod red_main_tests {
     use crate::implement_epic_commands::{
         Outcome,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
-        red_main::before_steps,
+        red_main::{before_steps, forget_try, note_try, tries_of},
     };
     use larch_core::{
         implement_epic::{
@@ -37,7 +37,10 @@ mod red_main_tests {
             })
         };
         let lines = vec!["start a issue".to_owned(), "acted".to_owned()];
-        let next = before_steps(&world.run, Outcome::ok(lines), Ok(()), &enter).expect("lines");
+        let next = before_steps(&world.run, Outcome::ok(lines), Ok(()), &enter, &|_, _| {
+            panic!("no issue")
+        })
+        .expect("lines");
         (next.lines, asked.into_inner())
     }
 
@@ -129,7 +132,10 @@ mod red_main_tests {
                     })
                 };
                 let lines = Outcome::ok(own.map(str::to_owned).to_vec());
-                let next = before_steps(&world.run, lines, Ok(()), &enter).expect("lines");
+                let next = before_steps(&world.run, lines, Ok(()), &enter, &|_, _| {
+                    panic!("no issue")
+                })
+                .expect("lines");
                 assert_eq!(next.lines, own);
             }
             let told = world.run.read("anomalies.md");
@@ -155,7 +161,10 @@ mod red_main_tests {
             let enter = |_: &str| panic!("nobody may ask");
             let lines = Outcome::ok(own.map(str::to_owned).to_vec());
             let unknown = Err("no process".to_owned());
-            let next = before_steps(&world.run, lines, unknown, &enter).expect("lines");
+            let next = before_steps(&world.run, lines, unknown, &enter, &|_, _| {
+                panic!("no issue")
+            })
+            .expect("lines");
             assert_eq!(next.lines[0], "red-main unasked no process");
             assert_eq!(next.lines[1..], own);
         }
@@ -185,5 +194,63 @@ mod red_main_tests {
         assert_eq!(next(&later, &Ok(Entry::Mine)).1, ["x/two"]);
         later.run.write("red-main-left", "x/two\n").expect("left");
         assert_eq!(next(&later, &Ok(Entry::Mine)).1, [""; 0]);
+    }
+
+    /// A try ends with its issues, and none of it counts any longer. What was given
+    /// up is then looked at again, once for each issue.
+    #[test]
+    fn a_closed_issue_ends_the_tries_of_it_once() {
+        let world = world(ForgeKind::GitHub);
+        let run = &world.run;
+        let open = RefCell::new(vec![90, 91]);
+        let look = |is_read: bool| {
+            let asked = RefCell::new(Vec::new());
+            let enter = |project: &str| {
+                asked.borrow_mut().push(project.to_owned());
+                Err("no answer".to_owned())
+            };
+            let is_open = |project: &str, issue: u64| {
+                assert_eq!(project, "X/One");
+                let open = open.borrow().contains(&issue);
+                is_read.then_some(open).ok_or_else(|| "unread".to_owned())
+            };
+            let none = Outcome::ok(Vec::new());
+            before_steps(run, none, Ok(()), &enter, &is_open).expect("lines");
+            asked.into_inner()
+        };
+        run.write("red-main-left", "x/one\n").expect("left");
+        for (number, issues) in [(1, "90"), (2, "90,91")] {
+            note_try(run, ("X/One", issues), number).expect("a try");
+        }
+        assert_eq!(look(true), ["x/two"]);
+        open.borrow_mut().retain(|issue| *issue != 90);
+        assert_eq!(look(false), ["x/two"]);
+        // The second try is still one of the other issue.
+        assert_eq!(look(true), ["X/One", "x/two"]);
+        assert_eq!(tries_of(run, "x/one"), Ok(1));
+        open.borrow_mut().clear();
+        for number in [3, 4] {
+            note_try(run, ("x/one", "90"), number).expect("a try");
+        }
+        run.write("red-main-left", "x/one\n").expect("left");
+        assert_eq!(look(true), ["x/two"]);
+        assert_eq!(tries_of(run, "x/one"), Ok(2));
+        forget_try(run, 4).expect("withdrawn");
+        assert_eq!(tries_of(run, "x/one"), Ok(1));
+    }
+
+    /// Repairs whose issue couldn't be filed end with a green branch.
+    #[test]
+    fn a_green_branch_ends_the_tries_without_an_issue() {
+        let world = world(ForgeKind::GitHub);
+        for (number, issues) in [(1, "-"), (2, "90")] {
+            note_try(&world.run, ("x/one", issues), number).expect("a try");
+        }
+        next(&world, &Ok(Entry::Claimed));
+        assert_eq!(tries_of(&world.run, "x/one"), Ok(2));
+        next(&world, &Ok(Entry::Green));
+        assert_eq!(tries_of(&world.run, "x/one"), Ok(1));
+        fs::write(world.run.dir.join("red-main-tries"), "x/one 90\n").expect("tries");
+        assert!(tries_of(&world.run, "x/one").is_err());
     }
 }

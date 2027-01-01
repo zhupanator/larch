@@ -1152,9 +1152,10 @@ land their steps, so they may merge a repair too.
   its number in anything public. The agent never dismisses an alert and takes
   nothing out of the scan. For a false alarm it gives up, and asks the person in its
   own session.
-- After it is given up, the claim is free. `/implement-epic` tries twice in a session
-  and then leaves the branch to the person, in the later sessions of its loop too,
-  until a person starts or resumes the loop. Nothing waits for that.
+- After it is given up, the claim is free. After two failed
+  repairs in all sessions of a loop, `/implement-epic` leaves the branch to the person
+  until the emergency issues of these repairs are closed, or a person starts or resumes
+  the loop. Nothing waits for that.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.

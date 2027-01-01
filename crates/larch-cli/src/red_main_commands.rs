@@ -159,14 +159,23 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
         let (_, token) = Sessions::open(&place)?;
         return Ok(answers(project, &token));
     }
-    let gitlab = is_gitlab.then(|| {
-        current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
-    });
-    let place = Place {
-        project: project.to_owned(),
-        gitlab: gitlab.transpose()?,
-    };
+    let place = Place::for_epic(project, is_gitlab)?;
     enter_at(&place, SkillArgument::ImplementEpic, true)
+}
+
+/// Whether the emergency issue `number` of `project` is there and open.
+///
+/// # Errors
+/// Why that can't be read.
+pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<bool, String> {
+    #[cfg(test)]
+    if let Some(answers) = TEST_OPEN.with_borrow(Clone::clone) {
+        return Ok(answers(number));
+    }
+    let place = Place::for_epic(project, is_gitlab)?;
+    let now = jiff::Timestamp::now().as_second();
+    let issue = place.ask(now, async |repair| repair.issue(number).await)?;
+    Ok(issue.is_some_and(|issue| issue.open))
 }
 
 /// The emergency issues of the claim.
@@ -188,8 +197,14 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
 #[cfg(test)]
 pub type TestEnter = std::rc::Rc<dyn Fn(&str, &str) -> Entered>;
 
+/// What a test has the forge answer whether an issue is open.
+#[cfg(test)]
+pub type TestOpen = std::rc::Rc<dyn Fn(u64) -> bool>;
+
 #[cfg(test)]
 thread_local! {
+    /// Which emergency issues a test has open.
+    pub static TEST_OPEN: std::cell::RefCell<Option<TestOpen>> = const { std::cell::RefCell::new(None) };
     pub static TEST_ENTER: std::cell::RefCell<Option<TestEnter>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -290,6 +305,17 @@ impl Place {
         );
         let project = project.ok_or("no repository: give --repo owner/name")?;
         Ok(Self { project, gitlab })
+    }
+
+    /// That of a project of a run.
+    fn for_epic(project: &str, is_gitlab: bool) -> Result<Self, String> {
+        let gitlab = is_gitlab.then(|| {
+            current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
+        });
+        Ok(Self {
+            project: project.to_owned(),
+            gitlab: gitlab.transpose()?,
+        })
     }
 
     /// Ask the forge about the repository, at `now`.

@@ -163,10 +163,11 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
     enter_at(&place, SkillArgument::ImplementEpic, true)
 }
 
-/// Whether the emergency issue `number` of `project` is there and open.
+/// Whether the emergency issue `number` of `project` is open.
 ///
 /// # Errors
-/// Why that can't be read.
+/// Why that can't be read, as of an issue that is gone or no longer shows itself to
+/// be larch's: that is no proof that anybody closed it.
 pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<bool, String> {
     #[cfg(test)]
     if let Some(answers) = TEST_OPEN.with_borrow(Clone::clone) {
@@ -175,7 +176,9 @@ pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<b
     let place = Place::for_epic(project, is_gitlab)?;
     let now = jiff::Timestamp::now().as_second();
     let issue = place.ask(now, async |repair| repair.issue(number).await)?;
-    Ok(issue.is_some_and(|issue| issue.open))
+    let issue =
+        issue.ok_or_else(|| format!("#{number} is no emergency issue of larch any more"))?;
+    Ok(issue.open)
 }
 
 /// The emergency issues of the claim.

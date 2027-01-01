@@ -490,10 +490,11 @@ impl Driver<'_> {
         }
         self.off_the_list(&request.step)?;
         request.end(self.pace.now(), how, &one_line(why));
-        save(dir, request)?;
         if how == How::Withdrawn && request.step == RED {
+            // First: a stop in between withdraws it again.
             forget_try(self.run, request.number)?;
         }
+        save(dir, request)?;
         larch_adapters::remove_file_if_present(&dir.join("deadline"))
     }
 

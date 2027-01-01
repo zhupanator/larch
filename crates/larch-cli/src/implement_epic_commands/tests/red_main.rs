@@ -202,6 +202,11 @@ mod red_main_tests {
     fn a_closed_issue_ends_the_tries_of_it_once() {
         let world = world(ForgeKind::GitHub);
         let run = &world.run;
+        let mut table = run.table().expect("table");
+        table.protocol = 3;
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        run.write("protocol", "3\n").expect("protocol");
+        run.save_table(&table).expect("table");
         let open = RefCell::new(vec![90, 91]);
         let look = |is_read: bool| {
             let asked = RefCell::new(Vec::new());
@@ -235,8 +240,18 @@ mod red_main_tests {
         run.write("red-main-left", "x/one\n").expect("left");
         assert_eq!(look(true), ["x/two"]);
         assert_eq!(tries_of(run, "x/one"), Ok(2));
+        // The run was told why once, apart from what is unread of a branch.
+        let why = fs::read_to_string(run.dir.join("red-main-issues-unread"));
+        assert!(why.expect("why").ends_with(" unread\n"));
+        // Noted twice it is one try, and never given none.
+        note_try(run, ("x/one", "90"), 4).expect("again");
+        assert_eq!(tries_of(run, "x/one"), Ok(2));
         forget_try(run, 4).expect("withdrawn");
         assert_eq!(tries_of(run, "x/one"), Ok(1));
+        // The last one was proven: larch had no open issue to close.
+        run.write("red-main-left", "").expect("left");
+        next(&world, &Ok(Entry::Green));
+        assert_eq!(tries_of(run, "x/one"), Ok(0));
     }
 
     /// Repairs whose issue couldn't be filed end with a green branch.
@@ -250,7 +265,13 @@ mod red_main_tests {
         assert_eq!(tries_of(&world.run, "x/one"), Ok(2));
         next(&world, &Ok(Entry::Green));
         assert_eq!(tries_of(&world.run, "x/one"), Ok(1));
-        fs::write(world.run.dir.join("red-main-tries"), "x/one 90\n").expect("tries");
-        assert!(tries_of(&world.run, "x/one").is_err());
+        for line in ["x/one 90", "x/one 90 a/1 fail", "x/one 90, a/1 failed"] {
+            fs::write(world.run.dir.join("red-main-tries"), line).expect("tries");
+            // Nothing is claimed by a count that nobody knows.
+            let (enter, is_open) = (|_: &str| panic!("asked"), |_: &str, _| panic!("asked"));
+            let none = Outcome::ok(Vec::new());
+            let refused = before_steps(&world.run, none, Ok(()), &enter, &is_open);
+            assert!(refused.is_err_and(|why| why.contains(line)), "{line}");
+        }
     }
 }

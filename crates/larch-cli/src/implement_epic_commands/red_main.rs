@@ -26,16 +26,15 @@ pub(super) const LEFT: &str = "red-main-left";
 pub(super) const TRIES: &str = "red-main-tries";
 /// How many repairs may fail before the session gives a project up.
 pub(super) const MOST_TRIES: usize = 2;
-/// The state of a try whose issues weren't all closed since.
-const FAILED: &str = "failed";
-/// That of one whose issues were closed: by larch for a repair that a green run
-/// proved, or by a person.
-const OVER: &str = "over";
 /// Why the forge took no claim of a project, one a line. It never leaves the run's
 /// directory: a forge's words about one project may not be for the epic's readers.
 const REFUSED: &str = "red-main-refused";
 /// What of a project's default branch couldn't be read, one a line. Private too.
 const UNREAD: &str = "red-main-unread";
+
+/// Why nobody knows whether the issues of a project's repairs are closed, one a line.
+/// Private too.
+const ISSUES_UNREAD: &str = "red-main-issues-unread";
 
 /// Put a `red-main <project> <answer> <issues>` line for each red default
 /// branch of the run's projects before the lines of `next`. Under the `session`
@@ -80,10 +79,16 @@ pub fn before_steps(
             return Ok(());
         }
         match end_tries(run, name, &|issue| is_open(project, issue)) {
-            Err(why) if is_driven => tell_unread(run, project, &why),
-            _ => Ok::<_, String>(()),
+            Err(why) if is_driven => tell_issues_unread(run, project, &why),
+            Err(why) => {
+                eprintln!("red-main {project}: the issues of its repairs are unread: {why}");
+                Ok(())
+            }
+            Ok(()) => Ok::<_, String>(()),
         }
     };
+    // Before a claim that an error would leave behind.
+    tries(run)?;
     let given_up = left(run)?.to_ascii_lowercase();
     for (name, project) in &projects {
         if given_up.lines().any(|line| line.trim() == name) {
@@ -121,7 +126,7 @@ pub fn before_steps(
             }
             Ok(own) => {
                 match own.entry {
-                    Entry::Green => end_unfiled(run, &name)?,
+                    Entry::Green => end_others(run, &name)?,
                     // This very look may have proved an earlier repair.
                     Entry::Mine => end(&name, project)?,
                     _ => {}
@@ -159,12 +164,89 @@ fn tries_file(run: &Run) -> PathBuf {
     loop_of(run).unwrap_or_else(|| run.dir.clone()).join(TRIES)
 }
 
-/// The project in small letters, the issues and the state of a try.
-fn of_try(line: &str) -> Option<(String, &str, &str)> {
-    let [project, issues, _, state] = line.split(' ').collect::<Vec<_>>()[..] else {
-        return None;
-    };
-    Some((project.to_ascii_lowercase(), issues, state))
+/// A line of [`TRIES`].
+#[derive(Clone)]
+struct Try {
+    /// In small letters.
+    project: String,
+    /// The emergency issues of that moment, none where none could be filed.
+    issues: Vec<u64>,
+    /// The request, by a name that no other run has.
+    name: String,
+    state: TryState,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TryState {
+    /// Its issues weren't all closed since.
+    Failed,
+    /// Its issues were closed: by larch for a repair that a green run proved, or
+    /// by a person.
+    Over,
+}
+
+impl Try {
+    fn parse(line: &str) -> Option<Self> {
+        let [project, issues, name, state] = line.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let issues = match issues {
+            "-" => Vec::new(),
+            all => {
+                let all = all.split(',').map(str::parse);
+                all.collect::<Result<_, _>>().ok()?
+            }
+        };
+        Some(Self {
+            project: project.to_ascii_lowercase(),
+            issues,
+            name: name.to_owned(),
+            state: match state {
+                "failed" => TryState::Failed,
+                "over" => TryState::Over,
+                _ => return None,
+            },
+        })
+    }
+
+    fn render(&self) -> String {
+        let state = match self.state {
+            TryState::Failed => "failed",
+            TryState::Over => "over",
+        };
+        let issues: Vec<_> = self.issues.iter().map(u64::to_string).collect();
+        let issues = if issues.is_empty() {
+            "-".to_owned()
+        } else {
+            issues.join(",")
+        };
+        format!("{} {issues} {} {state}\n", self.project, self.name)
+    }
+
+    fn is_of(&self, project: &str, state: TryState) -> bool {
+        self.project == project && self.state == state
+    }
+}
+
+/// The loop's tries. A line that says something else is an error: a guess could
+/// repair without end, or never.
+fn tries(run: &Run) -> Result<Vec<Try>, String> {
+    let file = tries_file(run);
+    let known = read_optional_file(&file)?;
+    let parsed = known.lines().map(|line| {
+        Try::parse(line).ok_or_else(|| format!("{}: unknown line: {line}", file.display()))
+    });
+    parsed.collect()
+}
+
+/// Write `all` in place of `before`, when it is something else.
+fn save_tries(run: &Run, before: &[Try], all: &[Try]) -> Result<(), String> {
+    let render = |tries: &[Try]| tries.iter().map(Try::render).collect::<String>();
+    let next = render(all);
+    if next == render(before) {
+        return Ok(());
+    }
+    write_atomic(&tries_file(run), &next)
 }
 
 /// How many repairs of `project`, named in small letters, failed or still work.
@@ -172,69 +254,50 @@ fn of_try(line: &str) -> Option<(String, &str, &str)> {
 /// # Errors
 /// Tries that can't be read.
 pub(super) fn tries_of(run: &Run, project: &str) -> Result<usize, String> {
-    let file = tries_file(run);
-    let mut count = 0;
-    for line in read_optional_file(&file)?.lines() {
-        // A guess could repair without end, or never.
-        let (of, _, state) =
-            of_try(line).ok_or_else(|| format!("{}: unknown line: {line}", file.display()))?;
-        count += usize::from(of == project && state == FAILED);
-    }
-    Ok(count)
+    let all = tries(run)?;
+    let failed = all.iter().filter(|it| it.is_of(project, TryState::Failed));
+    Ok(failed.count())
 }
 
-/// Note that the request `number` of this session repairs `project`, whose
-/// emergency issues are `issues`.
+/// Note that the request `number` of this run repairs `project`, whose emergency
+/// issues are `issues`. Noted again, it is still one try.
 ///
 /// # Errors
-/// A file that can't be written.
+/// A file that can't be read or written.
 pub(super) fn note_try(
     run: &Run,
     (project, issues): (&str, &str),
     number: u32,
 ) -> Result<(), String> {
-    let (file, name) = (tries_file(run), name_of(run, number));
-    let known = read_optional_file(&file)?;
-    write_atomic(
-        &file,
-        &format!("{known}{project} {issues} {name} {FAILED}\n"),
-    )
+    let line = format!("{project} {issues} {} failed", name_of(run, number));
+    let new = Try::parse(&line).ok_or_else(|| format!("no try of a repair: {line}"))?;
+    let before = tries(run)?;
+    let others = before.iter().filter(|it| it.name != new.name).cloned();
+    let all: Vec<Try> = others.chain([new.clone()]).collect();
+    save_tries(run, &before, &all)
 }
 
-/// Forget the try of the request `number` of this session, which no agent took.
+/// Forget the try of the request `number` of this run, which no agent took.
 ///
 /// # Errors
-/// A file that can't be written.
+/// A file that can't be read or written.
 pub(super) fn forget_try(run: &Run, number: u32) -> Result<(), String> {
     let name = name_of(run, number);
-    change_tries(run, |line| {
-        (line.split(' ').nth(2) != Some(name.as_str())).then(|| line.to_owned())
-    })
+    let before = tries(run)?;
+    let others = before.iter().filter(|it| it.name != name).cloned();
+    save_tries(run, &before, &others.collect::<Vec<_>>())
 }
 
-/// A request's name that no other session of the loop has.
+/// A request's name that no other run of the loop has: a session can have two runs.
 fn name_of(run: &Run, number: u32) -> String {
-    format!("{}/{number}", run.session().1)
+    let own = run.dir.file_name().unwrap_or_default().to_string_lossy();
+    format!("{}/{number}", own.replace(char::is_whitespace, "_"))
 }
 
-/// Write the tries again, each as `change` returns it, without those it drops.
-fn change_tries(run: &Run, change: impl Fn(&str) -> Option<String>) -> Result<(), String> {
-    let file = tries_file(run);
-    let known = read_optional_file(&file)?;
-    let next: String = known
-        .lines()
-        .filter_map(change)
-        .map(|line| line + "\n")
-        .collect();
-    if next == known {
-        return Ok(());
-    }
-    write_atomic(&file, &next)
-}
-
-fn over(line: &str) -> String {
-    let kept = line.strip_suffix(FAILED).unwrap_or(line);
-    format!("{kept}{OVER}")
+/// The closed issues that ended tries of `project` already.
+fn spent(all: &[Try], project: &str) -> Vec<u64> {
+    let over = all.iter().filter(|it| it.is_of(project, TryState::Over));
+    over.flat_map(|it| it.issues.clone()).collect()
 }
 
 /// End the tries of `project`, named in small letters, whose issues are all closed,
@@ -247,50 +310,50 @@ fn end_tries(
     project: &str,
     is_open: &dyn Fn(u64) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let known = read_optional_file(&tries_file(run))?;
-    let of_it = |wanted: &'static str| {
-        let all = known.lines().filter_map(of_try);
-        all.filter(move |(of, _, state)| of == project && *state == wanted)
-            .map(|(_, issues, _)| issues)
-    };
-    let spent: Vec<&str> = of_it(OVER).flat_map(|issues| issues.split(',')).collect();
-    let mut closed = Vec::new();
-    for issues in of_it(FAILED) {
-        let is_new = issues.split(',').any(|issue| !spent.contains(&issue));
-        if closed.contains(&issues) || !is_new {
+    let before = tries(run)?;
+    let spent = spent(&before, project);
+    let mut open = BTreeMap::new();
+    let mut all = before.clone();
+    for it in all
+        .iter_mut()
+        .filter(|it| it.is_of(project, TryState::Failed))
+    {
+        // One without a new issue ends with a green branch.
+        if it.issues.iter().all(|issue| spent.contains(issue)) {
             continue;
         }
         let mut all_closed = true;
-        for issue in issues.split(',') {
-            // One that has no issue ends with a green branch.
-            let open = issue.parse().map_or(Ok(true), is_open)?;
-            all_closed &= !open;
+        for issue in &it.issues {
+            let known = open.get(issue).copied();
+            let is_open = known.map_or_else(|| is_open(*issue), Ok)?;
+            open.insert(*issue, is_open);
+            all_closed &= !is_open;
         }
         if all_closed {
-            closed.push(issues);
+            it.state = TryState::Over;
         }
     }
-    let failed = of_it(FAILED).filter(|issues| !closed.contains(issues));
+    let failed = all.iter().filter(|it| it.is_of(project, TryState::Failed));
     if failed.count() < MOST_TRIES {
         // First, for a stop in between only counts the tries again.
         take_up(run, project)?;
     }
-    change_tries(run, |line| {
-        let ends = of_try(line).is_some_and(|(of, issues, state)| {
-            of == project && state == FAILED && closed.contains(&issues)
-        });
-        Some(if ends { over(line) } else { line.to_owned() })
-    })
+    save_tries(run, &before, &all)
 }
 
-/// End the tries of `project`, named in small letters, that had no issue: its
-/// branch is green.
-fn end_unfiled(run: &Run, project: &str) -> Result<(), String> {
-    change_tries(run, |line| {
-        let ends = of_try(line)
-            .is_some_and(|(of, issues, state)| of == project && issues == "-" && state == FAILED);
-        Some(if ends { over(line) } else { line.to_owned() })
-    })
+/// End the tries of `project`, named in small letters, that no closed issue can end:
+/// its branch is green. They had no issue, or only some that ended tries already.
+fn end_others(run: &Run, project: &str) -> Result<(), String> {
+    let before = tries(run)?;
+    let spent = spent(&before, project);
+    let mut all = before.clone();
+    for it in &mut all {
+        let is_it = it.is_of(project, TryState::Failed);
+        if is_it && it.issues.iter().all(|issue| spent.contains(issue)) {
+            it.state = TryState::Over;
+        }
+    }
+    save_tries(run, &before, &all)
 }
 
 /// Take `project` out of what was given up.
@@ -341,6 +404,16 @@ fn tell_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
     let why = sanitize_diagnostic_line(why);
     let instead = "the run goes on by what can be read";
     tell_once(run, (UNREAD, project, &why), &what, instead)
+}
+
+/// Say once in the run that the issues of the repairs of `project` are unread.
+fn tell_issues_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
+    let what = format!(
+        "nobody knows whether the emergency issues of the repairs in {project} are closed: `{ISSUES_UNREAD}` of the run says why"
+    );
+    let why = sanitize_diagnostic_line(why);
+    let instead = "its repairs still count as failed";
+    tell_once(run, (ISSUES_UNREAD, project, &why), &what, instead)
 }
 
 fn line(project: &str, own: &Entered) -> Option<String> {

@@ -25,6 +25,7 @@ mod red_epic_tests {
                 ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry,
                 enter,
             },
+            land::{Own, give_up},
         },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
@@ -413,13 +414,28 @@ mod red_epic_tests {
         assert!(lines[1].contains("after 2 repairs"), "{lines:?}");
         let left = format!("{app}\n");
         whole.host.run.write("red-main-left", &left).expect("left");
+        let token = branch.state(|own| own.asked[0].clone());
+        let own = Own {
+            token: &token,
+            now: 1_000,
+            waited: 0,
+        };
+        let given_up = pin!(give_up(&branch, own));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(given_up.poll(&mut context).is_ready());
         assert!(!whole.host.next().contains("red-main"));
+        assert_eq!(branch.open(), [false, false, false, true]);
         // A person repairs it and closes its issue.
-        branch.state(|own| own.issues.iter_mut().for_each(|issue| issue.open = false));
+        branch.state(|own| own.issues[3].open = false);
         branch.merges(false);
         whole.host.call(&[]);
         branch.merges(true);
-        repair(6);
+        let agent = repair(6);
+        assert_eq!(branch.open(), [false, false, false, false, true]);
+        branch.repaired();
+        whole.host.call(&[]);
+        ends(agent);
+        assert_eq!(branch.open(), [false; 5]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod machine_places_tests {
         binding::Pace,
         bindings::set_test_processes,
         programs::set_test_programs,
+        session_requests::RED_AT_START,
         step_places::{at_work, set_test_places},
     };
     use crate::issue_places::Register;
@@ -279,6 +280,9 @@ mod machine_places_tests {
         run.pid = machine.processes.start(Path::new("/"), OnTerm::Ends);
         run.host.here(run.pid);
         run.host.read_on();
+        // Red since the run's first look: that repair holds its project's starts back.
+        let red = format!("{}\n", app.to_ascii_lowercase());
+        run.host.run.write(RED_AT_START, &red).expect("the record");
         *run.host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
         assert_eq!(run.lines()[0], "action start @red-main.1");
         assert_eq!(run.host.jobs(), ["a:advance-1"]);

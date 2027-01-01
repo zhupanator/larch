@@ -41,6 +41,7 @@ pub mod review_engine_grand_tests {
     };
     use larch_test_support::{RunFolder, git};
     use std::{
+        collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
@@ -392,6 +393,7 @@ pub mod review_engine_grand_tests {
             earlier: Vec::new(),
             left_out: Vec::new(),
             later: Vec::new(),
+            told: Vec::new(),
             touches: Vec::new(),
             missing: Vec::new(),
         }
@@ -843,7 +845,11 @@ pub mod review_engine_grand_tests {
             let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
             assert_eq!(rules, "### I-1: Lose nothing\n");
             let told = fs::read_to_string(stage.join("epic/changes/a~app+11.md"));
-            assert_eq!(told.expect("the PR"), "Keep it\n\nAs asked.");
+            let told = told.expect("the PR");
+            // This snapshot has no commit messages, as one of an older build.
+            let (words, commits) = told.split_once("\n\n# ").expect("two parts");
+            assert_eq!(words, "Keep it\n\nAs asked.");
+            assert!(commits.contains("no messages"), "{commits}");
         };
         let negotiators = Mutex::new(0);
         let says = |call: &CallId, stage: &Path| match call.duty {
@@ -1006,7 +1012,7 @@ pub mod review_engine_grand_tests {
             step: Some("s1".to_owned()),
             what: Handed::Named("unread:q3".to_owned()),
         }];
-        let files = material(&snapshot, &map).expect("files");
+        let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
         // #10638: Claude Code can read the texts by these names.

@@ -537,11 +537,13 @@ pub fn collect_with(
                 at: &one.at,
                 text: &one.text,
                 older: one.older.as_deref(),
+                beside: None,
                 carried: (carried.iter())
                     .filter(own)
                     .filter(|it| it.settled)
                     .map(|it| it.item.clone())
                     .collect(),
+                unseen: None,
                 kept: carried.iter().filter(own).any(|it| it.kept),
             });
         }

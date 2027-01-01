@@ -4,6 +4,10 @@
 //! review all read an item from here.
 
 use super::{
+    checked::named,
+    claims::{Claim, Group, Inventory, Outcome},
+    decision::Decision,
+    discussion::is_beside,
     position::{Answer, Refutation, Same, View, Wording},
     record::{Record, RecordRef},
     searching::{ARCHITECTURE, is_architecture},
@@ -19,7 +23,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct Settlement {
     pub place: Place,
-    /// The [`super::claims::Inventory`] settled.
+    /// The [`Inventory`] settled.
     pub claims: RecordRef,
     /// The [`super::position::Positions`] it was made of.
     pub positions: Vec<RecordRef>,
@@ -110,6 +114,38 @@ pub struct Item {
     /// The defect of an earlier round that two negotiators take it for. It is
     /// that one come back, and no new defect.
     pub known: Option<ItemId>,
+}
+
+/// The claims of `inventory` beside the repairs of a check that are real and not
+/// ultra-serious by the judge or by `settlement`, a line each.
+///
+/// # Errors
+/// Claims that no judge's work has ended on.
+pub fn smaller_beside(
+    settlement: &Settlement,
+    inventory: &Inventory,
+) -> Result<Vec<String>, String> {
+    let minor = |it: &&&Group| {
+        let decided = &it.outcome;
+        matches!(decided, Outcome::Decided { decision, .. } if *decision == Decision::DiscardMinor)
+    };
+    let routed = inventory.routed()?;
+    let judged = routed.discarded.iter().filter(minor);
+    let judged = judged.map(|it| it.claims.iter().collect::<Vec<_>>());
+    let settled = settlement.items.iter();
+    let settled = settled.filter(|it| matches!(it.outcome, Settled::NotNeeded { .. }));
+    let settled = settled.map(|it| it.claims.iter().map(|it| &it.claim).collect());
+    let mut all = Vec::new();
+    for ids in judged.chain(settled) {
+        let claims: Vec<&Claim> = ids
+            .into_iter()
+            .filter_map(|it| inventory.claim(it))
+            .collect();
+        if let Some(first) = claims.first().filter(|_| is_beside(claims.iter().copied())) {
+            all.push(named(&first.at, &first.title, &first.texts[0]));
+        }
+    }
+    Ok(all)
 }
 
 /// What becomes of an item.

@@ -90,7 +90,11 @@ A refusal names what is missing or doubled. A long file is given as a whole agai
 
 ## What a check of the repairs brings
 
-When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: it is in `frozen/trees/` of the folder that has the check's name, the first part of the question's name, beside `{{snapshot}}`. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again. Whether another round or cycle follows is computed from the records. Give no opinion on it.
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: it is in `frozen/trees/` of the folder that has the check's name, the first part of the question's name, beside `{{snapshot}}`. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again.
+
+At most two cycles search the epic as a whole. After that a check reads only what changed since the one before, and establishes whether it repairs what was found. A defect beside the repairs is then taken up only when it is ultra-serious: the request names the four grounds. Settle such a one as `repair critical`, or as not needed.
+
+Whether another cycle follows is computed from the records. Give no opinion on it.
 
 ## The nearest specialist
 
@@ -140,7 +144,7 @@ repair: <what is changed here, and where>
 
 ## The children that repair the findings
 
-The findings below are confirmed. Each becomes part of a child issue of this epic, and the children start at once, while the next round searches. Say which findings one child repairs. The command checks what can be counted, writes the issues and files them.
+The findings below are confirmed. Each becomes part of a child issue of this epic, and the children start at once. Say which findings one child repairs. The command checks what can be counted, writes the issues and files them.
 
 A child is one coherent repair in one project:
 

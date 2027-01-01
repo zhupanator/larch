@@ -2,7 +2,7 @@
 mod review_engine_checked_tests {
     use super::super::{
         call::{CallId, Duty},
-        checked::{Checked, form, read_answer},
+        checked::{Checked, Reach, form, read_answer, smaller, together},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
         conversation::{Began, Conversation, End, Launch, Launched, RunsOn, Terms},
         evidence::Texts,
@@ -115,6 +115,109 @@ mod review_engine_checked_tests {
         let (repairs, named) = repairs();
         read_answer(&call(), (&repairs, &named), &revisions(), &answer(body))
             .map_err(|fault| fault.to_string())
+    }
+
+    /// [`check`] of a cycle's repairs in an epic's review, of them alone with `only`.
+    fn check_with(only: bool, body: &str) -> Result<Checked, String> {
+        let (mut repairs, _) = repairs();
+        repairs.place.unit = Unit::Repairs {
+            cycle: 2,
+            check: "repairs".to_owned(),
+        };
+        repairs.only_repairs = only;
+        let named = RecordRef::of(&repairs, &write(&repairs).expect("written"));
+        let call = CallId {
+            place: repairs.place.clone(),
+            ..call()
+        };
+        let form = form(&repairs, &revisions());
+        for offered in [
+            "\nchange: <",
+            "a line `beside:`",
+            "`smaller`",
+            "`data`, `private`, `security` or `unusable`",
+        ] {
+            assert_eq!(form.contains(offered), only, "{form}");
+        }
+        read_answer(&call, (&repairs, &named), &revisions(), &answer(body))
+            .map_err(|fault| fault.to_string())
+    }
+
+    /// An answer with one new claim, which says `reach` of where it lies.
+    fn raising(reach: &str) -> String {
+        format!(
+            "## 7b-2. done: refused\n## 7b-1. done: refused\n## new 1. the lock stays\nat: src/a.rs:20\n{reach}After a cut it stays.\nAssumption: none\nRepair: free it\nnew: 1"
+        )
+    }
+
+    /// #10655: once no search of the epic follows, a new claim says which change brings
+    /// it or why it is ultra-serious.
+    #[test]
+    fn a_claim_beside_the_repairs_is_ultra_serious_or_only_named() {
+        let reach =
+            |line: &str| check_with(true, &raising(line)).map(|it| it.raised[0].reach.clone());
+        assert_eq!(
+            reach("change: src/a.rs:9\n"),
+            Ok(Some(Reach::Change("src/a.rs:9".to_owned())))
+        );
+        for ground in ["data", "private", "security", "unusable"] {
+            let what = format!("{ground}: src/a.rs:20 shows it");
+            let read = reach(&format!("beside: {what}\n"));
+            assert_eq!(read, Ok(Some(Reach::Beside(what))));
+        }
+        assert_eq!(reach("beside: smaller\n"), Ok(Some(Reach::Smaller)));
+        for (bad, why) in [
+            ("", "neither a `change:` nor a `beside:` line"),
+            ("change:\n", "names nothing"),
+            ("beside: data\n", "neither `smaller` nor"),
+            ("beside: speed: it is slow\n", "neither `smaller` nor"),
+            ("change: a.rs:1\nbeside: smaller\n", "says twice"),
+        ] {
+            let refused = reach(bad).expect_err(bad);
+            assert!(refused.contains(why), "{refused}");
+        }
+        // A check that an earlier larch began, and any other, is asked and read as before.
+        let before = check_with(false, &raising("")).expect("read");
+        assert_eq!(before.raised[0].reach, None);
+    }
+
+    /// The judge gets what may be repaired. One that nobody may read in public stays on
+    /// this machine, also where another checker says that a repair brings it.
+    #[test]
+    fn a_claim_beside_the_repairs_reaches_the_judge_or_is_named() {
+        let of = |line: &str| check_with(true, &raising(line)).expect("read");
+        let claims = |all: &[Checked]| {
+            let place = &all[0].call.place;
+            let all = together(place, (all, false), &[]).expect("claims").claims;
+            let all = all.into_iter().map(|it| (it.beside, it.kept));
+            all.collect::<Vec<_>>()
+        };
+        let data = "data: src/a.rs:20 drops the tail";
+        let shown = of(&format!("beside: {data}\n"));
+        assert_eq!(claims(&[shown]), [(Some(data.to_owned()), false)]);
+        let change = of("change: a.rs:9\n");
+        assert_eq!(claims(std::slice::from_ref(&change)), [(None, false)]);
+        for ground in ["private", "security"] {
+            let hole = of(&format!("beside: {ground}: src/a.rs:20 tells it\n"));
+            assert!(claims(std::slice::from_ref(&hole))[0].1);
+            let mut peer = hole;
+            peer.call.reviewer = Party::new("epic-peer").expect("a party");
+            assert_eq!(claims(&[change.clone(), peer]), [(None, true)]);
+        }
+
+        let small = of("beside: smaller\n");
+        assert_eq!(claims(std::slice::from_ref(&small)), []);
+        let named = "src/a.rs:20: the lock stays: After a cut it stays.";
+        assert_eq!(smaller(std::slice::from_ref(&small)), [named]);
+        // Another checker raised it as a claim: its settlement says what becomes of it.
+        assert_eq!(
+            smaller(&[small.clone(), change.clone()]),
+            Vec::<String>::new()
+        );
+        // A smaller one at the same place is another defect.
+        let mut other = change;
+        other.raised[0].text = "The tail is gone.\nRepair: keep it".to_owned();
+        assert_eq!(smaller(&[small, other]), [named]);
     }
 
     const SPLIT: &str = "\
@@ -389,7 +492,9 @@ new: 1";
                     record: Digest::of("its findings"),
                 }],
                 older: None,
+                beside: None,
                 carried: std::collections::BTreeSet::new(),
+                unseen: None,
                 kept: false,
             }],
             known: Vec::new(),

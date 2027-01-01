@@ -1,15 +1,19 @@
-//! Whether an epic's final review goes on: another round, another cycle, or
-//! enough (contract 19 of #10465, #9567).
+//! Whether an epic's final review goes on: another cycle, or enough (contract 19 of
+//! #10465, #9567, #10655).
+//!
+//! The first [`SEARCHES`] cycles search the epic as a whole, each in one round. The
+//! last one searches nothing: it repairs what the check before it left, and checks
+//! that.
 //!
 //! All of it follows from the records of the review and the epic's table. Nothing
 //! counts beside them and nobody gives a score, so every session that reads them
 //! goes on at the same place. What may be done at the same time is due at the
-//! same time: the repairs of a round start while the next one searches.
+//! same time: what the check of a cycle left is repaired while the next one searches.
 
 use super::{
     epic_snapshot::{TreePath, map::Interface},
     grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
-    phases::{LIMIT, Phase, Position},
+    phases::{LIMIT, Phase, Position, SEARCHES},
     repair_children::{Left, left, moved_defects, repaired_by},
     sorting::record::is_private,
     table::{StateTable, Step},
@@ -24,18 +28,10 @@ use std::{
     fmt::Write as _,
 };
 
-/// The score from which another round follows.
-const ENOUGH: u32 = 8;
 /// So many completed repairs start another cycle.
 const REPAIRS: usize = 3;
 /// The name of the one check that a cycle's repairs get.
 pub const CHECK: &str = "repairs";
-
-/// `12C + 4B` of the `new` defects of a round.
-#[must_use]
-pub const fn score(new: New) -> u32 {
-    12 * new.critical + 4 * new.blocking
-}
 
 /// What the check of a cycle's repairs found, on the merged result.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -53,9 +49,14 @@ pub struct Verified {
     /// The new defects that were confirmed.
     pub new: New,
     /// What the reviews of the repairs left and the check didn't clear. The next
-    /// cycle's snapshot hands it to the search.
+    /// cycle's snapshot hands it to the search, and the resolution has it when none
+    /// follows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Harm>,
+    /// What the check saw beside the repairs and that isn't ultra-serious, a line each
+    /// for the operator. It starts nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noted: Vec<String>,
 }
 
 /// One repair child, as it was checked.
@@ -226,7 +227,8 @@ pub struct Round {
 
 /// All that the decision is taken from.
 pub struct Review<'a> {
-    /// The last cycle whose snapshot is frozen, 0 before the first.
+    /// The last cycle whose snapshot is frozen, 0 before the first, or the present one
+    /// that searches nothing.
     pub cycle: u8,
     /// Of every cycle, in order.
     pub rounds: &'a [Round],
@@ -251,7 +253,7 @@ pub struct Review<'a> {
 pub enum Action {
     /// Freeze the state that this cycle reads.
     Freeze { cycle: u8 },
-    /// Search this round, or go on with it.
+    /// Search the epic in this round, or go on with it.
     Search { cycle: u8, round: u8 },
     /// Turn what is left of this round or check into repair children.
     Repair(Place),
@@ -335,7 +337,9 @@ impl Review<'_> {
         for cycle in 1..=self.cycle {
             let own = |it: &&Round| cycle_of(&it.place) == cycle;
             for Round { place, new, .. } in self.rounds.iter().filter(own) {
-                decided.push((place.clone(), said(place.round, *new)));
+                let New { critical, blocking } = new;
+                let line = format!("round {}: C{critical} B{blocking}", place.round);
+                decided.push((place.clone(), line));
             }
             let over = cycle < self.cycle || self.is_over(cycle);
             if over && let Some(line) = self.said(cycle) {
@@ -355,13 +359,15 @@ impl Review<'_> {
         self.rounds.iter().filter(own).map(|it| it.new)
     }
 
-    /// The round that the cycle searches, `None` when it is enough.
-    fn searches(&self, cycle: u8) -> Option<u8> {
-        let done = u8::try_from(self.of(cycle).count()).unwrap_or(LIMIT);
-        let Some(last) = self.of(cycle).last() else {
-            return Some(1);
-        };
-        (done < LIMIT && score(last) >= ENOUGH).then_some(done + 1)
+    /// Whether the cycle still has to search the epic.
+    fn searches(&self, cycle: u8) -> bool {
+        cycle <= SEARCHES && self.of(cycle).next().is_none()
+    }
+
+    /// The last cycle that searched the epic, or that has a snapshot to search.
+    fn searched(&self) -> u8 {
+        let last = self.rounds.last().map_or(0, |it| cycle_of(&it.place));
+        last.max(self.cycle.min(SEARCHES))
     }
 
     fn verified(&self, cycle: u8) -> Option<&Verified> {
@@ -405,14 +411,31 @@ impl Review<'_> {
 
     /// Whether the cycle's search, its repairs and their check are done.
     fn is_over(&self, cycle: u8) -> bool {
-        self.searches(cycle).is_none()
+        !self.searches(cycle)
             && (self.verified(cycle).is_some()
                 || self.repairs(cycle).is_empty() && self.unfiled(cycle).is_empty())
     }
 
+    /// Whether a cycle follows `cycle`, which is over. One that searches nothing needs
+    /// something to repair.
+    fn goes_on(&self, cycle: u8) -> bool {
+        if cycle >= LIMIT || self.ended.is_some() {
+            false
+        } else if cycle < SEARCHES {
+            !self.reasons(cycle).is_empty()
+        } else {
+            self.is_owed(cycle)
+        }
+    }
+
+    /// Whether the check of `cycle` left something that a child can repair.
+    fn is_owed(&self, cycle: u8) -> bool {
+        !self.repairs(cycle + 1).is_empty() || !self.unfiled(cycle + 1).is_empty()
+    }
+
     fn now(&self) -> (Position, Vec<Action>) {
         let cycle = self.cycle;
-        let round = u8::try_from(self.of(cycle).count()).unwrap_or(LIMIT);
+        let round = u8::try_from(self.of(cycle).count()).unwrap_or(LIMIT).max(1);
         let at = |phase, round| Position {
             phase,
             cycle,
@@ -425,7 +448,7 @@ impl Review<'_> {
         if !self.is_over(cycle) {
             due.extend(self.unfiled(cycle).into_iter().map(Action::Repair));
         }
-        if let Some(round) = self.searches(cycle) {
+        if self.searches(cycle) {
             due.push(Action::Search { cycle, round });
             return (at(Phase::GrandReview, round), due);
         }
@@ -439,15 +462,24 @@ impl Review<'_> {
             } else if due.is_empty() {
                 due.push(Action::Verify { cycle });
                 let late = self.unread(true);
-                if cycle == LIMIT && !late.is_empty() {
+                if cycle >= SEARCHES && !late.is_empty() {
                     due.push(Action::CheckLate(late));
                 }
             }
             return (repairs, due);
         }
-        if cycle < LIMIT && self.ended.is_none() && !self.reasons(cycle).is_empty() {
-            due.push(Action::Freeze { cycle: cycle + 1 });
-            return (repairs, due);
+        if self.goes_on(cycle) {
+            let next = cycle + 1;
+            if next <= SEARCHES {
+                return (repairs, vec![Action::Freeze { cycle: next }]);
+            }
+            let position = Position {
+                phase: Phase::Repairs,
+                cycle: next,
+                round: 1,
+            };
+            let places = self.unfiled(next).into_iter();
+            return (position, places.map(Action::Repair).collect());
         }
         let resolution = (self.ended).unwrap_or_else(|| at(Phase::Resolution, round));
         let late = self.unread(false);
@@ -483,20 +515,24 @@ impl Review<'_> {
         new.map(|it| it.pr.clone()).collect()
     }
 
-    /// What asks for a cycle after `cycle`, which is over.
+    /// What asks for a cycle after `cycle`, which is over, or is left when none may
+    /// follow.
     fn reasons(&self, cycle: u8) -> Vec<String> {
         let mut all = Vec::new();
-        let landed = self.landed(cycle);
-        if self.critical(&landed) > 0 {
-            all.push("a critical defect was repaired".to_owned());
-        }
-        if landed.len() >= REPAIRS {
-            all.push(format!("{} repairs were completed", landed.len()));
-        }
         let verified = self.verified(cycle);
-        for one in verified.iter().flat_map(|it| &it.repairs) {
-            if !one.boundaries.is_empty() {
-                all.push(format!("{} changed a shared boundary", one.step));
+        // These ask for another search.
+        if cycle < SEARCHES {
+            let landed = self.landed(cycle);
+            if self.critical(&landed) > 0 {
+                all.push("a critical defect was repaired".to_owned());
+            }
+            if landed.len() >= REPAIRS {
+                all.push(format!("{} repairs were completed", landed.len()));
+            }
+            for one in verified.iter().flat_map(|it| &it.repairs) {
+                if !one.boundaries.is_empty() {
+                    all.push(format!("{} changed a shared boundary", one.step));
+                }
             }
         }
         if verified.is_some_and(|it| it.new != New::default()) {
@@ -535,7 +571,9 @@ impl Review<'_> {
 
     /// The figures of `cycle`, which is over, and what follows from them.
     fn said(&self, cycle: u8) -> Option<String> {
-        self.of(cycle).next()?;
+        if self.of(cycle).next().is_none() && self.verified(cycle).is_none() {
+            return None;
+        }
         let landed = self.landed(cycle);
         let mut line = format!(
             "cycle {cycle}: repairs {}, critical {}",
@@ -553,12 +591,10 @@ impl Review<'_> {
             );
         }
         let reasons = self.reasons(cycle);
-        let then = if cycle < self.cycle {
+        let then = if cycle < self.cycle || self.goes_on(cycle) {
             "another cycle"
         } else if reasons.is_empty() {
             "enough"
-        } else if cycle < LIMIT && self.ended.is_none() {
-            "another cycle"
         } else {
             "the last cycle"
         };
@@ -633,8 +669,15 @@ impl Review<'_> {
                 });
             }
         }
-        let left = self.verified(self.cycle).into_iter();
-        harms.extend(left.flat_map(|it| &it.left).cloned());
+        // What an earlier check left went to a search.
+        let searched = self.searched();
+        let left = self.verified.iter();
+        let left = left.filter(|it| cycle_of(&it.place) >= searched);
+        for one in left.flat_map(|it| &it.left) {
+            if harms.iter().all(|it| it.defect != one.defect) {
+                harms.push(one.clone());
+            }
+        }
         harms
     }
 
@@ -691,15 +734,6 @@ impl Review<'_> {
             }
         }
         for cycle in 1..=self.cycle {
-            let done = self.of(cycle).count();
-            for (round, new) in (1..).zip(self.of(cycle)).take(done.saturating_sub(1)) {
-                if score(new) < ENOUGH {
-                    return Err(format!(
-                        "cycle {cycle} went on after round {round}, whose score is {}",
-                        score(new)
-                    ));
-                }
-            }
             if cycle < self.cycle && !self.is_over(cycle) {
                 return Err(format!(
                     "cycle {} began before cycle {cycle} was over",
@@ -711,7 +745,7 @@ impl Review<'_> {
         for one in self.verified {
             one.check()?;
             let cycle = cycle_of(&one.place);
-            if cycle <= last || cycle > self.cycle || self.searches(cycle).is_some() {
+            if cycle <= last || cycle > self.cycle || self.searches(cycle) {
                 return Err(format!("nothing asked for the {}", one.place));
             }
             last = cycle;
@@ -733,20 +767,6 @@ impl Review<'_> {
         }
         Ok(())
     }
-}
-
-/// The score of a round and what follows from it.
-fn said(round: u8, new: New) -> String {
-    let New { critical, blocking } = new;
-    let score = score(new);
-    let then = if score < ENOUGH {
-        "enough"
-    } else if round < LIMIT {
-        "another round"
-    } else {
-        "the last round"
-    };
-    format!("round {round}: C{critical} B{blocking} = {score}, {then}")
 }
 
 #[cfg(test)]

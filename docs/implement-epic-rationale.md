@@ -36,7 +36,7 @@ The last repairs of a review are read by nobody, whatever its number of rounds. 
 
 A reviewer of one change can't notice what two changes do together: a format that one writes and another reads in its own way, a rule that each took for the other's, a demand of the epic that no child covers. So the epic is read once more when all of it has landed, against everything that it asked for. The reviewers look for it apart, by specialty, since one that looks for everything in a large change finds the nearest things.
 
-The program, not an agent, decides whether another round or cycle follows, by what was found. An agent asked whether to go on tends to say what ends its work or what prolongs it. The numbers of rounds and cycles are bounded, so that a review ends, and what is left then is told.
+The program, not an agent, decides whether another cycle follows, by what was found. An agent asked whether to go on tends to say what ends its work or what prolongs it. The whole epic is searched at most twice, and after that only the repairs are read, so that a review ends, and what is left then is told.
 
 ## Why round files are trusted from the run's account alone
 

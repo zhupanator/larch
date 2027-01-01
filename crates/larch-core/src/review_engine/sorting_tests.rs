@@ -53,7 +53,9 @@ mod review_engine_sorting_tests {
             at,
             text,
             older: None,
+            beside: None,
             carried: std::collections::BTreeSet::new(),
+            unseen: None,
             kept: false,
         }
     }

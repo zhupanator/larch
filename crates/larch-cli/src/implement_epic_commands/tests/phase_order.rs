@@ -15,6 +15,7 @@ mod phase_order_tests {
         binding::Pace,
         bindings::runs,
         closing::reviewed,
+        epic_check,
         epic_driver::{self, turn_at},
         epic_resolution::folder,
         programs::set_test_programs,
@@ -29,6 +30,7 @@ mod phase_order_tests {
     use larch_core::implement_epic::{
         blocks, closing,
         forge::ForgeKind,
+        going_on::Action,
         grand_driver::{Standing, cycle_of},
         phases::Phase,
         requests::Request,
@@ -50,7 +52,7 @@ mod phase_order_tests {
         host: Host,
         review: Rc<RefCell<Reviewed>>,
         /// The phase whose first job stays under way.
-        halts: Rc<Cell<Option<Phase>>>,
+        halts: Rc<Cell<Option<(Phase, u8)>>>,
         /// Does what a job of these words would.
         plays: Plays,
         /// The words of the job that halted.
@@ -87,7 +89,7 @@ mod phase_order_tests {
             let (of, stop, kept, play) =
                 (review.clone(), halts.clone(), halted.clone(), plays.clone());
             host.plays = Some(Box::new(move |words| {
-                if stop.get() == Some(phase_of(&of.borrow().epic.run)) {
+                if is_there(stop.get(), &of.borrow().epic.run) {
                     kept.replace(words.to_vec());
                     return None;
                 }
@@ -113,7 +115,12 @@ mod phase_order_tests {
         /// Go on until the first job of `phase` is under way: its name. The closing
         /// has none, and asks for `finish`.
         fn halts_in(&self, phase: Phase) -> Option<String> {
-            self.halts.set(Some(phase));
+            self.halts_at(phase, 1)
+        }
+
+        /// [`Self::halts_in`], in the cycle `cycle` or a later one.
+        fn halts_at(&self, phase: Phase, cycle: u8) -> Option<String> {
+            self.halts.set(Some((phase, cycle)));
             let lines = self.goes();
             assert_eq!(self.phase(), phase);
             self.halts.set(None);
@@ -129,7 +136,7 @@ mod phase_order_tests {
             for _ in 0..80 {
                 let lines = given.take().unwrap_or_else(|| self.host.call(&[]));
                 let act = lines[0].strip_prefix("action ").expect("an action");
-                let halts = self.halts.get() == Some(self.phase());
+                let halts = is_there(self.halts.get(), &self.host.run);
                 // The closing has no job that could halt.
                 let halts = halts && (act == "wait -" || self.phase() == Phase::Closing);
                 if halts || act.starts_with("end ") {
@@ -270,6 +277,14 @@ mod phase_order_tests {
             jobs.filter_map(|it| Some(it.split_once(':')?.1.to_owned()))
                 .collect()
         }
+    }
+
+    /// Whether the epic is in the phase of `halt`, and in its cycle or a later one.
+    fn is_there(halt: Option<(Phase, u8)>, run: &Run) -> bool {
+        halt.is_some_and(|(phase, cycle)| {
+            let now = progress::of_run(run).expect("read").expect("one").position;
+            now.phase == phase && now.cycle >= cycle
+        })
     }
 
     fn phase_of(run: &Run) -> Phase {
@@ -627,6 +642,29 @@ mod phase_order_tests {
         a_child_may_come_in(Phase::Repairs, 2);
     }
 
+    /// #10655: no search follows the second cycle. A child that comes among its repairs
+    /// is finished and has its own check, and only then does the resolution begin.
+    #[test]
+    fn a_child_that_comes_after_the_last_search_is_finished_and_checked() {
+        let whole = Whole::new(2);
+        let job = whole.halts_at(Phase::Repairs, 2).expect("a job");
+        whole.child("extra", 90);
+        (whole.plays)(&whole.halted.take());
+        whole.host.end_job(&job, 0);
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        assert!(whole.acts.borrow().contains(&"start extra.1".to_owned()));
+        assert_eq!(missing(&whole), Vec::<String>::new());
+        let jobs = whole.jobs();
+        let snapshots = jobs.iter().filter(|it| *it == "epic-snapshot-1");
+        assert_eq!(snapshots.count(), 2, "{jobs:?}");
+        // Its own check is the last one, before the first job of the resolution.
+        let ends: Vec<&str> = jobs.iter().map(String::as_str).rev().take(2).collect();
+        assert_eq!(ends, ["grand-resolve-1", "grand-check-2"], "{jobs:?}");
+        let course = epic_check::course(&whole.host.run).expect("a course");
+        assert_eq!(course.due, [Action::Resolve(Vec::new())]);
+    }
+
     #[test]
     fn a_child_may_come_in_the_resolution() {
         a_child_may_come_in(Phase::Resolution, 1);
@@ -709,7 +747,7 @@ mod phase_order_tests {
 
     #[test]
     fn a_new_session_goes_on_among_the_repairs() {
-        a_new_session_goes_on_in(Phase::Repairs, 13);
+        a_new_session_goes_on_in(Phase::Repairs, 12);
     }
 
     #[test]

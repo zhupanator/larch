@@ -14,15 +14,12 @@ use crate::implement_epic_commands::{
     progress,
     session_requests::operation_of,
 };
-use larch_core::review_engine::subject::Digest;
-use larch_core::{
-    implement_epic::{
-        going_on::Action,
-        phases::{Phase, Position},
-        table::one_line,
-    },
-    review_engine::subject::LIMIT,
+use larch_core::implement_epic::{
+    going_on::Action,
+    phases::{Phase, Position},
+    table::one_line,
 };
+use larch_core::review_engine::subject::Digest;
 use std::fmt;
 
 /// The run's file that says that the epic hasn't heard of a move yet.
@@ -79,8 +76,8 @@ pub(in crate::implement_epic_commands) fn next(
         return Ok(first.map_or(Next::Steps, Next::Move));
     }
     let job = |cycle, verb, of: &str| {
-        // Each work of a cycle reads its snapshot, so that is made first.
-        let frozen = epic_snapshot::of_cycle(run, cycle)?.is_some();
+        // Each work of a cycle reads a snapshot, so that is made first.
+        let frozen = epic_snapshot::is_frozen(run, cycle)?;
         let (verb, of) = if frozen {
             (verb, of)
         } else {
@@ -88,15 +85,17 @@ pub(in crate::implement_epic_commands) fn next(
         };
         Ok(Next::Job(cycle, (verb, of.to_owned())))
     };
-    // A round's job files its findings too, so it ends before the epic goes on.
-    if at.phase == Phase::GrandReview && epic_driver::handed_back(run, at)?.is_none() {
+    // A round's job files its findings too, so it ends before the epic goes on. Of an
+    // earlier larch's third search only one that has begun goes on.
+    let searches =
+        at.phase == Phase::GrandReview && epic_snapshot::searched(run, at.cycle) == at.cycle;
+    if searches && epic_driver::handed_back(run, at)?.is_none() {
         return job(at.cycle, GRAND_REVIEW, &epic_driver::round_work(at.round));
     }
     let course = epic_check::course(run)?;
     if let Some(to) = at.towards(course.position) {
         // What lands after the last cycle brings no other one, so it lands first.
-        let ends = to.phase == Phase::Resolution && at.cycle < LIMIT;
-        return Ok(if ends && !settled {
+        return Ok(if to.phase == Phase::Resolution && !settled {
             Next::Steps
         } else {
             Next::Move(to)

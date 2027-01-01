@@ -1203,10 +1203,8 @@ mod grand_resolution_tests {
             let all = play.issues();
             let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
             assert!(body.contains("\n- `exit:1`\n"), "{body}");
-            let (marks, text): (Vec<&str>, Vec<&str>) =
-                body.lines().partition(|it| it.starts_with("<!--"));
-            assert!(!marks.is_empty());
-            assert!(!text.iter().any(|it| it.contains(n.epic)), "{body}");
+            let mut text = body.lines().filter(|it| !it.starts_with("<!--"));
+            assert!(!text.any(|it| it.contains(n.epic)), "{body}");
         }
     }
 

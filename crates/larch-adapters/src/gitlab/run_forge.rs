@@ -46,12 +46,12 @@ use larch_core::{
         ci_absence::{Evidence, Unshown},
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge,
-            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
-            CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest,
-            MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait,
-            Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
-            SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
+            Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
+            Gate, Issue, IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport,
+            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult,
+            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -355,6 +355,27 @@ pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
         }
     }
     Ok(editors)
+}
+
+/// Whether `account` opened `request` and made every edit of its title and
+/// description, by the system notes among all its `notes`. Ticking a task box
+/// edits the description too.
+#[must_use]
+pub fn request_text_is_of(
+    request: &GitLabMergeRequest,
+    notes: &[larch_core::gitlab::GitLabNote],
+    account: &Account,
+) -> bool {
+    const EDITS: [&str; 4] = [
+        "changed the description",
+        "changed title",
+        "marked the checklist item",
+        "marked the task",
+    ];
+    let is_own = |user: &larch_core::gitlab::GitLabUser| user.id.to_string() == account.id;
+    let edits = (notes.iter())
+        .filter(|note| note.system && EDITS.iter().any(|edit| note.body.contains(edit)));
+    request.author.as_ref().is_some_and(is_own) && edits.map(|note| &note.author).all(is_own)
 }
 
 /// One epic of `group` as an audit item; `None` for a row with no iid or of
@@ -3592,6 +3613,44 @@ impl GitLabRunForge<'_> {
         let (project, iid) = issue_parts(change)?;
         self.client
             .close_merge_request(&project, iid, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn is_text_of(&self, change: &str, account: &Account) -> Result<bool, Failure> {
+        let (project, iid) = issue_parts(change)?;
+        let request = (self.client)
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let notes = (self.client)
+            .merge_request_notes(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(request_text_is_of(&request, &notes, account))
+    }
+
+    async fn write_change_text(
+        &self,
+        change: &str,
+        before: &ChangeText,
+        after: &ChangeText,
+    ) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        let after = after.public()?;
+        let now = (self.client)
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let now = ChangeText {
+            title: now.title,
+            description: now.description.unwrap_or_default(),
+        };
+        now.still(before)?;
+        let text = (after.title.as_str(), after.description.as_str());
+        (self.client)
+            .set_merge_request_text(&project, iid, text, self.cancellation)
             .await
             .map(|_| ())
             .map_err(|error| failure(&error))

@@ -20,6 +20,8 @@ pub const NONE: &str = "none";
 
 /// Where the material has what each landed PR says of itself.
 pub const DESCRIPTIONS: &str = "epic/changes/";
+/// Where the review of an epic reads the text of each issue.
+pub const SOURCES: &str = "epic/sources/";
 
 const BROKEN: &str = "broken, finding ";
 

@@ -26,12 +26,12 @@ use larch_core::implement_epic::{
     first_parents::FirstParents,
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, BelowBridge, Branch,
-        BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead,
-        DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText,
-        JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved,
-        OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer, Comment, Commit,
+        CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+        IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
+        Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+        RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy,
+        StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, LiftMr, Review, ReviewKind},
     holder,
@@ -114,6 +114,8 @@ pub struct FakeChange {
     pub merge_base_head: Option<String>,
     pub title: String,
     pub description: String,
+    /// Its author, and whoever edited its title or description.
+    pub writers: Vec<Account>,
     pub comments: Vec<Comment>,
     /// GitLab's `squash` and `squash_on_merge`; `None` on GitHub.
     pub squash: Option<bool>,
@@ -584,6 +586,7 @@ impl FakeRunForge {
                 merge_base_head: None,
                 title: String::new(),
                 description: String::new(),
+                writers: vec![run_account()],
                 comments: Vec::new(),
                 squash,
                 squash_on_merge: squash,
@@ -2637,6 +2640,41 @@ impl RunForge for FakeRunForge {
             state.calls.push(format!("close-change {change}"));
             drop(state);
             self.answered("close_change")
+        }))
+    }
+
+    fn is_text_of<'a>(&'a self, change: &'a str, account: &'a Account) -> RunFuture<'a, bool> {
+        boxed(self.check("is_text_of").and_then(|()| {
+            let state = self.state();
+            let writers = state.changes.get(change).map(|it| it.writers.clone());
+            drop(state);
+            let writers = writers.ok_or_else(|| not_found(change))?;
+            Ok(writers.iter().all(|it| it == account))
+        }))
+    }
+
+    fn write_change_text<'a>(
+        &'a self,
+        change: &'a str,
+        before: &'a ChangeText,
+        after: &'a ChangeText,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("write_change_text").and_then(|()| {
+            let after = after.public()?;
+            let mut state = self.state();
+            let shown = state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?;
+            let now = ChangeText {
+                title: shown.title.clone(),
+                description: shown.description.clone(),
+            };
+            now.still(before)?;
+            (shown.title, shown.description) = (after.title, after.description);
+            state.calls.push(format!("write-text {change}"));
+            drop(state);
+            self.answered("write_change_text")
         }))
     }
 

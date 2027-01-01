@@ -1001,7 +1001,14 @@ pub fn bare_name(id: &ItemId) -> &str {
 pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
     let one = |name: &String| {
         // The name alone tells nobody what to look at.
-        let told = if name.starts_with("unread:") {
+        let is_unread = name.starts_with("unread:");
+        // Each PR of the step has an item of its own then: one can hold where another doesn't.
+        let id = if is_unread {
+            item_id(&[&landing.step, name, &landing.pr])?
+        } else {
+            item_id(&[&landing.step, name])?
+        };
+        let told = if is_unread {
             let at = |commit: &Option<String>| commit.clone().unwrap_or_else(|| "-".to_owned());
             format!(
                 "{name}: {} merged at {}, landed as {}, and nobody is on record as having read it. Read its change: this item holds unless something serious is wrong there",
@@ -1013,7 +1020,7 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             name.clone()
         };
         Ok(Carried {
-            id: item_id(&[&landing.step, name])?,
+            id,
             step: Some(landing.step.clone()),
             what: Handed::Named(told),
             demands: None,

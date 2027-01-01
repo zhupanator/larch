@@ -9,12 +9,12 @@ use super::{
     Run, attempts,
     binding::{Pace, with_forge},
     deciding_alone::settle_later,
-    evidence_gate::name_again,
+    evidence_gate::{When, left_lost, name_again},
     outcomes,
     recording::StateLock,
     review_first::child_panel,
     reviewing,
-    settling_merged::free,
+    settling_merged::{free, keep_rest},
     steps::note_once,
 };
 use larch_core::implement_epic::{
@@ -86,7 +86,7 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
         }
         name_again(forge, run, &step).await?;
         let step = super::named_step(&run.table()?, name)?.clone();
-        let verdict = reviewing::gate(forge, run, &step, &step.mr, &heads, true).await?;
+        let verdict = judged(forge, run, &step, &heads, true).await?;
         if let Verdict::Blocked { why, .. } = verdict {
             note_once(
                 run,
@@ -132,12 +132,41 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     Ok(true)
 }
 
-/// Move the step `name` by `op`, at `heads` where they are given.
+/// What the review of `step` says of `heads`, and a check that it left to CI there: what an
+/// agreement asks. `carried` is as [`reviewing::gate`] has it.
+///
+/// # Errors
+/// What can't be read.
+pub(super) async fn judged(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    heads: &[String],
+    carried: bool,
+) -> Result<Verdict, String> {
+    let verdict = reviewing::gate(forge, run, step, &step.mr, heads, carried).await?;
+    if !matches!(verdict, Verdict::Reviewed(_)) || !reviewing::by_evidence(run, step)? {
+        return Ok(verdict);
+    }
+    let at = Step {
+        head: heads.to_vec(),
+        ..step.clone()
+    };
+    let lost = left_lost(forge, run, &at, When::Agreed).await?;
+    Ok(lost.map_or(verdict, |why| Verdict::Blocked {
+        head: heads.join(","),
+        why,
+    }))
+}
+
+/// Move the step `name` by `op`, at `heads` where they are given. An agreement takes along
+/// what its owner left of the issue, as any other does.
 fn to(run: &Run, name: &str, op: &Op, heads: Option<Vec<String>>) -> Result<(), String> {
     let _lock = StateLock::take(run, name)?;
     let (mut table, mut lists) = (run.table()?, run.lists()?);
     if let Some(heads) = heads {
         table.get_mut(name)?.head = heads;
+        keep_rest(run, name, &mut table)?;
     }
     apply(&mut table, &mut lists, name, op)?;
     run.save_recorded(&table, name)?;

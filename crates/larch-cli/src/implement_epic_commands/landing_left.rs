@@ -401,12 +401,7 @@ pub(super) async fn reconciled(
         }
     }
     // Only another change that merged, read below, needs no landing to be told.
-    let sent = read_optional(&dir.join(MERGE_SENT))?.map(|text| {
-        let pr = SentMerge::parse(&text).map_or_else(|| "a PR".to_owned(), |sent| sent.pr);
-        format!(
-            "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
-        )
-    });
+    let sent = read_optional(&dir.join(MERGE_SENT))?.map(|text| SentMerge::parse(&text));
     if step.mr.is_empty() || step.mr.len() != step.head.len() {
         return Ok(Err("the step has no agreed PR: land again".to_owned()));
     }
@@ -454,6 +449,18 @@ pub(super) async fn reconciled(
             });
         }
     }
+    // One that merged at the head that was sent is checked with that.
+    let is_there = |sent: &SentMerge| {
+        let mut merged = step.mr.iter().zip(&landed.head);
+        merged.any(|(pr, head)| *pr == sent.pr && *head == sent.head)
+    };
+    let sent = sent.filter(|it| unjudged.is_some() || !it.as_ref().is_some_and(is_there));
+    let sent = sent.map(|sent| {
+        let pr = sent.map_or_else(|| "a PR".to_owned(), |sent| sent.pr);
+        format!(
+            "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
+        )
+    });
     if let Some(why) = sent.or(unjudged) {
         return Ok(Err(why));
     }

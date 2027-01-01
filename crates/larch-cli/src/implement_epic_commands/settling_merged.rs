@@ -13,7 +13,7 @@ use super::{
     lifting::loop_dir,
     named_step, one_owner,
     operator_answers::{drop_marks, settle_question, withdrawn},
-    read_optional_file,
+    own_merge, read_optional_file,
     recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
@@ -150,7 +150,7 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
     let mut skipped = round_files::fetch_step(forge, run, name, &step.mr).await?;
     skipped.retain(|line| line.starts_with("skipped "));
     let heads: Vec<String> = changes.iter().map(|change| change.head.clone()).collect();
-    let verdict = reviewing::gate(forge, run, step, &step.mr, &heads, false).await?;
+    let verdict = own_merge::judged(forge, run, step, &heads, false).await?;
     let dir = run.step_dir(name)?;
     let files = round_inputs::verified(forge, run, name, &dir, &[]).await?;
     let whole = round_inputs::complete(forge, run, name, &dir, &files).await?;
@@ -262,6 +262,25 @@ pub(super) fn ask(
     Ok(row)
 }
 
+/// Link the step `name` of `table` to the work that its owner left of the issue, which
+/// stays open for it as after an agreement.
+///
+/// # Errors
+/// What can't be read or written.
+pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result<(), String> {
+    let dir = run.step_dir(name)?;
+    let Some(rest) = one_owner::standing(run, &dir)? else {
+        return Ok(());
+    };
+    let path = dir.join(LEFT_TSV);
+    let tsv = read_optional_file(&path)?;
+    let (_, chosen) = remainder::link(table, name, &rest, &tsv)?;
+    write_atomic(
+        &path,
+        &remainder::keep(&tsv, &rest, &remainder::names(&chosen)),
+    )
+}
+
 /// Settle the question `row` of the step `name` on the operator's recorded
 /// answer, and with `asked`, the step as it was read and its facts, end the
 /// step. Whether an answer is recorded.
@@ -320,17 +339,7 @@ fn answered(
             {
                 return Err(changed());
             }
-            // Work that its owner left keeps the issue open, as after an agreement.
-            let dir = run.step_dir(name)?;
-            if let Some(rest) = one_owner::standing(run, &dir)? {
-                let path = dir.join(LEFT_TSV);
-                let tsv = read_optional_file(&path)?;
-                let (_, chosen) = remainder::link(&mut table, name, &rest, &tsv)?;
-                write_atomic(
-                    &path,
-                    &remainder::keep(&tsv, &rest, &remainder::names(&chosen)),
-                )?;
-            }
+            keep_rest(run, name, &mut table)?;
             let op = Op::SettleMerged(read.facts.accepted(reference, answer.is_none()));
             apply(&mut table, &mut lists, name, &op)?;
         } else {

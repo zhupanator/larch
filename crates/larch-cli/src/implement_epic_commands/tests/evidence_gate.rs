@@ -13,14 +13,16 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     use crate::{
         implement_epic_commands::{
             Outcome, ReviewedArgs, Run, StepOnlyArgs,
+            binding::Pace,
             evidence_gate::{
                 Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
             },
             land_check::land_check,
-            landing::{land, land_given, proven_landed, record_landing},
+            landing::{MERGE_SENT, land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
             lasting,
             ledger::{RUN_TSV, read_pairs},
+            own_merge,
             programs::{programs, set_test_programs},
             remainders::publish,
             review_cli::ReviewClone,
@@ -40,10 +42,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             advance::HEADINGS,
             ci::{Check, CheckState, Conclusion},
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
-            handback::short,
+            handback::{remainder::LEFT_TSV, short},
             identity::{ObjectSource, Target},
+            landing::SentMerge,
             requests::{Cause as HandedFor, Request},
-            table::{StateTable, Step, StepKind, StepState},
+            table::{Review, StateTable, Step, StepKind, StepState},
+            unreviewed,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -1385,6 +1389,49 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let unproven = block_on(proven_landed(forge, run, row)).expect("asked");
             let why = unproven.expect("not proven");
             assert!(why.contains("what landed isn't proven: ") && why.contains("isn't green at"));
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// #10719: a merge that no record tells of is settled as agreed only where such a check
+    /// is green. It takes along what its owner left, and no landing checks what was sent.
+    #[test]
+    fn an_unrecorded_merge_asks_what_was_left_to_ci() {
+        for (kind, end) in KINDS
+            .into_iter()
+            .flat_map(|it| [(it, Conclusion::Success), (it, Conclusion::Failure)])
+        {
+            let step = Reviewed::new(kind);
+            step.publish();
+            left_to_ci(&step, step.at('a'), &step.pr);
+            ci_shows(&step, 'a', &[("tests", CheckState::Done(end))]);
+            let mut state = step.world.forge.state();
+            (state.issues)
+                .entry(format!("{}#2", step.project))
+                .or_default();
+            let change = state.changes.get_mut(&step.pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some(sha('b'));
+            drop(state);
+            let sent = SentMerge {
+                pr: step.pr.clone(),
+                head: sha('a'),
+                agreed: sha('a'),
+                queue: false,
+                at: 0,
+            };
+            fs::write(step.dir().join(MERGE_SENT), sent.line()).expect("sent");
+            fs::write(step.dir().join("rest.md"), "the docs\n").expect("rest");
+            let run = &step.world.run;
+            assert_eq!(own_merge::settled(run, "s1", &Pace::fake(0)), Ok(true));
+            let table = run.table().expect("table");
+            let row = table.get("s1").expect("s1");
+            let agreed = end == Conclusion::Success;
+            assert_eq!(row.review == Review::Agreed, agreed, "{row:?}");
+            assert_eq!(unreviewed::of(row).count(), usize::from(!agreed), "{row:?}");
+            assert!(row.state.is_landed(), "{row:?}");
+            let left = fs::read_to_string(step.dir().join(LEFT_TSV)).expect("the rest");
+            assert!(left.contains("the docs"), "{left}");
             TEST_DEMANDS.set(None);
         }
     }

@@ -121,7 +121,7 @@ mod epic_snapshot_tests {
         landed.left = vec!["unread:q3".to_owned(), "capped:2".to_owned()];
         let items = carried_by(&landed).expect("items");
         let facts = |at: usize| items[at].what.facts().join("\n");
-        assert_eq!(items[0].id, item_id(&["s2", "unread:q3"]).expect("id"));
+        assert_eq!(items[0].id, item_id(&["s2", "unread:q3", "a/app#12"]).expect("id"));
         for told in [
             "unread:q3",
             "a/app#12",
@@ -132,6 +132,11 @@ mod epic_snapshot_tests {
             assert!(facts(0).contains(told), "{told}: {}", facts(0));
         }
         assert_eq!(facts(1), "capped:2");
+        // Another PR of the step has an item of its own.
+        landed.pr = "a/app#13".to_owned();
+        let other = carried_by(&landed).expect("items");
+        assert_ne!(items[0].id, other[0].id);
+        assert_eq!(items[1].id, other[1].id);
     }
 
     /// Three children in two projects.
@@ -516,7 +521,7 @@ After the list.
             (&app.interfaces, &lib.interfaces),
             (&vec!["run".to_owned()], &app.interfaces)
         );
-        assert_eq!(app.carried[0].as_str(), "s2.unread-q3");
+        assert_eq!(app.carried[0].as_str(), "s2.unread-q3.a-app-12");
         assert_eq!(map.unsure[0].pr, "a/app#12");
         let row = &map.requirements[0];
         assert_eq!((row.id.as_str(), row.by), ("a-app-1-exit-1", By::Judgment));
@@ -527,7 +532,7 @@ After the list.
         assert_eq!(row.paths, [path("a~app@main/src/a.rs")]);
         assert_eq!(row.interfaces, ["run"]);
         let own = Linked {
-            item: ItemId::new("s2.unread-q3").expect("an id"),
+            item: ItemId::new("s2.unread-q3.a-app-12").expect("an id"),
             by: By::Program,
         };
         assert_eq!(row.carried, [own]);
@@ -698,7 +703,7 @@ After the list.
         let link = &row.carried[0];
         assert_eq!(
             (link.item.as_str(), link.by),
-            ("s2.unread-q3", By::Judgment)
+            ("s2.unread-q3.a-app-12", By::Judgment)
         );
     }
 

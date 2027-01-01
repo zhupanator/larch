@@ -845,7 +845,11 @@ pub mod review_engine_grand_tests {
             let rules = fs::read_to_string(stage.join(&beside)).expect("the rules");
             assert_eq!(rules, "### I-1: Lose nothing\n");
             let told = fs::read_to_string(stage.join("epic/changes/a~app+11.md"));
-            assert_eq!(told.expect("the PR"), "Keep it\n\nAs asked.");
+            let told = told.expect("the PR");
+            // This snapshot has no commit messages, as one of an older build.
+            let (words, commits) = told.split_once("\n\n# ").expect("two parts");
+            assert_eq!(words, "Keep it\n\nAs asked.");
+            assert!(commits.contains("no messages"), "{commits}");
         };
         let negotiators = Mutex::new(0);
         let says = |call: &CallId, stage: &Path| match call.duty {

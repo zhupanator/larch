@@ -295,8 +295,9 @@ impl Repository {
             made = git.commit(commit, &self.cancellation).await;
         }
         if let Err(error) = made {
+            // No server has refused anything, so it may pass (#9576).
             let why = format!("git can't commit the claim: {}", printed(&error));
-            return Ok(Err(ClaimWrite::Refused(why)));
+            return Err(failed(why));
         }
         self.record("HEAD").map(|own| Ok(own.commit))
     }

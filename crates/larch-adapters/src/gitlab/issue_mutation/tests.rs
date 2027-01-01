@@ -50,6 +50,8 @@ mod gitlab_issue_mutation_tests {
         labels: Vec<&'static str>,
         status_widget: bool,
         labels_widget: bool,
+        /// One on a later page, which nobody reads.
+        later_label: Option<&'static str>,
         status: Option<&'static str>,
     }
 
@@ -66,6 +68,7 @@ mod gitlab_issue_mutation_tests {
                 labels: Vec::new(),
                 status_widget: true,
                 labels_widget: true,
+                later_label: None,
                 status: Some("To do"),
             }
         }
@@ -177,7 +180,7 @@ mod gitlab_issue_mutation_tests {
                     })
                     .collect();
                 widgets.push(json!({ "type": "LABELS", "labels": {
-                    "pageInfo": { "hasNextPage": false }, "nodes": nodes,
+                    "pageInfo": { "hasNextPage": item.later_label.is_some() }, "nodes": nodes,
                 } }));
             }
             let mark = if item.kind == "Epic" { '&' } else { '#' };
@@ -797,6 +800,34 @@ mod gitlab_issue_mutation_tests {
             reason(owner.apply(&NeverCancelled, &operator(), &again).await),
             "non-fresh-read-back"
         );
+        world.finish();
+    }
+
+    /// Final review of #10465: what the reader refuses, the writer doesn't take for
+    /// an item without a lifecycle.
+    #[tokio::test]
+    async fn labels_read_in_part_change_no_lifecycle() {
+        let item = Item {
+            status_widget: false,
+            labels: vec!["bug"],
+            later_label: Some("larch::done"),
+            ..Item::issue(3, "Body\n")
+        };
+        let world = World::start(Model::with(vec![item])).await;
+        let owner = world.owner();
+        let read = owner.read_lifecycle(&project(), 3, &NeverCancelled).await;
+        assert!(read.is_err(), "{read:?}");
+        let before = owner
+            .read_snapshot(&project(), 3, &NeverCancelled)
+            .await
+            .expect("snapshot");
+        for target in [GitLabLifecycle::Implementing, GitLabLifecycle::Open] {
+            let set = owner
+                .set_lifecycle(&NeverCancelled, &operator(), &before, target)
+                .await;
+            assert_eq!(reason(set), "invalid-read-back");
+        }
+        assert_eq!(world.model().updates, [] as [Value; 0]);
         world.finish();
     }
 

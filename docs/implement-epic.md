@@ -3045,7 +3045,7 @@ Protocol 3 only, which [no epic of yours uses yet](#protocol-3). A cycle of the 
 | `snapshot.json`, `snapshot.id` | The record, and the SHA-256 of its text, which is its id. The id is written last, and both before any review call |
 | `trees/<project>@<branch>/` | A whole clone at the frozen commit, with `~` for each `/` of the names, and `~+` for one before a digit or a `+`: Claude Code refuses to read a path with a digit after a `~`. A path in the records begins with this folder's name |
 | `changes/<PR>.patch`, `changes/later-<commit>.patch` | What each PR landed, and later commits of others on the same files |
-| `sources/<issue>.md` | The texts read. An issue's or PR's name has its slashes as the trees do, and `-` before its number: `acme~+3d-12.md` |
+| `sources/<issue>.md` | The texts read. An issue's or PR's name has its slashes as the trees do, and a `+` before its number: `acme~+3d+12.md`. No project's name can go on with a `+`, so a text for one project that names a file of another is refused |
 | `items.tsv` | Each title and each line of the texts that isn't blank, with its id: what the [ledger](#the-ledger-of-obligations) accounts for |
 | `to-judge.json` | The questions of the map, with a proposal for the areas |
 | `said.txt` | The lines of the freeze, which the command prints again |

@@ -27,7 +27,7 @@ use crate::{
     review_engine::{
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
-        localizing::as_name,
+        localizing::{MARK, as_name},
         record::Record,
         subject::{
             Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
@@ -598,9 +598,10 @@ pub struct Change {
     pub paths: Vec<Touched>,
 }
 
-/// A reference as the name of a file.
+/// A reference as the name of a file: `acme~app+12`. A project's name can't go on
+/// with the [`MARK`], so a text with the file's name is seen to name the project.
 fn file_name(reference: &str) -> String {
-    as_name(reference).replace(['#', '!', '&'], "-")
+    as_name(reference).replace(['#', '!', '&'], &MARK.to_string())
 }
 
 impl Change {

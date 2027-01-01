@@ -952,7 +952,7 @@ pub mod review_engine_grand_tests {
             .find(|(_, text)| text.starts_with("# a/app#1: "));
         assert_eq!(
             epic.map(|(name, _)| &**name),
-            Some("epic/sources/a~app-1.md")
+            Some("epic/sources/a~app+1.md")
         );
     }
 

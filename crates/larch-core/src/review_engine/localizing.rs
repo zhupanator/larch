@@ -21,20 +21,24 @@ use crate::implement_epic::{
     brief::section,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
 };
-use regex::{Captures, Regex};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _, sync::LazyLock};
 
 const DRIVER: &str =
     include_str!("../../../../skills/implement-epic/references/v3/grand-driver.md");
 
-/// A slash before a digit or a `+`.
-static MARKED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/([0-9+])").expect("a static expression"));
+/// What stands for a slash in a name that [`as_name`] makes.
+const SLASH: char = '~';
+
+/// What comes after [`SLASH`] where the next part begins with a digit or with this.
+/// No project's name can hold it.
+pub(crate) const MARK: char = '+';
 
 /// The name of a frozen tree up to its `@`, wherever a text has it.
-static TREE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"((?:[A-Za-z0-9._-]|~\+?)+)@").expect("a static expression"));
+static TREE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"((?:[A-Za-z0-9._-]|{SLASH}[{MARK}]?)+)@")).expect("a fixed expression")
+});
 
 /// `path`, of a project or a branch, as one name of a file or folder.
 ///
@@ -44,13 +48,24 @@ static TREE: LazyLock<Regex> =
 /// no two paths have the same name.
 #[must_use]
 pub fn as_name(path: &str) -> String {
-    let marked = MARKED.replace_all(path, |found: &Captures<'_>| format!("~+{}", &found[1]));
-    marked.replace('/', "~")
+    let mut name = String::with_capacity(path.len());
+    for (at, part) in path.split('/').enumerate() {
+        if at > 0 {
+            name.push(SLASH);
+            if part.starts_with(|c: char| c.is_ascii_digit() || c == MARK) {
+                name.push(MARK);
+            }
+        }
+        name.push_str(part);
+    }
+    name
 }
 
 /// The project that [`as_name`] made `name` of.
 fn project_of_name(name: &str) -> String {
-    name.replace("~+", "/").replace('~', "/")
+    let parts = name.split(SLASH);
+    let parts = parts.map(|it| it.strip_prefix(MARK).unwrap_or(it));
+    parts.collect::<Vec<_>>().join("/")
 }
 
 /// The project of a frozen tree or of a path in one: `acme~app@main/src/a.rs`
@@ -58,7 +73,7 @@ fn project_of_name(name: &str) -> String {
 #[must_use]
 pub fn project_in(tree: &str) -> Option<String> {
     let (project, _) = tree.split_once('@')?;
-    let named = project.contains('~') && !project.contains(['/', ' ']);
+    let named = project.contains(SLASH) && !project.contains(['/', ' ']);
     named.then(|| project_of_name(project))
 }
 
@@ -67,7 +82,7 @@ pub(crate) fn projects_in(text: &str) -> BTreeSet<String> {
     let names = TREE
         .captures_iter(text)
         .map(|found| found.extract::<1>().1[0]);
-    let trees = names.filter(|it| it.contains('~'));
+    let trees = names.filter(|it| it.contains(SLASH));
     trees.map(project_of_name).collect()
 }
 
@@ -456,5 +471,9 @@ mod tests {
         assert!(names(text, "acme/3d-viewer", "acme/app"));
         assert!(!names(text, "acme/3d", "acme/3d-viewer"));
         assert!(!names(text, "acme/app", "acme/3d-viewer"));
+        for file in ["sources/acme~+3d+12.md", "epic/changes/acme~+3d+12.patch"] {
+            assert!(names(file, "acme/3d", "acme/3d-viewer"), "{file}");
+            assert!(!names(file, "acme/3d-viewer", "acme/3d"), "{file}");
+        }
     }
 }

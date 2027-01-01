@@ -32,7 +32,7 @@ It relays these change-detection KVs before any composite routing:
 - `UNTRACKED_BASELINE=present|missing`
 - `GIT_PROBE_FAILED=true|false`
 
-When `FILES_CHANGED=false`, it emits `NEXT_ACTION=skip-to-7a` and does not run checks. When `FILES_CHANGED=true`, it writes `$IMPLEMENT_TMPDIR/.step6-check-due` and runs the commit/`7.r` part of the composite with `--checks-later`: `ship pr` runs the check beside CI and writes the commit that it passed on into the file. A forced run that passes does so too, before its `7.r` rebase. For any other commit the check is due again. If the file can't be written, the check runs here.
+When `FILES_CHANGED=false`, it emits `NEXT_ACTION=skip-to-7a` and does not run checks. When `FILES_CHANGED=true`, it writes `$IMPLEMENT_TMPDIR/.step6-check-due` and runs the commit/`7.r` part of the composite with `--checks-later`: `ship pr` runs the check beside CI and writes the commit it passed on there, as a forced run does before its `7.r` rebase. Any other commit owes the check again. If the file can't be written, the check runs here.
 
 When change detection fails (malformed or missing `FILES_CHANGED`, or `check-changes` exits non-zero), the entrypoint seeds durable stall state with `stall_step=6` and `bail_reason=review-change-detection-failed`, then emits `NEXT_ACTION=stall`. Seeding failure returns non-zero without `NEXT_ACTION`.
 

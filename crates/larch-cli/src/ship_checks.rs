@@ -5,9 +5,8 @@
 //! checkout of its own, and has to pass before the run ends or merges.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -21,11 +20,10 @@ use std::{
 use larch_adapters::{GitRef, GixRepository, WorktreePath, WorktreeRequest};
 use larch_core::{
     ChildEnvironment, Head, ObjectId, RepositoryRead as _, Revision,
-    checked_run::{CheckEnd, CheckState, Verdict},
-    hex_lower,
+    checked_run::{CheckEnd, CheckState},
     implement::{checks_run_relevant_args, parse_whitespace_kv_line},
     private_atomic_write,
-    review_engine::checks::INSTRUCTIONS,
+    review_engine::checks::{INSTRUCTIONS, may_be_vouched},
 };
 
 use crate::{
@@ -54,8 +52,6 @@ const MERGE_BY_HAND: &str = "demanded-merge-by-hand.txt";
 const DEMANDED_FAILURE: &str = "demanded-check-failure.md";
 /// What the list of demanded checks was written for.
 const DEMANDED_FOR: &str = "demanded-for.json";
-/// A list that is due again, for the agent to start from.
-const DEMANDED_BEFORE: &str = "demanded-before.json";
 /// So often in a row the main agent may be asked for the same.
 const REFUSALS: u32 = 3;
 const BESIDE_SITE: &str = "step8-beside";
@@ -322,98 +318,112 @@ fn listed(tmpdir: &Path, repo_root: &Path) -> Result<(), String> {
         .repository
         .resolve_revision(&Revision::new(b"HEAD"))
         .map_err(|error| error.to_string())?;
+    let now = WrittenFor::now(&place, &head)?;
     let is_new = !list.exists();
     if is_new {
         private_atomic_write(&list, "{\"read\": [], \"checks\": []}\n", tmpdir)
             .map_err(|error| error.to_string())?;
+    } else {
+        let read = list_in(&list)?.read;
+        if let Some(why) = (!read.is_empty())
+            .then(|| now.news_since(tmpdir, &place, &read))
+            .transpose()?
+            .flatten()
+        {
+            set_aside(tmpdir)?;
+            now.keep(tmpdir)?;
+            return Err(format!(
+                "{} is due again, since {why}. Larch set it and the other lists aside as `*-before.*`",
+                list.display()
+            ));
+        }
     }
-    let demanded = demanded_at(&place, &head, &list).map_err(|why| {
+    if let Err(why) = demanded_at(&place, &head, &list) {
+        // What answers this refusal is written for the change as it is now.
+        now.keep(tmpdir)?;
         if is_new {
             let _ = fs::remove_file(&list);
-            let _ = fs::remove_file(tmpdir.join(DEMANDED_FOR));
-            return format!("{} is missing", list.display());
+            return Err(format!("{} is missing", list.display()));
         }
-        why
-    })?;
-    startable(tmpdir, repo_root, &list)?;
-    if demanded.read.is_empty() {
-        return Ok(());
+        return Err(why);
     }
-    still_for(
-        tmpdir,
-        &list,
-        &WrittenFor::now(&place, &head, &demanded.read)?,
-    )
+    startable(tmpdir, repo_root, &list)
 }
 
-/// What a list of demanded checks is an answer to.
+/// What the lists of demanded checks were asked for.
 #[derive(Deserialize, Serialize)]
 struct WrittenFor {
+    /// The commit whose instructions are accepted.
+    at: String,
     /// The paths that the change touches.
     paths: BTreeSet<String>,
-    /// The accepted instructions, each with the digest of its text if it is there.
-    instructions: BTreeMap<String, Option<String>>,
 }
 
 impl WrittenFor {
-    fn now(place: &Place, head: &ObjectId, read: &[String]) -> Result<Self, String> {
+    fn now(place: &Place, head: &ObjectId) -> Result<Self, String> {
         let base = place.accepted_base(head)?;
         let paths = match &base {
             Some(base) => committed_paths(&place.repository, Some(&base.to_hex()))
                 .map_err(|error| error.to_string())?,
             None => Vec::new(),
         };
-        let at = base.as_ref().unwrap_or(head);
-        let instructions = (INSTRUCTIONS.into_iter())
-            .chain(read.iter().map(String::as_str))
-            .map(|file| {
-                let text = place.text_at(at, file)?;
-                let digest = text.map(|text| hex_lower(&Sha256::digest(text)));
-                Ok((file.to_owned(), digest))
-            });
         Ok(Self {
+            at: base.as_ref().unwrap_or(head).to_hex(),
             paths: paths.into_iter().collect(),
-            instructions: instructions.collect::<Result<_, String>>()?,
         })
     }
 
-    /// What is new since `self`, that a demand may depend on.
-    fn news(&self, now: &Self) -> Option<String> {
-        let changed = |(file, text): &(&String, &Option<String>)| {
-            (self.instructions.get(*file)).is_some_and(|before| before != *text)
+    fn keep(&self, tmpdir: &Path) -> Result<(), String> {
+        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
+        private_atomic_write(&tmpdir.join(DEMANDED_FOR), &text, tmpdir)
+            .map_err(|error| error.to_string())
+    }
+
+    /// What is new since the lists were asked for, that a demand may depend on. They
+    /// name `read` as the instructions.
+    fn news_since(
+        &self,
+        tmpdir: &Path,
+        place: &Place,
+        read: &[String],
+    ) -> Result<Option<String>, String> {
+        let before = fs::read_to_string(tmpdir.join(DEMANDED_FOR)).ok();
+        let Some(before) = before.and_then(|text| serde_json::from_str::<Self>(&text).ok()) else {
+            return Ok(Some("nothing tells which change it is for".to_owned()));
         };
-        if let Some((file, _)) = now.instructions.iter().find(changed) {
-            return Some(format!("{file} has another text"));
+        if before.at != self.at {
+            let commit = |id: &str| {
+                let revision = Revision::new(id);
+                (place.repository.resolve_revision(&revision)).map_err(|error| error.to_string())
+            };
+            let (then, now) = (commit(&before.at)?, commit(&self.at)?);
+            for file in (INSTRUCTIONS.into_iter()).chain(read.iter().map(String::as_str)) {
+                if place.text_at(&then, file)? != place.text_at(&now, file)? {
+                    return Ok(Some(format!("{file} has another text")));
+                }
+            }
         }
-        let path = now.paths.difference(&self.paths).next()?;
-        Some(format!("the change touches {path} too"))
+        let path = self.paths.symmetric_difference(&before.paths).next();
+        Ok(path.map(|path| format!("the change touches other paths, such as {path}")))
     }
 }
 
-/// Whether the list still answers what it was written for. One that doesn't is set
-/// aside, so that a list written since is told from it.
-fn still_for(tmpdir: &Path, list: &Path, now: &WrittenFor) -> Result<(), String> {
-    let file = tmpdir.join(DEMANDED_FOR);
-    let why = match fs::read_to_string(&file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let text = serde_json::to_string(now).map_err(|error| error.to_string())?;
-            return private_atomic_write(&file, &text, tmpdir).map_err(|error| error.to_string());
+/// Keep the lists under other names, for the agent to start from. The first is the last
+/// to go, so that a run that broke off here goes on.
+fn set_aside(tmpdir: &Path) -> Result<(), String> {
+    for list in [BY_HAND, MERGE_BY_HAND, DEMANDED_MERGE_LIST, DEMANDED_LIST] {
+        let (name, extension) = list.split_once('.').unwrap_or((list, ""));
+        match fs::rename(
+            tmpdir.join(list),
+            tmpdir.join(format!("{name}-before.{extension}")),
+        ) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(format!("{list}: {error}"));
+            }
+            _ => {}
         }
-        text => match text.map(|text| serde_json::from_str::<WrittenFor>(&text)) {
-            Ok(Ok(before)) => before.news(now),
-            _ => Some(format!("{} can't be read", file.display())),
-        },
-    };
-    let Some(why) = why else { return Ok(()) };
-    let before = tmpdir.join(DEMANDED_BEFORE);
-    fs::rename(list, &before)
-        .and_then(|()| fs::remove_file(&file))
-        .map_err(|error| error.to_string())?;
-    Err(format!(
-        "{} is due again, and the other lists with it, since {why}. The old one is {}",
-        list.display(),
-        before.display()
-    ))
+    }
+    Ok(())
 }
 
 /// Whether `checks run` starts each check of `list`.
@@ -546,12 +556,9 @@ fn run_list(tmpdir: &Path, repo_root: &Path, list: &Path) -> Result<(), Hold> {
             }
             Some(CheckState::Ended(record)) => match record.end {
                 // Also when larch can't read its output: a demanded command's own
-                // word counts, unless it is known to have shown nothing.
+                // word counts, unless larch saw a failure there, or that nothing ran.
                 CheckEnd::Exited(0)
-                    if !matches!(
-                        record.verdict,
-                        Verdict::NothingRan | Verdict::Contradictory | Verdict::Incomplete
-                    ) => {}
+                    if record.verdict.is_success() || may_be_vouched(&record).is_ok() => {}
                 CheckEnd::Cancelled | CheckEnd::Lost(_) => {
                     return Err(Hold::Untold(format!("`{check}` was stopped")));
                 }
@@ -605,10 +612,11 @@ pub mod tests {
             tmpdir,
             code,
             if code == 0 { "unverified" } else { "failed" },
+            true,
         );
     }
 
-    fn ran_as(tmpdir: &Path, code: i32, verdict: &str) {
+    fn ran_as(tmpdir: &Path, code: i32, verdict: &str, vouchable: bool) {
         let checks = tmpdir.join("checks");
         let number = (1..100)
             .find(|number| !checks.join(number.to_string()).exists())
@@ -620,7 +628,7 @@ pub mod tests {
             "working_directory": "/r", "head": "-", "started_at": 0, "seconds": 0,
             "end": {"exited": code}, "verdict": verdict,
             "why": "", "exit": 80, "log_complete": true, "stdout_bytes": 0, "stderr_bytes": 0,
-            "tests": null, "warnings": 0,
+            "tests": null, "warnings": 0, "vouchable": vouchable,
         });
         fs::write(checks.join("lock"), "").expect("lock");
         for name in ["start.json", "result.json"] {
@@ -866,6 +874,7 @@ pub mod tests {
         let list = tmpdir.join(DEMANDED_LIST);
         let write = || {
             fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
+            fs::write(tmpdir.join(MERGE_BY_HAND), "").expect("list");
             demanded_list(&tmpdir, &repo).expect("it is for this change");
         };
         let due = |why: &str| {
@@ -878,14 +887,24 @@ pub mod tests {
                 panic!("still due")
             };
             assert!(said.contains("is missing"), "{said}");
-            assert!(tmpdir.join(DEMANDED_BEFORE).exists());
+            // All four go together, and what was written stays at hand.
+            assert!(tmpdir.join("demanded-before.json").exists());
+            assert!(tmpdir.join("demanded-merge-by-hand-before.txt").exists());
+            assert!(!tmpdir.join(MERGE_BY_HAND).exists());
         };
+        demanded_list(&tmpdir, &repo).expect_err("it is missing");
         write();
         commit(&repo, "the same file\n");
         demanded_list(&tmpdir, &repo).expect("nothing new");
         fs::write(repo.join("schema.sql"), "").expect("schema");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "--quiet", "-m", "a CI repair"]);
+        due("schema.sql");
+        write();
+        // What is left may have to be checked without its tests.
+        fs::remove_file(repo.join("schema.sql")).expect("schema");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "without it"]);
         due("schema.sql");
         write();
         // A rebase brings another rule.
@@ -900,7 +919,17 @@ pub mod tests {
         write();
         // What an older larch or a broken write left is no answer.
         fs::write(tmpdir.join(DEMANDED_FOR), "{").expect("broken");
-        due("can't be read");
+        due("nothing tells which change");
+        write();
+        fs::remove_file(tmpdir.join(DEMANDED_FOR)).expect("lost");
+        due("nothing tells which change");
+        // A rule that moves before the list is written makes it due again too.
+        fs::write(repo.join("late.sql"), "").expect("schema");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "another repair"]);
+        fs::write(&list, r#"{"read": ["AGENTS.md"], "checks": []}"#).expect("list");
+        fs::write(tmpdir.join(MERGE_BY_HAND), "").expect("list");
+        due("late.sql");
     }
 
     #[test]
@@ -964,15 +993,17 @@ pub mod tests {
         }
         fs::write(&list, one).expect("list");
         // An exit with 0 that is known to have shown nothing.
-        for (verdict, passes) in [
-            ("nothing-ran", false),
-            ("contradictory", false),
-            ("incomplete", false),
-            ("unread", true),
-            ("passed", true),
+        for (verdict, vouchable, passes) in [
+            ("nothing-ran", true, false),
+            ("contradictory", true, false),
+            ("incomplete", true, false),
+            // Among lines that larch doesn't know stood a failure, or an empty run.
+            ("unverified", false, false),
+            ("unread", true, true),
+            ("passed", false, true),
         ] {
             install_larch(move |arguments, _| {
-                ran_as(&value(arguments, "--tmpdir"), 0, verdict);
+                ran_as(&value(arguments, "--tmpdir"), 0, verdict, vouchable);
                 Ok(output(0, "what it said\n", ""))
             });
             let end = demanded_checks(&tmpdir, &repo);

@@ -308,6 +308,15 @@ mod handle_tests {
             &["owner-turn", "--step", "s1"],
             &["show"],
             &["advance", "--step", "s1", "--job", "a", "--drop", "it"],
+            &[
+                "post-merge",
+                "--project",
+                "a/app",
+                "--commit",
+                "c",
+                "--reported",
+                "A1",
+            ],
         ] {
             let why = verb(words).map(drop).expect_err("refused");
             assert!(why.starts_with("session 1 has ended"), "{words:?}: {why}");

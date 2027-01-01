@@ -336,7 +336,7 @@ pub use implement::{
     STEP6_CHECKS_STEP, ShipOutcome, ShipPrBody, ShipResult, ShipResultError, ShipState,
     ShipStateError, StepChecksSite, TrackingMetadata, checks_step_for_site,
     clear_external_scout_paths, code_flow_reject_reason, compose_pr_summary, compose_ship_pr_body,
-    compose_tracking_metadata, compute_recovery_paths, create_file, load_digest_map,
+    compose_tracking_metadata, compute_recovery_paths, load_digest_map,
     manifest_legacy_fingerprint, parse_porcelain_z, path_under_submodule, public_args_for_site,
     redact_pr_body, rel_under_tmp, replace_file, resolve_step_and_budget, resolve_step_name,
     resolve_tmpdir_path, sha256_file, ship_pr_title, state_file_has_kv, tmpdir_rel_in_repo,

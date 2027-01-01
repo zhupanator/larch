@@ -1404,9 +1404,7 @@ pub fn keep_trip(run: &Run, line: &str) -> Result<(), String> {
 /// # Errors
 /// Fails on a file error other than the file existing.
 pub(super) fn keep_first(path: &Path, text: &str) -> Result<(), String> {
-    larch_core::create_file(path, text.as_bytes())
-        .map(drop)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    larch_core::implement_epic::lift::create(path, text).map(drop)
 }
 
 /// Keep the trip of a priced or unpriced session: the verdict's line when

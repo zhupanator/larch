@@ -2094,13 +2094,10 @@ impl Driver<'_> {
             let Some(act) = at.map(|at| view.acts.remove(at)) else {
                 break None;
             };
-            // One that isn't delivered must not count as given.
-            if act.kind.begins() {
-                self.is_the_newest()?;
-            }
             if act.kind.begins()
                 && let Err(why) = self.given(&act.name)
             {
+                self.is_the_newest()?;
                 // The others get their turn.
                 let (step, _) = Request::named(&act.name).unwrap_or((&act.name, 0));
                 self.unprepared(step, &why, view);
@@ -2181,6 +2178,8 @@ impl Driver<'_> {
         if request.step != RED && cycle_of(&request.step).is_none() {
             self.of_step("deadline", &request.step, &["--ci"])?;
         }
+        // What is on record as given goes out, so it isn't for a cancelled session.
+        self.is_the_newest()?;
         request.given = Some(self.pace.now().max(last));
         save(&dir, &request)?;
         count(

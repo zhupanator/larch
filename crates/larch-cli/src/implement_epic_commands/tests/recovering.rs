@@ -422,8 +422,8 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             agent(&looped, "s", "session 1", None, Says::Ended);
             agent(&looped, "o", "s1 own", Some("s"), Says::Working);
             let step = old.dir.join("steps/s1");
-            fs::write(step.join("brief-own.md"), "the brief").expect("brief");
-            fs::write(step.join("handback.md"), "step: s1\n").expect("hand-back");
+            fs::write(step.join("brief-fix-2.md"), "the brief").expect("brief");
+            fs::write(step.join("fixer-2.md"), "the answers\n").expect("hand-back");
             fs::write(old.dir.join("draining"), "first\t5\n").expect("its drain");
             let registry = looped.scratch().join("registry");
             let _landing = leave(&step, &registry, "landing-1");
@@ -436,7 +436,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             let _review = leave(&review, &registry, "grand-review-1");
 
             let ended = looped.end_as(true).expect("loop-end");
-            let unread = "`s1 own` has a brief, and no agent of it is read";
+            let unread = "`s1 fix 2` has a brief, and no agent of it is read";
             for what in [
                 "`s1 own` still at work",
                 unread,

@@ -15,6 +15,7 @@ use crate::implement_epic_commands::{
     cleaning::clones_of,
     evidence_gate::{conflicts, failures, keep_conflict},
     landing::{CiResult, CiStop, ci_waited},
+    ledger::is_cancelled,
     named_step, one_owner, read_optional_file,
     recovering::loop_of,
     red_round::{self, Red},
@@ -179,8 +180,9 @@ impl Operation<'_> {
             }
             loop {
                 let news = heard.take();
-                // A session that has ended posts nothing of it: the next one asks CI again.
+                // A cancelled session posts nothing of it: the next one asks CI again.
                 if !news.is_empty()
+                    && is_cancelled(self.run)?
                     && let Some(halt) = self.stopped()?
                 {
                     return Ok(halt);

@@ -353,7 +353,9 @@ pub(super) fn unpublished(
         }
         // No refusal: nobody can mend the list of a session that has ended, and it would keep
         // every later one from its start.
-        if let (Err(why), Err(gone)) = (ledger::questions(&run), list_of_epic(&run)) {
+        if let Err(why) = ledger::questions(&run)
+            && let Err(gone) = list_of_epic(&run)
+        {
             eprintln!("{why}; a question that it alone had isn't asked again: {gone}");
         }
         last = listed(&run)?;

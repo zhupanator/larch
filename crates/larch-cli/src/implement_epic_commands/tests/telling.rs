@@ -319,6 +319,11 @@ mod telling_tests {
             if published {
                 record_answer(&dir, "q1", "go ahead", None, &pace).expect("recorded");
             } else {
+                // Cut short, or refused, between the two writes that mend it.
+                fs::rename(&list, run.join("waiting-damaged.tsv")).expect("moved");
+                let (ended, terminal) = end(false).expect("an end");
+                assert!(ended[1].contains("is not known here"), "{ended:?}");
+                assert!(terminal == Some(Terminal::EarlyReturn), "{ended:?}");
                 let (ended, _) = end(true).expect("an end");
                 assert!(ended[0].starts_with("stop\tcancelled"), "{ended:?}");
                 assert!(host.run.exists("cancelled"), "{ended:?}");

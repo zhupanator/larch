@@ -1786,12 +1786,23 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 /// # Errors
 /// Names a list that is there and can't be read: it isn't one without questions (#10714).
 pub fn questions(run: &Path) -> Result<Vec<WaitingRow>, String> {
-    let file = run.join("waiting.tsv");
-    let mut rows = list_of(&file)?;
+    let mut rows = own_list(run)?;
     rows.retain(|row| {
         answerable(row.kind) && !larch_core::implement_epic::withheld_words::is_unreadable(row)
     });
     Ok(rows)
+}
+
+/// `run`'s waiting list. One that [`mend_list`] moved aside, and couldn't replace, isn't empty.
+fn own_list(run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let (file, damaged) = (run.join("waiting.tsv"), run.join(DAMAGED_LIST));
+    if damaged.exists() && !file.exists() {
+        return Err(format!(
+            "{}: it is only there as {DAMAGED_LIST}, damaged",
+            file.display()
+        ));
+    }
+    list_of(&file)
 }
 
 fn list_of(file: &Path) -> Result<Vec<WaitingRow>, String> {
@@ -1825,12 +1836,11 @@ pub(super) fn list_of_epic(run: &Path) -> Result<Vec<WaitingRow>, String> {
 /// be read and is moved aside. Cut short between the two, the next end goes on.
 fn mend_list(run: &Path) -> Result<(), String> {
     let (file, damaged) = (run.join("waiting.tsv"), run.join(DAMAGED_LIST));
-    let moved = damaged.exists() && !file.exists();
-    if !moved && list_of(&file).is_ok() {
+    if own_list(run).is_ok() {
         return Ok(());
     }
     let rows = list_of_epic(run)?;
-    if !moved {
+    if file.exists() || !damaged.exists() {
         fs::rename(&file, &damaged).map_err(|why| format!("{}: {why}", damaged.display()))?;
     }
     write_atomic(&file, &render_waiting(&rows))
@@ -1838,7 +1848,7 @@ fn mend_list(run: &Path) -> Result<(), String> {
 
 /// The line of an end whose `run` has, or had, a waiting list that can't be read.
 fn unread_line(run: &Path) -> Option<String> {
-    let (why, then) = if let Err(why) = list_of(&run.join("waiting.tsv")) {
+    let (why, then) = if let Err(why) = own_list(run) {
         let gone = mend_list(run).err().unwrap_or_default();
         let then = format!("what it asks is not known here, nor by the epic: {gone}");
         (why, then)
@@ -2357,11 +2367,8 @@ impl Ended<'_> {
         }
         said.splice(0..0, self.moved.clone());
         let open = |run: &Path| {
-            let run = Run {
-                dir: run.to_path_buf(),
-            };
             // One that can't be read is none without a row.
-            run.waiting().map_or(true, |rows| !rows.is_empty())
+            own_list(run).map_or(true, |rows| !rows.is_empty())
         };
         let waits = said.is_empty() && !self.why.starts_with(FAILED) && run.is_some_and(open);
         lines.splice(1..1, said);

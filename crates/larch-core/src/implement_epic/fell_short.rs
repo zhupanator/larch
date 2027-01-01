@@ -12,6 +12,7 @@ use super::{
     table::project_of,
 };
 use crate::review_engine::{
+    asking::cited,
     claims::Inventory,
     localizing::{project_in, stays_in},
     settled::Settlement,
@@ -35,12 +36,25 @@ pub struct FellShort {
     pub why: String,
 }
 
-/// What whoever judges next is told of the owner of `step`, which changed nothing.
+/// What each check of `all` said, quoted for whoever judges next.
+#[must_use]
+pub fn said(all: &[FellShort]) -> String {
+    let each = all.iter().map(|FellShort { cycle, why }| {
+        format!(
+            "The check of the repairs of cycle {cycle} found it not met:\n\n{}\n",
+            cited(why)
+        )
+    });
+    each.collect()
+}
+
+/// What whoever judges next is told of the owner of `step`, which changed nothing, with
+/// its `evidence`. What the check had [`said`] belongs before it.
 #[must_use]
 pub fn disputed(step: &str, evidence: &str) -> String {
     format!(
-        "The owner of {step} changed nothing, since it holds that the check before was wrong. Decide between the two by the code. Its evidence: {}",
-        evidence.trim()
+        "The owner of {step} changed nothing, since it holds that the check before was wrong. Decide between the two by the code. Its evidence:\n\n{}",
+        cited(evidence)
     )
 }
 

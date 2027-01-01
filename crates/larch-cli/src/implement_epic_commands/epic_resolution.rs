@@ -39,7 +39,7 @@ use larch_core::{
     implement_epic::{
         already_done,
         epic_snapshot::{Criterion, Pinned, Snapshot, TreePath, map::Map, renamed, tree_name},
-        fell_short::disputed,
+        fell_short::{disputed, said},
         forge::{ChangeState, Failure, FailureKind, RunForge},
         found::{FoundKind, labels_for},
         going_on::{Action, Harm as Left, LateChecked},
@@ -763,8 +763,8 @@ impl Job<'_> {
             let mut before = series.history();
             for one in &series.operations {
                 if matches!(one.outcome, Some(Ended::Unlanded(_))) {
-                    for said in self.disputed(&steps_of(self.run, one.number)?)? {
-                        let _ = writeln!(before, "- {said}");
+                    for both in self.disputed(&steps_of(self.run, one.number)?)? {
+                        let _ = writeln!(before, "\n{both}");
                     }
                 }
             }
@@ -957,15 +957,18 @@ impl Job<'_> {
 
     // ---- the check of a remedy ------------------------------------------
 
-    /// What the owners of those of `steps` say that hold the last check wrong. It can be
-    /// private, so only whoever judges next is told.
+    /// What the last check said and what the owners of those of `steps` say that hold it
+    /// wrong. It can be private, so only whoever judges next is told.
     fn disputed(&self, steps: &[Step]) -> Result<Vec<String>, String> {
         let mut all = Vec::new();
         for step in steps {
-            if fell_short::last_check(self.run, step)?.is_some()
+            let check = fell_short::last_said(self.run, step)?;
+            if !check.is_empty()
                 && let Some(evidence) = fell_short::disputed(self.run, step)?
             {
-                all.push(disputed(&step.name, &evidence));
+                let of = repaired_by(step).into_iter().map(|it| it.to_string());
+                let of = format!("{}, for {},", step.name, of.collect::<Vec<_>>().join(", "));
+                all.push(said(&check) + &disputed(&of, &evidence));
             }
         }
         Ok(all)

@@ -752,7 +752,7 @@ pub(super) mod epic_check_tests {
             told.contains("holds that the check before was wrong"),
             "{told}"
         );
-        assert!(told.contains("Its evidence: The cut is refused."), "{told}");
+        assert!(told.contains("> The cut is refused."), "{told}");
     }
 
     /// Acceptance 9 and 10: what lands once the last cycle is over gets its check by

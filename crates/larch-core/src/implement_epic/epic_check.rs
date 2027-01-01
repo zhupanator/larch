@@ -9,7 +9,7 @@
 
 use super::{
     epic_snapshot::{Carried, Handed},
-    fell_short::{FellShort, disputed},
+    fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
     sorting::record::is_private,
@@ -302,12 +302,8 @@ impl Subject {
                 "It was to be repaired like this: {}",
                 told.repair.text().trim()
             );
-            for FellShort { cycle, why } in &told.fell_short {
-                let _ = write!(
-                    what,
-                    "\nThe check of the repairs of cycle {cycle} found it not met: {}",
-                    why.trim()
-                );
+            if !told.fell_short.is_empty() {
+                let _ = write!(what, "\n{}", said(&told.fell_short));
             }
             if let Some(evidence) = &owed.disputed {
                 let _ = write!(what, "\n{}", disputed(step, evidence));

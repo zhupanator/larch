@@ -931,9 +931,10 @@ mod resolution_tests {
             criteria: Vec::new(),
             left: vec![left],
             beside: vec!["acme/app#102".to_owned()],
-            disputed: Vec::new(),
+            disputed: vec!["> the page comes".to_owned()],
         };
         assert!(owing.note().contains("acme/app#102"));
+        assert!(owing.note().contains("\n> the page comes\n"));
         let due = owing.repairs().expect("repairs").due;
         assert_eq!(due.len(), 2);
         assert!(owing.note().contains("`left-1`"), "{}", owing.note());

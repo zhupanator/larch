@@ -38,9 +38,9 @@ pub(super) enum By<'a> {
     Words(&'a str),
 }
 
-/// The cycle whose check was the last to find open what `step` repairs, by the review's
-/// records and the resolution's ledger.
-pub(super) fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
+/// What the last check said that found open what `step` repairs, by the review's records
+/// and the resolution's ledger.
+pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String> {
     let (remedied, found): (Vec<Reference>, Vec<Reference>) =
         (repaired_by(step).into_iter()).partition(Reference::is_remedied);
     let mut all: Vec<FellShort> = if found.is_empty() {
@@ -61,7 +61,9 @@ pub(super) fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
             all.extend(own.flat_map(|it| one.fell_short(&it.project)));
         }
     }
-    Ok(all.iter().map(|it| it.cycle).max())
+    let last = all.iter().map(|it| it.cycle).max();
+    all.retain(|it| Some(it.cycle) == last);
+    Ok(all)
 }
 
 /// Why `step` isn't done `by` that, in words for its owner. `None` where it may be.
@@ -78,7 +80,7 @@ pub(super) async fn refusal(
     if step.state == StepState::Done {
         return Ok(None);
     }
-    let Some(cycle) = last_check(run, step)? else {
+    let Some(cycle) = last_said(run, step)?.first().map(|it| it.cycle) else {
         return Ok(None);
     };
     let file = run.step_dir(&step.name)?.join(EVIDENCE);

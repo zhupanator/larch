@@ -12,10 +12,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
-        binding::Pace,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        approvals::set_test_lift,
+        binding::{Pace, set_test_forge},
+        bindings::{
+            TEST_NEWEST_PROTOCOL, bgjob_registry_root, set_test_env, set_test_var, test_env,
+        },
         checkpoint::start_run,
-        dispatch, epic_driver, outcomes, progress,
+        dispatch, epic_driver,
+        locks::set_test_locks,
+        outcomes, progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -39,6 +44,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -119,8 +125,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
         given: RefCell<Vec<String>>,
+        /// The thread's settings when it was made.
+        pub env: BTreeMap<String, String>,
         /// The lines that `next` has first, as of a red default branch.
-        first: RefCell<Vec<String>>,
+        pub first: RefCell<Vec<String>>,
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
@@ -194,6 +202,17 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             TEST_REPAIRS.set(Some(Arc::new(DefaultBranch::default())));
         }
 
+        /// The thread's next calls are this host's, whose session runs in `pid`, where a
+        /// test has several hosts.
+        pub fn here(&self, pid: i32) {
+            let world = &self.looped.world;
+            set_test_forge(Some(world.forge.clone()));
+            set_test_lift(Some((world.forge.clone(), "forge.test".to_owned())));
+            set_test_locks(Some(world.scratch().join("locks")));
+            set_test_env(Some(self.env.clone()));
+            set_test_var(ENV_CLAUDE_PID, &pid.to_string());
+        }
+
         /// The host of `run`, a session of `looped`.
         pub fn over(looped: Rc<Loop>, run: Run) -> Self {
             Self {
@@ -208,6 +227,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 },
                 root: root(),
                 given: RefCell::default(),
+                env: test_env().expect("the settings"),
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
@@ -312,7 +332,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 if let Some(why) = self.no_job.take() {
                     return Err(why.to_owned());
                 }
-                let registry = self.looped.scratch().join("registry");
+                let registry = bgjob_registry_root();
                 let own = epic_driver::dirs(&self.run).into_iter();
                 let own = own.filter(|(_, own)| own == dir).map(|(key, _)| key).next();
                 let step = || dir.file_name().expect("step").display().to_string();
@@ -368,6 +388,29 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub fn refused(&self, words: &[&str]) -> String {
             let pace = Pace::fake(Self::now());
             self.call_at(&pace, words).expect_err("refused")
+        }
+
+        /// The owner of `step` ends with a PR whose CI runs: `advance` watches it.
+        pub fn leaves_its_check(&self, kind: ForgeKind, step: &str) {
+            let own = format!("{step} own");
+            let n = names(kind);
+            let pr = format!("{}{}7", n.app, n.change);
+            let head = "a".repeat(40);
+            self.looped.world.forge.add_change(&pr, "leaf", &head);
+            let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            let run_name = self.run.dir.file_name().expect("run").to_string_lossy();
+            let made = Transfer::new(
+                (&run_name, step, &own),
+                vec![(pr.clone(), head.clone(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings.concat(),
+            )
+            .expect("transfer");
+            let text = serde_json::to_string(&made).expect("text");
+            fs::write(self.step_dir(step).join(TRANSFER_FILE), text).expect("transfer");
+            self.hand_back(step, "more", "first review", Some((&pr, &head)));
+            self.agent(&format!("id-{step}"), &own, Says::Ended);
         }
 
         /// The agent `id`, described `description`, as the host's records say.
@@ -625,24 +668,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
 
         // b's owner finishes before its CI: a job of the session goes on, and
         // no owner starts for it.
-        let n = names(kind);
-        let pr = format!("{}{}7", n.app, n.change);
-        let head = "a".repeat(40);
-        host.looped.world.forge.add_change(&pr, "leaf", &head);
-        let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
-        let run_name = host.run.dir.file_name().expect("run").to_string_lossy();
-        let made = Transfer::new(
-            (&run_name, "b", "b own"),
-            vec![(pr.clone(), head.clone(), "main".to_owned())],
-            Vec::new(),
-            "",
-            &headings.concat(),
-        )
-        .expect("transfer");
-        let text = serde_json::to_string(&made).expect("text");
-        fs::write(host.step_dir("b").join(TRANSFER_FILE), text).expect("transfer");
-        host.hand_back("b", "more", "first review", Some((&pr, &head)));
-        host.agent("id-b", "b own", Says::Ended);
+        host.leaves_its_check(kind, "b");
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 1);
         assert_eq!(host.jobs.borrow().started[0].0, "b:advance-1");

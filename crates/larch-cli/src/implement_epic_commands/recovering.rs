@@ -32,7 +32,7 @@ use super::{
     },
     write_atomic,
 };
-use crate::bgjob_commands::jobs_left_under;
+use crate::{bgjob_commands::jobs_left_under, issue_places::is_idle};
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
@@ -102,6 +102,9 @@ struct Hold {
     steps: Vec<String>,
     /// The finished ones, held against `clean` alone.
     finished: Vec<String>,
+    /// The step, by its name in the broken session's runs, that an agent or a job
+    /// shows at work. `steps` has every step that it holds back.
+    of: Option<String>,
     /// The project, or [`ANY_PROJECT`], whose red default branch it may repair.
     repairs: Option<String>,
     /// The agent's file stem, or the job's name.
@@ -558,6 +561,7 @@ impl<'a> Broken<'a> {
             kind,
             steps,
             finished,
+            of: name.map(str::to_owned),
             repairs: None,
             who: who.to_owned(),
             what: one_line(what),
@@ -795,7 +799,10 @@ impl<'a> Broken<'a> {
             .collect();
         if let Some(why) = unread {
             let what = format!("the jobs of {}: {why}", dir.display());
-            holds.push(hold(Kind::Unsure, &format!("{step}/jobs"), &what));
+            holds.push(Hold {
+                of: None,
+                ..hold(Kind::Unsure, &format!("{step}/jobs"), &what)
+            });
         }
         let lock = dir.join(super::scripted::SCRIPT_LOCK);
         let text = fs::read_to_string(&lock).unwrap_or_default();
@@ -998,6 +1005,7 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
             }
             if let Some(what) = not_carried(&old.join("steps").join(step)) {
                 holds.push(Hold {
+                    of: None,
                     session,
                     id: id.clone(),
                     kind: Kind::Files,
@@ -1247,6 +1255,9 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
 pub(super) struct Earlier {
     /// The steps, as [`held`] gives them.
     pub steps: BTreeSet<String>,
+    /// Those of them that an agent or a job may still work on, each with whether one
+    /// is known to be of this step.
+    pub at_work: BTreeMap<String, bool>,
     /// The projects, or [`ANY_PROJECT`], whose red default branch an agent may still
     /// repair, each with whether it is surely at work.
     pub repairs: BTreeMap<String, bool>,
@@ -1262,8 +1273,26 @@ pub(super) fn of_earlier(run: &Run) -> Result<Earlier, String> {
             *repairs.entry(project.clone()).or_default() |= hold.kind == Kind::Running;
         }
     }
+    let works = |hold: &&Hold| match hold.kind {
+        Kind::Job => !is_idle(&hold.who),
+        kind => !kind.left_behind(),
+    };
+    let mut at_work = BTreeMap::new();
+    for hold in holds.iter().filter(works) {
+        for step in &hold.steps {
+            // Another step of the same issue is held back, and not worked on.
+            let of = hold.of.as_ref();
+            if of.is_none_or(|of| of == step || !hold.all_steps().contains(of)) {
+                *at_work.entry(step.clone()).or_default() |= of.is_some();
+            }
+        }
+    }
     let steps = holds.into_iter().flat_map(|hold| hold.steps).collect();
-    Ok(Earlier { steps, repairs })
+    Ok(Earlier {
+        steps,
+        at_work,
+        repairs,
+    })
 }
 
 /// The `recovering` lines `start-run` prints, or why they can't be read.

@@ -54,7 +54,7 @@ use larch_core::{
         },
         scheduler,
         settings::Settings,
-        table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, one_line},
+        table::{StateTable, Step, StepKind, StepState, WaitingRow, one_line},
         timeline, utc_now,
         waiting::person_holds,
         watch::{Event, look},
@@ -606,7 +606,10 @@ impl Driver<'_> {
                 // the session may end over a judgment alone.
                 let ends = !verdict.barred
                     && (verdict.verdict != "go" || self.stopping() || !view.broken.is_empty());
-                let kept = |act: &Act| act.kind != Kind::Judge || !ends;
+                // A question without words would hold up the epic: no operator sees it.
+                let over = self.stopping() || !view.broken.is_empty();
+                let lost = |act: &Act| !over && verdict.lost.contains(&act.name);
+                let kept = |act: &Act| act.kind != Kind::Judge || !ends || lost(act);
                 let act = match view.acts.iter().position(kept) {
                     Some(at) => view.acts.remove(at),
                     None => self.end(&verdict, &view)?,
@@ -1300,6 +1303,8 @@ struct Pass {
     owed: Vec<String>,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
+    /// The questions that nobody here can read.
+    lost: Vec<String>,
 }
 
 impl Driver<'_> {
@@ -1333,6 +1338,7 @@ impl Driver<'_> {
             !act.kind.begins() || !step.is_some_and(waits)
         });
         let lost = self.unreadable()?;
+        pass.lost = lost.keys().cloned().collect();
         for line in &lines {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
@@ -1398,9 +1404,7 @@ impl Driver<'_> {
     /// the session does about it: the operator can't answer one.
     fn unreadable(&self) -> Result<BTreeMap<String, String>, String> {
         let mut rows = self.run.waiting()?;
-        rows.retain(|row| {
-            row.kind == WaitingKind::Question && !withheld_words::marks_in(&row.why).is_empty()
-        });
+        rows.retain(withheld_words::is_unreadable);
         if rows.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -1410,7 +1414,10 @@ impl Driver<'_> {
                 Ok(keys) => blocks::session_at(keys, &row.since),
                 Err(_) => None,
             };
-            let by = by.map_or_else(String::new, |key| format!(", session {key}"));
+            let by = by.map_or_else(
+                || ", and nobody can tell which run that was".to_owned(),
+                |key| format!(", when the last session known to have begun was {key}"),
+            );
             let why = format!("words-lost {}{by}", withheld_words::told_why(&row));
             (row.reference, why)
         });
@@ -2565,7 +2572,7 @@ fn due(
 fn holds(table: &StateTable, step: &Step, waiting: &[WaitingRow]) -> Vec<String> {
     let rows = waiting.iter().filter(|row| row.holds.contains(&step.name));
     let rows = rows.map(|row| {
-        let why = one_line(&row.why);
+        let why = one_line(&withheld_words::told_why(row));
         format!("{} {}: {why}", row.kind.as_str(), row.reference)
     });
     let persons = table.steps.iter().filter(|other| {

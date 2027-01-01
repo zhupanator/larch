@@ -107,7 +107,7 @@ fn is_history(name: &str) -> bool {
 }
 
 /// The changes of name that the loop in `dir` records.
-fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
+pub(super) fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
     read_optional(&dir.join(RELOCATIONS))?.map_or_else(
         || Ok(Vec::new()),
         |text| Relocation::parse_all(&text).map_err(|why| format!("{}: {why}", dir.display())),
@@ -670,6 +670,8 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
         .iter()
         .any(|one| one.from == from && one.to == to);
     if open.is_none() && (project == Some(to) || (step.is_some() && done)) {
+        // A stop may have come between the two records of it.
+        lasting::note_moves(&dir)?;
         return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
     }
     let target = dir.with_file_name(loop_name(&loop_key(&epic_host(&now)?, &now)));
@@ -762,9 +764,10 @@ impl Change {
             self.run(root, roots)?;
         }
         self.files_in(&place)?;
-        for run in lasting::all_words(&place).iter().flat_map(fs::read_dir) {
-            for run in run.flatten() {
-                self.files_in(&run.path())?;
+        if let Some(words) = lasting::all_words(&place).filter(|words| words.exists()) {
+            let named = |error: std::io::Error| format!("{}: {error}", words.display());
+            for run in fs::read_dir(&words).map_err(named)? {
+                self.files_in(&run.map_err(named)?.path())?;
             }
         }
         if !self.write {

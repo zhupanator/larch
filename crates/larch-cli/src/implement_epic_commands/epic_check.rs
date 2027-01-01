@@ -114,6 +114,12 @@ pub(super) struct Frozen {
     pub moves: usize,
 }
 
+/// Where the trees that the check `unit` reads are checked out.
+pub(super) fn code(run: &Run, unit: &Unit) -> PathBuf {
+    let own = epic_snapshot::folder(run).join(unit_name(unit));
+    trees(run, &own.join(FROZEN))
+}
+
 fn kept(dir: &Path) -> Result<Option<Kept>, String> {
     let path = dir.join(PINNED);
     let text = read_optional_text(&path)?;

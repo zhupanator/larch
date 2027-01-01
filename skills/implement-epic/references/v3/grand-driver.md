@@ -16,7 +16,7 @@ You are the one driver of this review. One command asks you what is due and take
 {{turn}}
 ```
 
-1. Run it now, and each time you are woken. It prints a line `ask <name> <file>` for each question that is open.
+1. Run it now, and each time you are woken. It prints a line `ask <name> <file>` for each question that is open, and `code <name> <folder>` where its code isn't the cycle's.
 2. Read the file whole and judge. Write your answer to a new file in `{{dir}}`, whose name begins with `my-`.
 3. Give it: the same command with `--answer <name> --file <your file>`. If it refuses the answer, the refusal says what is wrong. Put that right and give the answer again.
 4. Go on until it prints no more `ask`. On `end` end your turn at once. On `wait` run the command again, and do nothing else.
@@ -90,7 +90,7 @@ A refusal names what is missing or doubled. A long file is given as a whole agai
 
 ## What a check of the repairs brings
 
-When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: each question says where it is. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again.
+When a cycle's repairs have landed, both generic reviewers check each of them on the merged result, and work that lands after the last snapshot gets a check of its own. You are asked only about the new defects that they raise, in the same requests as in a round. Settle those alone. The code of such a check isn't the cycle's: read it in the folder of the question's `code` line, or in the one that the question itself names. A repair that fell short stays open under the condition you agreed on, and nobody asks you about it again.
 
 At most two cycles search the epic as a whole. After that a check reads only what changed since the one before, and establishes whether it repairs what was found. A defect beside the repairs is then taken up only when it is ultra-serious: the request names the four grounds. Settle such a one as `repair critical`, or as not needed.
 

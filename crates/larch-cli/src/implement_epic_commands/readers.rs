@@ -290,13 +290,59 @@ fn blocks_of(body: &str) -> Result<String, String> {
 /// outcome isn't known yet.
 type Published = Vec<(String, String)>;
 
-fn published(run: &Run) -> Option<Published> {
-    published_in(&lasting::words(run))
+/// What `run` published. A damaged record of it is named, and kept beside the new one.
+///
+/// # Errors
+/// One that can't be read or put aside.
+fn published(run: &Run) -> Result<Published, String> {
+    let words = lasting::words(run);
+    let text = words.read_kept(PUBLISHED)?;
+    parsed(&words, &text).or_else(|why| {
+        let aside = words.path(&format!("{PUBLISHED}.damaged"));
+        let moved = fs::rename(words.path(PUBLISHED), &aside);
+        moved.map_err(|error| format!("{why}; {}: {error}", aside.display()))?;
+        eprintln!("{why}: it is kept as {}", aside.display());
+        Ok(Published::new())
+    })
 }
 
-/// What is published in the directory of `words`.
-fn published_in(words: &Run) -> Option<Published> {
-    serde_json::from_str(&words.read_kept(PUBLISHED).ok()?).ok()
+/// What `text`, the record in the directory of `words`, says was published.
+fn parsed(words: &Run, text: &str) -> Result<Published, String> {
+    if text.is_empty() {
+        return Ok(Published::new());
+    }
+    serde_json::from_str(text)
+        .map_err(|error| format!("{}: {error}", words.path(PUBLISHED).display()))
+}
+
+/// What the runs in `root` published, each in its directory. A record that is there and
+/// can't be read is named: its words count as missing, and nobody takes it for none.
+fn all_published(root: &Path) -> Vec<(String, String)> {
+    let named = |why: &str| eprintln!("the words that a run withheld can't be read: {why}");
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            named(&format!("{}: {error}", root.display()));
+            return Vec::new();
+        }
+    };
+    let mut all = Vec::new();
+    for entry in entries {
+        let read = entry.map_err(|error| format!("{}: {error}", root.display()));
+        let read = read.and_then(|entry| {
+            let words = Run { dir: entry.path() };
+            if !words.dir.is_dir() {
+                return Ok(Vec::new());
+            }
+            parsed(&words, &words.read_kept(PUBLISHED)?)
+        });
+        match read {
+            Ok(own) => all.extend(own),
+            Err(why) => named(&why),
+        }
+    }
+    all
 }
 
 /// Keep in `run` what the write of `body` over `before` withholds from
@@ -306,7 +352,7 @@ fn published_in(words: &Run) -> Option<Published> {
 /// Names a file that can't be written.
 pub(super) fn publishing(run: &Run, before: &str, body: &str, whole: &str) -> Result<(), String> {
     let (before, now, whole) = (blocks_of(before)?, blocks_of(body)?, blocks_of(whole)?);
-    let mut kept = published(run).unwrap_or_default();
+    let mut kept = published(run)?;
     kept.retain(|(shown, _)| *shown == before && *shown != now);
     if now != whole {
         kept.push((now, whole));
@@ -320,7 +366,7 @@ pub(super) fn publishing(run: &Run, before: &str, body: &str, whole: &str) -> Re
 /// Names a file that can't be written.
 pub(super) fn confirmed(run: &Run, body: &str) -> Result<(), String> {
     let now = blocks_of(body)?;
-    let mut kept = published(run).unwrap_or_default();
+    let mut kept = published(run)?;
     kept.retain(|(shown, _)| *shown == now);
     keep(run, &kept)
 }
@@ -337,8 +383,12 @@ fn keep(run: &Run, kept: &Published) -> Result<(), String> {
 
 /// `text`, a run's [`PUBLISHED`], with `change` made in each description of it.
 pub(super) fn changed(text: &str, change: impl Fn(&str) -> String) -> String {
-    let Ok(kept) = serde_json::from_str::<Published>(text) else {
-        return text.to_owned();
+    let kept = match serde_json::from_str::<Published>(text) {
+        Ok(kept) => kept,
+        Err(error) => {
+            eprintln!("a {PUBLISHED} keeps the old name, since it is damaged: {error}");
+            return text.to_owned();
+        }
     };
     let kept: Published = kept
         .iter()
@@ -361,13 +411,8 @@ pub(super) fn whole(root: Option<&Path>, looped: Option<&Path>, body: &str) -> S
             root.map(Path::to_owned),
             looped.and_then(lasting::all_words),
         ];
-        let entries = roots.iter().flatten().flat_map(fs::read_dir).flatten();
-        let whole = entries
-            .flatten()
-            .filter_map(|entry| published_in(&Run { dir: entry.path() }))
-            .flatten()
-            .find(|(had, _)| *had == shown)?
-            .1;
+        let all = roots.iter().flatten().flat_map(|root| all_published(root));
+        let whole = { all }.find(|(had, _)| *had == shown)?.1;
         let mut body = body.to_owned();
         for name in BLOCKS {
             if let Some(content) = blocks::read_block(&whole, name) {
@@ -406,7 +451,7 @@ pub(super) fn missing_line(state: Option<&DurableState>, continuation: bool) -> 
     };
     (!named.is_empty()).then(|| {
         format!(
-            "words-missing {}: this machine has no record of them that fits the epic as it is; go on from the state, the issues and the PRs{again}",
+            "words-missing {}: this machine has no record of them that fits the epic as it is, only that of the run that withheld them, which the epic doesn't name; go on from the state, the issues and the PRs{again}",
             named.join(", ")
         )
     })

@@ -2819,7 +2819,7 @@ pub fn settle_two(
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted) {
-            let text = format!("{reference} withdrawn: {}", one_line(why));
+            let text = waiting::withdrawn(reference, &one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {
                 step,

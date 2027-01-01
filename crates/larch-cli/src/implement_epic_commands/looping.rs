@@ -314,6 +314,14 @@ pub fn loop_process(
     loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
 }
 
+/// Mark the lasting records of the closed epic with `key`: its loop's folder may be gone,
+/// and they are there.
+fn mark_closed(key: &str) {
+    if let Err(why) = super::lasting::closed(key, jiff::Timestamp::now().as_second()) {
+        eprintln!("{why}: the epic's records stay on this machine");
+    }
+}
+
 /// `loop-start` (section 7, The loop driver). It reads the epic, then finds the
 /// loop this start belongs to (#9157): its directory, ledger and lines.
 ///
@@ -356,6 +364,7 @@ pub fn start_loop(
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
     if !open && let Some(lines) = super::closing::ended(site.epic, &view, &two_dir)? {
+        mark_closed(&loop_key(&host, site.epic));
         // What the epic came to is told, whatever becomes of its loop.
         if let Err(why) = end_broken_off(site.epic, &two_dir, lookup, pace, stops) {
             eprintln!("the loop of {} was not ended: {why}", site.epic);

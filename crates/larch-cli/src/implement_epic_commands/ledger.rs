@@ -1713,13 +1713,17 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 }
 
 /// The rows of `run`'s waiting list the operator answers: its question
-/// rows and its person rows (#9408).
+/// rows and its person rows (#9408). A question whose words this machine lacks is the
+/// session's to settle (#10678).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
         parse_waiting_for(&read(run, "waiting.tsv"), 2)
             .unwrap_or_default()
             .into_iter()
-            .filter(|row| answerable(row.kind))
+            .filter(|row| {
+                answerable(row.kind)
+                    && !larch_core::implement_epic::withheld_words::is_unreadable(row)
+            })
             .collect()
     })
 }

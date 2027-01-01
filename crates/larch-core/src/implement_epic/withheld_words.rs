@@ -18,7 +18,7 @@ use super::{
     records::parse_anomalies,
     reports::SkillSteps,
     shared_notes, sync,
-    table::{WaitingRow, is_issue_ref, reference_parts},
+    table::{WaitingKind, WaitingRow, is_issue_ref, reference_parts},
     timeline::{Form as _, PHASES_2, Start, Text, parse},
     unreviewed,
     waiting::question_number,
@@ -324,16 +324,28 @@ pub fn told(text: &str, whose: &str) -> String {
 /// [`told`] for a note, which doesn't say who wrote it.
 #[must_use]
 pub fn told_note(note: &str) -> String {
-    told(note, "the machine of the run that wrote them")
+    told(
+        note,
+        "the machine of the run that wrote them, which the epic doesn't name,",
+    )
 }
 
-/// Why `row` waits, as [`told`] says it.
+/// Why `row` waits, as [`told`] says it. What a person has to do is in the issue of their
+/// step, which the row is named after.
 #[must_use]
 pub fn told_why(row: &WaitingRow) -> String {
-    told(
-        &row.why,
-        &format!("the machine of the run that asked at {}", row.since),
-    )
+    let whose = format!("the machine of the run that asked at {}", row.since);
+    let why = told(&row.why, &whose);
+    if row.kind == WaitingKind::Person && !marks_in(&row.why).is_empty() {
+        return format!("do what the issue of step {} asks for {why}", row.reference);
+    }
+    why
+}
+
+/// Whether `row` is a question that nobody here can read: it can't be put to the operator.
+#[must_use]
+pub fn is_unreadable(row: &WaitingRow) -> bool {
+    row.kind == WaitingKind::Question && !marks_in(&row.why).is_empty()
 }
 
 /// `state` as the epic shows it.
@@ -451,7 +463,7 @@ pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String 
                 is_hidden
             }
             "note" => {
-                let (reference, _) = said.split_once(" withdrawn: ")?;
+                let reference = super::waiting::withdrawn_in(said)?;
                 asked.contains(reference) || held.contains(reference)
             }
             "escalate" => {

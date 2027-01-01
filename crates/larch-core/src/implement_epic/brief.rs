@@ -484,9 +484,10 @@ pub fn logged_work(log: &str) -> bool {
                 .and_then(|(_, rest)| rest.split_once(": "));
             match entry {
                 Some(("ask" | "answer", _)) => false,
-                Some(("note", text)) => text
-                    .split_once(" withdrawn: ")
-                    .is_none_or(|(asked, _)| super::waiting::question_number(asked).is_none()),
+                Some(("note", text)) => {
+                    let taken_back = super::waiting::withdrawn_in(text);
+                    taken_back.is_none_or(|it| super::waiting::question_number(it).is_none())
+                }
                 _ => true,
             }
         })

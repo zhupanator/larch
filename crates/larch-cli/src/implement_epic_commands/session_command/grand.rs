@@ -352,7 +352,8 @@ impl Driver<'_> {
         .map(str::to_owned)
         .to_vec();
         if !frozen {
-            words.extend(["--cycle".to_owned(), cycle.to_string()]);
+            let read = epic_snapshot::searched(self.run, cycle);
+            words.extend(["--cycle".to_owned(), read.to_string()]);
         }
         if let Some(why) = self.operate((key, dir), (verb, &job), &words, BUDGET_SECONDS)? {
             return Err(format!("{job} could not be started: {why}"));
@@ -400,6 +401,7 @@ impl Driver<'_> {
             let said = said.unwrap_or_default();
             let missing = said.lines().filter(|it| it.starts_with("missing "));
             lines.extend(missing.map(one_line));
+            let cycle = epic_snapshot::searched(self.run, cycle);
             lines.push(
                 "when an issue no longer exists or has nothing to do with the epic:".to_owned(),
             );

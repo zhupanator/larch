@@ -1,7 +1,7 @@
 //! The driver of an epic's final review (#9563), started, asked and recorded by
 //! the `session` command, with the review's calls played by the test.
 #[cfg(test)]
-mod grand_driver_tests {
+pub(super) mod grand_driver_tests {
     use super::super::{
         left_jobs::left_jobs_tests::processes,
         recovering::recovering_tests::Says,
@@ -92,7 +92,12 @@ mod grand_driver_tests {
         let made = frozen(&all);
         let trees = trees_of(host);
         fs::create_dir_all(trees.parent().expect("a folder")).expect("folder");
-        fs::rename(all.join("cycle-1/trees"), trees).expect("trees");
+        fs::rename(all.join("cycle-1/trees"), &trees).expect("trees");
+        for pinned in &made.0.revisions {
+            let git = trees.join(pinned.tree()).join(".git");
+            fs::create_dir_all(&git).expect("a repository");
+            fs::write(git.join("HEAD"), format!("{}\n", pinned.head)).expect("its head");
+        }
         made
     }
 
@@ -100,7 +105,7 @@ mod grand_driver_tests {
         trees(&host.run, &folder(&host.run).join("cycle-1"))
     }
 
-    fn freeze(host: &Host) -> (Snapshot, Digest) {
+    pub fn freeze(host: &Host) -> (Snapshot, Digest) {
         let (snapshot, id) = froze(host);
         let cycle = folder(&host.run).join("cycle-1");
         fs::write(cycle.join("snapshot.json"), write(&snapshot).expect("text")).expect("snapshot");

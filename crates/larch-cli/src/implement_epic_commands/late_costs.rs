@@ -13,7 +13,8 @@ use super::{
     open_costs::{self, Open},
     record_session::{Late, loops_of, never_began, record},
     recovering::{COSTS, settle, still_acting, uncounted},
-    watching::{launched_by, unsettled},
+    review_anew::launches_gone,
+    watching::awaited_of,
 };
 use larch_core::implement_epic::{
     cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, protocol::names_reviewers,
@@ -39,7 +40,7 @@ const NOTE_LOST: &str = "its directory was lost: recorded by a later session";
 const UNREAD: &str = "carried unread session ";
 
 /// What follows the id in [`WAITING`] of a session that is recorded, but for a launch or a
-/// conversation that [`unsettled`] names.
+/// conversation that [`awaited_of`] names.
 const UNSETTLED: &str = " unsettled";
 
 /// The line that the costs of `session` are carried in part, and why.
@@ -203,6 +204,7 @@ async fn record_one(
         note: NOTE.to_owned(),
         keeps_note: true,
         is_lost: false,
+        launches_gone: launches_gone(run, row.session)?,
     };
     let one = record_late(forge, dir, &late, at_work).await?;
     settle(dir, &row.id, COSTS, "recorded")?;
@@ -229,6 +231,7 @@ async fn record_lost(
         note: NOTE_LOST.to_owned(),
         keeps_note: true,
         is_lost: true,
+        launches_gone: launches_gone(run, lost.session)?,
     };
     record_late(forge, dir, &late, None).await
 }
@@ -242,7 +245,7 @@ async fn record_late(
     at_work: Option<String>,
 ) -> Result<One, String> {
     // Before the launches are priced: one that is settled meanwhile is priced again.
-    let open = unsettled(&launched_by(dir, &late.key));
+    let open = awaited_of(dir, &late.key);
     let now = jiff::Timestamp::now().as_millisecond();
     let outcome = record(forge, now, late).await?;
     if outcome.code != 0 {
@@ -286,7 +289,7 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
         }
     }
     let mut recorded = (waiting.lines()).filter_map(|line| line.strip_suffix(UNSETTLED));
-    Ok(recorded.any(|key| unsettled(&launched_by(&dir, key)).is_none()))
+    Ok(recorded.any(|key| awaited_of(&dir, key).is_none()))
 }
 
 /// Carry the costs again once the work of a session that `run` waits for has

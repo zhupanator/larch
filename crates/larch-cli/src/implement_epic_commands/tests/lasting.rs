@@ -417,6 +417,90 @@ mod lasting_tests {
         the_review_begins_anew(ForgeKind::GitLab);
     }
 
+    /// What the launches of a lost review cost stays in the sum (#10725). The first review is
+    /// lost with the folder of its session, and the second in a session that goes on and
+    /// launches the same calls again. With `open` one of the lost session's calls isn't
+    /// settled: it is waited for until its review is given up.
+    fn a_lost_review_is_charged(kind: ForgeKind, open: bool) {
+        let plot = Plot {
+            finds: vec![found("1-1", "Every order is lost", "lib/s1.ex:1")],
+            ..Plot::default()
+        };
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, plot);
+        whole.stops_at("@cycle-2:epic-snapshot-1");
+        let (_, lost) = whole.host.run.session();
+        if open {
+            whole.leaves_open(&lost, true);
+        }
+        let review = epic_snapshot::folder(&whole.host.run).join("review");
+        fs::write(&review, "9\n").expect("another number");
+        whole.loses_its_folder(FOLDERS[0], false);
+        let dir = whole.host.looped.dir();
+        let waits = || {
+            let all = open_costs::all(&dir).expect("read");
+            all.iter().any(|it| it.key == lost)
+        };
+        assert_eq!(waits(), open);
+        whole.plot.lock().expect("the plot").finds =
+            vec![found("1-1", "Every page is lost", "lib/shop.ex:2")];
+        whole.stops_at("action wake @cycle-1.2");
+        let run = whole.host.dir();
+        verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
+        assert!(!waits());
+        let mark = whole.host.run.read("carried-partial");
+        assert!(!mark.contains("isn't settled"), "{mark}");
+        fs::write(&review, "9\n").expect("another number");
+        whole.plot.lock().expect("the plot").finds = Vec::new();
+        let lines = whole.stops_at("action end phase-done");
+        assert!(!lines.join("\n").contains("question"), "{lines:?}");
+        whole.closes();
+        whole.costs_add_up();
+        let calls = whole.plot.lock().expect("the plot").calls.clone();
+        let searches = calls.iter().filter(|it| it.starts_with("search 1-1 "));
+        assert_eq!(searches.count(), 3 * 7, "{calls:?}");
+    }
+
+    #[test]
+    fn a_lost_review_is_charged_on_github() {
+        a_lost_review_is_charged(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_lost_review_is_charged_on_gitlab() {
+        a_lost_review_is_charged(ForgeKind::GitLab, false);
+    }
+
+    /// Nothing is left of the review that a session broke off in, while its run is there: its
+    /// costs say so, and the sum is incomplete from it on. They say it too when they are
+    /// recorded again after the review began anew. A session after the loss lacks nothing.
+    #[test]
+    fn launches_of_a_review_that_is_gone_are_named() {
+        let kind = ForgeKind::GitHub;
+        let plot = Plot {
+            finds: vec![found("1-1", "Every order is lost", "lib/s1.ex:1")],
+            ..Plot::default()
+        };
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, plot);
+        whole.stops_at("after @cycle-1:grand-check-1");
+        let (n, lost) = whole.host.run.session();
+        whole.ends();
+        let folder = epic_snapshot::folder(&whole.host.run);
+        fs::remove_dir_all(&folder).expect("the records");
+        whole.follows();
+        let gone = "the panel's calls: the records of the epic's review are gone";
+        let named = format!("carried unread session {lost}: {gone}");
+        let mark = whole.host.run.read("carried-partial");
+        assert!(mark.lines().any(|it| it == named), "{mark}");
+        whole.stops_at("action start @cycle-1.1");
+        let run = &whole.host.run;
+        assert!(folder.with_file_name("epic-review-lost-1").is_dir());
+        assert_eq!(review_anew::launches_gone(run, n), Ok(true));
+        assert_eq!(review_anew::launches_gone(run, n + 1), Ok(true));
+        assert_eq!(review_anew::launches_gone(run, n + 2), Ok(false));
+    }
+
     /// Records that are there and can't be read are damaged, and not lost. Those of another
     /// review count for nothing.
     #[test]

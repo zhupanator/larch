@@ -1192,8 +1192,9 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     }
     if protocol::names_reviewers(run.protocol()?) {
         // The epic's own review is shared by the sessions of the loop.
-        for root in [run.dir.clone(), super::epic_snapshot::folder(run)] {
-            let launched = conversed(&root.join(REVIEWS), &session);
+        let of_steps = conversed(&run.dir.join(REVIEWS), &session, 1);
+        let of_epic = in_reviews(&super::epic_snapshot::folder(run), &session);
+        for launched in [of_steps, of_epic] {
             rows.extend(launched.rows);
             gaps.extend(launched.gaps);
         }
@@ -1206,9 +1207,9 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
 }
 
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
-/// one for each launch in a conversation of the reviews in `root`, and what
-/// can't be read.
-fn conversed(root: &Path, session: &str) -> CliCosts {
+/// one for each launch in a conversation of the reviews in `root`, of the epic's
+/// `review` by number, and what can't be read.
+fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
     let mut faults = Vec::new();
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
@@ -1239,7 +1240,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
         let name = path.display().to_string();
         match fs::read_to_string(&path) {
             Ok(text) => match costs::conversation(&name, &text) {
-                Ok(conversation) => rows.extend(costs::rows(&conversation, session)),
+                Ok(conversation) => rows.extend(costs::rows(&conversation, session, review)),
                 Err(why) => faults.push(why),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1253,17 +1254,45 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
     }
 }
 
-/// The launches that the session `key` made in the epic's review, as the place that
+/// The launches that the session `key` made in the epic's review, whose records are in
+/// `folder`, and in those whose records were lost in part and set aside (#10725).
+fn in_reviews(folder: &Path, key: &str) -> CliCosts {
+    let mut all = in_present(folder, key);
+    match super::review_anew::lost_ones(folder) {
+        Ok(lost) => {
+            for (review, aside) in lost {
+                all.add(conversed(&aside.join(REVIEWS), key, review));
+            }
+        }
+        Err(why) => all.gaps.push(cli::review_gap(&why)),
+    }
+    all
+}
+
+/// Those in the review that goes on. Each lost one before it has left a folder.
+fn in_present(folder: &Path, key: &str) -> CliCosts {
+    let lost = super::review_anew::lost_ones(folder).unwrap_or_default();
+    let review = lost.last().map_or(1, |(number, _)| number + 1);
+    conversed(&folder.join(REVIEWS), key, review)
+}
+
+/// The launches that the session `key` made in the epic's reviews, as the place that
 /// outlasts the loop in `dir` has them (#10696).
 pub(super) fn launched_by(dir: &Path, key: &str) -> CliCosts {
     let place = super::lasting::of_loop(dir);
-    let review = place.map(|place| super::epic_snapshot::in_loop(&place).join(REVIEWS));
-    review.map_or_default(|review| conversed(&review, key))
+    place.map_or_default(|place| in_reviews(&super::epic_snapshot::in_loop(&place), key))
+}
+
+/// Why those launches may still come to more, if they may: [`unsettled`] in the review that
+/// goes on. Nobody settles one of a lost review any more.
+pub(super) fn awaited_of(dir: &Path, key: &str) -> Option<String> {
+    let place = super::lasting::of_loop(dir)?;
+    unsettled(&in_present(&super::epic_snapshot::in_loop(&place), key))
 }
 
 /// Why `launches` may still come to more: a conversation that can't be read, or a launch
 /// that no reply has settled. The review that goes on settles it, whoever launched it.
-pub(super) fn unsettled(launches: &CliCosts) -> Option<String> {
+fn unsettled(launches: &CliCosts) -> Option<String> {
     let open = launches.rows.iter().find(|row| costs::is_outstanding(row));
     let open = open.map(|row| format!("{} isn't settled", row.description));
     launches.gaps.first().cloned().or(open)

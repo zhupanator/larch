@@ -6,6 +6,7 @@
 //! lost review is handed to the new one.
 
 use super::{Run, epic_snapshot::folder, progress, recording::StateLock, steps, write_atomic};
+use crate::review_engine_commands::keeping::REVIEWS;
 use larch_core::{
     implement_epic::{
         phases::{Phase, Position, lost},
@@ -13,10 +14,73 @@ use larch_core::{
     },
     read_optional_text,
 };
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// The file in the folder of the records that says which review they are of.
 const REVIEW: &str = "review";
+
+/// How the folder is named, before the number of its review, that has what was left of a
+/// lost one.
+const LOST: &str = "epic-review-lost-";
+
+/// The file in such a folder with the number of the session that met the loss.
+const MET_IN: &str = "lost-in";
+
+/// The folders beside `folder`, that of the epic's review, with what was left of its lost
+/// reviews, each with the number of its review. One of which nothing was left is there too.
+///
+/// # Errors
+/// What can't be read.
+pub(super) fn lost_ones(folder: &Path) -> Result<Vec<(u32, PathBuf)>, String> {
+    let beside = folder.parent().unwrap_or(folder);
+    let failed = |error| format!("{}: {error}", beside.display());
+    let entries = match fs::read_dir(beside) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        let named = name.to_str().and_then(|name| name.strip_prefix(LOST));
+        let number = named.and_then(|it| it.split('.').next()?.parse().ok());
+        if let Some(number) = number
+            && entry.file_type().map_err(failed)?.is_dir()
+        {
+            found.push((number, entry.path()));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Whether launches that the session `session` made in the epic's review may be on no
+/// record: nothing is left of the conversations of a review that was lost in it or later.
+///
+/// # Errors
+/// What can't be read.
+pub(super) fn launches_gone(run: &Run, session: u32) -> Result<bool, String> {
+    let (folder, lost) = (folder(run), lost_ones(&folder(run))?);
+    for (_, aside) in &lost {
+        let met = read_optional_text(&aside.join(MET_IN))?;
+        let met: Option<u32> = met.and_then(|text| text.trim().parse().ok());
+        if met.is_none_or(|met| met >= session) && !is_there(&aside.join(REVIEWS))? {
+            return Ok(true);
+        }
+    }
+    let Some(progress) = progress::of_run(run)? else {
+        return Ok(false);
+    };
+    // A loss that this session has still to act on.
+    Ok(is_lost(run, progress.position)?
+        && !is_there(&folder.join(REVIEWS))?
+        && lost.iter().all(|(number, _)| *number != progress.review))
+}
 
 /// Whether anything is at `path`.
 fn is_there(path: &Path) -> Result<bool, String> {
@@ -67,6 +131,36 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
     Ok((1..progress::review(run)?).map(lost).collect())
 }
 
+/// Set aside what is left in `folder` of the lost `review` of `run`. It counts for nothing
+/// but what its launches cost.
+fn set_aside(run: &Run, folder: &Path, review: u32) -> Result<(), String> {
+    let failed = |error| format!("{}: {error}", folder.display());
+    let of_it = |(number, at)| (number == review).then_some(at);
+    let mut asides: Vec<PathBuf> = (lost_ones(folder)?.into_iter()).filter_map(of_it).collect();
+    if asides.is_empty() || is_there(folder)? {
+        let mut aside = folder.with_file_name(format!("{LOST}{review}"));
+        for more in 2.. {
+            if !is_there(&aside)? {
+                break;
+            }
+            aside = folder.with_file_name(format!("{LOST}{review}.{more}"));
+        }
+        if is_there(folder)? {
+            fs::rename(folder, &aside).map_err(failed)?;
+        } else {
+            fs::create_dir_all(&aside).map_err(failed)?;
+        }
+        asides.push(aside);
+    }
+    for aside in asides {
+        let met = aside.join(MET_IN);
+        if !is_there(&met)? {
+            write_atomic(&met, &format!("{}\n", run.session().0))?;
+        }
+    }
+    Ok(())
+}
+
 /// Begin the review of `run` anew, which lost its records at `at`. Done again after a
 /// break, it does what is left.
 ///
@@ -74,17 +168,7 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
 /// What can't be read, moved or written.
 pub(super) fn again(run: &Run, at: Position) -> Result<(), String> {
     let (folder, review) = (folder(run), progress::review(run)?);
-    // What is left of it counts for nothing.
-    for number in 1.. {
-        let aside = folder.with_file_name(format!("epic-review-lost-{number}"));
-        if !is_there(&folder)? {
-            break;
-        }
-        if !is_there(&aside)? {
-            let moved = fs::rename(&folder, &aside);
-            moved.map_err(|error| format!("{}: {error}", folder.display()))?;
-        }
-    }
+    set_aside(run, &folder, review)?;
     {
         let _lock = StateLock::take(run, "repairs")?;
         let mut table = run.table()?;

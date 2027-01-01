@@ -181,7 +181,7 @@ mod review_engine_costs_tests {
             for _ in 0..2 {
                 one.end(&call, End::Answered, Some(&reply)).expect("ended");
             }
-            all.extend(rows(&one, "run-1"));
+            all.extend(rows(&one, "run-1", 1));
         }
         assert_eq!((all.len(), keys(&all).len()), (6, 6));
         assert_eq!(total(&all), Amount::Known(21 * DOLLAR));
@@ -229,7 +229,7 @@ mod review_engine_costs_tests {
                     Some(spent),
                 );
             }
-            let rows = rows(&all, "run-1");
+            let rows = rows(&all, "run-1", 1);
             assert_eq!(
                 costs(&rows),
                 shares.map(|share| Amount::Known(share * DOLLAR))
@@ -261,7 +261,7 @@ mod review_engine_costs_tests {
         };
         all.plan(&other, &metered()).expect("planned");
         all.start(&other, terms("run-1", 1)).expect("started");
-        let open = rows(&all, "run-1");
+        let open = rows(&all, "run-1", 1);
         assert_eq!(keys(&open).len(), 3);
         let known = [
             Amount::Unknown,
@@ -281,7 +281,7 @@ mod review_engine_costs_tests {
         );
         let late = reply(&other, 1, whole(4));
         all.end(&other, End::Answered, Some(&late)).expect("ended");
-        let ended = rows(&all, "run-1");
+        let ended = rows(&all, "run-1", 1);
         assert_eq!(keys(&ended), keys(&open));
         assert_eq!(total(&ended), Amount::AtLeast(6 * DOLLAR));
         // Another session read the row while it was open.
@@ -309,8 +309,8 @@ mod review_engine_costs_tests {
             End::Answered,
             Some(whole(5)),
         );
-        let before = rows(&all, "run-1");
-        assert_eq!(rows(&all, "run-2"), []);
+        let before = rows(&all, "run-1", 1);
+        assert_eq!(rows(&all, "run-2", 1), []);
         make(
             &mut all,
             &second,
@@ -318,9 +318,9 @@ mod review_engine_costs_tests {
             End::Answered,
             Some(whole(5)),
         );
-        assert_eq!(rows(&all, "run-1"), before);
+        assert_eq!(rows(&all, "run-1", 1), before);
         assert_eq!(total(&before), Amount::Known(5 * DOLLAR));
-        assert_eq!(costs(&rows(&all, "run-2")), [Amount::Known(15 * DOLLAR)]);
+        assert_eq!(costs(&rows(&all, "run-2", 1)), [Amount::Known(15 * DOLLAR)]);
     }
 
     /// B008 of #10543: a launch keeps the model and billing it ran on when its
@@ -340,14 +340,14 @@ mod review_engine_costs_tests {
         all.plan(&second, &metered()).expect("planned");
         all.start(&second, terms("s-1", 1)).expect("started");
         (all.again(&reply(&second, 1, whole(5)))).expect("stopped");
-        let before = rows(&all, "s-1");
+        let before = rows(&all, "s-1", 1);
         all.disown(&second.reviewer, |_| Ok(false))
             .expect("no session");
         all.generations[0].lost = Some("gone".to_owned());
         let other = on(VendorProgram::Claude, Billing::Subscription);
         all.plan(&second, &other).expect("planned again");
         all.start(&second, terms("s-1", 0)).expect("started again");
-        let now = rows(&all, "s-1");
+        let now = rows(&all, "s-1", 1);
         assert_eq!(now[..2], before);
         assert_eq!(
             costs(&now[..2]),
@@ -398,7 +398,7 @@ mod review_engine_costs_tests {
             refused(),
             Some(whole(8)),
         );
-        let rows = rows(&all, "run-1");
+        let rows = rows(&all, "run-1", 1);
         assert_eq!(keys(&rows).len(), 3);
         let judged = |limit| {
             let steps = StepInputs::default();
@@ -439,7 +439,7 @@ mod review_engine_costs_tests {
             let reply = spent.map(|spent| reply(&call, 1, spent));
             one.end(&call, End::Answered, reply.as_ref())
                 .expect("ended");
-            found.extend(rows(&one, "run-1"));
+            found.extend(rows(&one, "run-1", 1));
         }
         let table = table(&recorded(&found).rows);
         assert_eq!(

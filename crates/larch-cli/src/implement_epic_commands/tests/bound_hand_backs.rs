@@ -127,10 +127,10 @@ mod bound_hand_backs_tests {
             };
             let taken = || {
                 let receipts = host.step_dir("a").join("recorded.tsv");
-                fs::read_to_string(receipts)
-                    .expect("receipts")
-                    .lines()
-                    .count()
+                larch_core::implement_epic::handback::recording::records(
+                    &fs::read_to_string(receipts).expect("receipts"),
+                )
+                .len()
             };
             // The landing counts its red ends, not the owner (#9558).
             assert_eq!((taken(), row().red_after), (1, 0));

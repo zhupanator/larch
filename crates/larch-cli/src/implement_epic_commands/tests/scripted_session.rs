@@ -887,7 +887,11 @@ mod scripted_session_tests {
         let again = ok(&["record", "--run", &path, "--step", "s1"]);
         assert!(again[0].starts_with("replay s1: "), "{again:?}");
         let recorded = fs::read_to_string(run.dir.join("steps/s1/recorded.tsv")).expect("records");
-        assert_eq!(recorded.lines().count(), 1, "{recorded}");
+        assert_eq!(
+            larch_core::implement_epic::handback::recording::records(&recorded).len(),
+            1,
+            "{recorded}"
+        );
     }
 
     /// A job that an owner held since an earlier session started after that

@@ -761,7 +761,7 @@ fn aside(dir: &Path, name: &str, to: &str) -> Result<(), String> {
 /// that is moved aside, the next call writes it.
 fn file(step: &str, dir: &Path, end: &End) -> Verb {
     if dir.join("handback.md").exists() {
-        let (_, bytes) = read_handback(dir)?;
+        let (_, bytes, _) = read_handback(dir)?;
         if digest(&bytes) != end.digest && !is_recorded(dir, &[dir.to_path_buf()])? {
             return Ok(held(step, HANDBACK_CHANGED));
         }

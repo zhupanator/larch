@@ -172,10 +172,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let registry = looped.scratch().join("registry");
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
             set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
-            // As Claude Code does for each command. Every default branch is green.
+            // As Claude Code does for each command. No default branch has a run.
             set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
-            let green = |_: &str, _: &str| Entered {
-                entry: Entry::Green,
+            let none = |_: &str, _: &str| Entered {
+                entry: Entry::NoRuns,
                 run: None,
                 commit: None,
                 red_commits: Vec::new(),
@@ -184,7 +184,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 claim: None,
                 problem: None,
             };
-            TEST_ENTER.set(Some(Rc::new(green)));
+            TEST_ENTER.set(Some(Rc::new(none)));
         }
 
         /// The host of `run`, a session of `looped`.

@@ -1546,7 +1546,6 @@ impl Driver<'_> {
                 .count();
             request.launch = Some(red_launch(self.ports.root, project, earlier));
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-            note_try(self.run, (project, issues), request.number)?;
             save(&dir, &request)?;
             view.acts.push(self.begin_act(&request));
             requests.push(request);
@@ -1598,7 +1597,7 @@ impl Driver<'_> {
         let (root, run) = (self.ports.root, self.run_dir());
         let lines = vec![
             format!(
-                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until it is green or its emergency issues are closed"
+                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until its emergency issues are closed or, once in a loop, the branch is green"
             ),
             format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
             format!("write {project} on a line of its own at the end of {run}/red-main-left"),
@@ -2225,6 +2224,12 @@ impl Driver<'_> {
         }
         // What is on record as given goes out, so it isn't for a cancelled session.
         self.is_the_newest()?;
+        if request.step == RED {
+            let due = request.due.first();
+            if let Some([project, issues]) = due.map(|due| &due.evidence[..]) {
+                note_try(self.run, (project, issues), request.number)?;
+            }
+        }
         request.given = Some(self.pace.now().max(last));
         save(&dir, &request)?;
         count(

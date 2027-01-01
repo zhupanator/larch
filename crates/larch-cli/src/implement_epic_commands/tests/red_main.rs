@@ -12,10 +12,14 @@ mod red_main_tests {
             forge::ForgeKind,
             table::{StateTable, Step, StepKind},
         },
-        red_main::enter::{Entered, Entry},
+        red_main::{
+            claim::{Claim, Incident, Seen},
+            enter::{Entered, Entry},
+        },
     };
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         fs,
         os::unix::fs::PermissionsExt as _,
     };
@@ -37,7 +41,7 @@ mod red_main_tests {
                 reds: Vec::new(),
                 unread: None,
                 claim: None,
-                problem: Some(REASON.to_owned()),
+                problem: (entry == Entry::Refused).then(|| REASON.to_owned()),
             })
         };
         let lines = vec!["start a issue".to_owned(), "acted".to_owned()];
@@ -46,7 +50,7 @@ mod red_main_tests {
             Outcome::ok(lines),
             Ok(()),
             &enter,
-            (&|_, _| panic!("no issue"), &|_| panic!("no look")),
+            (&|_, _| Ok(true), &|_| panic!("no look")),
         )
         .expect("lines");
         (next.lines, asked.into_inner())
@@ -285,7 +289,8 @@ mod red_main_tests {
                     asked.borrow_mut().push(project.to_owned());
                     Err("no answer".to_owned())
                 };
-                let looks: (IsOpen<'_>, IsGreen<'_>) = (&|_, _| Ok(true), &|_| Ok(green.get()));
+                let looks: (IsOpen<'_>, IsGreen<'_>) =
+                    (&|_, _| Err("gone".to_owned()), &|_| Ok(green.get()));
                 let own = Outcome::ok(Vec::new());
                 before_steps(run, own, Ok(()), &enter, looks).expect("lines");
                 asked.into_inner()
@@ -308,6 +313,51 @@ mod red_main_tests {
             run.write("red-main-left", "x/one\n").expect("left");
             assert_eq!(look(), ["x/two"]);
             assert_eq!(tries_of(run, "x/one"), Ok(2));
+        }
+    }
+
+    /// A try learns the issue that its agent filed, and a closed one ends it also
+    /// below the limit.
+    #[test]
+    fn a_try_without_an_issue_gets_the_one_of_the_claim() {
+        let world = world(ForgeKind::GitHub);
+        let run = &world.run;
+        note_try(run, ("x/one", "-"), 1).expect("a try");
+        for (is_open, left) in [(true, 1), (false, 0)] {
+            let enter = |_: &str| {
+                let seen = Seen { run: 7, attempt: 1 };
+                let incident = Incident {
+                    id: "one".to_owned(),
+                    issue: Some(90),
+                    failures: Vec::new(),
+                    seen,
+                    first_red: String::new(),
+                    last_green: None,
+                    began: 7,
+                    in_repair: false,
+                    merge_commits: Vec::new(),
+                    workflows: BTreeMap::new(),
+                };
+                let mut claim = Claim::default();
+                claim.incidents.push(incident);
+                Ok(Entered {
+                    entry: Entry::Mine,
+                    run: Some(7),
+                    commit: None,
+                    red_commits: Vec::new(),
+                    reds: Vec::new(),
+                    unread: None,
+                    claim: Some(claim),
+                    problem: None,
+                })
+            };
+            let looks: (IsOpen<'_>, IsGreen<'_>) =
+                (&|_, issue| Ok(is_open && issue == 90), &|_| {
+                    panic!("no look")
+                });
+            let own = Outcome::ok(Vec::new());
+            before_steps(run, own, Ok(()), &enter, looks).expect("lines");
+            assert_eq!(tries_of(run, "x/one"), Ok(left));
         }
     }
 

@@ -9,7 +9,7 @@ use larch_core::{
     red_main::{
         claim::Claim,
         enter::ChangeNow,
-        land::{Agreed, Landing, Own, change_own, check_change, give_up, land},
+        land::{Agreed, Landing, May, Own, change_own, check_change, give_up, land},
     },
     sanitize_diagnostic_line,
 };
@@ -89,6 +89,8 @@ struct Reviewed {
     generation: u32,
     rounds: u32,
     agreed: bool,
+    /// The agent that had it reviewed: none has another one's agreement.
+    agent: Option<String>,
 }
 
 fn now() -> i64 {
@@ -102,12 +104,10 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
         now: now(),
         waited: 0,
     };
-    let left = if sessions.serves(&token, arguments.repair.as_deref())? {
-        place.ask(own.now, async |repair| give_up(repair, own).await)?
-    } else {
-        None
-    };
-    let word = if left.is_some() {
+    let left = sessions.as_agent(&token, arguments.repair.as_deref(), || {
+        place.ask(own.now, async |repair| give_up(repair, own).await)
+    })?;
+    let word = if left.flatten().is_some() {
         "given-up"
     } else {
         "not-mine"
@@ -123,15 +123,11 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
     if !sessions.serves(&token, repair)? {
         return Ok(landed(&Landing::NotMine));
     }
-    if !(reviewed.agreed && reviewed.change == number) {
+    if !(reviewed.agreed && reviewed.change == number && reviewed.agent.as_deref() == repair) {
         return Ok("RED_MAIN_LAND=unreviewed\n".to_owned());
     }
     let begin = Instant::now();
     loop {
-        // Another agent may have it since the last look.
-        if !sessions.serves(&token, repair)? {
-            return Ok(landed(&Landing::NotMine));
-        }
         let waited = begin.elapsed().as_secs();
         let is_last = waited >= arguments.wait_seconds;
         let own = Own {
@@ -144,9 +140,17 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
             head: &reviewed.head,
             generation: reviewed.generation,
         };
-        let landing = place.ask(own.now, async |repair| {
-            land(repair, repair, own, agreed, arguments.may_merge, is_last).await
+        let may = May {
+            merge: arguments.may_merge,
+            stopped: &|| sessions.stopped(&token, repair),
+        };
+        // Another agent may have it since the last look.
+        let landing = sessions.as_agent(&token, repair, || {
+            place.ask(own.now, async |forge| {
+                land(forge, forge, own, agreed, may, is_last).await
+            })
         });
+        let landing = landing.map(|landing| landing.unwrap_or(Landing::NotMine));
         let waits = matches!(landing, Err(_) | Ok(Landing::Waiting(_)));
         if !waits || is_last {
             return landing.map(|landing| landed(&landing));
@@ -160,6 +164,7 @@ fn landed(landing: &Landing) -> String {
         Landing::NotMine => return "RED_MAIN_LAND=not-mine\n".to_owned(),
         Landing::Waiting(what) => ("waiting", "DETAIL", *what),
         Landing::Unfit(why) => ("unfit", "DETAIL", why.as_str()),
+        Landing::Gone(what) => ("gone", "DETAIL", *what),
         Landing::Ready(why) => ("ready", "DETAIL", why.as_str()),
         Landing::Merged { commit } => ("merged", "COMMIT", commit.as_str()),
     };
@@ -171,20 +176,19 @@ fn landed(landing: &Landing) -> String {
 pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     let (place, sessions, token) = opened(arguments.repo.as_deref())?;
     let repair = arguments.repair.as_deref();
-    if !sessions.serves(&token, repair)? {
-        return Ok(REVIEW_NOT_MINE.to_owned());
-    }
     let number = arguments.change;
     let own = Own {
         token: &token,
         now: now(),
         waited: 0,
     };
-    let read = place.ask(own.now, async |repair| {
-        let claim = change_own(repair, own, &|_| {}).await?;
-        Ok((claim, repair.look(number, None).await?))
+    let read = sessions.as_agent(&token, repair, || {
+        place.ask(own.now, async |repair| {
+            let claim = change_own(repair, own, &|_| {}).await?;
+            Ok((claim, repair.look(number, None).await?))
+        })
     })?;
-    let (Some(claim), look) = read else {
+    let Some((Some(claim), look)) = read else {
         return Ok(REVIEW_NOT_MINE.to_owned());
     };
     check_change(&claim, number, &look)?;
@@ -198,7 +202,7 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     if rounds > MAX_ROUNDS {
         return Ok("RED_MAIN_REVIEW=limit\n".to_owned());
     }
-    let directory = sessions.review_directory(&token)?;
+    let directory = sessions.new_review(&token)?;
     let prompt = directory.join("prompt.txt");
     let output = directory.join(format!("round-{rounds}.txt"));
     private_atomic_write(&prompt, &prompt_text(&claim, number, &head), &directory)
@@ -242,11 +246,12 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
         generation: claim.generation,
         rounds,
         agreed,
+        agent: arguments.repair.clone(),
     };
-    if !sessions.serves(&token, repair)? {
+    let kept = sessions.as_agent(&token, repair, || sessions.keep_reviewed(&token, &reviewed))?;
+    if kept.is_none() {
         return Ok(REVIEW_NOT_MINE.to_owned());
     }
-    sessions.keep_reviewed(&token, &reviewed)?;
     Ok(format!(
         "RED_MAIN_REVIEW={}\nRED_MAIN_ROUND={rounds}\nRED_MAIN_OUTPUT={}\n",
         if agreed { "agree" } else { "changes" },
@@ -311,6 +316,7 @@ pub fn agree(project: &str, number: u64, head: &str) {
         generation: Claim::parse(&claim.text).expect("a record").generation,
         rounds: 1,
         agreed: true,
+        agent: sessions.agent(&token).expect("who repairs"),
     };
     sessions.keep_reviewed(&token, &reviewed).expect("a review");
 }
@@ -327,6 +333,15 @@ impl Sessions {
         let directory = self.directory.join(format!("{token}.d"));
         super::make_private(&directory)?;
         Ok(directory)
+    }
+
+    /// A directory of its own for one review: what an earlier one still writes, as for an
+    /// agent that was replaced, is never read as the answer of this one.
+    fn new_review(&self, token: &str) -> Result<std::path::PathBuf, String> {
+        let all = self.review_directory(token)?;
+        let new = tempfile::Builder::new().prefix("review-").tempdir_in(all); // lint-tempfile-dir: ok kept, and removed with the session's files
+        let new = new.map_err(|error| format!("no place for the review: {error}"))?;
+        Ok(new.keep())
     }
 
     fn keep_reviewed(&self, token: &str, reviewed: &Reviewed) -> Result<(), String> {
@@ -367,6 +382,7 @@ mod tests {
             generation: 1,
             rounds: 2,
             agreed: true,
+            agent: None,
         };
         sessions.keep_reviewed("a", &reviewed).expect("a file");
         assert_eq!(sessions.reviewed("a"), reviewed);

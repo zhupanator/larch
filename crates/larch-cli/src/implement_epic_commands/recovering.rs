@@ -32,7 +32,10 @@ use super::{
     },
     write_atomic,
 };
-use crate::{bgjob_commands::jobs_left_under, issue_places::is_idle};
+use crate::{
+    bgjob_commands::jobs_left_under, issue_places::is_idle,
+    red_main_commands::replace_agent_for_epic,
+};
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
@@ -1533,6 +1536,17 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
         if !all_gone {
             let _ = writeln!(kept, "{key}{since}");
             continue;
+        }
+        // Its successor has a branch of its own, and it can't merge or give up any more.
+        if let Some(project) = hold.repairs.as_deref().filter(|own| *own != ANY_PROJECT) {
+            let replaced = replace_agent_for_epic(project, super::binding::is_gitlab(&run.epic()));
+            if replaced != Ok(true) {
+                let why = replaced.err();
+                let why = why.unwrap_or_else(|| "the merge it asked for hasn't ended".to_owned());
+                lines.push(format!("kept {}: {}", hold.who, one_line(&why)));
+                let _ = writeln!(kept, "{key}{since}");
+                continue;
+            }
         }
         leave(run, &steps)?;
         let why = format!(

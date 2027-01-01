@@ -55,6 +55,24 @@ pub trait LandForge: Send + Sync {
     /// Merge the pull request if `head` is still its head and nothing is owed.
     /// A right to bypass a rule is never used.
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
+    /// Take the pull request out of the merge queue: done only once the forge says so.
+    fn leave_queue(&self, number: u64) -> RunFuture<'_, ()>;
+}
+
+/// What the owner's run allows now.
+#[derive(Clone, Copy)]
+pub struct May<'a> {
+    pub merge: bool,
+    /// Why nothing may merge any more, as after a cancellation. It is asked at each look,
+    /// and right before the merge.
+    pub stopped: &'a (dyn Fn() -> Result<Option<String>, String> + Sync),
+}
+
+impl May<'_> {
+    /// Nobody knows whether anything may merge when that can't be read, so nothing does.
+    fn stopped(&self) -> Result<Option<String>, Failure> {
+        (self.stopped)().map_err(|why| Failure::new(FailureKind::Other, why))
+    }
 }
 
 /// The owner as it calls.
@@ -85,6 +103,8 @@ pub enum Landing {
     Waiting(&'static str),
     /// The change isn't fit to be merged. Repair it, and have it reviewed again.
     Unfit(String),
+    /// It was closed, or merged at another head: nothing is pushed to it any more.
+    Gone(&'static str),
     /// The change is ready, and somebody else has to merge it.
     Ready(String),
     /// Merged. The run of the default branch decides.
@@ -229,7 +249,7 @@ pub async fn land(
     changes: &dyn LandForge,
     own: Own<'_>,
     agreed: Agreed<'_>,
-    may_merge: bool,
+    may: May<'_>,
     is_last: bool,
 ) -> Result<Landing, Failure> {
     let stored = forge.read_claim().await?;
@@ -266,13 +286,15 @@ pub async fn land(
         ChangeNow::Open { head: at } => {
             return Ok(Landing::Unfit(format!("nobody has reviewed {at}")));
         }
-        ChangeNow::Merged { .. } | ChangeNow::Closed => {
-            return Ok(Landing::Unfit(
-                "it was closed, or merged elsewhere".to_owned(),
-            ));
-        }
+        ChangeNow::Merged { .. } => return Ok(Landing::Gone("it was merged at another head")),
+        ChangeNow::Closed => return Ok(Landing::Gone("somebody closed it")),
     }
+    let stopped = may.stopped()?;
     if is_submitted && look.is_queued {
+        if let Some(why) = stopped {
+            changes.leave_queue(number).await?;
+            return hand_over(forge, own, change, why, agreed.generation).await;
+        }
         return wait(forge, own, &claim, "for the merge queue").await;
     }
     if let Some(why) = look.obstacle {
@@ -280,6 +302,9 @@ pub async fn land(
     }
     if let Checks::Failed(names) = look.checks {
         return Ok(Landing::Unfit(format!("failed: {}", names.join(", "))));
+    }
+    if let Some(why) = stopped {
+        return hand_over(forge, own, change, why, agreed.generation).await;
     }
     // Asking again and again could put it into the queue for ever.
     if is_submitted {
@@ -293,7 +318,7 @@ pub async fn land(
     if look.checks == Checks::Waiting {
         return wait(forge, own, &claim, "for GitHub to allow the merge").await;
     }
-    if !may_merge {
+    if !may.merge {
         let why = "this run may not merge".to_owned();
         return hand_over(forge, own, change, why, agreed.generation).await;
     }
@@ -306,6 +331,9 @@ pub async fn land(
         .is_none()
     {
         return Ok(Landing::NotMine);
+    }
+    if let Some(why) = may.stopped()? {
+        return hand_over(forge, own, change, why, agreed.generation).await;
     }
     match changes.merge(number, head).await? {
         Merge::Merged { commit } => merged(forge, own, &change, &commit).await,

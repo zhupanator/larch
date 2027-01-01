@@ -1150,7 +1150,12 @@ impl Driver<'_> {
     /// Hand `request` to the host, whose agent alone has the repair from now on.
     fn begin_repair(&self, request: &Request) -> Act {
         let project = red_project(request);
-        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+        match give_to_agent(
+            &project,
+            self.is_gitlab(),
+            &repair_id(request),
+            &self.run.dir,
+        ) {
             Ok(()) => self.begin_act(request),
             Err(why) => Act::judge("red-main", &why),
         }
@@ -1181,7 +1186,7 @@ impl Driver<'_> {
             return Ok(false);
         }
         let project = red_project(request);
-        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
+        if !replace_agent_for_epic(&project, self.is_gitlab())? {
             return Err("the merge that it asked for hasn't ended".to_owned());
         }
         recovering::count_ended(self.run, &who)?;

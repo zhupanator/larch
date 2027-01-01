@@ -13,7 +13,7 @@ use larch_core::{
     GitHubActionsFuture, GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef,
     GitHubService, ProcessCancellation, PullRequestCiState, PullRequestMergeState,
     WorkflowDispatchRequest, WorkflowJob, WorkflowLogArchive, WorkflowRun, WorkflowRunFilters,
-    settled_status,
+    implement_epic::ci::Conclusion, settled_status, unknown_result,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -174,9 +174,18 @@ struct CommitStatusDto {
 }
 
 impl CommitStatusDto {
-    fn into_core(self) -> CheckRun {
-        let bucket = commit_status_bucket(&self.state);
-        CheckRun {
+    /// # Errors
+    /// What its state is, when larch doesn't know it.
+    fn into_core(self) -> Result<CheckRun, String> {
+        let Some(bucket) = commit_status_bucket(&self.state) else {
+            return Err(unknown_result(
+                "commit status",
+                &self.context,
+                "state",
+                &self.state,
+            ));
+        };
+        Ok(CheckRun {
             name: self.context,
             status: self.state.clone(),
             conclusion: Some(self.state),
@@ -184,7 +193,7 @@ impl CommitStatusDto {
             description: self.description,
             wall_clock_seconds: None,
             bucket,
-        }
+        })
     }
 }
 
@@ -201,7 +210,9 @@ struct CheckDto {
 }
 
 impl CheckDto {
-    fn into_core(self) -> CheckRun {
+    /// # Errors
+    /// What its conclusion is, when larch doesn't know it: nobody waits for that.
+    fn into_core(self) -> Result<CheckRun, String> {
         let status = settled_status(
             &self.status,
             self.conclusion.as_deref(),
@@ -209,13 +220,16 @@ impl CheckDto {
             [self.started_at.as_ref(), None],
         )
         .to_owned();
-        let bucket = check_bucket(&status, self.conclusion.as_deref());
+        let Some(bucket) = check_bucket(&status, self.conclusion.as_deref()) else {
+            let word = self.conclusion.as_deref().unwrap_or_default();
+            return Err(unknown_result("check", &self.name, "conclusion", word));
+        };
         let wall_clock_seconds = self
             .started_at
             .zip(self.completed_at)
             .and_then(|(started, completed)| elapsed(started, completed))
             .map(|duration| duration.as_secs());
-        CheckRun {
+        Ok(CheckRun {
             name: self.name,
             status,
             conclusion: self.conclusion,
@@ -223,29 +237,40 @@ impl CheckDto {
             description: None,
             wall_clock_seconds,
             bucket,
+        })
+    }
+}
+
+/// `None` for a conclusion that larch doesn't know, and for an end without one.
+fn check_bucket(status: &str, conclusion: Option<&str>) -> Option<CheckBucket> {
+    let is_over = status == COMPLETED;
+    let conclusion = conclusion.unwrap_or_default();
+    if conclusion.is_empty() && !is_over {
+        return Some(CheckBucket::Pending);
+    }
+    let bucket = match Conclusion::parse(conclusion)? {
+        Conclusion::Success => CheckBucket::Pass,
+        Conclusion::Cancelled => CheckBucket::Cancel,
+        Conclusion::Failure | Conclusion::TimedOut | Conclusion::ActionRequired => {
+            CheckBucket::Fail
         }
-    }
+        Conclusion::Skipped | Conclusion::Neutral => CheckBucket::Skipping,
+    };
+    Some(if is_over {
+        bucket
+    } else {
+        CheckBucket::Pending
+    })
 }
 
-fn check_bucket(status: &str, conclusion: Option<&str>) -> CheckBucket {
-    if status != COMPLETED {
-        return CheckBucket::Pending;
-    }
-    match conclusion {
-        Some("success") => CheckBucket::Pass,
-        Some("cancelled") => CheckBucket::Cancel,
-        Some("failure" | "timed_out" | "action_required" | "startup_failure") => CheckBucket::Fail,
-        Some("skipped" | "neutral") => CheckBucket::Skipping,
-        _ => CheckBucket::Pending,
-    }
-}
-
-fn commit_status_bucket(state: &str) -> CheckBucket {
-    match state {
+/// `None` for a state that larch doesn't know.
+fn commit_status_bucket(state: &str) -> Option<CheckBucket> {
+    Some(match state {
         "success" => CheckBucket::Pass,
         "failure" | "error" => CheckBucket::Fail,
-        _ => CheckBucket::Pending,
-    }
+        "pending" => CheckBucket::Pending,
+        _ => return None,
+    })
 }
 
 impl GitHubActionsService for OctocrabGitHubService {
@@ -622,6 +647,7 @@ impl OctocrabGitHubService {
         git_reference: &str,
     ) -> Result<Vec<CheckRun>, GitHubActionsError> {
         validate_selector(git_reference, "Git reference")?;
+        let unknown = |told: String| self.error(GitHubActionsErrorKind::Response, &told);
         let mut checks = Vec::new();
         let status_route = format!(
             "{}/commits/{}/status?per_page={PAGE_SIZE}",
@@ -655,7 +681,7 @@ impl OctocrabGitHubService {
                 status.description.as_deref(),
                 "commit status description",
             )?;
-            checks.push(status.into_core());
+            checks.push(status.into_core().map_err(unknown)?);
         }
         for page in 1..=self.transport_policy().limits().pages() {
             let route = format!(
@@ -678,7 +704,7 @@ impl OctocrabGitHubService {
                     check.details_url.as_deref(),
                     "check run details URL",
                 )?;
-                checks.push(check.into_core());
+                checks.push(check.into_core().map_err(unknown)?);
             }
             if count < PAGE_SIZE {
                 return Ok(checks);
@@ -1370,7 +1396,10 @@ mod tests {
             "completed_at": "2026-08-14T12:00:59.9Z",
         }))
         .expect("strict RFC 3339 timestamps deserialize");
-        assert_eq!(check.into_core().wall_clock_seconds, Some(59));
+        assert_eq!(
+            check.into_core().expect("a check").wall_clock_seconds,
+            Some(59)
+        );
 
         // A completion before the start has no elapsed time, as chrono's
         // `to_std()` refused a negative duration.
@@ -1382,7 +1411,10 @@ mod tests {
             "completed_at": "2026-08-14T12:00:00Z",
         }))
         .expect("missing details_url and reversed times deserialize");
-        assert_eq!(reversed.into_core().wall_clock_seconds, None);
+        assert_eq!(
+            reversed.into_core().expect("a check").wall_clock_seconds,
+            None
+        );
 
         let missing: JobDto = serde_json::from_value(serde_json::json!({
             "name": "build",
@@ -1487,6 +1519,75 @@ mod tests {
                 .collect();
             assert_eq!(buckets, [CheckBucket::Fail, CheckBucket::Pending]);
         });
+    }
+
+    /// #10724: nobody waits for a check that has ended, and its word is told.
+    #[test]
+    fn a_check_with_an_unknown_conclusion_is_refused_by_name() {
+        let json = "application/json";
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        for (status, conclusion, state, told) in [
+            (
+                "completed",
+                r#""odd""#,
+                "success",
+                Err("`unit` has the conclusion `odd`"),
+            ),
+            (
+                "completed",
+                "null",
+                "success",
+                Err("`unit` has the conclusion `none`"),
+            ),
+            (
+                "in_progress",
+                r#""odd""#,
+                "success",
+                Err("`unit` has the conclusion `odd`"),
+            ),
+            (
+                "completed",
+                r#""success""#,
+                "odd",
+                Err("`lint` has the state `odd`"),
+            ),
+            (
+                "in_progress",
+                "null",
+                "pending",
+                Ok([CheckBucket::Pending; 2]),
+            ),
+            (
+                "completed",
+                r#""stale""#,
+                "failure",
+                Ok([CheckBucket::Fail, CheckBucket::Cancel]),
+            ),
+        ] {
+            let statuses = format!(
+                r#"{{"state":"{state}","total_count":1,"statuses":[{{"context":"lint","state":"{state}"}}]}}"#
+            );
+            let checks = format!(
+                r#"{{"check_runs":[{{"name":"unit","status":"{status}","conclusion":{conclusion}}}]}}"#
+            );
+            let (statuses, checks): (&'static str, &'static str) = (statuses.leak(), checks.leak());
+            let responses = vec![response(200, json, statuses), response(200, json, checks)];
+            let read = runtime.block_on(async move {
+                let (repository, stop) = (repository(), crate::runtime::Cancellation::new());
+                let service = queued_service(responses);
+                service.check_runs(&repository, "abc", &stop).await
+            });
+            match told {
+                Ok(buckets) => {
+                    let read: Vec<_> = read.expect("checks").iter().map(|it| it.bucket).collect();
+                    assert_eq!(read, buckets);
+                }
+                Err(told) => {
+                    let error = read.expect_err("refused").to_string();
+                    assert!(error.contains(told), "{error}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1747,37 +1848,37 @@ mod tests {
 
     #[test]
     fn check_classification_retains_blocking_and_nonblocking_buckets() {
-        assert_eq!(check_bucket("queued", None), CheckBucket::Pending);
-        assert_eq!(commit_status_bucket("success"), CheckBucket::Pass);
-        assert_eq!(commit_status_bucket("failure"), CheckBucket::Fail);
-        assert_eq!(commit_status_bucket("pending"), CheckBucket::Pending);
+        assert_eq!(check_bucket("queued", None), Some(CheckBucket::Pending));
+        assert_eq!(commit_status_bucket("success"), Some(CheckBucket::Pass));
+        assert_eq!(commit_status_bucket("failure"), Some(CheckBucket::Fail));
+        assert_eq!(commit_status_bucket("pending"), Some(CheckBucket::Pending));
         assert_eq!(
             check_bucket("completed", Some("failure")),
-            CheckBucket::Fail
+            Some(CheckBucket::Fail)
         );
         assert_eq!(
             check_bucket("completed", Some("timed_out")),
-            CheckBucket::Fail
+            Some(CheckBucket::Fail)
         );
         assert_eq!(
             check_bucket("completed", Some("skipped")),
-            CheckBucket::Skipping
+            Some(CheckBucket::Skipping)
         );
         assert_eq!(
             check_bucket("completed", Some("success")),
-            CheckBucket::Pass
+            Some(CheckBucket::Pass)
         );
         assert_eq!(
             check_bucket("completed", Some("cancelled")),
-            CheckBucket::Cancel
+            Some(CheckBucket::Cancel)
         );
         assert_eq!(
             check_bucket("completed", Some("stale")),
-            CheckBucket::Pending
+            Some(CheckBucket::Cancel)
         );
         assert_eq!(
             check_bucket("completed", Some("startup_failure")),
-            CheckBucket::Fail
+            Some(CheckBucket::Fail)
         );
     }
 
@@ -1788,7 +1889,7 @@ mod tests {
         )
         .expect("check run");
         assert_eq!(
-            check.into_core().details_url.as_deref(),
+            check.into_core().expect("a check").details_url.as_deref(),
             Some("https://github.com/o/r/actions/runs/123")
         );
     }

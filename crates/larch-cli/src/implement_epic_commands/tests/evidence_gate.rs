@@ -1049,6 +1049,26 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.passes('d');
             fs::remove_file(step.dir().join("red-3.json")).expect("removed");
             step.passes('d');
+
+            // A failed check of the step's own counts as long as no list leaves it out.
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            lint_fails(&step.dir(), &[("", &sha('c'))]);
+            step.repair(1, 'd', Cause::job("make lint"));
+            step.publish();
+            step.passes('d');
+            let list = step.dir().join("demanded.json");
+            let had = fs::read(&list).expect("the list");
+            fs::remove_file(&list).expect("removed");
+            step.passes('d');
+            let none = serde_json::json!({"read": ["AGENTS.md"], "checks": []});
+            fs::write(&list, none.to_string()).expect("another list");
+            step.blocks('d', &["make lint"]);
+            fs::write(&list, had).expect("the list");
+            step.passes('d');
         }
     }
 

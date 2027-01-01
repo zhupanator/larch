@@ -15,7 +15,7 @@ use super::{
     lift_carry::{Bare, target_of},
     one_owner, programs, read_file,
     recovering::earlier_dirs,
-    red_round, remainders,
+    red_round, relocating, remainders,
     repair_children::is_kept_private,
     review_cli::ReviewClone,
     review_first::{child_inputs::goes_elsewhere, child_panel},
@@ -506,8 +506,10 @@ pub(super) async fn with_words(
             return Ok(agreed.left);
         }
     }
-    // Where the folder of those runs is lost, the machine may still have the review.
-    if child_panel::restored(forge, run, &step.name).await?.is_ok()
+    // Where the folder of those runs is lost, the machine may still have the review. Its
+    // records name the epic as it was: after a move they aren't this one's.
+    if relocating::moves(run)?.is_empty()
+        && child_panel::restored(forge, run, &step.name).await?.is_ok()
         && let Ok(agreed) = agreed(run, step)?
         && is_any_of(&named, &agreed)?
     {
@@ -541,7 +543,9 @@ async fn accounted(
         let kept = lasting::kept(run, &step.name)?;
         if let Some(file) = kept.iter().find(|it| it.ends_with(SEEN)) {
             let before: Vec<Failed> = of_json(file)?;
-            let new = |it: &Failed| !seen.contains(it);
+            // A list that is here says itself which of the step's own checks count.
+            let listed = confirming::has_lists(dir)?;
+            let new = |it: &Failed| !(seen.contains(it) || listed && it.of.is_none());
             let before: Vec<Failed> = before.into_iter().filter(new).collect();
             seen.extend(before);
         }

@@ -866,8 +866,12 @@ impl Driver<'_> {
         if cycle_of(&step).is_some() {
             return self.driver_lost(request, dir);
         }
-        if evidence.is_own(request) && back == Back::Nothing && !request.reply_asked {
-            // Its reply may be the hand-back.
+        // An owner's reply may be the hand-back. `record --reply` takes no other's.
+        if request.role == OWNER
+            && evidence.is_own(request)
+            && back == Back::Nothing
+            && !request.reply_asked
+        {
             let reply = self.run.dir.join(format!("reply-{step}.md"));
             let run = self.run_dir();
             let reply = reply.display();

@@ -82,8 +82,12 @@ mod bound_ending_tests {
                 }
                 for _ in 0..2 {
                     let called = host.call_at(&Pace::fake(Host::now()), &[]);
-                    match called.map(|done| done.lines[0].clone()) {
-                        Ok(act) => assert_eq!(act, "action judge ending", "{cut}"),
+                    match called.map(|done| done.lines) {
+                        Ok(lines) => {
+                            assert_eq!(lines[0], "action judge ending", "{cut}");
+                            let then = format!("then session --run {}", host.dir());
+                            assert!(lines.contains(&then), "{lines:?}");
+                        }
                         Err(why) => assert!(why.contains("session-1.md"), "{cut}: {why}"),
                     }
                     assert!(!hand_back_file(&host, 1).is_file());

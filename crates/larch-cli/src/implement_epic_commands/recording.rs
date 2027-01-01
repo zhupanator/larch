@@ -235,9 +235,8 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     // The very hand-back written once more is still the one that was recorded,
     // also when something else of the step was recorded since.
     let receipt = if again {
-        read_optional_file(&dir.join(RECORDED))?
-            .lines()
-            .filter_map(RecordLine::parse)
+        recording::records(&read_optional_file(&dir.join(RECORDED))?)
+            .into_iter()
             .rfind(|line| line.digest == digest)
     } else {
         last_receipt(dir, &digest, written)?

@@ -839,9 +839,8 @@ fn a_lost_receipt_is_named(kind: ForgeKind) {
     held(&advance(&owner), "the run drains");
     fs::remove_file(PathBuf::from(&owner.run).join("draining")).expect("draining");
     let had = owner.read("recorded.tsv");
-    let mut cells: Vec<&str> = had.trim_end().split('\t').collect();
-    cells[3] = "2020-01-01T00:00:00Z";
-    let earlier = format!("{}\n", cells.join("\t"));
+    let line = had.trim_end().rsplit_once('\t').expect("receipt").0;
+    let earlier = format!("{line}\t2020-01-01T00:00:00Z\n");
     let template = super::references("v2/owner.md");
     let words = ["--role", "owner", "--why", "other", "--template", &template];
     for (what, text) in [

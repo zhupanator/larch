@@ -22,6 +22,7 @@ mod record_once_tests {
         HeldFile,
         implement_epic::{
             forge::{FailureKind, ForgeKind},
+            handback::recording::RecordLine,
             owed_check,
             table::{StateTable, Step, StepKind, StepState},
             utc_now,
@@ -200,6 +201,7 @@ mod record_once_tests {
         fs::read_to_string(dir(world, step).join("recorded.tsv"))
             .unwrap_or_default()
             .lines()
+            .filter(|line| RecordLine::parse(line).is_some())
             .map(str::to_owned)
             .collect()
     }

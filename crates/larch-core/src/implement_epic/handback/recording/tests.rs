@@ -298,9 +298,36 @@ mod recording_tests {
             ..line
         };
         assert!(ahead.replays(&ahead.digest, written));
-        assert_eq!(
-            RecordLine::parse("d\tp\tmore\t2026-12-15T09:17:48Z\tx"),
-            None
+    }
+
+    /// A larch before #10710 reads only lines of four fields: it still finds each
+    /// receipt, and the last line is one. A time goes with the receipt right after it.
+    #[test]
+    fn the_files_time_hides_no_receipt_from_an_earlier_larch() {
+        let time: jiff::Timestamp = "2026-12-15T09:17:48.1Z".parse().expect("time");
+        let line = |verdict: &str, written| RecordLine {
+            digest: digest(verdict.as_bytes()),
+            path: "/h".to_owned(),
+            verdict: verdict.to_owned(),
+            when: time,
+            written,
+        };
+        let (more, agreed) = (line("more", Some(time)), line("agreed", None));
+        let text = more.render() + &agreed.render();
+        assert_eq!(records(&text), [more.clone(), agreed.clone()]);
+        let earlier: Vec<_> = text.lines().filter_map(RecordLine::parse).collect();
+        assert_eq!(earlier, [line("more", None), agreed.clone()]);
+        let last = more.render();
+        let last = last.lines().last().and_then(RecordLine::parse);
+        assert_eq!(last, Some(line("more", None)));
+        // A receipt cut off gives its time to no other.
+        let cut = format!(
+            "{}cut\toff\n{}",
+            "written\t2026-12-15T09:17:48Z\n",
+            agreed.render()
         );
+        assert_eq!(records(&cut), [agreed]);
+        assert_eq!(last_record(&more.render()), Some(more));
+        assert_eq!(last_record("written\t2026-12-15T09:17:48Z\n"), None);
     }
 }

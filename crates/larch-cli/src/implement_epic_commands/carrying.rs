@@ -24,7 +24,7 @@ use super::{
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
     handback::{
-        recording::{self, RecordLine, digest},
+        recording::{self, digest, records},
         v2::{parse_owner_v2, prepare},
     },
     panel_sessions, read_optional_file,
@@ -811,9 +811,8 @@ pub(super) fn keep_refused(file: &Path, digest: &str) -> Result<(), String> {
 /// Whether a line of `recorded` replays the hand-back of `digest`, last
 /// written at `written`.
 fn replayed(recorded: &str, digest: &str, written: jiff::Timestamp) -> bool {
-    recorded
-        .lines()
-        .filter_map(RecordLine::parse)
+    records(recorded)
+        .iter()
         .any(|line| line.replays(digest, written))
 }
 

@@ -709,7 +709,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let mut session = 1;
         // Of its nine turns and jobs: the first position is asked, the second is
         // given, the repair is asked, it waits for its check, the landing begins,
-        // and has merged where nobody read it.
+        // and the next session settles its merge itself.
         for turn in 0..9 {
             if [1, 4, 5, 6, 7, 8].contains(&turn) {
                 session += 1;
@@ -719,7 +719,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             println!("session {session}: {next}");
             if next.starts_with("wake ") {
                 whole.owner_answers(&next, &pr);
-            } else {
+            } else if next != "judge s1" {
                 assert!(next.starts_with("wait"), "{next}");
                 whole.jobs();
             }

@@ -529,6 +529,11 @@ mod design_finalize_commands_tests {
                 .iter()
                 .any(|value| value == "--replace-completed-result")
         );
+        assert!(
+            !adapt
+                .iter()
+                .any(|value| value == "--reuse-recovered-result")
+        );
         assert_eq!(
             value_after(adapt, "--input-fingerprint"),
             Some(expected.as_str())

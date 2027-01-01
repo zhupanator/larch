@@ -182,7 +182,15 @@ mod owner_brief_v2_tests {
                 });
             }
             start.wait();
-            jobs_stopped(run, "s1", &dir, "s1 own", "gone", Vec::new()).expect("logged");
+            jobs_stopped(
+                run,
+                "s1",
+                &dir,
+                "s1 own",
+                "returned with no hand-back",
+                Vec::new(),
+            )
+            .expect("logged");
         });
         let kept = run.read("anomalies.md");
         for what in ["first", "second", "returned with no hand-back"] {

@@ -188,7 +188,7 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
         Handed::Disagreement(_) => "ended without an agreement on this",
         Handed::Open(_) => "left this open",
         Handed::Gap(_) => "didn't examine this",
-        Handed::Named(_) | Handed::Repair(_) => "left something that only its name tells",
+        Handed::Named(_) | Handed::Repair(_) => "handed this on",
     };
     let due = Due {
         cause,

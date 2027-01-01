@@ -782,7 +782,8 @@ pub fn back(
 ///
 /// It is unchanged, as the last of the records `before` has it. So it is repaired
 /// again, against the condition that it had. It is private when it was so in any
-/// project. One that the same cycle's repairs are for already is left out.
+/// project. One that an earlier round found in the same frozen code is left out. What
+/// the check before this cycle left is not: its repair can be in this code.
 pub fn keep_open(
     own: &mut [Findings],
     before: &[Findings],
@@ -804,11 +805,10 @@ pub fn keep_open(
                 }
             }
         }
-        let cycle = repaired_in(&record.place);
         for (defect, (at, finding)) in last {
             let there = |it: &Finding| it.known_as() == defect;
             if let Some(is_private) = open(defect, &record.project)
-                && at.repaired_in() < cycle
+                && !(at.round != 0 && record.place.unit == Unit::Epic { cycle: at.cycle })
                 && !record.findings.iter().any(there)
             {
                 let number = record.findings.last().map_or(0, |it| it.number) + 1;

@@ -493,13 +493,15 @@ fn on_findings<T>(
 ) -> Result<T, String> {
     let all = epic_snapshot::with_records(run, |records| Ok(records.read()?.findings))?;
     let moves = relocating::moves(run)?;
-    let mut projects = BTreeSet::new();
+    let (mut projects, mut snapshots) = (BTreeSet::new(), Vec::new());
     for cycle in 1..=LIMIT {
         if let Some((snapshot, _)) = epic_snapshot::of_cycle(run, cycle)? {
             let revisions = renamed(&snapshot.revisions, &moves)?;
             projects.extend(revisions.into_iter().map(|it| it.project));
+            snapshots.push(renamed(&snapshot, &moves)?);
         }
     }
+    let searched = epic_snapshot::searched_prs(&snapshots);
     let projects: Vec<String> = projects.into_iter().collect();
     let own = all.iter().filter(|it| it.place == *place);
     let own: Vec<Findings> = own.cloned().collect();
@@ -508,6 +510,7 @@ fn on_findings<T>(
             place,
             all: &all,
             projects: &projects,
+            searched: &searched,
         };
         act(forge, &reviewed, &own).await
     })

@@ -749,16 +749,27 @@ fn publish(dir: &Path, rows: &[LedgerRow], by: StartedBy, id: &str) -> Result<()
         return ledger();
     }
     write_atomic(&dir.join(BY_PERSON), id)?;
-    let left = dir.join(super::red_main::LEFT);
-    let aside = left.with_extension("before");
-    let moved = match fs::rename(&left, &aside) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(format!("{}: {error}", left.display())),
+    let mut kept = Vec::new();
+    let mut replaces = || {
+        for name in [super::red_main::LEFT, super::red_main::TRIES] {
+            let file = dir.join(name);
+            let aside = file.with_extension("before");
+            match fs::rename(&file, &aside) {
+                Ok(()) => kept.push((file, aside)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", file.display())),
+            }
+        }
+        ledger()
     };
-    ledger().map_err(|why| match fs::rename(&aside, &left) {
-        Err(error) if moved => format!("{why}; {}: {error}", left.display()),
-        _ => why,
+    let written = replaces();
+    written.map_err(|mut why| {
+        for (file, aside) in kept {
+            if let Err(error) = fs::rename(&aside, &file) {
+                why = format!("{why}; {}: {error}", file.display());
+            }
+        }
+        why
     })
 }
 

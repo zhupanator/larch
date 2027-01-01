@@ -91,6 +91,7 @@ mod review_engine_tests {
             from,
             older: None,
             carried: std::collections::BTreeSet::new(),
+            kept: false,
         }
     }
 
@@ -323,12 +324,25 @@ mod review_engine_tests {
         }
     }
 
+    /// Without its words, what is left names no place in the code either.
+    #[test]
+    fn what_is_left_without_words_names_no_path() {
+        let whole = serde_json::to_string(&left()).expect("JSON");
+        assert!(whole.contains("src/a.rs"), "{whole}");
+        let silent = left().without_words();
+        let told = serde_json::to_string(&silent).expect("JSON");
+        assert!(!told.contains("src/a.rs"), "{told}");
+        assert!(silent.lacks_words());
+        assert_eq!(silent.repairs[0].changes[0].change, change('c', 'd'));
+    }
+
     /// #9567: whoever checks a repair judges what its own review left, and what doesn't
     /// hold is a harm of the epic.
     #[test]
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            kept: false,
             described: std::collections::BTreeMap::new(),
             place: check_place(EPIC, 3),
             revisions: inventory().revisions,
@@ -336,6 +350,7 @@ mod review_engine_tests {
                 step: "7b".to_owned(),
                 prs: vec![PR.to_owned()],
                 boundaries: vec!["the format".to_owned()],
+                private: false,
             }],
             owed: Vec::new(),
             prs: Vec::new(),

@@ -36,7 +36,7 @@ use larch_core::{
         position::Positions,
         posted::{
             Answer, ConversationFile, Posted, Restored, answer_file, bundle_comments, for_everyone,
-            public, read_answer, record_comments, restore, shown,
+            named_alone, public, read_answer, record_comments, restore, shown,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -68,6 +68,16 @@ const POSTED: &str = "posted.json";
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
 const OF_ROUND: [&str; 7] = [INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
+
+/// Which files of a review go to its pull request with their words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shown {
+    /// All, but where anyone may read them: there none that tells of a claim about
+    /// security.
+    ToReaders,
+    /// None that has words of the review, whoever may read them there.
+    NamesAlone,
+}
 
 /// Where the evidence of one review is.
 pub struct Keeper<'a> {
@@ -437,8 +447,7 @@ impl Keeper<'_> {
 
     /// Have on `target`, the review's pull request, everything of the review that is
     /// here, with the records of its rounds in `step_dir`: what isn't there goes there
-    /// in one piece, and is read back. Where anyone may read it, a file that tells of
-    /// a claim about security goes there by name alone.
+    /// in one piece, and is read back. What of it goes there by name alone, `shown` says.
     ///
     /// # Errors
     /// The post isn't confirmed, and the same again is safe: it repeats nothing. Or
@@ -448,6 +457,7 @@ impl Keeper<'_> {
         forge: &dyn RunForge,
         target: &str,
         step_dir: &Path,
+        shown: Shown,
     ) -> Result<(), String> {
         let mut files = self.files(step_dir)?;
         let known = self.answers().join(POSTED);
@@ -469,14 +479,16 @@ impl Keeper<'_> {
         let settings = forge.settings(project).await;
         let settings =
             settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-        if settings.public_files {
-            let silent = |file: &Posted| {
-                let of_calls = file.name.starts_with("conversation-");
-                of_calls
-                    || [INPUTS, DESCRIBED, PLAN]
-                        .iter()
-                        .any(|name| file.name.ends_with(name))
-            };
+        let silent = |file: &Posted| {
+            let of_calls = file.name.starts_with("conversation-");
+            of_calls
+                || [INPUTS, DESCRIBED, PLAN]
+                    .iter()
+                    .any(|name| file.name.ends_with(name))
+        };
+        if shown == Shown::NamesAlone {
+            files = named_alone(files, &silent);
+        } else if settings.public_files {
             files = for_everyone(files, &silent)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
@@ -534,11 +546,11 @@ impl Keeper<'_> {
         if let Some((name, claims)) = restored.withheld.first_key_value() {
             let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
             return Err(format!(
-                "{target} has the review without {name}, which tells of {}: it is kept private, so only the machine that ran the review can go on with it",
+                "{target} has the review without {name}, which {}: it is kept private, so only the machine that ran the review can go on with it",
                 if claims.is_empty() {
-                    "a claim about security".to_owned()
+                    "may tell of something private".to_owned()
                 } else {
-                    claims.join(", ")
+                    format!("tells of {}", claims.join(", "))
                 }
             ));
         }

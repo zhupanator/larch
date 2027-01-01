@@ -14,11 +14,13 @@ use super::{
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
-    epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
+    epic_snapshot::{self, TREES, clones, left_by, mapped, named_by, tree},
+    fell_short,
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
     programs::programs,
-    progress, read_optional_file, relocating, repair_children,
+    progress, read_optional_file, relocating,
+    repair_children::{self, is_kept_private},
     review_cli::ReviewClone,
     review_first::child_inputs::description,
     write_atomic,
@@ -38,19 +40,20 @@ use larch_core::{
     implement_epic::{
         epic_check::{Owed, Subject},
         epic_snapshot::{
-            Carried, Change, Pinned, Snapshot, TreePath, carried_by,
+            Carried, Change, Pinned, Snapshot, TreePath, kept_private,
             map::{Interface, Map},
             renamed,
         },
-        forge::RunForge,
+        forge::{ChangeRequest, RunForge},
         going_on::{self, Action, Course, Late, Repaired, boundaries, check_place, late_place},
         grand_driver::Standing,
-        grand_review::Reference,
+        grand_review::{Reference, named},
         landed::{Landed, merged_prs, owed as unrecorded},
+        lift_carry::CarryGit as _,
         phases::{Phase, Position},
         repair_children::{repaired_by, traced},
         settings::Settings,
-        table::StateTable,
+        table::{StateTable, project_of},
     },
     read_optional_text,
     review_engine::{
@@ -74,7 +77,7 @@ use std::{
 /// The work of the job as a whole: what holds it, and its lines.
 pub(super) const CHECKS: &str = "checks";
 /// The folder of what a check reads, in its own.
-const FROZEN: &str = "frozen";
+pub(super) const FROZEN: &str = "frozen";
 /// The decisions that a cycle's log has.
 const DECIDED: &str = "decided.txt";
 /// The commits there.
@@ -158,6 +161,57 @@ pub(super) async fn freeze(
         changes,
         trees: dir.join(TREES),
         moves: kept.moves,
+    })
+}
+
+/// Whether `change`, which merged, is in a branch as it is frozen in `dir`. `None` where
+/// no branch of its project is.
+///
+/// # Errors
+/// The frozen branches are gone, or the commit can't be read.
+pub(super) async fn had_landed(
+    forge: &dyn RunForge,
+    run: &Run,
+    dir: &Path,
+    change: &ChangeRequest,
+) -> Result<Option<bool>, String> {
+    let kept = kept(dir)?.ok_or_else(|| format!("{} is gone", dir.join(PINNED).display()))?;
+    let moves = relocating::moves(run)?;
+    let since = moves.get(kept.moves..);
+    let since = since.ok_or("the run lost a change of name")?;
+    let pinned: Vec<&Pinned> = kept.targets.iter().map(|it| &it.pinned).collect();
+    let clones = clones(forge, pinned.iter().map(|it| it.project.as_str()), since).await;
+    let project = project_of(&change.reference);
+    // One that came in with another PR is there by that one's commit.
+    let landed = landings(run)?;
+    let commit = if landed
+        .get(&change.reference)
+        .is_some_and(|it| it.within.is_some())
+    {
+        let outer = landed.outermost(&change.reference);
+        let last = outer.and_then(|it| it.last.as_ref());
+        last.ok_or_else(|| format!("nobody knows the commits that brought {}", change.reference))?
+    } else {
+        landed::commit_of(change).unwrap_or(&change.head)
+    };
+    in_git(|| {
+        let mut found = None;
+        for pinned in pinned {
+            let now = clones.get(&pinned.project);
+            let (_, now) = now.ok_or("a project's settings were not read")?.as_ref()?;
+            if project != Some(now.as_str()) {
+                continue;
+            }
+            let bare = tree(dir, pinned, &clones)?;
+            let commit = (bare.read(commit)).ok_or_else(|| {
+                format!("the commit {commit} of {} can't be read", change.reference)
+            })?;
+            if BareGit::open(&bare)?.is_ancestor(&commit, pinned.head.as_str())? {
+                return Ok(Some(true));
+            }
+            found = Some(false);
+        }
+        Ok(found)
     })
 }
 
@@ -303,17 +357,23 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
         }
         disagreements.extend(one.disagreements()?);
     }
-    let open = known.review().harms().into_iter().map(|harm| Open {
-        item: harm.defect,
-        severity: harm.severity,
-        why: harm.why,
+    let open = known.review().harms().into_iter().map(|harm| {
+        Ok(Open {
+            item: if harm.private {
+                kept_private(&harm.defect)?
+            } else {
+                harm.defect
+            },
+            severity: harm.severity,
+            why: harm.why,
+        })
     });
     Ok(Left {
         place: place.ok_or_else(|| format!("cycle {cycle} has no round"))?,
         revisions: snapshot.revisions.iter().map(Pinned::revision).collect(),
         repairs: Vec::new(),
         disagreements,
-        open: open.collect(),
+        open: open.collect::<Result<_, String>>()?,
         gaps: Vec::new(),
     })
 }
@@ -502,6 +562,7 @@ impl Known {
             prs: late.to_vec(),
             left: Vec::new(),
             described: BTreeMap::new(),
+            kept: false,
             place,
         };
         let landed = landings(run)?;
@@ -515,6 +576,7 @@ impl Known {
                 works.push((step.as_str(), pr.as_str()));
             }
             subject.left = left(run, &self.table, &landed, &works)?;
+            subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
             subject.described = described(run, &subject.prs)?;
             return Ok(subject);
         };
@@ -532,14 +594,24 @@ impl Known {
             };
             let owed = repaired_by(step).into_iter();
             let owed = owed.filter(|it| !self.moved.contains(it));
-            subject.owed.extend(owed.map(|finding| Owed {
-                finding,
-                step: step.name.clone(),
+            let disputed = fell_short::disputed(run, step)?;
+            subject.owed.extend(owed.map(|finding| {
+                let told = named(&self.read.findings, &finding).and_then(|it| it.told.as_ref());
+                let is_told = told.is_some_and(|it| !it.fell_short.is_empty());
+                Owed {
+                    disputed: disputed.clone().filter(|_| is_told),
+                    finding,
+                    step: step.name.clone(),
+                }
             }));
+            let private = with_forge(&run.epic(), async |forge, _| {
+                is_kept_private(forge, (&run.epic(), Some(run)), (&self.table, step)).await
+            })?;
             subject.repairs.push(Repaired {
                 step: step.name.clone(),
                 prs,
                 boundaries: changed,
+                private,
             });
         }
         let works = subject.repairs.iter();
@@ -557,6 +629,22 @@ impl Known {
     }
 }
 
+/// Whether the review of one of `steps` is kept on this machine.
+pub(super) fn is_any_kept<'a>(
+    run: &Run,
+    steps: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, String> {
+    let (table, epic) = (run.table()?, run.epic());
+    with_forge(&epic, async |forge, _| {
+        for step in steps.into_iter().filter_map(|it| table.get(it)) {
+            if is_kept_private(forge, (&epic, Some(run)), (&table, step)).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 /// What the reviews left of the steps in `works`, each with its PRs.
 pub(super) fn left(
     run: &Run,
@@ -564,18 +652,19 @@ pub(super) fn left(
     landed: &Landed,
     works: &[(&str, &str)],
 ) -> Result<Vec<Carried>, String> {
-    let mut all = Vec::new();
-    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
-        all.extend(carried_by(landing)?);
-    }
     let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
-    all.extend(with_forge(&run.epic(), async |forge, _| {
+    let rest = with_forge(&run.epic(), async |forge, _| {
         let mut rest = Vec::new();
         for step in steps.into_iter().filter_map(|it| table.get(it)) {
             rest.extend(left_by(forge, run, step).await?);
         }
         Ok(rest)
-    })?);
+    })?;
+    let mut all = Vec::new();
+    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
+        all.extend(named_by(run, landing)?);
+    }
+    all.extend(rest);
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));
@@ -613,11 +702,8 @@ pub(super) fn touched(
 ) -> Result<BTreeSet<TreePath>, String> {
     let mut all = BTreeSet::new();
     for pr in prs {
-        let mut landing = landed.get(pr);
         // One that came in with another PR is known by that one's change.
-        while let Some(outer) = landing.and_then(|it| it.within.as_ref()) {
-            landing = landed.get(outer);
-        }
+        let landing = landed.outermost(pr);
         let landing = landing.ok_or_else(|| format!("{pr} has no record of its landing"))?;
         if landing.range().is_none() {
             return Err(format!("nobody knows the commits of {}", landing.pr));

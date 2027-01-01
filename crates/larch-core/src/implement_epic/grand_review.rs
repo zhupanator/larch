@@ -9,7 +9,10 @@
 //! A record never changes once it is posted. What becomes of a finding later is
 //! told in records of its own, which name it by its [`Reference`].
 
-use super::{phases::LIMIT, sorting::record::is_private, table::project_of};
+use super::{
+    epic_snapshot::is_kept_private, fell_short::FellShort, phases::LIMIT,
+    sorting::record::is_private, table::project_of,
+};
 use crate::review_engine::{
     claims::Inventory,
     discussion::{Earlier, Sources},
@@ -66,6 +69,9 @@ pub struct Told {
     /// The condition that a repair has to meet, and the evidence.
     pub due: Due,
     pub repair: Repair,
+    /// What each check said that still found it open. No part of its condition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fell_short: Vec<FellShort>,
 }
 
 /// The repair that was settled on.
@@ -292,6 +298,11 @@ impl Finding {
                 }
             }
             told.due.adds(&one.due);
+            for why in &one.fell_short {
+                if !told.fell_short.contains(why) {
+                    told.fell_short.push(why.clone());
+                }
+            }
         }
         told.due.adds(&new.due);
         told.due.cause = new.due.cause.clone();
@@ -388,15 +399,19 @@ impl Findings {
         }
     }
 
-    /// The record as it may be posted: without the text of what is private, and
-    /// without secrets.
+    /// The record as it may be posted: without the text of what is private, without
+    /// secrets, and without what a check said of a repair. The child's issue has that.
     ///
     /// # Errors
     /// A text whose secrets can't be taken out.
     pub fn public(&self) -> Result<Self, String> {
         let mut own = self.clone();
-        for finding in own.findings.iter_mut().filter(|it| it.private) {
-            finding.told = None;
+        for finding in &mut own.findings {
+            if finding.private {
+                finding.told = None;
+            } else if let Some(told) = &mut finding.told {
+                told.fell_short.clear();
+            }
         }
         public(&own).map_err(|fault| fault.to_string())
     }
@@ -508,6 +523,7 @@ fn derived(defect: &Defect<'_>, sources: &Sources<'_>) -> Result<Told, String> {
         title: title(item, sources).ok_or_else(|| format!("{} has no claim", item.id))?,
         due,
         repair: Repair::of(defect.choice, text),
+        fell_short: Vec::new(),
     })
 }
 
@@ -528,6 +544,7 @@ fn worded(defect: &Defect<'_>, project: &str, locals: Option<&Locals>) -> Option
             evidence: own.evidence.clone(),
         },
         repair: Repair::of(defect.choice, own.repair.clone()),
+        fell_short: Vec::new(),
     })
 }
 
@@ -559,7 +576,7 @@ fn one_defect<'a>(settlement: &'a Settlement, item: &'a Item) -> impl Iterator<I
 ///
 /// # Errors
 /// An earlier defect that wasn't shown, and positions that aren't there.
-pub(super) fn private_item(
+pub fn private_item(
     item: &Item,
     (settlement, sources): (&Settlement, &Sources<'_>),
     known: &[Earlier],
@@ -571,13 +588,19 @@ pub(super) fn private_item(
     if let Some(first) = &item.known {
         let first = (known.iter().find(|it| it.id == *first))
             .ok_or_else(|| format!("{} is {first} come back, which wasn't shown", item.id))?;
-        private |= first.private || repeated_by_security(sources.inventory, &first.claims);
+        private |= first.private || repeated_in_private(sources.inventory, &first.claims);
     }
     Ok(private)
 }
 
-/// Whether what the finders and the negotiators of a round said of `item` is
-/// about security, also what the settlement left out or overruled.
+/// Whether `item` of a round is private.
+///
+/// It is when something that the finders and the negotiators said of it is about
+/// security, also what the settlement left out or overruled, or when an earlier
+/// review handed it on as private.
+///
+/// # Errors
+/// Positions that aren't there.
 fn settled_private(
     item: &Item,
     settlement: &Settlement,
@@ -590,6 +613,9 @@ fn settled_private(
     }
     for claim in &item.claims {
         if let Some(claim) = sources.inventory.claim(&claim.claim) {
+            if claim.kept || claim.carried.iter().any(is_kept_private) {
+                return Ok(true);
+            }
             strings(&json(claim)?, &mut texts);
         }
     }
@@ -625,11 +651,11 @@ fn strings(value: &Value, texts: &mut Vec<String>) {
     }
 }
 
-/// Whether the security specialist raised one of `claims` once more in the same
-/// words: then only `inventory.known` tells it.
-fn repeated_by_security(inventory: &Inventory, claims: &[ClaimRef]) -> bool {
+/// Whether the security specialist, or what is kept on this machine, raised one of
+/// `claims` once more in the same words: then only `inventory.known` tells it.
+fn repeated_in_private(inventory: &Inventory, claims: &[ClaimRef]) -> bool {
     let mut again = inventory.known.iter();
-    again.any(|it| claims.contains(&it.claim) && is_private("", [&it.from]))
+    again.any(|it| claims.contains(&it.claim) && (it.kept || is_private("", [&it.from])))
 }
 
 /// The new defects of a round, which decide on another one. A defect of several
@@ -719,7 +745,7 @@ fn occurrences(
         private |= (findings.flat_map(|it| &it.findings))
             .any(|it| it.private && (it.defect == *id || it.first.as_ref() == Some(id)));
     }
-    private |= (rounds.iter()).any(|(_, it)| repeated_by_security(it.inventory, &claims));
+    private |= (rounds.iter()).any(|(_, it)| repeated_in_private(it.inventory, &claims));
     Ok((claims, private))
 }
 
@@ -745,7 +771,7 @@ pub fn back(
     for item in before.iter().flat_map(|it| &it.items) {
         if repairs(&item.outcome) && item.claims.iter().any(|it| again.contains(&it)) {
             let id = item.known.clone().unwrap_or_else(|| item.id.clone());
-            *all.entry(id).or_default() |= repeated_by_security(claims, &item.claims);
+            *all.entry(id).or_default() |= repeated_in_private(claims, &item.claims);
         }
     }
     all

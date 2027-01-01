@@ -3,7 +3,7 @@
 pub mod review_engine_keeping_tests {
     use super::super::{
         driving::{Brought, CONVERSATION, Ended, Ledger, Work},
-        keeping::{Keeper, REVIEWS, restored},
+        keeping::{Keeper, REVIEWS, Shown, restored},
     };
     use crate::implement_epic_commands::{
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
@@ -156,7 +156,7 @@ pub mod review_engine_keeping_tests {
 
     /// Post what `root` has of the review.
     fn post(forge: &FakeRunForge, runtime: &LarchRuntime, root: &Path) -> Result<(), String> {
-        runtime.block_on(keeper(root).post_all(forge, TARGET, &root.join("step")))
+        runtime.block_on(keeper(root).post_all(forge, TARGET, &root.join("step"), Shown::ToReaders))
     }
 
     /// Post of what `root` has the conversations alone, as a call that is cut off may.

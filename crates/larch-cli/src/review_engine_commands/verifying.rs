@@ -68,6 +68,9 @@ pub struct Check<'a> {
     pub repairs: &'a Repairs,
     /// What the checkers are told of it.
     pub note: &'a str,
+    /// Whether it reads something that is kept on this machine. Nobody can tell then
+    /// which of the new claims came of that, so all of them stay here.
+    pub kept: bool,
 }
 
 /// What a check came to.
@@ -268,7 +271,7 @@ impl Merged<'_> {
             keeper: &keeper,
             panel: self.panel,
         };
-        let found = together(of.place, &checked, &known)?;
+        let found = together(of.place, (&checked, of.kept), &known)?;
         let sorted = match settling.settled(&found, &earlier, calls, tell)? {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(Err(stand)),
@@ -392,6 +395,7 @@ impl Merged<'_> {
             roles: &[GENERIC, PEER],
             repairs: &repairs,
             note: &subject.note(),
+            kept: subject.is_kept(),
         };
         let outcome = match self.settled(&of, true, calls, tell)? {
             Ok((outcome, _)) => outcome,
@@ -426,6 +430,7 @@ impl Merged<'_> {
             roles: &[GENERIC],
             repairs: &subject.repairs(&[])?,
             note: &subject.note(),
+            kept: subject.is_kept(),
         };
         let outcome = match self.check(&of, calls, tell)? {
             Ok(outcome) => outcome,

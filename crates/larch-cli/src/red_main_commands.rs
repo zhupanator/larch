@@ -27,7 +27,7 @@ use larch_core::{
     private_atomic_write, read_live_process_identity,
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
-        enter::{Entered, Entry, RepairForge, enter},
+        enter::{Entered, Entry, RepairForge, enter, is_green},
         land::LandForge,
     },
     validate_process_identity,
@@ -159,14 +159,40 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
         let (_, token) = Sessions::open(&place)?;
         return Ok(answers(project, &token));
     }
-    let gitlab = is_gitlab.then(|| {
-        current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
-    });
-    let place = Place {
-        project: project.to_owned(),
-        gitlab: gitlab.transpose()?,
-    };
+    let place = Place::for_epic(project, is_gitlab)?;
     enter_at(&place, SkillArgument::ImplementEpic, true)
+}
+
+/// Whether the emergency issue `number` of `project` is open.
+///
+/// # Errors
+/// Why that can't be read, as of an issue that is gone or no longer shows itself to
+/// be larch's: that is no proof that anybody closed it.
+pub fn is_open_for_epic(project: &str, is_gitlab: bool, number: u64) -> Result<bool, String> {
+    #[cfg(test)]
+    if let Some(answers) = TEST_OPEN.with_borrow(Clone::clone) {
+        return Ok(answers(number));
+    }
+    let place = Place::for_epic(project, is_gitlab)?;
+    let now = jiff::Timestamp::now().as_second();
+    let issue = place.ask(now, async |repair| repair.issue(number).await)?;
+    let issue =
+        issue.ok_or_else(|| format!("#{number} is no emergency issue of larch any more"))?;
+    Ok(issue.open)
+}
+
+/// Whether the default branch of `project` is green. Claims nothing.
+///
+/// # Errors
+/// Why that can't be read.
+pub fn is_green_for_epic(project: &str, is_gitlab: bool) -> Result<bool, String> {
+    #[cfg(test)]
+    if let Some(answers) = TEST_GREEN.with_borrow(Clone::clone) {
+        return Ok(answers());
+    }
+    let place = Place::for_epic(project, is_gitlab)?;
+    let now = jiff::Timestamp::now().as_second();
+    place.ask(now, async |repair| is_green(repair).await)
 }
 
 /// The emergency issues of the claim.
@@ -188,8 +214,20 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
 #[cfg(test)]
 pub type TestEnter = std::rc::Rc<dyn Fn(&str, &str) -> Entered>;
 
+/// What a test has the forge answer whether the default branch is green.
+#[cfg(test)]
+pub type TestGreen = std::rc::Rc<dyn Fn() -> bool>;
+
+/// What a test has the forge answer whether an issue is open.
+#[cfg(test)]
+pub type TestOpen = std::rc::Rc<dyn Fn(u64) -> bool>;
+
 #[cfg(test)]
 thread_local! {
+    /// Whether a test's default branch is green.
+    pub static TEST_GREEN: std::cell::RefCell<Option<TestGreen>> = const { std::cell::RefCell::new(None) };
+    /// Which emergency issues a test has open.
+    pub static TEST_OPEN: std::cell::RefCell<Option<TestOpen>> = const { std::cell::RefCell::new(None) };
     pub static TEST_ENTER: std::cell::RefCell<Option<TestEnter>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -290,6 +328,17 @@ impl Place {
         );
         let project = project.ok_or("no repository: give --repo owner/name")?;
         Ok(Self { project, gitlab })
+    }
+
+    /// That of a project of a run.
+    fn for_epic(project: &str, is_gitlab: bool) -> Result<Self, String> {
+        let gitlab = is_gitlab.then(|| {
+            current_gitlab_origin().ok_or("the working directory's `origin` is no GitLab remote")
+        });
+        Ok(Self {
+            project: project.to_owned(),
+            gitlab: gitlab.transpose()?,
+        })
     }
 
     /// Ask the forge about the repository, at `now`.

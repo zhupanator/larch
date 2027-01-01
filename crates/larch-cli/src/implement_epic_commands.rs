@@ -34,6 +34,7 @@ mod epic_driver;
 mod epic_resolution;
 mod epic_snapshot;
 pub mod evidence_gate;
+mod fell_short;
 mod finding;
 mod fixing;
 mod gating;
@@ -124,12 +125,15 @@ pub use rows::RowsArgs;
 #[cfg(test)]
 mod tests;
 
-use crate::red_main_commands::{enter_for_epic, session_process};
+use crate::red_main_commands::{
+    enter_for_epic, is_green_for_epic, is_open_for_epic, session_process,
+};
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     already_done,
     ops::RunLists,
     owed_check,
+    repair_children::kept as repair_entries,
     settings::Settings,
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
@@ -2510,7 +2514,15 @@ fn next_steps(run: &Run) -> Verb {
     let is_gitlab = binding::is_gitlab(&run.epic());
     let enter = |project: &str| enter_for_epic(project, is_gitlab);
     let session = session_process().map(drop);
-    red_main::before_steps(run, steps::next(run)?, session, &enter)
+    let is_open = |project: &str, issue: u64| is_open_for_epic(project, is_gitlab, issue);
+    let is_green = |project: &str| is_green_for_epic(project, is_gitlab);
+    red_main::before_steps(
+        run,
+        steps::next(run)?,
+        session,
+        &enter,
+        (&is_open, &is_green),
+    )
 }
 
 #[allow(clippy::too_many_lines)] // One table, a line for each verb.
@@ -2821,6 +2833,7 @@ impl Run {
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
             step.note = already_done::kept(had, step);
+            step.note = repair_entries(had, step);
         }
         Ok(())
     }

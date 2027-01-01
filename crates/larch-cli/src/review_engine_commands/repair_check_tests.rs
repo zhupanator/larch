@@ -3,7 +3,7 @@ mod review_engine_repair_check_tests {
     use super::super::{
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended},
-        keeping::Keeper,
+        keeping::{Keeper, Shown},
         keeping_tests::review_engine_keeping_tests::ledger,
         repair_check::{Asked, check, since},
     };
@@ -930,7 +930,7 @@ mod review_engine_repair_check_tests {
             fs::create_dir_all(step.join("review-1")).expect("a round");
             let repairs = write(&first.repairs).expect("text");
             fs::write(step.join("review-1/repairs-1.json"), &repairs).expect("repairs");
-            let posted = runtime.block_on(mine.post_all(&forge, TARGET, &step));
+            let posted = runtime.block_on(mine.post_all(&forge, TARGET, &step, Shown::ToReaders));
             assert_eq!(posted, Ok(()));
 
             let theirs = keeper(there.path());

@@ -456,8 +456,11 @@ larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests
 larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::two_broken_sessions_logs_go_before_the_runs_own_lines	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_branch_that_turns_red_holds_nothing_on_github	github	3.32 s of processor time; a whole epic with a repair of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_branch_that_turns_red_holds_nothing_on_gitlab	github	3.70 s of processor time; a whole epic with a repair of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_beside_the_last_review_on_github	github	about 4 s of processor time; a whole epic over two sessions, with a repair of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_beside_the_last_review_on_gitlab	github	about 4 s of processor time; a whole epic over two sessions, with a repair of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_session_ends_after_the_repair_of_an_earlier_one	github	a whole epic over three sessions, with a repair of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time

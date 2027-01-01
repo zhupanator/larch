@@ -10,7 +10,7 @@
 //! With a call whose charge can't be recorded, nobody is called.
 
 use super::{
-    OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, child_inputs::lock_file, no_panel,
+    OWNED, Outcome, ReviewFirstArgs, Run, Verb, argument, brief, child_inputs::lock_file, no_panel,
     not_lacking,
 };
 use crate::{
@@ -275,7 +275,7 @@ pub(in crate::implement_epic_commands) fn job_files(dir: &Path) -> Result<Vec<St
 
 /// The one action that goes on from a job under way.
 pub(super) fn wait_line(run: &Run, step: &str, job: &str) -> String {
-    let run = run.dir.display();
+    let run = argument(&run.dir);
     format!(
         "wait {job}\twait --run {run} --step {step} --job {job}\tuntil it no longer says running, then {OWNED} review-first --run {run} --step {step}"
     )
@@ -411,7 +411,7 @@ fn unrecorded(left: &Outstanding, round: u32) -> Option<Vec<String>> {
 fn uncertain_line(prepared: &Prepared<'_>, one: &Lost) -> String {
     one.line(&format!(
         "with `{OWNED} review-first --run {} --step {} --spent {}`",
-        prepared.run.dir.display(),
+        argument(&prepared.run.dir),
         prepared.args.step,
         one.who
     ))

@@ -7,7 +7,7 @@
 //! cargo test -p larch-cli --lib brief` in the checkout writes them again.
 #[cfg(test)]
 mod panel_brief_tests {
-    use super::super::{World, lines, names, without_digest, writes_golden_briefs};
+    use super::super::{World, expanded, lines, names, without_digest, writes_golden_briefs};
     use crate::implement_epic_commands::{BriefArgs, SharedNoteArgs, shared_note, steps};
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -641,6 +641,20 @@ mod panel_brief_tests {
                 "{text}"
             );
         }
+    }
+
+    /// The template has its own quotes, and its `answers:` line no command (#10670).
+    #[test]
+    fn a_fixers_brief_has_its_paths_as_they_are() {
+        let mut world = ready(ForgeKind::GitHub, "");
+        let to = world.scratch().join("it's my run");
+        fs::rename(&world.run.dir, &to).expect("the run's folder");
+        world.run.dir = to;
+        let (_, text) = brief(&world, &Call::new("fixer", "v2/fix.md", None)).expect("fixer");
+        let (text, dir) = (expanded(&text), "<scratch>/it's my run/steps/s1");
+        assert!(text.contains(&format!("--tmpdir \"{dir}\" ")), "{text}");
+        let answers = format!("\nanswers: {dir}/candidate-answers-1.md ");
+        assert!(text.contains(&answers), "{text}");
     }
 
     // Acceptance 6: protocol 1's briefs went with it (#9212): a run pinned

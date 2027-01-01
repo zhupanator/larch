@@ -5,7 +5,7 @@
 //! that the review has left behind changes nothing.
 
 use super::{
-    ReviewFirstArgs,
+    ReviewFirstArgs, argument,
     child_inputs::{Inputs, heads_of},
     child_panel::Round,
 };
@@ -122,7 +122,7 @@ impl Request {
             format!(
                 "accepts {} review-first --run {} --step {} --request {} --answer <file>{clones}",
                 super::OWNED,
-                args.run.display(),
+                argument(&args.run),
                 args.step,
                 self.id
             ),

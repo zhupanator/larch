@@ -8,7 +8,7 @@
 //! says whose it is ([`preparation`]), and a round's first record stands.
 
 use super::{
-    BriefArgs, Outcome, ReviewFirstArgs, Run, Verb,
+    BriefArgs, Outcome, ReviewFirstArgs, Run, Verb, argument,
     binding::with_forge,
     named_step,
     publishing::reserved,

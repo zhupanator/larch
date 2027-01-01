@@ -8,7 +8,7 @@ mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {
     use super::super::{
-        check,
+        ODD_FOLDER, check,
         loop_ledger::loop_ledger_tests::Loop,
         names,
         recovering::recovering_tests::Says,
@@ -18,6 +18,7 @@ pub mod whole_epic_tests {
             panel::{Call, FakePanel},
             scenario_k::install,
         },
+        words as of_shell,
     };
     use super::shown::shown_tests::{
         account, account_turn, failed, hand_back, launch, next, one, then, turn, typed_out,
@@ -48,7 +49,7 @@ pub mod whole_epic_tests {
                 Change as Landing, Snapshot,
                 map::{Judged, inventory},
             },
-            forge::{Branch, DefaultCi, ForgeKind},
+            forge::{Branch, DefaultCi, ForgeKind, RunForge as _},
             grand_driver::{cycle_of, description},
             requests::Request,
             table::{StateTable, Step, StepKind},
@@ -57,6 +58,7 @@ pub mod whole_epic_tests {
             ledger::{Answer, At, Covered, Excluded, Kind as Why, Status},
             subject::Digest,
         },
+        shell_quote,
     };
     use larch_test_support::{CallHook, FakePipeline, RecordedGit, git};
     use regex::Regex;
@@ -165,10 +167,17 @@ pub mod whole_epic_tests {
 
     /// The command line `call` of larch, with its handle put as a real call's is.
     fn by_handle(call: &str) -> Result<Outcome, String> {
-        let words = call.split(' ').map(OsString::from).collect();
+        let words = of_shell(call).expect("a command");
+        let words = words.into_iter().map(OsString::from).collect();
         let words = expand(words).unwrap_or_else(|why| panic!("{call}: {why}"));
         let words = words.iter().map(|it| it.to_str().expect("text"));
         own_turn(&words.collect::<Vec<_>>())
+    }
+
+    /// The command line `call` of larch, as a shell hands it over.
+    fn run(call: &str) -> Result<Outcome, String> {
+        let words = of_shell(call)?;
+        verb(&words.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// The verb of an agent's own turn, which may wait: a clock of its own goes on
@@ -214,7 +223,18 @@ pub mod whole_epic_tests {
             steps: &[(&str, &str, &str)],
             plot: Plot,
         ) -> Self {
-            let looped = Rc::new(Loop::new(kind));
+            Self::over(Loop::new(kind), answers, steps, plot)
+        }
+
+        /// [`Self::answered`], over the loop `looped`.
+        fn over(
+            looped: Loop,
+            answers: &'static str,
+            steps: &[(&str, &str, &str)],
+            plot: Plot,
+        ) -> Self {
+            let looped = Rc::new(looped);
+            let kind = looped.world.forge.kind();
             install(looped.root(), "99.1.0");
             Host::plugin(&looped);
             let n = names(kind);
@@ -357,7 +377,7 @@ pub mod whole_epic_tests {
                     }
                     "record" => {
                         let call = said(&lines, "command ");
-                        verb(&call.split(' ').collect::<Vec<_>>()).expect("recorded");
+                        run(call).expect("recorded");
                     }
                     "judge" => self.judges(name, &lines),
                     // Asked at first, and again once a wake failed.
@@ -365,10 +385,11 @@ pub mod whole_epic_tests {
                         assert_eq!(name, "host");
                         let waits = self.plot.lock().expect("the plot").waits;
                         let said = if waits { "no" } else { "yes" };
-                        let form = format!("{said} session --run {} ", self.host.dir());
-                        let words = lines.iter().find_map(|it| it.strip_prefix(&form));
-                        let words: Vec<_> = words.expect("an answer").split(' ').collect();
-                        lines = self.host.call(&words);
+                        let line = lines.iter().find_map(|it| it.strip_prefix(said));
+                        let line = format!("then {}", line.expect("an answer").trim_start());
+                        let words = then(&self.host.dir(), &[line], &[]).expect("an answer");
+                        lines =
+                            (self.host).call(&words.iter().map(String::as_str).collect::<Vec<_>>());
                         continue;
                     }
                     _ => panic!("{lines:?}"),
@@ -399,7 +420,7 @@ pub mod whole_epic_tests {
         pub fn by_the_text(&self, form: &str, given: &[(&str, &str)]) -> Vec<String> {
             let text = self.text();
             assert!(text.contains(&format!("`{form}`")), "no `{form}`");
-            let dir = self.host.dir();
+            let dir = shell_quote(&self.host.dir());
             let mut call = form
                 .replace("<handle>", &self.handle)
                 .replace("<run>", &dir);
@@ -425,7 +446,7 @@ pub mod whole_epic_tests {
             }
             if name == "continuation" {
                 let call = said(lines, "command ");
-                let done = verb(&call.split(' ').collect::<Vec<_>>()).expect("read");
+                let done = run(call).expect("read");
                 println!("{}", done.lines.join("\n"));
                 return;
             }
@@ -588,7 +609,7 @@ pub mod whole_epic_tests {
             if !is_new && self.is_lost(key) {
                 let given = [("<what the host answered>", "no such agent")];
                 let words = failed(&self.host.dir(), lines, &given).expect("the answer");
-                return self.host.call(&words);
+                return (self.host).call(&words.iter().map(String::as_str).collect::<Vec<_>>());
             }
             let answer = then(&self.host.dir(), lines, &[("<its id>", &id)]).expect("the answer");
             assert_eq!(answer, ["--started", name, "--agent", &id]);
@@ -817,18 +838,14 @@ pub mod whole_epic_tests {
                 "<the clone of the change>",
                 &change.own.display().to_string(),
             );
-            let words: Vec<&str> = call.split(' ').collect();
-            let at = words
-                .iter()
-                .position(|it| *it == "review-first")
-                .expect("the verb");
-            self.reviews(&words[at..]);
+            self.reviews(&of_shell(&call).expect("a command"));
             self.hands_back(step, (turn, asked), &self.pr(change), Some(request));
         }
 
         /// The owner's call of `review-first`.
-        fn reviews(&self, words: &[&str]) {
-            let ImplementEpicCommand::ReviewFirst(args) = parsed(words) else {
+        fn reviews(&self, words: &[String]) {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let ImplementEpicCommand::ReviewFirst(args) = parsed(&words) else {
                 panic!("{words:?}");
             };
             let root = self.host.root.clone();
@@ -891,11 +908,12 @@ pub mod whole_epic_tests {
             // The call that its brief shows.
             let brief = self.briefs.borrow()[step].clone();
             let shown = brief.split('`').find(|it| it.starts_with("review-first "));
-            let call = (shown.expect("the call").replace("<run>", &self.host.dir()))
-                .replace("<PRs>", &pr)
-                .replace("<clone>", &change.own.display().to_string());
-            let words: Vec<&str> = call.split(' ').collect();
-            self.reviews(&words);
+            let call = (shown
+                .expect("the call")
+                .replace("<run>", &shell_quote(&self.host.dir())))
+            .replace("<PRs>", &pr)
+            .replace("<clone>", &change.own.display().to_string());
+            self.reviews(&of_shell(&call).expect("a command"));
             self.hands_back(step, (turn, asked), &pr, None);
         }
 
@@ -1547,17 +1565,16 @@ pub mod whole_epic_tests {
         }
     }
 
-    /// Run an epic of `steps` to its closing: what was done, in order.
-    fn closed(kind: ForgeKind, steps: &[(&str, &str, &str)], plot: Plot) -> Vec<String> {
-        at_its_end(kind, steps, plot).1
-    }
-
+    /// Run an epic of `steps` to its closing: the run, and what was done, in order.
     fn at_its_end(
         kind: ForgeKind,
         steps: &[(&str, &str, &str)],
         plot: Plot,
     ) -> (Whole, Vec<String>) {
-        let whole = Whole::new(kind, steps, plot);
+        ends(Whole::new(kind, steps, plot))
+    }
+
+    fn ends(whole: Whole) -> (Whole, Vec<String>) {
         let lines = whole.goes();
         assert_eq!(lines[0], "action end phase-done", "{lines:?}");
         whole.finishes();
@@ -1589,7 +1606,8 @@ pub mod whole_epic_tests {
         a_clean_epic(ForgeKind::GitLab);
     }
 
-    /// A finding in the child's review, and one in the epic's own.
+    /// A finding in the child's review, and one in the epic's own. The run is in a folder
+    /// whose name a shell would take apart, and which reads like a round (#10670).
     fn a_finding_of_each_level(kind: ForgeKind) {
         let plot = Plot {
             finds: vec![
@@ -1598,7 +1616,9 @@ pub mod whole_epic_tests {
             ],
             ..Plot::default()
         };
-        let calls = closed(kind, &[("s1", names(kind).app, "")], plot);
+        let looped = Loop::in_folder(kind, ODD_FOLDER);
+        let steps = [("s1", names(kind).app, "")];
+        let (_, calls) = ends(Whole::over(looped, "whole_epic", &steps, plot));
         assert_eq!(did(&calls, "repair s1"), 1, "{calls:?}");
         assert_eq!(did(&calls, "land "), 2);
         assert_eq!(did(&calls, "check @repairs-1 "), 2);

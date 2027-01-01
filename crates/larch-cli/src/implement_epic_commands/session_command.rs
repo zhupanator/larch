@@ -12,6 +12,7 @@
 use super::{
     COUNTED_FILE, HostMode, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, SessionArgs, Verb,
     advancing::{left_by, live_jobs, long_check},
+    argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
     cleaning, debugging, dispatch, handles,
@@ -29,8 +30,9 @@ use super::{
     },
     revision::SUPERSEDED,
     session_requests::{
-        Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count, dir_of, of_any,
-        operation_of, red_project, repaired, requests_of, save, save_operation, unused_briefs,
+        ANY_PROJECT, Evidence, FAILED_STARTS, RED, RED_AT_START, SKILL, UNPREPARED, back, count,
+        dir_of, of_any, operation_of, red_project, repaired, requests_of, save, save_operation,
+        unused_briefs,
     },
     steps,
     watching::{self, AgentEnd, mtime, price_now},
@@ -57,6 +59,7 @@ use larch_core::{
         watch::{Event, look},
     },
     review_engine::subject::Digest,
+    shell_quote,
 };
 use std::{
     cell::RefCell,
@@ -187,7 +190,8 @@ struct View {
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
     broken: BTreeMap<String, String>,
-    /// The projects that an agent of no request of this run repairs.
+    /// The projects, or [`ANY_PROJECT`], that an agent of no request of this run repairs,
+    /// or may.
     red: Vec<String>,
     /// The steps whose next request can't be prepared or given.
     failed: Vec<String>,
@@ -350,6 +354,11 @@ impl Driver<'_> {
 
     fn run_dir(&self) -> String {
         self.run.dir.display().to_string()
+    }
+
+    /// The run's directory in a command that is printed.
+    fn run_argument(&self) -> String {
+        argument(&self.run.dir)
     }
 
     fn dir(&self, step: &str) -> PathBuf {
@@ -748,6 +757,17 @@ impl Driver<'_> {
                 view.red.push(project);
             }
         }
+        for (project, is_at_work) in evidence.repaired_before() {
+            let name = format!("red-main:{project}");
+            let why = "an agent of an earlier session may still repair it";
+            // What nobody can tell, the operator is asked about, which no wait ends.
+            if *is_at_work {
+                view.hold(&name, why);
+            } else {
+                view.stop(&name, why);
+            }
+            view.red.push(project.clone());
+        }
         Ok(())
     }
 
@@ -873,7 +893,7 @@ impl Driver<'_> {
             && !request.reply_asked
         {
             let reply = self.run.dir.join(format!("reply-{step}.md"));
-            let run = self.run_dir();
+            let (run, argued) = (self.run_argument(), argument(&reply));
             let reply = reply.display();
             let act = Act::new(
                 Kind::Record,
@@ -882,7 +902,7 @@ impl Driver<'_> {
                 vec![
                     format!("why its agent ended with no {}", request.expects),
                     format!("write its reply unchanged to {reply}"),
-                    format!("command record --run {run} --step {step} --reply {reply}"),
+                    format!("command record --run {run} --step {step} --reply {argued}"),
                 ],
             );
             return Ok(Some(("ended with no result".to_owned(), Some(act))));
@@ -992,7 +1012,7 @@ impl Driver<'_> {
 
     /// What the session decides once the chore `operation` has ended.
     fn chore_act(&self, operation: &Operation, dir: &Path, then: String) -> Result<Act, String> {
-        let (run, step) = (self.run_dir(), &operation.step);
+        let (run, step) = (self.run_argument(), &operation.step);
         let mut lines = if chore_done(dir, operation)? {
             vec![
                 format!("why the actions of {step} are done: does its issue's Done-when hold?"),
@@ -1165,14 +1185,14 @@ impl Driver<'_> {
             "Request {} is due. Do what this prints: \"{}/scripts/larch.sh\" implement-epic owner-turn --run {} --step {}",
             request.name(),
             self.ports.root,
-            self.run_dir(),
+            self.run_argument(),
             request.step
         );
         vec![format!("agent {agent}"), format!("say {say}")]
     }
 
     fn answers(&self, request: &Request) -> [String; 2] {
-        let (run, name) = (self.run_dir(), request.name());
+        let (run, name) = (self.run_argument(), request.name());
         [
             format!("then session --run {run} --started {name} --agent <its id>"),
             self.failed_line(&name),
@@ -1181,12 +1201,12 @@ impl Driver<'_> {
 
     /// What the session answers once it has done what `name` asks for.
     fn done_line(&self, name: &str) -> String {
-        format!("then session --run {} --done {name}", self.run_dir())
+        format!("then session --run {} --done {name}", self.run_argument())
     }
 
     /// What it answers when the host's call for `name` failed.
     fn failed_line(&self, name: &str) -> String {
-        let run = self.run_dir();
+        let run = self.run_argument();
         format!("or session --run {run} --failed {name} --why <what the host answered>")
     }
 
@@ -1205,7 +1225,7 @@ impl Driver<'_> {
         let waits = older_waiting(dir)?;
         if !waits.is_empty() {
             let key = Digest::of(&waits.join("\n"));
-            let run = self.run_dir();
+            let run = self.run_argument();
             let mut lines = vec![
                 "why the review found older defects, and their filing waits for you".to_owned(),
             ];
@@ -1476,7 +1496,7 @@ impl Driver<'_> {
 
     /// Ask how this host reaches an owner that has nothing left to do.
     fn host_act(&self) -> Act {
-        let session = format!("session --run {}", self.run_dir());
+        let session = format!("session --run {}", self.run_argument());
         let lines = vec![
             "why a step keeps one owner: can you message an agent whose turn has ended, so that it goes on in its conversation?".to_owned(),
             format!("yes {session} --host wakes"),
@@ -1499,10 +1519,13 @@ impl Driver<'_> {
         if !given || self.run.exists(CONTINUATION_READ) {
             return Ok(None);
         }
-        let run = self.run_dir();
+        let run = self.run_argument();
         let command = file.map_or_else(
             || format!("command continuation-read --run {run}"),
-            |file| format!("command continuation-read --run {run} --file {file}"),
+            |file| {
+                let file = shell_quote(&file);
+                format!("command continuation-read --run {run} --file {file}")
+            },
         );
         let lines = vec![
             "why an earlier session, or the operator, left it: act on each `entry` by its state"
@@ -1561,6 +1584,11 @@ impl Driver<'_> {
         let dir = self.dir(RED);
         let mut requests = requests_of(&dir)?;
         let mut held = view.red.clone();
+        let may_be_repaired = |project: &String| {
+            view.red
+                .iter()
+                .any(|own| own == project || own == ANY_PROJECT)
+        };
         for request in requests.iter_mut().filter(|request| request.is_open()) {
             let key = red_project(request);
             if request.given.is_none() {
@@ -1575,6 +1603,10 @@ impl Driver<'_> {
         }
         for (key, project, issues) in red {
             if held.contains(&key) {
+                continue;
+            }
+            if may_be_repaired(&key) {
+                held.push(key);
                 continue;
             }
             let failed = tries_of(self.run, &key)?;
@@ -1639,7 +1671,7 @@ impl Driver<'_> {
             format!("why nobody looks whether a default branch is red: {why}"),
             format!(
                 "then {ENV_LARCH_CLAUDE_PID}=\"$PPID\" session --run {}",
-                self.run_dir()
+                self.run_argument()
             ),
         ];
         Act::new(Kind::Judge, "red-main", "unasked", lines)
@@ -1654,7 +1686,7 @@ impl Driver<'_> {
             ),
             format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
             format!("write {project} on a line of its own at the end of {run}/red-main-left"),
-            format!("then session --run {run}"),
+            format!("then session --run {}", self.run_argument()),
         ];
         Act::new(Kind::Judge, "red-main", &format!("{project} {made}"), lines)
     }
@@ -1680,7 +1712,7 @@ impl Driver<'_> {
     fn checkpoint_act(&self, why: &str) -> Act {
         // Each count that grew is owed a checkpoint of its own.
         let key = format!("{why} {:?}", modified(&self.run.dir.join(COUNTED_FILE)));
-        let command = format!("command checkpoint --run {}", self.run_dir());
+        let command = format!("command checkpoint --run {}", self.run_argument());
         let lines = vec![format!("why {why}"), command];
         Act::new(Kind::Record, "checkpoint", &key, lines)
     }

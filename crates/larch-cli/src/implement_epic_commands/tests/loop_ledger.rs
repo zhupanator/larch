@@ -65,6 +65,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     pub(in crate::implement_epic_commands::tests) struct Loop {
         pub(in crate::implement_epic_commands::tests) world: World,
         root: tempfile::TempDir,
+        /// The folder of its scratch directory.
+        folder: &'static str,
         pub(in crate::implement_epic_commands::tests) transcript: PathBuf,
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
         /// `--parent-context` of each `loop-start` (#9915).
@@ -80,6 +82,14 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
 
         pub(in crate::implement_epic_commands::tests) fn new(kind: ForgeKind) -> Self {
+            Self::in_folder(kind, "s")
+        }
+
+        /// [`Self::new`], with its scratch directory at `folder`.
+        pub(in crate::implement_epic_commands::tests) fn in_folder(
+            kind: ForgeKind,
+            folder: &'static str,
+        ) -> Self {
             let epic = names(kind).epic;
             let world = World::new(kind, epic);
             world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
@@ -101,6 +111,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             Self {
                 world,
                 root,
+                folder,
                 transcript,
                 epic,
                 parent: RefCell::new(None),
@@ -109,7 +120,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
 
         pub(in crate::implement_epic_commands::tests) fn scratch(&self) -> PathBuf {
-            self.world.scratch().join("s")
+            self.world.scratch().join(self.folder)
         }
 
         pub(in crate::implement_epic_commands::tests) fn dir(&self) -> PathBuf {

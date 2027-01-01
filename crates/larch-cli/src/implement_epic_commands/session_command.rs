@@ -2743,11 +2743,14 @@ impl Driver<'_> {
             });
             failures += usize::from(fails);
         }
-        // A red that another session's job found has no job to read here: one is started
-        // below, which gives the check's result again.
-        let is_red = state == "red" && next > 1;
-        if is_red || fails {
-            let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
+        if state == "red" || fails {
+            let see = if state == "red" {
+                owed_checks::diagnosis(self.run, &dir, (project, commit))
+                    .map_or_else(|why| why, |path| path.display().to_string())
+            } else {
+                last
+            };
+            let mut act = Act::judge(step, &format!("{line} {state}: see {see}"));
             if state == "red"
                 && let Some(issues) = known
             {

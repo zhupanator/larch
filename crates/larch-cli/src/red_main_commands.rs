@@ -31,7 +31,7 @@ use larch_core::{
     red_main::{
         claim::{Me, Seen, Skill, short_hash},
         enter::{Entered, Entry, RepairForge, enter, is_green},
-        land::LandForge,
+        land::{LandForge, Own, replace_agent},
     },
     validate_process_identity,
 };
@@ -48,6 +48,8 @@ use std::{
 
 /// The attempts of runs that this machine has dealt with.
 const REPORTED_FILE: &str = "reported.json";
+/// Stands for the agent of a repair while it was taken from one and no other has it.
+const NOBODY: &str = "-";
 /// Between two looks of a wait.
 const WAIT_SECONDS: u64 = 60;
 /// The most failures that the answer names.
@@ -70,6 +72,9 @@ pub struct EnterArguments {
     /// The repository as owner/name; the one of this directory by default.
     #[arg(long)]
     repo: Option<String>,
+    /// The agent that repairs, by the name that `/implement-epic` gave it.
+    #[arg(long)]
+    repair: Option<String>,
     /// The skill that asks.
     #[arg(long, value_enum)]
     skill: SkillArgument,
@@ -162,6 +167,53 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
     enter_at(&place, SkillArgument::ImplementEpic, true)
 }
 
+/// Give the repair of `project` to the agent that names itself `repair`. No command of
+/// another one is answered as the owner's from now on.
+///
+/// # Errors
+/// The session's file can't be written.
+pub fn give_to_agent(project: &str, is_gitlab: bool, repair: &str) -> Result<(), String> {
+    let (sessions, token) = Sessions::open(&Place::for_epic(project, is_gitlab)?)?;
+    sessions.give_to(&token, repair)
+}
+
+/// Take the repair of `project` from its agent `repair`, which has ended.
+///
+/// # Errors
+/// The session's file can't be read or removed.
+pub fn take_from_agent(project: &str, is_gitlab: bool, repair: &str) -> Result<(), String> {
+    let (sessions, token) = Sessions::open(&Place::for_epic(project, is_gitlab)?)?;
+    sessions.take_from(&token, repair)
+}
+
+/// Take the repair of `project` from its agent `repair`, which fell silent, and have it
+/// made anew. Whether that is done; else a merge that it asked for is waited for.
+///
+/// # Errors
+/// Why nothing is known, or the session's file can't be written.
+pub fn replace_agent_for_epic(
+    project: &str,
+    is_gitlab: bool,
+    repair: &str,
+) -> Result<bool, String> {
+    let place = Place::for_epic(project, is_gitlab)?;
+    let (sessions, token) = Sessions::open(&place)?;
+    let own = Own {
+        token: &token,
+        now: jiff::Timestamp::now().as_second(),
+        waited: 0,
+    };
+    // First: it never gets to know the new branch, also after a stop in between.
+    sessions.give_to(&token, NOBODY)?;
+    let is_done = place.ask(own.now, async |forge| {
+        replace_agent(forge, forge, own).await
+    });
+    if is_done != Ok(true) {
+        sessions.give_to(&token, repair)?;
+    }
+    is_done
+}
+
 /// Whether the emergency issue `number` of `project` is open.
 ///
 /// # Errors
@@ -195,8 +247,24 @@ pub fn issues(entered: &Entered) -> Vec<String> {
         .collect()
 }
 
+/// The repository that a command names, the sessions of this machine there, and the
+/// token of this one.
+fn opened(repo: Option<&str>) -> Result<(Place, Sessions, String), String> {
+    let place = Place::of(repo)?;
+    let (sessions, token) = Sessions::open(&place)?;
+    Ok((place, sessions, token))
+}
+
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
-    let place = Place::of(arguments.repo.as_deref())?;
+    let (place, sessions, token) = opened(arguments.repo.as_deref())?;
+    let repair = arguments.repair.as_deref();
+    // The agent that lost the repair asks for `/implement-epic`.
+    if repair.is_none() && !matches!(arguments.skill, SkillArgument::ImplementEpic) {
+        sessions.take_from(&token, NOBODY)?;
+    }
+    if !sessions.serves(&token, repair)? {
+        return Ok(Entered::new(Entry::Claimed, None, None));
+    }
     enter_at(&place, arguments.skill, arguments.may_merge)
 }
 
@@ -490,6 +558,42 @@ impl Sessions {
         self.write(REPORTED_FILE, &text)
     }
 
+    /// The file with the agent that `/implement-epic` gave the repair of the session
+    /// with `token` to.
+    fn agent_file(&self, token: &str) -> PathBuf {
+        self.directory.join(format!("{token}.d")).join("agent")
+    }
+
+    fn agent(&self, token: &str) -> Result<Option<String>, String> {
+        match fs::read_to_string(self.agent_file(token)) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("who repairs can't be read: {error}")),
+        }
+    }
+
+    /// Whether the caller that names itself `repair` may act on the repair of the
+    /// session with `token`. While an agent has it, nobody else may, and one that has
+    /// it no more never may.
+    fn serves(&self, token: &str, repair: Option<&str>) -> Result<bool, String> {
+        Ok(self.agent(token)?.as_deref() == repair)
+    }
+
+    fn give_to(&self, token: &str, repair: &str) -> Result<(), String> {
+        let directory = self.directory.join(format!("{token}.d"));
+        make_private(&directory)?;
+        private_atomic_write(&self.agent_file(token), repair, &directory)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Take the repair from `repair`, if it has it.
+    fn take_from(&self, token: &str, repair: &str) -> Result<(), String> {
+        if self.agent(token)?.as_deref() == Some(repair) {
+            larch_adapters::remove_file_if_present(&self.agent_file(token))?;
+        }
+        Ok(())
+    }
+
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
         make_private(&self.directory)?;
         private_atomic_write(&self.directory.join(name), text, &self.directory)
@@ -507,7 +611,7 @@ fn make_private(directory: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sessions, answer, live, wait};
+    use super::{NOBODY, Sessions, answer, live, wait};
     use larch_core::red_main::{
         claim::{Seen, short_hash},
         enter::{Entered, Entry},
@@ -546,6 +650,27 @@ mod tests {
         sessions.clean(one, None);
         assert!(!file.exists() && sessions.directory.join(token).exists());
         assert_eq!((live(one, ""), live(one, "0")), (None, None));
+    }
+
+    #[test]
+    fn one_agent_at_most_has_the_repair() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("r"),
+        };
+        let who = [None, Some("1-5"), Some("2-9")];
+        let served = || who.map(|own| sessions.serves("t", own).expect("read"));
+        assert_eq!(served(), [true, false, false]);
+        sessions.give_to("t", "1-5").expect("given");
+        assert_eq!(served(), [false, true, false]);
+        sessions.give_to("t", NOBODY).expect("taken");
+        assert_eq!(served(), [false; 3]);
+        sessions.give_to("t", "2-9").expect("given");
+        // The end of the first takes nothing from the second.
+        sessions.take_from("t", "1-5").expect("no change");
+        assert_eq!(served(), [false, false, true]);
+        sessions.take_from("t", "2-9").expect("taken");
+        assert_eq!(served(), [true, false, false]);
     }
 
     #[test]

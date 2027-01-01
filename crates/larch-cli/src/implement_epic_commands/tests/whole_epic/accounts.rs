@@ -130,7 +130,11 @@ mod accounts_tests {
                 let last = u32::try_from(attempts.len()).expect("a number");
                 assert_eq!(attempts, (1..=last).collect::<Vec<_>>(), "{duty}");
             }
-            let charged: Amount = rows.iter().map(|it| it.cost).sum();
+            let mut charged: Amount = rows.iter().map(|it| it.cost).sum();
+            // With a session whose last costs are lost, all of it is a least sum (#10696).
+            if spent.since.is_some() {
+                charged = charged.lacking();
+            }
             assert_eq!(spent.total(), charged, "{spent:?}");
             launches.len()
         }

@@ -153,7 +153,8 @@ mod lasting_tests {
             .expect("loop-start");
         let since = format!("incomplete from session {lost} on");
         let spend: Vec<&str> = value(&begun, "spend").split('\t').collect();
-        assert!(spend[0].starts_with('≥'), "{spend:?}");
+        // It had published none of its costs.
+        assert_eq!(spend[0], "?");
         assert_eq!(spend.last(), Some(&since.as_str()));
 
         let id = (2, value(&begun, "id"));

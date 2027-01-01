@@ -8,6 +8,7 @@ mod repair_children_tests {
         names,
     };
     use crate::implement_epic_commands::{
+        Run,
         checkpoint::{composed, state_to_write},
         epic_snapshot::folder,
         progress::begin,
@@ -1047,6 +1048,14 @@ mod repair_children_tests {
         }
     }
 
+    /// A step's directory that can't be read, or `false` for the superuser, who reads all.
+    fn unreadable_step(run: &Run) -> bool {
+        let other = run.dir.join("steps/other");
+        fs::create_dir_all(&other).expect("step");
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).expect("mode");
+        fs::read_dir(&other).is_err()
+    }
+
     /// Nobody can tell where the repair's issue, or a step's directory, can't be read: the
     /// words are withheld, and the project isn't the reason.
     #[test]
@@ -1063,15 +1072,8 @@ mod repair_children_tests {
                 let forge = &rounds.epic.world.forge;
                 let had = forge.state().issues.remove(&issue).is_some();
                 assert!(had, "{issue}");
-            } else {
-                let other = run.dir.join("steps/other");
-                fs::create_dir_all(&other).expect("step");
-                let closed = fs::Permissions::from_mode(0o000);
-                fs::set_permissions(&other, closed).expect("mode");
-                if fs::read_dir(&other).is_ok() {
-                    // The superuser reads all.
-                    continue;
-                }
+            } else if !unreadable_step(run) {
+                continue;
             }
             let body = rounds.composed();
             assert!(body.contains(WHAT_PRIVATE), "{body}");
@@ -1080,14 +1082,23 @@ mod repair_children_tests {
     }
 
     /// The description has room for the fixed words of a private repair and for no more:
-    /// both checks before the filing measure those.
+    /// both checks before the filing measure those. So they do of a public one while the
+    /// records can't be read.
     #[test]
-    fn a_private_repair_is_measured_by_the_words_that_are_written() {
+    fn a_withheld_repair_is_measured_by_the_words_that_are_written() {
+        measured_by_what_is_written(true);
+        measured_by_what_is_written(false);
+    }
+
+    fn measured_by_what_is_written(is_private: bool) {
         let kind = ForgeKind::GitHub;
         let n = names(kind);
-        let mut secret = some(1, 8, &[]);
-        secret[0].private = true;
-        let rounds = Rounds::new(kind, secret, Vec::new());
+        let mut found = some(1, 8, &[]);
+        found[0].private = is_private;
+        let rounds = Rounds::new(kind, found, Vec::new());
+        if !is_private && !unreadable_step(&rounds.epic.world.run) {
+            return;
+        }
         let of = [1, 2, 3, 4, 5, 6, 7, 8];
         let one = [group(
             &format!("1 in {}", n.app),
@@ -1113,6 +1124,9 @@ mod repair_children_tests {
         fill(most - (whole - limit));
         rounds.answer(&one).expect("filed");
         assert_eq!(rounds.created().len(), 1);
+        let body = rounds.composed();
+        assert!(body.contains(WHAT_PRIVATE), "{body}");
+        assert!(body.len() <= limit, "{} {limit}", body.len());
     }
 
     /// #10683: the check for room knows from its caller what isn't filed yet.

@@ -159,7 +159,8 @@ impl<'a> Readers<'a> {
             // Nobody is to read what is said of a private finding's repair.
             let new = step.issue.as_ref().and_then(|it| self.unfiled.get(it));
             let private = match &files {
-                _ if new.is_some() => Ok(new == Some(&true)),
+                // Where the files can't be read, its words are withheld once it is filed.
+                _ if new.is_some() => Ok(new == Some(&true) || files.is_err()),
                 Ok(files) => {
                     let of = (self.epic.as_str(), run, files);
                     is_one_kept_private(self.forge, of, (&state.table, step)).await

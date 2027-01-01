@@ -686,7 +686,7 @@ impl<'a> Round<'a> {
         mut lines: Vec<String>,
     ) -> Result<(Outcome, bool), String> {
         let round = u32::from(self.place.round);
-        let newest = newest_job(&self.dir, round)?;
+        let (newest, next) = newest_job(&self.dir, round)?;
         if args.spent.is_empty()
             && let Some(number) = newest
             && let Some(told) = tell(&self.dir, &format!("first-{round}-{number}"))?
@@ -697,7 +697,7 @@ impl<'a> Round<'a> {
             lines.push("again: run the same review-first once what the lines above say is put right: it calls only who still owes an answer".to_owned());
             return Ok((Outcome::with_code(lines, told.code), false));
         }
-        let job = format!("first-{round}-{}", newest.map_or(1, |number| number + 1));
+        let job = format!("first-{round}-{next}");
         let run = self.run.dir.display().to_string();
         let words = [
             &format!("{root}/scripts/larch.sh"),

@@ -146,10 +146,10 @@ fn tell(run: &Run, line: &str) -> Result<(), String> {
 
 /// What was decided or given up of no step, by this loop's sessions.
 fn of_no_step(run: &Run) -> Result<String, String> {
-    match loop_of(run) {
-        Some(dir) => super::granting::read_ledger(&dir.join(OF_NO_STEP)),
-        None => run.read_kept(ALONE),
-    }
+    loop_of(run).map_or_else(
+        || run.read_kept(ALONE),
+        |dir| super::granting::read_ledger(&dir.join(OF_NO_STEP)),
+    )
 }
 
 /// [`tell`] `line`, which is of no step, and keep it for the loop's later sessions.
@@ -430,10 +430,10 @@ pub(super) fn paused_for_long(
         if by != person || now - seconds(last) > WENT_ON {
             continue;
         }
-        let pauses = paused.contains(name);
-        let last = if pauses { now } else { seconds(last) };
+        let goes_on = paused.contains(name);
+        let last = if goes_on { now } else { seconds(last) };
         let _ = writeln!(kept, "{person}\t{name}\t{since}\t{last}");
-        if pauses {
+        if goes_on {
             of.insert(name);
             long &= now - seconds(since) >= MOST_PAUSED;
         }
@@ -682,9 +682,11 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
         deciding::of_question(&row.reference, &row.holds)
     });
     // An answer comes first: with one on record nothing is done.
-    let settled = |by: &str, first: &dyn Fn() -> Result<(), String>| match &row {
-        Some(row) => withdraw_after(&run, row, by, first).map_err(refused),
-        None => first().map_err(refused),
+    let settled = |by: &str, first: &dyn Fn() -> Result<(), String>| {
+        let done = row
+            .as_ref()
+            .map_or_else(first, |row| withdraw_after(&run, row, by, first));
+        done.map_err(refused)
     };
     let Some(choice) = &args.decision else {
         check_note(&why).map_err(refused)?;

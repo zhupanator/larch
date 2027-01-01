@@ -369,7 +369,7 @@ pub(super) mod deciding_alone_tests {
     /// The same words of two steps hold both.
     #[test]
     fn each_step_that_meets_an_outage_waits() {
-        KINDS.into_iter().for_each(|kind| {
+        for kind in KINDS {
             let host = Host::new(kind, &[("a", ""), ("b", ""), ("c", "")]).begun();
             for step in ["a", "b", "b"] {
                 let down = "escalate infra the forge is down";
@@ -377,7 +377,7 @@ pub(super) mod deciding_alone_tests {
             }
             assert_eq!(questions(&host), 2);
             assert_eq!(host.next(), "start c.1");
-        });
+        }
     }
 
     /// What only failed to be read is read again; an access that lacks is a person's.

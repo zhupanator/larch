@@ -8,7 +8,7 @@ use super::{
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, instructions, outcomes, progress,
+    Run, debugging, instructions, outcomes, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -387,6 +387,10 @@ impl Driver<'_> {
                 "and {more} more in the epic's waiting list and state"
             ));
         }
+        // The debugger's. A record that can't be read keeps no session from ending.
+        report.extend(debugging::left_lines(self.run).unwrap_or_else(|why| {
+            vec![format!("larch bugs that can't be read: {}", one_line(&why))]
+        }));
         for line in report {
             let _ = writeln!(text, "{}", one_line(&line));
         }

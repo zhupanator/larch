@@ -14,7 +14,7 @@ use super::{
     advancing::{left_by, live_jobs, long_check},
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, dispatch, handles,
+    cleaning, debugging, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -69,6 +69,9 @@ use std::{
 const LOCK: &str = ".session.lock";
 /// The key of the action that asks for an ended agent's reply.
 const REPLY: &str = "reply";
+/// What the name of the action begins with that hands a bug of larch to the
+/// debugger, before the bug's entry.
+const NOTICE: &str = "notice:";
 mod ending;
 mod grand;
 pub(super) mod phases;
@@ -104,6 +107,8 @@ enum Kind {
     Start,
     Wake,
     Stop,
+    /// A message to an agent that nothing waits for.
+    Send,
     Record,
     Judge,
     Wait,
@@ -117,6 +122,7 @@ impl Kind {
             Self::Start => "start",
             Self::Wake => "wake",
             Self::Stop => "stop",
+            Self::Send => "send",
             Self::Record => "record",
             Self::Judge => "judge",
             Self::Wait => "wait",
@@ -132,7 +138,7 @@ impl Kind {
     /// What the session's own model is woken for by it.
     const fn reason(self) -> Reason {
         match self {
-            Self::Confirm | Self::Start | Self::Wake | Self::Stop => Reason::Host,
+            Self::Confirm | Self::Start | Self::Wake | Self::Stop | Self::Send => Reason::Host,
             Self::Record => Reason::Record,
             Self::Judge | Self::End => Reason::Judgment,
             Self::Wait => Reason::Wait,
@@ -365,7 +371,18 @@ impl Driver<'_> {
             return one_owner::keep_mode(self.run, mode);
         }
         if let Some(name) = &args.done {
+            if let Some(entry) = name.strip_prefix(NOTICE) {
+                return debugging::pass_on(self.run, &[entry.to_owned()]).map(drop);
+            }
             return self.recorded(name);
+        }
+        if args
+            .failed
+            .as_ref()
+            .is_some_and(|it| it.starts_with(NOTICE))
+        {
+            // It stays unsent, so the hand-back tells of it.
+            return Ok(());
         }
         let Some(name) = args.started.as_ref().or(args.failed.as_ref()) else {
             return Ok(());
@@ -649,6 +666,7 @@ impl Driver<'_> {
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
         view.acts.extend(self.inbox());
+        view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
             view.acts.push(Act::judge("red-main", &why));
         }
@@ -1203,6 +1221,26 @@ impl Driver<'_> {
         let name = if open { "unmatched" } else { "inbox" };
         let lines = lines.iter().map(|line| format!("line {}", one_line(line)));
         Some(Act::new(Kind::Judge, name, &key, lines.collect()))
+    }
+
+    /// The bugs of larch that the debugger isn't told of yet. They hold nothing.
+    fn notices(&self) -> Vec<Act> {
+        let due = match debugging::due(self.run) {
+            Ok(due) => due,
+            Err(why) => return vec![Act::judge("debugger", &why)],
+        };
+        let run = self.run_dir();
+        let act = |[entry, mark, text]: [String; 3]| {
+            let name = format!("{NOTICE}{entry}");
+            let lines = vec![
+                "agent main".to_owned(),
+                format!("say {}", one_line(&text)),
+                format!("then session --run {run} --done {name}"),
+                format!("or session --run {run} --failed {name} --why <what the host answered>"),
+            ];
+            Act::new(Kind::Send, &name, &mark, lines)
+        };
+        due.into_iter().map(act).collect()
     }
 }
 
@@ -2127,6 +2165,7 @@ impl Driver<'_> {
             view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
                 (Kind::Confirm, _) => 0,
                 (_, "state" | "inbox" | "continuation" | "red-main") => 1,
+                (Kind::Send, _) => 1,
                 (Kind::Start, name) if name.starts_with(RED) => 1,
                 (Kind::Start | Kind::Wake, _) => 2,
                 (Kind::Stop, _) => 3,
@@ -2167,6 +2206,11 @@ impl Driver<'_> {
         let reason = act.kind.reason();
         if act.kind == Kind::Record && act.key.ends_with(&format!(" {REPLY}")) {
             self.reply_asked(&act.name)?;
+        }
+        if act.kind == Kind::Send
+            && let Some(entry) = act.name.strip_prefix(NOTICE)
+        {
+            debugging::handed_over(self.run, entry)?;
         }
         if matches!(reason, Reason::Host | Reason::Wait) {
             count(self.run, self.pace, (ACTION, act.kind.as_str(), &act.name))?;

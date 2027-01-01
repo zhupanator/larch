@@ -6,11 +6,14 @@
 //! notice of each to pass on. An entry stays open until it names its issue,
 //! and the hand-back repeats the open and the unsent ones. What a session
 //! that broke off left goes to the next one.
+//! Where a command drives the session, it hands each notice over by itself
+//! (#10663).
 //! A run with no debugger never comes here.
 
 use super::{
     AnomalyArgs, Outcome, Run, Verb,
     binding::Pace,
+    bindings,
     granting::read_ledger,
     ledger::{RUN_TSV, ledger, read_pairs, refuse_unread, run_root_dirs},
     operator_answers::{LedgerLock, hold_ledger},
@@ -20,6 +23,7 @@ use larch_core::implement_epic::{
     found::anomaly_entry,
     ledger::BROKEN,
     looping::NOTICE_LINES,
+    protocol,
     records::{Anomaly, parse_anomalies},
     reread::forget,
     table::{is_issue_ref, one_line},
@@ -33,6 +37,8 @@ use std::{
 /// The file of the loop directory that holds the id of each session started
 /// for a debugger, one a line.
 const DEBUGGED: &str = "debugged";
+/// What the session of a debugged run reads where a command drives it.
+const RULES: &str = "skills/implement-epic/references/v3/debugged.md";
 /// The published entries `A<n>`, and the private ones `P<n>`, which no
 /// checkpoint reads.
 const PUBLIC: &str = "anomalies.md";
@@ -95,13 +101,25 @@ pub fn debugged(run: &Run) -> Result<bool, String> {
 }
 
 /// `start-run`'s lines past the run's own: what an earlier session left, and
-/// `debugged` when a debugger started this one.
+/// `debugged` when a debugger started this one. Where a command drives the
+/// session, whose text knows of no debugger, the line names the rules.
 ///
 /// # Errors
-/// As [`debugged`].
+/// As [`debugged`], and without the plugin's root.
 pub fn start_lines(run: &Run) -> Result<Vec<String>, String> {
     let mut lines = super::recovering::start_lines(run);
-    lines.extend(debugged(run)?.then(|| "debugged".to_owned()));
+    if !debugged(run)? {
+        return Ok(lines);
+    }
+    if !protocol::drives_session(run.protocol()?) {
+        lines.push("debugged".to_owned());
+        return Ok(lines);
+    }
+    let root = bindings::env("CLAUDE_PLUGIN_ROOT")
+        .ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+    lines.push(format!(
+        "debugged: read {root}/{RULES} whole before anything else"
+    ));
     Ok(lines)
 }
 
@@ -523,13 +541,23 @@ pub const fn reports(args: &AnomalyArgs) -> bool {
 /// hand-back, in at most [`NOTICE_LINES`] lines. Past that many, notices
 /// share a line. One that an earlier session's hand-back held is not in it.
 fn open_lines(run: &Run) -> Result<Vec<String>, String> {
+    let lines = left_lines(run)?;
+    Ok(if lines.is_empty() {
+        vec!["open none".to_owned()]
+    } else {
+        lines
+    })
+}
+
+/// [`open_lines`], none where nothing is open.
+///
+/// # Errors
+/// Fails on a record that can't be read or written.
+pub fn left_lines(run: &Run) -> Result<Vec<String>, String> {
     let left: Vec<Notice> = notices(run)?
         .into_iter()
         .filter(|notice| !notice.handed && (notice.filed == OPEN || !notice.passed))
         .collect();
-    if left.is_empty() {
-        return Ok(vec!["open none".to_owned()]);
-    }
     let mut lines = vec![Vec::new(); left.len().min(NOTICE_LINES)];
     let shared = lines.len();
     for (index, notice) in left.iter().enumerate() {
@@ -603,11 +631,38 @@ pub fn watched(run: &Run) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// `inbox`'s lines: each waiting notice, whole.
+/// The notices that the `session` command has yet to hand over, each with its
+/// name, what tells it from the same one before it came to block, and its text.
+///
+/// # Errors
+/// Fails on a record that can't be read.
+pub fn due(run: &Run) -> Result<Vec<[String; 3]>, String> {
+    let waiting = waiting(run)?.into_iter().filter(|notice| !notice.shown);
+    Ok(waiting
+        .map(|notice| [notice.name, notice.mark, notice.text])
+        .collect())
+}
+
+/// Note that the `session` command hands over the notice `name`: it does so
+/// once, whatever becomes of it.
+///
+/// # Errors
+/// Fails on a record that can't be read or written.
+pub fn handed_over(run: &Run, name: &str) -> Result<(), String> {
+    let waiting = waiting(run)?;
+    let notice = waiting.iter().find(|notice| notice.name == name);
+    notice.map_or(Ok(()), |notice| note(run, notice, SHOWN))
+}
+
+/// `inbox`'s lines: each waiting notice, whole. None where the `session`
+/// command hands them over.
 ///
 /// # Errors
 /// Fails on a record that can't be read or written.
 pub fn inbox_lines(run: &Run) -> Result<Vec<String>, String> {
+    if protocol::drives_session(run.protocol()?) {
+        return Ok(Vec::new());
+    }
     let waiting = waiting(run)?;
     for notice in waiting.iter().filter(|notice| !notice.shown) {
         note(run, notice, SHOWN)?;
@@ -717,6 +772,7 @@ mod tests {
         note_session(&looped, id).expect("noted");
         let run = Run { dir };
         run.write("epic", "o/r#1\n").expect("epic");
+        run.write("protocol", "2\n").expect("protocol");
         run.write("session", "4 key-4\n").expect("session");
         run.write(RUN_TSV, &format!("loop\t{}\n", looped.display()))
             .expect("run.tsv");
@@ -867,6 +923,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("run");
         let made = Run { dir };
         made.write("epic", "o/r#1\n").expect("epic");
+        made.write("protocol", "2\n").expect("protocol");
         made.write("session", &format!("{n} key-{n}\n"))
             .expect("session");
         made.write(

@@ -22,7 +22,7 @@ use super::{
     operator_answers::pending,
     replying::{jobs_of_drivers, modified, stop_step_jobs, swept},
     round_files::CARRIED,
-    session_requests::{RED, dir_of, last_request, never_given, requests_of},
+    session_requests::{dir_of, last_request, never_given, requests_of},
     waitlist::ask_once,
     watching::{
         AgentEnd, QUIET_SECONDS, SessionAgent, agent_by_id, agents_of_session, run_transcript,
@@ -1233,16 +1233,14 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
     Ok((steps, holds.iter().map(Hold::line).collect()))
 }
 
-/// The steps of [`held`], and [`RED`] while an agent of an earlier session may still
-/// repair a red default branch: such an agent has no step.
+/// Whether an agent of an earlier session may still repair a red default branch: such
+/// an agent has no step.
 ///
 /// # Errors
 /// As [`held`].
-pub(super) fn held_with_red(run: &Run) -> Result<BTreeSet<String>, String> {
+pub(super) fn may_repair(run: &Run) -> Result<bool, String> {
     let holds = all_holds(run)?;
-    let has_red = holds.iter().any(|hold| hold.any && hold.kind.agent());
-    let steps = holds.into_iter().flat_map(|hold| hold.steps);
-    Ok(steps.chain(has_red.then(|| RED.to_owned())).collect())
+    Ok(holds.iter().any(|hold| hold.any && hold.kind.agent()))
 }
 
 /// The `recovering` lines `start-run` prints, or why they can't be read.

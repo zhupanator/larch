@@ -524,8 +524,8 @@ fn ask<T>(
                 return Ok(answer.map_or(End::Failed, End::Answered));
             }
             // Each failed call is on record.
-            Ended::Failed(_) => {}
-            Ended::Out(Out::Unavailable(why)) => miss(&dir, &call, &why)?,
+            Ended::Failed(_) | Ended::Refused(_) => {}
+            Ended::Out(Out::Unavailable(why)) => miss(&dir, &call, &why, false)?,
             Ended::SignedOut | Ended::Out(Out::SignedOut) => {
                 return Ok(End::Halted(Sorted::SignedOut(call.reviewer)));
             }

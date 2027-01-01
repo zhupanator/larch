@@ -6,12 +6,21 @@
 //! conversations, so another session, here or elsewhere, goes on with it. Two duties
 //! never wait: a judge's claims go on undecided, and a child goes on without its
 //! proposer.
+//!
+//! A reviewer whose answers are refused is not out, and time doesn't help it (#10657).
+//! Once those of everybody who may do a work were refused, each has one more set of
+//! attempts, at once. After that the work is given up until the next job, which a
+//! person's answer or a new start brings.
 
-use super::driving::change;
+use super::driving::{CONVERSATION, change, written};
 use jiff::Timestamp;
 use larch_core::{
     implement_epic::parse_utc,
-    review_engine::{call::CallId, conversation::Conversation, subject::Party},
+    review_engine::{
+        call::CallId,
+        conversation::{Conversation, Refused},
+        subject::Party,
+    },
 };
 use std::path::PathBuf;
 
@@ -58,14 +67,24 @@ impl Waits<'_> {
     ) -> Result<(T, bool), String> {
         let began = (self.now)();
         let mut told = None;
-        // One that a job before waited for is tried at once.
-        self.renew()?;
+        // One that a job before waited for, or gave up, is tried at once.
+        self.each(|conversation| {
+            conversation.renew();
+            conversation.take_up(self.holds);
+        })?;
         loop {
             let stood = goes()?;
             if !is_outage(&stood) {
                 return Ok((stood, false));
             }
-            // What was answered and still lacks something is no outage.
+            if self.ask_again()? {
+                if (self.stops)() {
+                    return Ok((stood, true));
+                }
+                continue;
+            }
+            // What was answered and still lacks something is no outage, nor is what was
+            // refused again.
             let Some((who, since)) = self.out()? else {
                 return Ok((stood, false));
             };
@@ -88,9 +107,17 @@ impl Waits<'_> {
                 stirred = (self.stirs)()?;
             }
             if !stirred {
-                self.renew()?;
+                self.each(Conversation::renew)?;
             }
         }
+    }
+
+    /// Give their one more set of attempts to those whose answers were refused.
+    /// Whether there is one.
+    fn ask_again(&self) -> Result<bool, String> {
+        let mut any = false;
+        self.each(|conversation| any |= conversation.ask_again(self.holds))?;
+        Ok(any)
     }
 
     /// Who is out, put on record as waited for, and since when. A conversation that
@@ -118,11 +145,68 @@ impl Waits<'_> {
         Ok(since.map(|since| (who, since)))
     }
 
-    fn renew(&self) -> Result<(), String> {
+    fn each(&self, mut act: impl FnMut(&mut Conversation)) -> Result<(), String> {
         for dir in (self.conversations)()? {
             // As in `out`.
-            let _ = change(&dir, Conversation::renew);
+            let _ = change(&dir, &mut act);
         }
         Ok(())
     }
+}
+
+/// A work that was given up: who gave only answers that were refused, and the
+/// directory with these and the reasons.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GivenUp {
+    pub who: Vec<Party>,
+    pub dir: PathBuf,
+    /// Whether the operator was asked about it.
+    pub asked: bool,
+}
+
+/// What of the work that `holds` the review was given up, in the directories
+/// `conversations`. One that can't be read is told by the work that needs it.
+#[must_use]
+pub fn given_up(conversations: Vec<PathBuf>, holds: &dyn Fn(&CallId) -> bool) -> Vec<GivenUp> {
+    let mut all = Vec::new();
+    for dir in conversations {
+        let Ok(Some(conversation)) = written::<Conversation>(&dir.join(CONVERSATION)) else {
+            continue;
+        };
+        let own = conversation.given_up();
+        let own: Vec<_> = own.into_iter().filter(|it| holds(&it.call)).collect();
+        if !own.is_empty() {
+            let mut who: Vec<Party> = own.iter().map(|it| it.call.reviewer.clone()).collect();
+            who.sort();
+            who.dedup();
+            all.push(GivenUp {
+                who,
+                asked: own.iter().all(|it| it.refused == Some(Refused::Asked)),
+                dir,
+            });
+        }
+    }
+    all
+}
+
+/// Record that the operator was asked about each of `all`.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub fn told(all: &[GivenUp]) -> Result<(), String> {
+    (all.iter()).try_for_each(|one| change(&one.dir, Conversation::told))
+}
+
+/// The question for the operator about `all`, in the work `what`. It can be shown on the
+/// epic, so it quotes no answer and no reason.
+#[must_use]
+pub fn question(what: &str, all: &[GivenUp]) -> String {
+    let each = all.iter().map(|one| {
+        let who: Vec<String> = one.who.iter().map(ToString::to_string).collect();
+        format!("{} ({})", who.join(" and "), one.dir.display())
+    });
+    format!(
+        "{what} can't go on: each answer was refused for its form or content, also after new attempts, of {}. The folder has the answers, and the reasons in {CONVERSATION}. Shall they be asked again?",
+        each.collect::<Vec<_>>().join("; ")
+    )
 }

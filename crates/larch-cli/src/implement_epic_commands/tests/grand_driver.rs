@@ -733,6 +733,33 @@ mod grand_driver_tests {
         assert_eq!(host.jobs(), [FIRST, SECOND]);
     }
 
+    /// #10657: a round whose reviewers gave only answers that were refused has the
+    /// operator asked. The session's word that they answered makes the job again.
+    #[test]
+    fn a_round_that_was_given_up_has_the_operator_asked() {
+        let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
+        freeze(&host);
+        assert_eq!(host.next(), "wait -");
+        let mut stand = Standing::held("no independent reviewer answered", Vec::new());
+        stand.ask = Some("round 1 can't go on. Shall they be asked again?".to_owned());
+        keep(&host.run, &dir(&host.run, 1), "round-1", stand).expect("kept");
+        host.end_job(FIRST, 1);
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], format!("action judge {FIRST}"));
+        let asks = lines
+            .iter()
+            .find(|it| it.contains("waiting-add "))
+            .expect("a question");
+        let call = asks.split_once("by: ").expect("a call").1;
+        let (words, why) = call.split_once(" --why ").expect("why");
+        let words = words.split(' ').chain(["--why", why.trim_matches('"')]);
+        verb(&words.collect::<Vec<_>>()).expect("the question");
+        let rows = host.run.waiting().expect("rows");
+        assert!(rows[0].holds.is_empty() && rows[0].why.starts_with("round 1 can't"));
+        assert_eq!(host.after(&["--done", FIRST]), "wait -");
+        assert_eq!(host.jobs(), [FIRST, SECOND]);
+    }
+
     /// Acceptance 6: its handle runs no verb that writes a state.
     #[test]
     fn a_drivers_handle_runs_its_one_verb() {

@@ -40,6 +40,9 @@ pub const fn attempts(call: &CallId) -> u32 {
 /// waits for it: it isn't out.
 pub const SPENT: &str = "it has no attempt left at this";
 
+/// Why one is [`Missed`] that may not stand in. Nobody waits for it either.
+pub const TAKES_PART: &str = "it takes part in this review already";
+
 /// Which of its [`ATTEMPTS`] the attempt number `attempt` is. The numbers go on
 /// where an outage gave a reviewer new ones.
 #[must_use]
@@ -158,6 +161,33 @@ pub struct Missed {
     /// Set once a review waited because nobody who may do this work could be called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outage: Option<Outage>,
+    /// Set once its answers were refused, all those that it had attempts for (#10657).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// How far it is with a reviewer that answers, and whose answers are refused. Time
+/// doesn't repair them, so nobody waits for it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Refused {
+    /// Its attempts are used up.
+    Once,
+    /// It has one more set of them, which counts from this number of
+    /// [`Conversation::calls`] on.
+    Again { from: usize },
+    /// The answers of that set were refused too. Nobody asks it again before a person
+    /// says so or a new job begins.
+    Twice,
+    /// The operator was asked.
+    Asked,
+}
+
+impl Missed {
+    /// Whether it can't be called, as far as anybody knows.
+    const fn is_out(&self) -> bool {
+        matches!(self.refused, None | Some(Refused::Again { .. }))
+    }
 }
 
 /// That a review waits for a reviewer. It uses up no attempt for good.
@@ -718,17 +748,23 @@ impl Conversation {
         Charge::Known(usage)
     }
 
-    /// Record that the reviewer of `call` is out at that work, and `why`. Of
-    /// several reasons the last one stands.
+    /// Record that the reviewer of `call` gave no answer to that work, and `why`:
+    /// its answers were `refused`, or else it is out. Of several reasons the last one
+    /// stands.
     ///
     /// # Errors
     /// Refuses a call of another conversation.
-    pub fn miss(&mut self, call: &CallId, why: &str) -> Result<(), String> {
+    pub fn miss(&mut self, call: &CallId, why: &str, refused: bool) -> Result<(), String> {
         if ConversationId::of(call) != self.id {
             return Err(format!("{call} is no call of {}", self.id));
         }
         let before = self.missed.iter().find(|it| it.call == *call);
         let outage = before.and_then(|it| it.outage.clone());
+        let refused = match (before.and_then(|it| it.refused), refused) {
+            (None, true) => Some(Refused::Once),
+            (Some(Refused::Again { .. }), true) => Some(Refused::Twice),
+            (before, _) => before,
+        };
         self.missed.retain(|it| it.call != *call);
         self.missed.push(Missed {
             call: call.clone(),
@@ -738,21 +774,91 @@ impl Conversation {
                 renewed: None,
                 ..it
             }),
+            refused,
         });
         Ok(())
     }
 
-    /// Who is out at work that has no answer, and has no new attempts at it. A judge
-    /// is never waited for: its claims go on undecided (contract 7).
+    /// Who gave no answer to work that still has none. A judge is never waited for: its
+    /// claims go on undecided (contract 7).
+    fn unanswered(&self) -> impl Iterator<Item = &Missed> {
+        self.missed.iter().filter(|it| {
+            !matches!(it.call.duty, Duty::Sort | Duty::Join)
+                && ![SPENT, TAKES_PART].contains(&it.why.as_str())
+                && self.answered_by(&it.call).is_none()
+        })
+    }
+
+    /// Who is out at work that has no answer, and has no new attempts at it.
     #[must_use]
     pub fn outages(&self) -> Vec<&Missed> {
         let waits = |it: &&Missed| {
-            !matches!(it.call.duty, Duty::Sort | Duty::Join)
-                && it.why != SPENT
-                && (it.outage.as_ref()).is_none_or(|outage| outage.renewed.is_none())
-                && self.answered_by(&it.call).is_none()
+            it.is_out() && (it.outage.as_ref()).is_none_or(|outage| outage.renewed.is_none())
         };
-        self.missed.iter().filter(waits).collect()
+        self.unanswered().filter(waits).collect()
+    }
+
+    /// Whose answers were refused at work that has none, where nobody who may do that
+    /// work is out.
+    fn refusals(&self) -> impl Iterator<Item = &Missed> {
+        self.unanswered().filter(|it| {
+            let mut all = self.unanswered();
+            !all.any(|other| other.is_out() && same_work(&other.call, &it.call))
+        })
+    }
+
+    /// Those of them whose one more set of attempts was refused too, as far as their
+    /// whole work is given up.
+    #[must_use]
+    pub fn given_up(&self) -> Vec<&Missed> {
+        let once = |it: &Missed| it.refused == Some(Refused::Once);
+        self.refusals()
+            .filter(|it| {
+                let mut all = self.refusals();
+                !all.any(|other| once(other) && same_work(&other.call, &it.call))
+            })
+            .collect()
+    }
+
+    /// Give one more set of attempts to each whose answers were refused, as far as its
+    /// work `holds` the review and nobody who may do it is out. Each goes on in a new
+    /// session. Whether there is one.
+    pub fn ask_again(&mut self, holds: impl Fn(&CallId) -> bool) -> bool {
+        let once = self
+            .refusals()
+            .filter(|it| it.refused == Some(Refused::Once) && holds(&it.call));
+        let once: Vec<CallId> = once.map(|it| it.call.clone()).collect();
+        self.afresh(&once);
+        !once.is_empty()
+    }
+
+    /// The same for work that was given up: a person has said so, or a new job begins.
+    pub fn take_up(&mut self, holds: impl Fn(&CallId) -> bool) {
+        let all = self.given_up().into_iter().map(|it| it.call.clone());
+        let all: Vec<CallId> = all.filter(holds).collect();
+        self.afresh(&all);
+    }
+
+    fn afresh(&mut self, whose: &[CallId]) {
+        let from = self.calls.len();
+        for one in self.missed.iter_mut().filter(|it| whose.contains(&it.call)) {
+            one.refused = Some(Refused::Again { from });
+        }
+        for one in self.generations.iter_mut().filter(|it| it.lost.is_none()) {
+            if whose.iter().any(|it| it.reviewer == one.by) {
+                one.lost = Some("its answers were refused".to_owned());
+            }
+        }
+    }
+
+    /// Record that the operator was asked about the work that was given up.
+    pub fn told(&mut self) {
+        let all: Vec<CallId> = (self.given_up().into_iter())
+            .map(|it| it.call.clone())
+            .collect();
+        for one in self.missed.iter_mut().filter(|it| all.contains(&it.call)) {
+            one.refused = Some(Refused::Asked);
+        }
     }
 
     /// Record at the time `at` that the review waits for the reviewers in `out`, some
@@ -779,7 +885,7 @@ impl Conversation {
         }
     }
 
-    /// Whether the reviewer of `id` was out at that work and has new attempts.
+    /// Whether the reviewer of `id` gave no answer to that work and has new attempts.
     #[must_use]
     pub fn is_renewed(&self, id: &CallId) -> bool {
         self.renewed(id).is_some()
@@ -788,12 +894,18 @@ impl Conversation {
     fn renewed(&self, id: &CallId) -> Option<usize> {
         (self.missed.iter())
             .find(|it| it.call.reviewer == id.reviewer && same_work(&it.call, id))
-            .and_then(|it| it.outage.as_ref()?.renewed)
+            .and_then(|it| {
+                let again = match it.refused {
+                    Some(Refused::Again { from }) => Some(from),
+                    _ => None,
+                };
+                again.max(it.outage.as_ref().and_then(|outage| outage.renewed))
+            })
     }
 
     /// The number of the last attempt that the reviewer of `id` has at that work, by
-    /// `most` where fewer than its [`attempts`] are left. Those from before an outage
-    /// don't count.
+    /// `most` where fewer than its [`attempts`] are left. Those from before
+    /// it got new ones don't count.
     #[must_use]
     pub fn limit(&self, id: &CallId, most: u32) -> u32 {
         let before = &self.calls[..self.renewed(id).unwrap_or(0)];
@@ -803,16 +915,40 @@ impl Conversation {
     }
 
     /// Why the answer of the attempt before `id` could not be read, if that is
-    /// what ended it.
+    /// what ended it. In the one more set of a reviewer whose answers were refused, all
+    /// the reasons at that work, whoever answered.
     #[must_use]
-    pub fn refused_before(&self, id: &CallId) -> Option<&str> {
-        let before = (self.calls.iter())
-            .rfind(|call| same_work(&call.id, id) && call.id.attempt + 1 == id.attempt)?;
-        match &before.state {
+    pub fn refused_before(&self, id: &CallId) -> Option<String> {
+        let why = |call: &Call| match &call.state {
             State::Ended {
                 end: End::Refused { why },
-            } => Some(why),
+            } => Some(why.clone()),
             _ => None,
+        };
+        let work = || self.calls.iter().filter(|call| same_work(&call.id, id));
+        let mut own = self.missed.iter().filter(|it| same_work(&it.call, id));
+        let again = own.any(|it| {
+            it.call.reviewer == id.reviewer && matches!(it.refused, Some(Refused::Again { .. }))
+        });
+        if !again {
+            return why(work().rfind(|call| call.id.attempt + 1 == id.attempt)?);
+        }
+        let mut all: Vec<String> = Vec::new();
+        for one in work().filter_map(why) {
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+        (!all.is_empty()).then(|| all.join("; and another one: "))
+    }
+
+    /// How the last attempt of the reviewer of `id` at that work ended.
+    #[must_use]
+    pub fn last_end(&self, id: &CallId) -> Option<&End> {
+        let own = |call: &&Call| call.id.reviewer == id.reviewer && same_work(&call.id, id);
+        match &self.calls.iter().rfind(own)?.state {
+            State::Ended { end } => Some(end),
+            State::Planned | State::Started => None,
         }
     }
 

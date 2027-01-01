@@ -382,6 +382,10 @@ impl Operation<'_> {
             let agreed = Ending::Agreed(lines.collect());
             return Ok(Some(Halt::Ends(known.outside.take().unwrap_or(agreed))));
         }
+        if matches!(stand, Stand::Refused(_)) {
+            // Its answer has this step advance again, and that the work asked for again.
+            child_panel::asked_operator(self.run, &made.step)?;
+        }
         Ok(Some(Halt::Ends(held_up(&looked, stand))))
     }
 }
@@ -412,7 +416,9 @@ fn held_up(looked: &Looked, stand: &Stand) -> Ending {
     }
     let last = lines.last().map_or("", String::as_str);
     match stand {
-        Stand::Unread(why) => Ending::Escalate(format!("infra {}", one_line(why))),
+        Stand::Refused(why) | Stand::Unread(why) => {
+            Ending::Escalate(format!("infra {}", one_line(why)))
+        }
         // Whether such a call was spent is a judgment, so an owner makes it.
         Stand::Uncertain(_) => {
             let calls = lines.iter().filter(|line| line.starts_with("uncertain "));

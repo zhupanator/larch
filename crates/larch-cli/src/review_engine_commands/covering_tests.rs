@@ -584,7 +584,7 @@ mod review_engine_covering_tests {
             let looks = at.windows(2).map(|it| it[1] - it[0]).collect();
             let told = told.into_inner();
             let ended = ended.map(|(covered, waits)| {
-                assert_eq!(waits, is_outage(&covered));
+                assert!(!waits || is_outage(&covered));
                 covered
             });
             (ended, Waited { looks, told })
@@ -646,12 +646,71 @@ mod review_engine_covering_tests {
         assert!(waited.told[0].ends_with(" 1970-01-01T00:00:00Z"));
     }
 
+    /// #10657: all answers are refused, and time repairs none. Each of the two has one
+    /// more set of attempts at once, in a new session that is told of every reason. Then
+    /// nobody asks by itself, and the next job gives one more.
+    #[test]
+    fn refused_answers_are_not_asked_for_again_and_again() {
+        use Does::{Answers, Mumbles};
+        const REFUSED: &[Does] = &[Mumbles; 4];
+        for duty in [Duty::Search, Duty::Position, Duty::Check] {
+            let (child, work) = (Child::new(), call(ROLE, 2, duty));
+            // The first job ends before the new attempts, and the next one makes them.
+            let (_, waited) = child.waits(&work, 0, &[REFUSED]);
+            assert_eq!((waited.looks.len(), waited.told.len()), (0, 0));
+            let third = CallId {
+                attempt: 3,
+                ..work.clone()
+            };
+            let told = child.conversation_of(&work).refused_before(&third);
+            assert_eq!(told.as_deref(), Some("it is empty"));
+            let (ended, waited) = child.waits(&work, 9, &[REFUSED, &[], &[]]);
+            assert_eq!(missing(&ended).len(), 2);
+            assert_eq!((waited.looks.len(), waited.told.len()), (0, 0));
+            let began = |at: usize| child.launched.borrow()[at].2;
+            assert_eq!([began(4), began(5), began(6)], [Began::Lost; 3]);
+            let conversation = child.conversation_of(&work);
+            assert_eq!(conversation.given_up().len(), 2);
+            assert_eq!(conversation.outages(), Vec::<&_>::new());
+            let (ended, _) = child.waits(&work, 99, &[&[Mumbles, Mumbles, Mumbles, Answers]]);
+            assert_eq!(by(&ended).0, STAND_IN);
+            assert_eq!(child.conversation_of(&work).given_up(), Vec::<&_>::new());
+        }
+    }
+
+    /// #10657: one is out and the other's answers are refused. The review waits for the
+    /// one that is out, and asks the other no more meanwhile.
+    #[test]
+    fn a_mixture_waits_for_the_one_that_is_out() {
+        use Does::{Answers, Fails, Mumbles};
+        let out: &[Does] = &[Fails; 2];
+        let work = call(ROLE, 1, Duty::Check);
+        for (first, who) in [
+            ([Fails, Fails, Mumbles, Mumbles], ROLE),
+            ([Mumbles, Mumbles, Fails, Fails], STAND_IN),
+            ([Mumbles, Fails, Mumbles, Mumbles], ROLE),
+        ] {
+            let child = Child::new();
+            let (ended, waited) = child.waits(&work, 0, &[&first, out, out, &[Answers]]);
+            assert_eq!(by(&ended).0, who);
+            assert_eq!(waited.looks, [60, 60, 120]);
+            assert_eq!(waited.told, [format!("{who} 1970-01-01T00:00:00Z")]);
+            // It is back, and its answers are refused too.
+            let child = Child::new();
+            let looks: [&[Does]; 4] = [&first, &[Mumbles; 2], &[Mumbles; 4], &[]];
+            let (ended, waited) = child.waits(&work, 0, &looks);
+            assert_eq!(missing(&ended).len(), 2);
+            assert_eq!(waited.looks, [60, 0]);
+            assert_eq!(child.conversation_of(&work).given_up().len(), 2);
+        }
+    }
+
     /// A judge that is out is never waited for (contract 7).
     #[test]
     fn a_judge_is_not_waited_for() {
         let work = call("child-judge", 1, Duty::Sort);
         let mut conversation = Conversation::new(&work);
-        conversation.miss(&work, "gone").expect("missed");
+        conversation.miss(&work, "gone", false).expect("missed");
         assert_eq!(conversation.outages(), Vec::<&_>::new());
     }
 }

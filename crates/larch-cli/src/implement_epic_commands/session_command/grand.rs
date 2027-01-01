@@ -18,7 +18,7 @@ use crate::implement_epic_commands::{
 use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     brief::prompt_line,
-    grand_driver::{self, ASSIGNED, ROLE, cycle_of, description},
+    grand_driver::{self, ASSIGNED, ROLE, Standing, cycle_of, description},
     requests::{Back, Cause, Channel, Due, How, Launch, OPERATION_FILE, Operation, Request},
     table::one_line,
     watch::{Deadline, Event, LateStep, Owner, deadline_minutes, look},
@@ -327,7 +327,7 @@ impl Driver<'_> {
             if held.is_some() || !ended {
                 let why = held.map_or("its job broke off", String::as_str);
                 view.acts
-                    .push(self.held_act(cycle, (dir, &operation), why, &stand.uncertain));
+                    .push(self.held_act(cycle, (dir, &operation), why, &stand));
                 return Ok(Some(why.to_owned()));
             }
             remove_file_if_present(&dir.join(OPERATION_FILE))?;
@@ -365,7 +365,7 @@ impl Driver<'_> {
         cycle: u8,
         (dir, operation): (&Path, &Operation),
         why: &str,
-        uncertain: &[larch_core::review_engine::conversation::Launched],
+        stand: &Standing,
     ) -> Act {
         let (run, name, verb) = (self.run_dir(), operation.name(), &operation.verb);
         let mut lines = vec![format!("why the review is held: {}", one_line(why))];
@@ -378,7 +378,13 @@ impl Driver<'_> {
                 "command {verb} --run {run} --cycle {cycle} --without <issue> '<why>', for an issue that no longer exists or has nothing to do with the epic"
             ));
         }
-        lines.extend(uncertain.iter().map(|one| {
+        lines.extend(stand.ask.iter().map(|ask| {
+            format!(
+                "ask the operator first, by: waiting-add --run {run} --kind question --holds - --why \"{}\"",
+                one_line(ask)
+            )
+        }));
+        lines.extend(stand.uncertain.iter().map(|one| {
             format!(
                 "command {verb} --run {run} --lost \"{one}\", once you know that it doesn't run: it then counts as a failed attempt"
             )
@@ -390,7 +396,7 @@ impl Driver<'_> {
             ));
         }
         lines.push(format!(
-            "then session --run {run} --done {name}, once that is put right: it goes on from the records"
+            "then session --run {run} --done {name}, once that is put right or answered: it goes on from the records"
         ));
         Act::new(Kind::Judge, &name, "-", lines)
     }

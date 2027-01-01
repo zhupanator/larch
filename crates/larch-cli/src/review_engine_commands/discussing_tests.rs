@@ -1003,6 +1003,48 @@ mod review_engine_discussing_tests {
         round.settled();
     }
 
+    /// #10657: a negotiator and its stand-in give only answers that are refused, also
+    /// where the stand-in had the role's part before. Each has one more set of attempts,
+    /// without a wait, and then nobody asks. Another job goes on.
+    #[test]
+    fn refused_positions_are_not_asked_for_again_and_again() {
+        let round = Round::new(2, 1);
+        round.asks();
+        round.owner(1, &(refuted(1) + &refuted(2))).expect("taken");
+        let conversation = round.folder.path().join(CONVERSED);
+        let waits = Waits {
+            conversations: &|| {
+                let is_there = conversation.join("conversation.json").exists();
+                Ok(is_there.then(|| conversation.clone()).into_iter().collect())
+            },
+            holds: &|_| true,
+            now: &|| 0,
+            sleep: &|_| panic!("nobody is out"),
+            stops: &|| false,
+            stirs: &|| Ok(false),
+            tell: &|_, _| panic!("nobody is out"),
+        };
+        let is_out = |it: &Negotiated| matches!(it, Negotiated::Nobody(_));
+        // The stand-in answers the first part, and nobody the second one.
+        let ended = waits.through(is_out, || {
+            round.negotiate(&|call, _, request| {
+                Ok(if (call.reviewer.as_str(), call.part) == (STAND_IN, 1) {
+                    all_repairs(request)
+                } else {
+                    brought("no position".to_owned())
+                })
+            })
+        });
+        assert!(matches!(ended, Ok((Negotiated::Nobody(_), false))));
+        // The role at the first part, both parts of the stand-in, and the new attempts.
+        assert_eq!(round.calls().len(), 2 + 3 + 4);
+        let ended = waits.through(is_out, || {
+            round.negotiate(&|_, _, request| Ok(all_repairs(request)))
+        });
+        assert_eq!(ended, Ok((Negotiated::Answered, false)));
+        assert_eq!(round.calls().len(), 1);
+    }
+
     /// Without a stand-in an outage is told, and leaves nothing behind (#9563).
     #[test]
     fn a_negotiator_that_is_back_answers() {

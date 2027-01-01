@@ -37,6 +37,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
+        outages::{given_up, question},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -578,10 +579,11 @@ pub(super) fn through_outages(
 ) -> Standing {
     let before = RefCell::new(BTreeSet::new());
     let reviews = epic_snapshot::folder(run).join(REVIEWS);
+    let what = &format!("{of} of cycle {cycle} of the epic's final review");
     let waiting = Waiting {
         run,
         key: &key(cycle),
-        what: &format!("{of} of cycle {cycle} of the epic's final review"),
+        what,
         pace,
         conversations: &|| every_conversation(&reviews),
         holds: &|_| true,
@@ -601,6 +603,9 @@ pub(super) fn through_outages(
             // What the driver was asked beside the wait is still open.
             let kept = standing(run, dir, of)?;
             now.questions = kept.map_or_else(Vec::new, |it| it.questions);
+        } else if now.outage {
+            let all = given_up(every_conversation(&reviews)?, &|_| true);
+            now.ask = (!all.is_empty()).then(|| question(what, &all));
         }
         Ok(now)
     });

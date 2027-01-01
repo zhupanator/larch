@@ -116,12 +116,17 @@ pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
     format!("positions-{exchange}-{by}.json")
 }
 
-/// Record that nobody answers for a role: `call` is out for `why`. Where that is its
-/// stand-in, the role is out too, and may be back first.
-fn both_out(dir: &Path, (call, why): (&CallId, &str), role: &CallId) -> Result<(), String> {
-    miss(dir, call, why)?;
+/// Record that nobody answers for a role: `call` gave no answer for `why`, by being
+/// `refused` or out. Where that is its stand-in, the role gave none before, and may be
+/// the first one to do so now.
+fn both_out(
+    dir: &Path,
+    (call, why, refused): (&CallId, &str, bool),
+    role: &CallId,
+) -> Result<(), String> {
+    miss(dir, call, why, refused)?;
     if call.stands_for.is_some() && missed(dir, role)?.is_none() {
-        miss(dir, role, "it gave no answer before")?;
+        miss(dir, role, "it gave no answer before", refused)?;
     }
     Ok(())
 }
@@ -448,21 +453,26 @@ impl<'a> Held<'a> {
                     }
                     Ok(brought)
                 })?;
+                let refused = matches!(ended, Ended::Refused(_));
                 match ended {
                     Ended::Answered(positions) => {
                         taken.push(positions);
                         break;
                     }
                     // Without a stand-in nobody takes over: the role may be back.
-                    Ended::Failed(gone) | Ended::Out(Out::Unavailable(gone))
+                    Ended::Failed(gone)
+                    | Ended::Refused(gone)
+                    | Ended::Out(Out::Unavailable(gone))
                         if out.is_none() && stand_in.is_some() =>
                     {
-                        miss(with.conversation, &call, &gone)?;
+                        miss(with.conversation, &call, &gone, refused)?;
                         keep(self.dir, &left, gone.as_bytes())?;
                         (why, out, replaced) = (Some(gone), Some(instead()), true);
                     }
-                    Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => {
-                        both_out(with.conversation, (&call, &why), &own[at])?;
+                    Ended::Failed(why)
+                    | Ended::Refused(why)
+                    | Ended::Out(Out::Unavailable(why)) => {
+                        both_out(with.conversation, (&call, &why, refused), &own[at])?;
                         return Ok(Negotiated::Nobody(why));
                     }
                     Ended::Stopped => return Ok(Negotiated::Stopped),
@@ -519,7 +529,7 @@ impl<'a> Held<'a> {
     }
 
     /// Why the stand-in of `role` has its part of the discussion, `None` while it
-    /// has not. After an outage the role is asked first again for `own`, its calls.
+    /// has not. With new attempts the role is asked first again for `own`, its calls.
     fn taken_over(
         &self,
         role: &Party,

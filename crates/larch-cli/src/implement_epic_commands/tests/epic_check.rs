@@ -84,8 +84,9 @@ pub(super) mod epic_check_tests {
         launched: Mutex<Vec<String>>,
         /// What the checkers were told.
         briefs: Mutex<Vec<String>>,
-        /// How many of the next calls are answered, and how many after them fail.
-        away: Mutex<(usize, usize)>,
+        /// How many of the next calls are answered, how many after them are not, and
+        /// whether these bring an answer that is refused.
+        away: Mutex<(usize, usize, bool)>,
         /// The clock of the jobs.
         pace: Pace,
     }
@@ -325,19 +326,71 @@ pub(super) mod epic_check_tests {
             all.sort();
             all
         }
+
+        /// Each of the next `calls` is refused. The lines of the job `go` are given up
+        /// after them, with a question to the operator about the work `of`.
+        fn refused(&self, calls: usize, of: &str, go: impl Fn() -> Vec<String>) {
+            self.launched();
+            *self.away.lock().expect("away") = (0, calls, true);
+            let lines = go();
+            assert!(lines.iter().any(|it| it.starts_with("held ")), "{lines:?}");
+            let launched = self.launched();
+            assert_eq!(launched.len(), calls, "{launched:#?}");
+            let run = &self.epic.run;
+            let stand = standing(run, &dir(run, 1), of).expect("read").expect("one");
+            let ask = stand.ask.expect("a question");
+            for said in [
+                &format!("{of} of cycle 1 of the epic's final review can't go on"),
+                "epic-generic and epic-generic-substitute (",
+                "conversation.json",
+            ] {
+                assert!(ask.contains(said), "{ask}");
+            }
+            let told = run.read_kept("anomalies.md").expect("anomalies");
+            assert!(!told.contains("reviewers out since "), "{told}");
+        }
     }
 
     /// The end of a call while everybody is `away`.
-    fn gone(away: &Mutex<(usize, usize)>) -> Option<Brought> {
+    fn gone(away: &Mutex<(usize, usize, bool)>) -> Option<Brought> {
         let mut away = away.lock().expect("away");
-        let (before, left) = *away;
+        let (before, left, mumbles) = *away;
+        let is_gone = before == 0 && left > 0;
         *away = (
             before.saturating_sub(1),
-            left - usize::from(before == 0 && left > 0),
+            left - usize::from(is_gone),
+            mumbles,
         );
         drop(away);
         let why = || "exit 1".to_owned();
-        (before == 0 && left > 0).then(|| brought(Ran::Failed { why: why() }, String::new()))
+        is_gone.then(|| match mumbles {
+            true => brought(Ran::Answered, "perhaps".to_owned()),
+            false => brought(Ran::Failed { why: why() }, String::new()),
+        })
+    }
+
+    /// #10657: every answer is refused at the search, at the positions and at the check of
+    /// the repairs. Each job asks twice as often as for one fault, ends with a question for
+    /// the operator, and the next job, made after the answer, goes on.
+    #[test]
+    fn the_final_review_asks_the_operator_about_refused_answers() {
+        let epic = Reviewed::new();
+        assert_eq!(epic.review(true), ["asked map"]);
+        epic.answers(1);
+        epic.refused(8, "round-1", || epic.review(true));
+        assert_eq!(epic.review(true), ["asked positions-1"]);
+        epic.answers(1);
+        // The peer has no stand-in.
+        epic.refused(12, "round-1", || epic.review(true));
+        epic.review(true);
+        let run = &epic.epic.run;
+        let stand = standing(run, &dir(run, 1), "round-1").expect("read");
+        assert_eq!(stand.expect("one").ask, None);
+        epic.answers(1);
+        epic.repaired();
+        epic.refused(12, "checks", || epic.checked());
+        assert_eq!(epic.checked(), ["done"]);
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
     }
 
     /// #10608: every reviewer is out for three looks at the search, two at the positions
@@ -350,7 +403,7 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.review(true), ["asked map"]);
         epic.answers(1);
         // The generic reviewer and its stand-in, twice each at each look.
-        *epic.away.lock().expect("away") = (0, 12);
+        *epic.away.lock().expect("away") = (0, 12, false);
         let lines = epic.review(true);
         assert_eq!(lines, ["asked positions-1"]);
         assert_eq!(epic.launched().len(), 12 + 1 + 1 + 2);
@@ -360,12 +413,12 @@ pub(super) mod epic_check_tests {
         };
         assert_eq!(told(), 1);
         epic.answers(1);
-        *epic.away.lock().expect("away") = (0, 12);
+        *epic.away.lock().expect("away") = (0, 12, false);
         let lines = epic.review(true);
         assert!(!lines.iter().any(|it| it.starts_with("held")), "{lines:?}");
         epic.answers(1);
         epic.repaired();
-        *epic.away.lock().expect("away") = (0, 12);
+        *epic.away.lock().expect("away") = (0, 12, false);
         assert_eq!(epic.checked(), ["done"]);
         assert_eq!(epic.launched().len(), 12 + 2);
         assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
@@ -441,7 +494,7 @@ pub(super) mod epic_check_tests {
         let run = epic.epic.run.clone();
         epic.review(true);
         epic.answers(1);
-        *epic.away.lock().expect("away") = (2, 6);
+        *epic.away.lock().expect("away") = (2, 6, false);
         let draining = run.path("draining");
         let ends = draining.clone();
         epic.pace = Pace::fake_then(1_000_000, move |_| fs::write(&ends, "").expect("draining"));

@@ -110,6 +110,8 @@ pub enum Ended<T> {
     Answered(T),
     /// Every attempt failed: why the last one did.
     Failed(String),
+    /// The same where the last one brought an answer that was refused, and why.
+    Refused(String),
     /// Someone stopped the call. The same work asked for again launches it
     /// again, as the same attempt. So it does after the next two.
     Stopped,
@@ -239,10 +241,14 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                 id.attempt += 1;
             }
             Next::Ended(end) => {
-                return Ok(Ended::Failed(match end {
-                    End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
-                    End::Superseded | End::Answered => "nobody knows how it ended".to_owned(),
-                }));
+                let last = kept.conversation.last_end(&id).cloned();
+                return Ok(match last.unwrap_or(end) {
+                    End::Refused { why } => Ended::Refused(why),
+                    End::Failed { why } | End::SessionLost { why } => Ended::Failed(why),
+                    End::Superseded | End::Answered => {
+                        Ended::Failed("nobody knows how it ended".to_owned())
+                    }
+                });
             }
         }
     }
@@ -272,17 +278,17 @@ pub fn counting<T>(
     }
 }
 
-/// Record in the conversation in `dir` that the reviewer of `call` is out at
-/// that work, and `why`.
+/// Record in the conversation in `dir` that the reviewer of `call` gave no answer to
+/// that work, as [`Conversation::miss`] does.
 ///
 /// # Errors
 /// Another call runs in the conversation, or its record can't be read or
 /// written.
-pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
+pub fn miss(dir: &Path, call: &CallId, why: &str, refused: bool) -> Result<(), String> {
     let _held = held(dir)?;
     let kept = load(dir, CONVERSATION, &ConversationId::of(call))?;
     let mut conversation = kept.unwrap_or_else(|| Conversation::new(call));
-    conversation.miss(call, why)?;
+    conversation.miss(call, why, refused)?;
     save(dir, CONVERSATION, &conversation)
 }
 
@@ -298,9 +304,9 @@ pub(super) fn ended_as<T>(
     ended: Ended<T>,
 ) -> Result<Ended<T>, String> {
     if first != now
-        && let Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) = &ended
+        && let Ended::Failed(why) | Ended::Refused(why) | Ended::Out(Out::Unavailable(why)) = &ended
     {
-        miss(dir, now, why)?;
+        miss(dir, now, why, matches!(ended, Ended::Refused(_)))?;
     }
     Ok(ended)
 }
@@ -331,7 +337,8 @@ pub fn missed(dir: &Path, call: &CallId) -> Result<Option<Missed>, String> {
     Ok(kept.and_then(|kept| kept.missed.into_iter().find(|it| it.call == *call)))
 }
 
-/// Whether the reviewer of `call` was out at that work, and has attempts at it again.
+/// Whether the reviewer of `call` gave no answer to that work, and has attempts at it
+/// again.
 ///
 /// # Errors
 /// The record can't be read.
@@ -429,7 +436,7 @@ impl<'a> Kept<'a> {
         }
         self.save()?;
         let refused = self.conversation.refused_before(id);
-        let mut files = (work.files)(chosen, refused);
+        let mut files = (work.files)(chosen, refused.as_deref());
         for of in &chosen.unseen {
             let answer = match reply(self.dir, of)? {
                 Some(earlier) => earlier.answer,

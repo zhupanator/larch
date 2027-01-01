@@ -105,6 +105,13 @@ mod review_engine_conversation_tests {
         }
     }
 
+    /// The conversation of [`searched`] that `text` holds.
+    fn reads(text: &str) -> Conversation {
+        let id = ConversationId::of(&call(1, Duty::Search, 1));
+        let kept = read("conversation.json", Some(text), &id);
+        kept.expect("read").expect("one")
+    }
+
     fn launch(conversation: &mut Conversation, id: &CallId, on: &RunsOn) -> Launch {
         let next = conversation.plan(id, on).expect("a plan");
         let Next::Launch(launch) = next else {
@@ -257,6 +264,63 @@ mod review_engine_conversation_tests {
             let next = conversation.plan(id, &on("a", "m"));
             assert_eq!(next, Ok(Next::Answered(launched.clone())));
         }
+    }
+
+    /// #10657: one more set of attempts begins in a new session, and is told every reason
+    /// for which an answer to that work was refused. A record of an earlier larch says of
+    /// a refusal what it says of an outage: its wait goes on.
+    #[test]
+    fn new_attempts_are_told_of_every_refusal() {
+        let mut conversation = searched();
+        let check = |attempt| call(2, Duty::Check, attempt);
+        let refused = |why: &str| End::Refused {
+            why: why.to_owned(),
+        };
+        let used = spent("s1", 100, true);
+        made(
+            &mut conversation,
+            &check(1),
+            refused("no heads"),
+            "s1",
+            &used,
+        );
+        assert_eq!(
+            conversation.refused_before(&check(2)).as_deref(),
+            Some("no heads")
+        );
+        made(&mut conversation, &check(2), refused("no end"), "s1", &used);
+        conversation
+            .miss(&check(1), "no end", false)
+            .expect("missed");
+        let old = write(&conversation).expect("written");
+        assert!(!old.contains("\"once\""), "{old}");
+        let mut old: Conversation = reads(&old);
+        assert_eq!(old.outages().len(), 1);
+        assert!(!old.ask_again(|_| true) && old.given_up().is_empty());
+
+        conversation
+            .miss(&check(1), "no end", true)
+            .expect("missed");
+        assert!(conversation.outages().is_empty());
+        assert!(!conversation.ask_again(|_| false), "it holds nothing");
+        assert!(conversation.ask_again(|_| true));
+        assert!(!conversation.ask_again(|_| true), "once");
+        assert_eq!(conversation.limit(&check(1), 2), 4);
+        let told = conversation.refused_before(&check(3));
+        assert_eq!(told.as_deref(), Some("no heads; and another one: no end"));
+        let began = launch(&mut conversation, &check(3), &on("a", "m")).began;
+        assert_eq!(began, Began::Lost);
+
+        conversation
+            .miss(&check(1), "no end", true)
+            .expect("missed");
+        assert_eq!(conversation.given_up().len(), 1);
+        conversation.told();
+        let mut kept: Conversation = reads(&write(&conversation).expect("written"));
+        assert_eq!(kept, conversation);
+        assert!(!kept.ask_again(|_| true));
+        kept.take_up(|_| true);
+        assert!(kept.given_up().is_empty() && kept.is_renewed(&check(1)));
     }
 
     /// A new session renews no attempt.
@@ -560,7 +624,9 @@ mod review_engine_conversation_tests {
         conversation
             .end(&check, End::Refused { why }, None)
             .expect("refused");
-        conversation.miss(&check, "private text").expect("missed");
+        conversation
+            .miss(&check, "private text", false)
+            .expect("missed");
         let shown = write(&conversation.without_output()).expect("written");
         assert!(!shown.contains("private text"), "{shown}");
     }

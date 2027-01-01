@@ -32,7 +32,7 @@ use larch_core::{
         blocks::without_blocks,
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
-            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria, file_name,
+            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
             found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, unknown_rest,
@@ -589,8 +589,7 @@ fn patches(
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
         let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
-        let file = format!("{}.md", file_name(&source.reference));
-        write_atomic(&dir.join("sources").join(file), &text)?;
+        write_atomic(&dir.join("sources").join(source.file()), &text)?;
     }
     let inventory = inventory(snapshot, "");
     let mut items = String::new();

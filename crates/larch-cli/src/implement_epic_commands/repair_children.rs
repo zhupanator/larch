@@ -305,14 +305,23 @@ pub(super) async fn lost_texts(
     step: &Step,
 ) -> Result<Vec<Reference>, String> {
     let dir = run.step_dir(&step.name)?;
-    for file in lasting::kept(run, &step.name)? {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with(PRIVATE_FILE) && !dir.join(&*name).exists() {
-            write_atomic(&dir.join(&*name), &read_file(&file)?)?;
+    let table = run.table()?;
+    let others = beside(&table, step);
+    for one in others.iter().map(|it| &it.name).chain([&step.name]) {
+        let mut files = lasting::kept(run, one)?;
+        if *one != step.name {
+            let dir = run.step_dir(one)?;
+            files.extend(names_in(&dir)?.iter().map(|name| dir.join(name)));
+        }
+        for file in files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with(PRIVATE_FILE) && !dir.join(&*name).exists() {
+                write_atomic(&dir.join(&*name), &read_file(&file)?)?;
+            }
         }
     }
     let here = names_in(&dir)?;
-    let mut lost = ever_repaired_by(step);
+    let mut lost = repaired_at(&table, step);
     lost.retain(|one| {
         let of_one = format!("-{}.md", one.name());
         !(here.iter()).any(|it| it.starts_with(PRIVATE_FILE) && it.ends_with(&of_one))
@@ -330,7 +339,7 @@ pub(super) async fn lost_texts(
 /// # Errors
 /// As [`lost_texts`].
 pub(super) fn nothing_told(run: &Run, step: &Step) -> Result<Option<String>, String> {
-    if ever_repaired_by(step).is_empty() {
+    if repaired_at(&run.table()?, step).is_empty() {
         return Ok(None);
     }
     let lost = with_forge(&run.epic(), async |forge, _| {
@@ -360,6 +369,17 @@ pub(super) fn has_private(run: &Run, step: &str) -> Result<bool, String> {
 /// can have a step of its own.
 fn beside<'t>(table: &'t StateTable, step: &Step) -> Vec<&'t Step> {
     (step.issue.as_deref()).map_or_default(|issue| table.sharing(issue))
+}
+
+/// The findings that the issue of `step` is for: only its first step may name them.
+fn repaired_at(table: &StateTable, step: &Step) -> Vec<Reference> {
+    let mut all = ever_repaired_by(step);
+    for one in beside(table, step).into_iter().flat_map(ever_repaired_by) {
+        if !all.contains(&one) {
+            all.push(one);
+        }
+    }
+    all
 }
 
 /// Whether `step` of `epic` in `table` repairs a finding that is kept private, by the

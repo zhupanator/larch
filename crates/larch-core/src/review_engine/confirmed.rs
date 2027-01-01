@@ -35,7 +35,7 @@ const CONFIRM: &str = include_str!("../../../../skills/shared/review/confirm.md"
 const NOT_ITS_WORD: &str = "it isn't the word of a reviewer that may check";
 
 /// What the owner says of one check.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OwnersWord {
     /// The check and the head it ran at.
     pub check: String,
@@ -78,12 +78,12 @@ pub struct LeftToCi {
 }
 
 /// The demanded checks of a step at its heads, when none of them is missing.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Demands {
     /// The lists by name, as the owner wrote them; `None` for one that isn't there.
     pub lists: Vec<(String, Option<String>)>,
     pub words: Vec<OwnersWord>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LeftToCi>,
     /// For each repair that no round checks and that a listed check accounts for, the
     /// failed runs of it.

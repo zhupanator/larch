@@ -12,13 +12,15 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     };
     use crate::{
         implement_epic_commands::{
-            Outcome, ReviewedArgs, StepOnlyArgs,
+            Outcome, ReviewedArgs, Run, StepOnlyArgs,
             evidence_gate::{
                 Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
             },
             land_check::land_check,
             landing::{land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
+            lasting,
+            ledger::{RUN_TSV, read_pairs},
             programs::{programs, set_test_programs},
             remainders::publish,
             review_cli::ReviewClone,
@@ -282,6 +284,21 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         reviewed_clean(world, step, &[(pr, head)]);
         published(world, step, pr);
         stands_on(world, pr, '0');
+    }
+
+    /// The loop of `run` keeps in larch's own folder what outlasts it.
+    pub fn outlasts(run: &Run) {
+        let file = run.dir.join(RUN_TSV);
+        let named = read_pairs(&file).get("loop").map(PathBuf::from);
+        let dir = named.filter(|it| it.is_dir()).unwrap_or_else(|| {
+            let dir = run.dir.with_file_name("its-loop");
+            fs::create_dir_all(&dir).expect("a loop");
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            fs::write(&file, format!("{text}loop\t{}\n", dir.display())).expect("the run");
+            dir
+        });
+        lasting::begin(&dir, &run.dir.display().to_string()).expect("a place");
+        assert!(lasting::of(run).is_some_and(|it| it.is_dir()));
     }
 
     /// The PR left its target at `base`, as the forge has it.
@@ -1010,6 +1027,63 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 fs::write(&file, text.replace(&from, &to)).expect("changed");
                 step.blocks('d', &["no record of job pipeline"]);
             }
+        }
+    }
+
+    /// #10719: a last repair lands in a run that has the review and not what larch saw
+    /// fail, since the loop's folder was lost.
+    #[test]
+    fn what_failed_outlasts_the_folder() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            step.red(3, 'c');
+            step.repair(1, 'd', Cause::Job(JOB.to_owned()));
+            step.publish();
+            fs::rename(step.dir().join("red-3.json"), step.dir().join("away.json")).expect("away");
+            step.blocks('d', &["no record of job test"]);
+            fs::rename(step.dir().join("away.json"), step.dir().join("red-3.json")).expect("back");
+            step.passes('d');
+            fs::remove_file(step.dir().join("red-3.json")).expect("removed");
+            step.passes('d');
+        }
+    }
+
+    /// #10719: that the demands were met counts later as the reviewer confirmed it, and only
+    /// where no list is.
+    #[test]
+    fn met_demands_count_as_they_were_confirmed() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.publish();
+            left_to_ci(&step, step.at('a'), &step.pr);
+            let green = CheckState::Done(Conclusion::Success);
+            ci_shows(&step, 'a', &[("tests", green)]);
+            step.passes('a');
+            TEST_DEMANDS.set(Some(Arc::new(|_| Err("no list is here".to_owned()))));
+            step.passes('a');
+            let list = step.dir().join("demanded.json");
+            fs::write(&list, "{}").expect("a list");
+            step.blocks('a', &["no list is here"]);
+            fs::remove_file(&list).expect("removed");
+            // The reviewer has read other lists since.
+            let other = Confirmed {
+                call: call(step.place(1), Duty::Confirm, "child-generic"),
+                demands: Digest::of("others"),
+                revisions: step.at('a'),
+                lists: Opinion {
+                    holds: false,
+                    why: "AGENTS.md:3 demands one more".to_owned(),
+                },
+                words: Vec::new(),
+            };
+            keep_confirmed(&step.dir(), &other).expect("kept");
+            step.blocks('a', &["due again"]);
+            TEST_DEMANDS.set(None);
         }
     }
 

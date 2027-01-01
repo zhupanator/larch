@@ -389,6 +389,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_t
 larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::a_merge_is_settled_as_reviewed_on_gitlab	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::a_text_that_is_gone_starts_no_owner_on_github	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::a_text_that_is_gone_starts_no_owner_on_gitlab	github	a whole epic that loses its folder
+larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::the_rest_of_a_repair_gets_the_text	github	a whole epic up to its repair
 larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::what_is_private_outlives_the_folder_on_github	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::lost_private::lost_private_tests::what_is_private_outlives_the_folder_on_gitlab	github	a whole epic that loses its folder
 larch-cli/larch_cli	implement_epic_commands::tests::machine_places::machine_places_tests::a_total_of_one_closes_two_epics_on_github	github	two whole epics from their first children to their closing

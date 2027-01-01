@@ -18,22 +18,28 @@ use super::phases::Phase;
 use super::records::CostRow;
 use super::sorting::measure::{self, Measured};
 use super::table::StepState;
-use crate::review_engine::{costs, evidence::parse_unit, subject::Unit};
+use crate::review_engine::{costs, evidence::parse_unit, panel::Right, subject::Unit};
 use std::collections::BTreeSet;
 
-/// The table's columns, in order.
-pub const COLUMNS: [&str; 23] = [
-    "Step",
-    "Issue",
-    "PRs",
-    "Kind",
-    "Lines",
+/// The first columns.
+const FIRST: [&str; 5] = ["Step", "Issue", "PRs", "Kind", "Lines"];
+/// The dollars by role under protocol 2: in all, `own`, `fix`, `review-opus`,
+/// `discuss-opus`, any other.
+const BY_ROLE: [&str; 6] = [
     "Dollars",
     "Own",
     "Fix",
     "Review-opus",
     "Discuss-opus",
     "Other",
+];
+/// The same where reviewers have names (#10705): in all, the owner, the fixer, the
+/// reviewers by what they are called for, any other.
+const BY_DUTY: [&str; 8] = [
+    "Dollars", "Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other",
+];
+/// The columns after the dollars.
+const COUNTS: [&str; 9] = [
     "Rounds/3",
     "Blocking",
     "Not blocking",
@@ -43,19 +49,19 @@ pub const COLUMNS: [&str; 23] = [
     "Over 150k",
     "Over 200k",
     "Fixer rounds",
-    "Codex k in/cached/out",
-    "Sonnet k in/cached/out",
-    "Cursor k in/cached/out",
 ];
 
 /// The `Lines` column; the summary rows cover it through `Fixer rounds`.
 const LINES: usize = 4;
 /// The `Dollars` column, where every shared and `shared in` row puts its figure.
 const DOLLARS: usize = 5;
-/// The `Fixer rounds` column.
-const FIXER: usize = 19;
+/// The place of `Peak k` in [`COUNTS`], after the state's own.
+const PEAK: usize = 5;
 /// Ten-thousandths of a dollar in a dollar.
 pub(super) const DOLLAR: u128 = 10_000;
+
+/// What the shared rows have and the epic's summary can't (#10705).
+const SHARED_HAS: &str = "The shared rows have all that the sessions and the loop cost up to this table, the closing of the epic too. The epic's summary is written before that is over, so its figure is lower.";
 
 /// The line a table that can't be made prints instead (`loop-end` at done).
 #[must_use]
@@ -104,6 +110,72 @@ impl Charged {
     }
 }
 
+/// Which columns a table has.
+struct Layout {
+    /// The dollars, the first in all and the last of any other role.
+    dollars: &'static [&'static str],
+    /// The name that the tokens of a reviewer's calls stand under: its CLI, or its model
+    /// where reviewers have names.
+    tokens: Vec<String>,
+    by_duty: bool,
+}
+
+impl Layout {
+    fn of(inputs: &Inputs) -> Self {
+        if !inputs.by_duty {
+            return Self {
+                dollars: &BY_ROLE,
+                tokens: ["Codex", "Sonnet", "Cursor"].map(str::to_owned).to_vec(),
+                by_duty: false,
+            };
+        }
+        let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+        let calls = rows.filter(|row| costs::right(row).is_some());
+        let models: BTreeSet<&str> = calls.map(|row| row.column("model")).collect();
+        Self {
+            dollars: &BY_DUTY,
+            tokens: models.into_iter().map(str::to_owned).collect(),
+            by_duty: true,
+        }
+    }
+
+    fn columns(&self) -> Vec<String> {
+        let named = FIRST.iter().chain(self.dollars).chain(&COUNTS);
+        let named = named.map(|name| (*name).to_owned());
+        let tokens = self.tokens.iter();
+        named
+            .chain(tokens.map(|name| format!("{name} k in/cached/out")))
+            .collect()
+    }
+
+    /// The place among the dollars of what `row` cost.
+    fn place(&self, row: &CostRow) -> usize {
+        let duty = costs::right(row).filter(|_| self.by_duty);
+        match (row.role.as_str(), duty) {
+            (_, Some(Right::Propose)) => 3,
+            (_, Some(Right::Sort)) => 4,
+            (_, Some(Right::Negotiate)) => 5,
+            (_, Some(Right::Check)) => 6,
+            ("own", None) => 1,
+            ("fix", None) => 2,
+            ("review-opus", None) if !self.by_duty => 3,
+            ("discuss-opus", None) if !self.by_duty => 4,
+            _ => self.dollars.len() - 1,
+        }
+    }
+
+    /// The place among the tokens of those of `row`, a reviewer's call.
+    fn vendor(&self, row: &CostRow) -> Option<usize> {
+        if self.by_duty {
+            costs::right(row)?;
+            return (self.tokens.iter()).position(|name| name == row.column("model"));
+        }
+        ["-codex", "-sonnet", "-cursor"]
+            .iter()
+            .position(|end| row.role.ends_with(end))
+    }
+}
+
 /// What the table is made from.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inputs {
@@ -133,6 +205,8 @@ pub struct Inputs {
     pub measured: Vec<(String, Vec<Measured>)>,
     /// The reviewed steps whose files this machine does not have.
     pub unmeasured: Vec<String>,
+    /// Reviewers have names, so their rows go by duty and model (#10705).
+    pub by_duty: bool,
 }
 
 /// A step's dollars.
@@ -145,21 +219,19 @@ enum Dollars {
 }
 
 /// What the rows charged to one step add up to.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Figures {
     rows: usize,
-    /// Ten-thousandths of a dollar: in all, `own`, `fix`, `review-opus`,
-    /// `discuss-opus`, any other.
-    dollars: [Amount; 6],
+    /// Ten-thousandths of a dollar, as [`Layout::dollars`] has them.
+    dollars: Vec<Amount>,
     owners: usize,
     peak: u64,
     over_150k: u64,
     unbanded: bool,
     over_200k: u64,
     fix_rounds: BTreeSet<u32>,
-    codex: Option<[u64; 3]>,
-    sonnet: Option<[u64; 3]>,
-    cursor: Option<[u64; 3]>,
+    /// As [`Layout::tokens`] has them.
+    tokens: Vec<Option<[u64; 3]>>,
 }
 
 fn number(row: &CostRow, column: &str) -> Option<u64> {
@@ -167,7 +239,21 @@ fn number(row: &CostRow, column: &str) -> Option<u64> {
 }
 
 impl Figures {
-    const fn state(&self) -> Dollars {
+    fn of(layout: &Layout) -> Self {
+        Self {
+            rows: 0,
+            dollars: vec![Amount::ZERO; layout.dollars.len()],
+            owners: 0,
+            peak: 0,
+            over_150k: 0,
+            unbanded: false,
+            over_200k: 0,
+            fix_rounds: BTreeSet::new(),
+            tokens: vec![None; layout.tokens.len()],
+        }
+    }
+
+    fn state(&self) -> Dollars {
         if self.dollars[0].is_known() {
             Dollars::Known
         } else {
@@ -177,19 +263,14 @@ impl Figures {
 
     /// Any of its dollars may be short.
     fn lack(&mut self) {
-        self.dollars = self.dollars.map(Amount::lacking);
+        for amount in &mut self.dollars {
+            *amount = amount.lacking();
+        }
     }
 
-    fn add(&mut self, row: &CostRow, floor: bool) {
+    fn add(&mut self, row: &CostRow, floor: bool, layout: &Layout) {
         self.rows += 1;
-        let slot = match row.role.as_str() {
-            "own" => 1,
-            "fix" => 2,
-            "review-opus" => 3,
-            "discuss-opus" => 4,
-            _ => 5,
-        };
-        for slot in [0, slot] {
+        for slot in [0, layout.place(row)] {
             self.dollars[slot] = self.dollars[slot].plus(row.cost);
         }
         if floor {
@@ -216,17 +297,8 @@ impl Figures {
         }
         let tokens =
             ["input", "cache_read", "output"].map(|column| number(row, column).unwrap_or(0));
-        let cli = if row.role.ends_with("-codex") {
-            Some(&mut self.codex)
-        } else if row.role.ends_with("-sonnet") {
-            Some(&mut self.sonnet)
-        } else if row.role.ends_with("-cursor") {
-            Some(&mut self.cursor)
-        } else {
-            None
-        };
-        if let Some(cli) = cli {
-            let sum = cli.get_or_insert([0; 3]);
+        if let Some(at) = layout.vendor(row) {
+            let sum = self.tokens[at].get_or_insert([0; 3]);
             for (total, add) in sum.iter_mut().zip(tokens) {
                 *total += add;
             }
@@ -330,9 +402,9 @@ fn mean_median(values: &mut [u128], scale: u128) -> Option<(Fraction, Fraction)>
 
 /// A summary row's cells: its label in `Step`, `cells` from `Lines` on.
 fn labelled(label: &str, cells: impl IntoIterator<Item = (usize, String)>) -> Vec<String> {
-    let mut row = vec![String::new(); COLUMNS.len()];
-    label.clone_into(&mut row[0]);
+    let mut row = vec![label.to_owned()];
     for (index, cell) in cells {
+        row.resize(row.len().max(index + 1), String::new());
         row[index] = cell;
     }
     row
@@ -481,12 +553,17 @@ fn is_unpriced(inputs: &Inputs, step: &StepInput) -> bool {
 }
 
 /// What `step` came to.
-fn step_figures(inputs: &Inputs, names: &BTreeSet<&str>, step: &StepInput) -> (Figures, Dollars) {
-    let mut figures = Figures::default();
+fn step_figures(
+    inputs: &Inputs,
+    layout: &Layout,
+    names: &BTreeSet<&str>,
+    step: &StepInput,
+) -> (Figures, Dollars) {
+    let mut figures = Figures::of(layout);
     for session in &inputs.sessions {
         for row in &session.rows {
             if row.item == step.name && is_step_row(row, names) {
-                figures.add(row, session.is_short());
+                figures.add(row, session.is_short(), layout);
             }
         }
     }
@@ -527,14 +604,14 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
         sessions: counted_once(&inputs.sessions),
         ..inputs.clone()
     };
-    let names = names(inputs);
+    let (names, layout) = (names(inputs), &Layout::of(inputs));
     let mut spent = Spent::default();
     if lacks_some(inputs) || inputs.own_unpriced {
         // What is lacking can be of any phase, also of one with no row.
         spent.phases = spent.phases.map(Amount::lacking);
     }
     for step in shown(inputs, &charged(inputs, &names)) {
-        let (figures, state) = step_figures(inputs, &names, step);
+        let (figures, state) = step_figures(inputs, layout, &names, step);
         let amount = match state {
             Dollars::Unknown => Amount::Unknown,
             Dollars::Known | Dollars::Floor => figures.dollars[0],
@@ -550,7 +627,7 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
         }
     }
     for item in apart(inputs) {
-        let amount = apart_figures(inputs, item).dollars[0];
+        let amount = apart_figures(inputs, layout, item).dollars[0];
         let place = match parse_unit(item) {
             Some(Unit::Epic { .. }) => Phase::GrandReview,
             Some(Unit::Repairs { .. }) => Phase::Repairs,
@@ -576,7 +653,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         sessions: counted_once(&inputs.sessions),
         ..inputs.clone()
     };
-    let names = names(inputs);
+    let (names, layout) = (names(inputs), &Layout::of(inputs));
     let step_rows = |row: &&CostRow| is_step_row(row, &names);
     let charged = charged(inputs, &names);
     let steps = shown(inputs, &charged);
@@ -587,11 +664,11 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             inputs.own
         ));
     }
-    let mut table = vec![COLUMNS.map(str::to_owned).to_vec()];
+    let mut table = vec![layout.columns()];
     let mut figures_by_step = Vec::new();
     let mut no_cost = Vec::new();
     for &step in &steps {
-        let (figures, state) = step_figures(inputs, &names, step);
+        let (figures, state) = step_figures(inputs, layout, &names, step);
         let unpriced = is_unpriced(inputs, step);
         if figures.rows == 0 && !unpriced {
             no_cost.push(format!(
@@ -624,12 +701,12 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         }
     }
     clauses.extend(lacking_clauses(inputs));
-    work_rows(inputs, &mut table);
+    work_rows(inputs, layout, &mut table);
     let (loop_spend, loop_clauses) = loop_spend(inputs);
     clauses.extend(loop_clauses);
     clauses.extend(no_cost);
     let shared = shared_rows(inputs, &names, steps.len(), loop_spend, &mut table);
-    summary_rows(&figures_by_step, shared, &mut table);
+    summary_rows(layout, &figures_by_step, shared, &mut table);
     let which = match (&inputs.since, inputs.all) {
         (Some(since), _) => format!(
             "the limited run's sessions from {since}, {}",
@@ -648,6 +725,9 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         inputs.prices_read.as_deref().unwrap_or("-")
     )];
     lines.extend(fenced(&table));
+    if inputs.by_duty {
+        lines.push(SHARED_HAS.to_owned());
+    }
     lines.extend(finding_lines(inputs, &steps));
     lines.extend(reviewer_lines(inputs));
     lines
@@ -662,10 +742,15 @@ fn reviewer_lines(inputs: &Inputs) -> Vec<String> {
         return Vec::new();
     }
     let mut lines = vec![
-        "The reviewers' calls, each launch once (a retry: a second attempt; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
+        "The reviewers' calls, each launch once (a retry: a second attempt, whose reason is in the log of its step or of the epic's review; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
             .to_owned(),
     ];
     lines.extend(fenced(&table));
+    let rows = inputs.sessions.iter().flat_map(|session| &session.rows);
+    let retried = costs::retried(rows);
+    if !retried.is_empty() {
+        lines.push(format!("Tried again: {}.", retried.join(", ")));
+    }
     lines
 }
 
@@ -738,7 +823,7 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
         step.kind.clone(),
         step.lines.map_or_else(dash, |lines| lines.to_string()),
     ];
-    for amount in figures.dollars {
+    for amount in &figures.dollars {
         cells.push(if state == Dollars::Unknown {
             dash()
         } else {
@@ -770,8 +855,8 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     } else {
         figures.fix_rounds.len().to_string()
     });
-    for cli in [figures.codex, figures.sonnet, figures.cursor] {
-        cells.push(cli.map_or_else(dash, |tokens| {
+    for tokens in &figures.tokens {
+        cells.push(tokens.map_or_else(dash, |tokens| {
             tokens.map(|count| thousands(count).to_string()).join("/")
         }));
     }
@@ -786,9 +871,9 @@ fn lacks_some(inputs: &Inputs) -> bool {
 /// A row for each work outside steps a session charged (#9184), its item
 /// `@<qref>` and kind `work`, and for each review of the whole epic, after the steps: no step's, and in no mean,
 /// median or shared row.
-fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
+fn work_rows(inputs: &Inputs, layout: &Layout, table: &mut Vec<Vec<String>>) {
     for item in apart(inputs) {
-        let figures = apart_figures(inputs, item);
+        let figures = apart_figures(inputs, layout, item);
         let state = figures.state();
         let work = StepInput {
             name: item.to_owned(),
@@ -817,12 +902,12 @@ fn apart(inputs: &Inputs) -> BTreeSet<&str> {
 }
 
 /// What `item`, which is no step's, came to.
-fn apart_figures(inputs: &Inputs, item: &str) -> Figures {
-    let mut figures = Figures::default();
+fn apart_figures(inputs: &Inputs, layout: &Layout, item: &str) -> Figures {
+    let mut figures = Figures::of(layout);
     for session in &inputs.sessions {
         for row in session.rows.iter().filter(|row| !is_loop(row)) {
             if row.item == item {
-                figures.add(row, session.is_short());
+                figures.add(row, session.is_short(), layout);
             }
         }
     }
@@ -950,18 +1035,20 @@ fn shared_rows(
 /// column's scale; `None` when it has none.
 fn figure(step: &StepInput, figures: &Figures, state: Dollars, column: usize) -> Option<u128> {
     let owned = figures.owners > 0;
-    if (DOLLARS..=10).contains(&column) {
-        return match (state, figures.dollars[column - DOLLARS]) {
+    let Some(after) = column.checked_sub(DOLLARS) else {
+        return step.lines.map(u128::from);
+    };
+    if let Some(amount) = figures.dollars.get(after) {
+        return match (state, *amount) {
             (Dollars::Known, Amount::Known(sum)) => Some(sum),
             _ => None,
         };
     }
-    let value = match column {
-        LINES => step.lines?,
-        11..=15 => u64::from(step.counts[column - 11]?),
-        16 => owned.then_some(figures.peak)?,
-        17 => (owned && !figures.unbanded).then_some(figures.over_150k)?,
-        18 => owned.then_some(figures.over_200k)?,
+    let value = match after - figures.dollars.len() {
+        at @ 0..PEAK => u64::from(step.counts[at]?),
+        PEAK => owned.then_some(figures.peak)?,
+        6 => (owned && !figures.unbanded).then_some(figures.over_150k)?,
+        7 => owned.then_some(figures.over_200k)?,
         _ => (figures.rows > 0).then_some(figures.fix_rounds.len() as u64)?,
     };
     Some(u128::from(value))
@@ -969,6 +1056,7 @@ fn figure(step: &StepInput, figures: &Figures, state: Dollars, column: usize) ->
 
 /// The `mean`, `median` and `per 1,000 lines` rows, each `shared in` row after its own.
 fn summary_rows(
+    layout: &Layout,
     steps: &[(&StepInput, Figures, Dollars)],
     shared: Option<Share>,
     table: &mut Vec<Vec<String>>,
@@ -976,11 +1064,14 @@ fn summary_rows(
     let mut means = Vec::new();
     let mut medians = Vec::new();
     let mut dollars_mean = None;
-    for column in LINES..=FIXER {
-        let (scale, decimals) = match column {
-            5..=10 => (DOLLAR, 2),
-            16 => (1000, 1),
-            _ => (1, 1),
+    let counts = DOLLARS + layout.dollars.len();
+    for column in LINES..counts + COUNTS.len() {
+        let (scale, decimals) = if (DOLLARS..counts).contains(&column) {
+            (DOLLAR, 2)
+        } else if column == counts + PEAK {
+            (1000, 1)
+        } else {
+            (1, 1)
         };
         let mut values: Vec<u128> = steps
             .iter()

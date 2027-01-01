@@ -8,7 +8,7 @@ use super::{
     call::{CallId, Duty},
     conversation::{Call, Charge, Conversation, End, Execution, State},
     evidence::{AnswerFile, parse_unit, unit_name},
-    panel::{ROLES, Role},
+    panel::{ROLES, Right, Role},
     record::take,
     subject::Unit,
 };
@@ -16,16 +16,19 @@ use crate::{
     implement_epic::{
         cost::{
             AgentRow, Amount,
-            cli::{self, KEY_PREFIX},
+            cli::{self, CallKey, KEY_PREFIX},
             prices::Billing,
         },
         cost_table::dollars,
-        is_token,
+        is_token, panel_pins,
         records::CostRow,
     },
     reviewer_panel::PanelUsage,
 };
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
@@ -161,6 +164,47 @@ fn key(call: &CallId, launch: u32, run: &str) -> ExecutionKey {
         launch,
         run: run.to_owned(),
     }
+}
+
+/// What the reviewer of `row` was called for; `None` when it is no launch of one. Work
+/// outside steps has its calls under keys of the earlier form.
+#[must_use]
+pub fn right(row: &CostRow) -> Option<Right> {
+    let named = ExecutionKey::parse(&row.key).map(|key| key.of.duty.right());
+    named.or_else(|| {
+        Some(match CallKey::parse(&row.key)?.role {
+            panel_pins::Role::Review => Right::Propose,
+            panel_pins::Role::Sort => Right::Sort,
+            panel_pins::Role::Discuss => Right::Negotiate,
+            panel_pins::Role::Check => Right::Check,
+        })
+    })
+}
+
+/// The answer that each later attempt in `rows` was for, as its key has it.
+#[must_use]
+pub fn retried<'a>(rows: impl IntoIterator<Item = &'a CostRow>) -> Vec<String> {
+    let keys = rows
+        .into_iter()
+        .filter_map(|row| ExecutionKey::parse(&row.key));
+    let again = keys.filter(|key| key.attempt > 1);
+    let named = again.map(|key| answer(&key.unit, &key.of));
+    named.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// What a step's log says of `call`, which ended without an answer that could be taken,
+/// named as [`retried`] names it.
+#[must_use]
+pub fn untaken(call: &CallId, why: &str) -> String {
+    let answer = answer(&call.place.unit, &AnswerFile::of(call));
+    format!("review: {answer}, attempt {}: {why}", call.attempt)
+}
+
+/// The review, and its answer by the name of its file without the ending.
+fn answer(unit: &Unit, of: &AnswerFile) -> String {
+    let name = of.to_string();
+    let name = name.strip_suffix(".md").unwrap_or(&name);
+    format!("{} {name}", unit_name(unit))
 }
 
 /// How the launch ended, as far as anybody knows.

@@ -308,7 +308,7 @@ Time and dollars by phase, up to the closing:
 - its repairs and their checks: 0 h 0 min, 3.00
 - its resolution: 0 h 1 min, 2.00
 - the closing: 0 h 0 min, 0.00
-- the sessions, the loop and what no step owns: 1.00
+- the sessions, the loop and what no step owns, without what the closing still costs: 1.00
 - in all: 20.00
 
 Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 6.50, and 10.00 with a share of all else.";

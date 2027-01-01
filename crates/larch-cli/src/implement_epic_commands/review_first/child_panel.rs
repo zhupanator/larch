@@ -177,7 +177,8 @@ fn what(step: &str) -> String {
 /// # Errors
 /// A record that can't be read or written.
 pub fn asked_operator(run: &Run, step: &str, handback: &str) -> Result<(), String> {
-    if !handback.contains(&begins(&what(step))) {
+    let begins = format!("escalate: infra {}", begins(&what(step)));
+    if !handback.lines().any(|line| line.starts_with(&begins)) {
         return Ok(());
     }
     let round = Round::of(run, step)?;

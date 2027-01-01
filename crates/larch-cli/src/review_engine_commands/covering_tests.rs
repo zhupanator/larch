@@ -4,7 +4,7 @@ mod review_engine_covering_tests {
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
         keeping_tests::review_engine_keeping_tests::ledger,
-        outages::{GivenUp, Waits, given_up, occasion, question},
+        outages::{GivenUp, Waits, given_up, question},
     };
     use larch_core::{
         implement_epic::{cost::prices::Billing, panel_answer::Fault},
@@ -734,8 +734,8 @@ mod review_engine_covering_tests {
             .collect();
         let reviews = Path::new("/home/reviews/customer/run/reviews");
         let ask = question("the review", (reviews, 8), &all);
-        assert_eq!(occasion(&ask), "the review can't go on after 8 calls");
-        assert!(ask.contains("an entry that the checks of its content refuse"));
+        assert!(ask.starts_with("the review can't go on after 8 calls: "));
+        assert!(ask.contains("an entry that is missing or refused"));
         assert!(ask.contains("in reviews/s1/generic."), "{ask}");
         for private in ["private-name", "customer"] {
             assert!(!ask.contains(private), "{ask}");

@@ -741,6 +741,19 @@ mod grand_driver_tests {
         let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
         freeze(&host);
         assert_eq!(host.next(), "wait -");
+        // Another question that begins like it answers nothing.
+        let (run, loop_dir) = (host.dir(), &host.looped);
+        let like = "round 1 can't go on after 8 calls: may it?";
+        let add = [
+            "waiting-add",
+            "--run",
+            &run,
+            "--kind",
+            "question",
+            "--holds",
+        ];
+        verb(&[&add[..], &["-", "--why", like]].concat()).expect("asked");
+        operator_answers(&host.run, loop_dir);
         let mut stand = Standing::held("no independent reviewer answered", Vec::new());
         stand.ask = Some("round 1 can't go on after 8 calls: why".to_owned());
         keep(&host.run, &dir(&host.run, 1), "round-1", stand).expect("kept");

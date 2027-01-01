@@ -247,7 +247,7 @@ fn causes(reasons: &[&str]) -> String {
         causes.push("no answer in the form asked for");
     }
     if of_form < reasons.len() {
-        causes.push("an entry that the checks of its content refuse");
+        causes.push("an entry that is missing or refused");
     }
     causes.join(", and ")
 }
@@ -260,9 +260,6 @@ fn causes(reasons: &[&str]) -> String {
 pub fn told(all: &[GivenUp]) -> Result<(), String> {
     (all.iter()).try_for_each(|one| change(&one.dir, Conversation::told))
 }
-
-/// What the words of a [`question`] begin with, up to and with this, names its occasion.
-const OCCASION: &str = " calls";
 
 /// The question for the operator about `all`, in the work `what`, whose conversations are in
 /// the folder `reviews` and had `calls` calls. That number tells it from one about the same
@@ -279,7 +276,7 @@ pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -
         format!("{}, in {}", one.told, folder.display())
     });
     format!(
-        "{}{calls}{OCCASION}: each answer to some work was refused, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
+        "{}{calls} calls: each answer to some work was refused, also after new attempts: {}. That folder has the answers, and its {CONVERSATION} the exact reasons. Once this is answered, they are asked again.",
         begins(what),
         each.collect::<Vec<_>>().join("; ")
     )
@@ -289,13 +286,6 @@ pub fn question(what: &str, (reviews, calls): (&Path, usize), all: &[GivenUp]) -
 #[must_use]
 pub fn begins(what: &str) -> String {
     format!("{what} can't go on after ")
-}
-
-/// The part of the question `ask` that names its occasion.
-#[must_use]
-pub fn occasion(ask: &str) -> &str {
-    ask.find(OCCASION)
-        .map_or(ask, |at| &ask[..at + OCCASION.len()])
 }
 
 /// How many calls the `conversations` had.

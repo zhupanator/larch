@@ -325,7 +325,7 @@ impl Driver<'_> {
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
             if let Some((why, ask)) = held.zip(stand.ask.as_ref()) {
-                if epic_driver::waits_for_answer(self.run, dir, of, (&stand, ask))? {
+                if epic_driver::waits_for_answer(self.run, ask)? {
                     return Ok(Some(why.clone()));
                 }
             } else if held.is_some() || !ended {
@@ -339,6 +339,7 @@ impl Driver<'_> {
         if !epic_driver::open(self.run, dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
+        epic_driver::begins_anew(self.run, dir, of, stand)?;
         // Each work of a cycle reads its snapshot, so that is made first.
         let frozen = epic_snapshot::of_cycle(self.run, cycle)?.is_some();
         let verb = if frozen { verb } else { SNAPSHOT };
@@ -378,7 +379,7 @@ impl Driver<'_> {
             let stand = standing(self.run, dir, &of)?.unwrap_or_default();
             let own = mtime(&dir.join(epic_driver::stand_file(&of))) >= Some(operation.started);
             if let Some(ask) = stand.ask.as_ref().filter(|_| own)
-                && epic_driver::waits_for_answer(self.run, dir, &of, (&stand, ask))?
+                && epic_driver::waits_for_answer(self.run, ask)?
             {
                 return Ok(true);
             }

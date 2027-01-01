@@ -37,7 +37,7 @@ use crate::{
         driving::Ledger,
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
-        outages::{calls_in, given_up, occasion, question, told},
+        outages::{calls_in, given_up, question, told},
         sorting::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
@@ -608,32 +608,30 @@ pub(super) fn through_outages(
             let conversations = every_conversation(&reviews)?;
             let calls = calls_in(&conversations)?;
             let all = given_up(conversations, &name_of(run), &|_| true)?;
-            now.ask = (!all.is_empty()).then(|| question(what, (&reviews, calls), &all));
+            if !all.is_empty() {
+                // A reason can have a reviewer's words, and the epic shows what holds the work.
+                now.held = Some("each answer to some work was refused".to_owned());
+                now.ask = Some(question(what, (&reviews, calls), &all));
+            }
         }
         Ok(now)
     });
     left.unwrap_or_else(|why| Standing::held(&why, Vec::new()))
 }
 
-/// Whether the work `of` of the cycle in `dir`, whose standing `stand` has the question `ask`,
-/// still waits for the operator. It is asked here, once, and a row that left the list without
-/// an answer is put back. With the answer the next job asks for the work again, and the
-/// question is over.
+/// Whether the work whose standing has the question `ask` still waits for the operator. It is
+/// asked here, once, and a row that left the list without an answer is put back. With the
+/// answer the next job asks for the work again.
 ///
 /// # Errors
 /// A record that can't be read or written.
-pub(super) fn waits_for_answer(
-    run: &Run,
-    dir: &Path,
-    of: &str,
-    (stand, ask): (&Standing, &str),
-) -> Result<bool, String> {
+pub(super) fn waits_for_answer(run: &Run, ask: &str) -> Result<bool, String> {
     let lock = super::recording::StateLock::take(run, "session")?;
     let asked = super::waitlist::ask_stop(
         run,
         &lock,
         &[],
-        (occasion(ask), ask),
+        (&larch_core::implement_epic::table::one_line(ask), ask),
         super::waitlist::is_answered,
     )?;
     drop(lock);
@@ -646,10 +644,25 @@ pub(super) fn waits_for_answer(
         &name_of(run),
         &|_| true,
     )?)?;
-    let mut over = stand.clone();
-    (over.ask, over.held) = (None, None);
-    keep(run, dir, of, over)?;
     Ok(false)
+}
+
+/// Take the question away from the standing `stand` of the work `of`, whose next job begins:
+/// that one's end must not be told by it.
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn begins_anew(
+    run: &Run,
+    dir: &Path,
+    of: &str,
+    mut stand: Standing,
+) -> Result<(), String> {
+    if stand.ask.take().is_none() {
+        return Ok(());
+    }
+    stand.held = None;
+    keep(run, dir, of, stand)
 }
 
 /// Keep where the work `of` stands `now` with what was decided, and tell it.

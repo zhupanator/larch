@@ -361,6 +361,9 @@ pub(super) mod epic_check_tests {
             let run = &self.epic.run;
             let stand = standing(run, &dir(run, 1), of).expect("read").expect("one");
             let ask = stand.ask.expect("a question");
+            // The reason is no one's to read on the epic.
+            let held = Some("each answer to some work was refused");
+            assert_eq!(stand.held.as_deref(), held);
             for said in [
                 &format!("{of} of cycle 1 of the epic's final review can't go on after "),
                 "epic-generic and epic-generic-substitute (refused: ",
@@ -371,16 +374,13 @@ pub(super) mod epic_check_tests {
             // Nobody is asked again before the operator has answered.
             go();
             assert_eq!(self.launched(), Vec::<String>::new());
-            let place = dir(run, 1);
             for _ in 0..2 {
-                let stand = standing(run, &place, of).expect("read").expect("one");
-                let waits = waits_for_answer(run, &place, of, (&stand, &ask));
+                let waits = waits_for_answer(run, &ask);
                 assert_eq!(waits, Ok(true));
                 assert_eq!(run.waiting().expect("rows").len(), 1);
             }
             operator_answers(run, &self.epic.looped);
-            let stand = standing(run, &place, of).expect("read").expect("one");
-            let waits = waits_for_answer(run, &place, of, (&stand, &ask));
+            let waits = waits_for_answer(run, &ask);
             assert_eq!(waits, Ok(false));
             let told = run.read_kept("anomalies.md").expect("anomalies");
             assert!(!told.contains("reviewers out since "), "{told}");

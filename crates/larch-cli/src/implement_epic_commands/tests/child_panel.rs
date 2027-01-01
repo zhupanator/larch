@@ -1021,7 +1021,7 @@ pub mod child_panel_tests {
             }
         }
         // What asks the operator for something else has nothing to record there.
-        let handed = "escalate: infra a record can't be read";
+        let handed = "escalate: infra a record is of \"the review of step s1 can't go on after \"";
         assert_eq!(asked_operator(&child.run, "s1", handed), Ok(()));
         let after = child.first();
         for ended in [after, child.job()] {

@@ -707,7 +707,7 @@ pub(super) fn stops(run: &Run) -> Option<String> {
     if run.exists("tripped") {
         Some("the tripwire has stopped the session".to_owned())
     } else {
-        (run.exists("draining")).then(|| "the session winds down".to_owned())
+        (run.drains()).then(|| "the session winds down".to_owned())
     }
 }
 

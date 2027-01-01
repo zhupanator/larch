@@ -1396,13 +1396,20 @@ pub fn keep_lines(run: &Run, lines: &[String]) {
 /// # Errors
 /// Fails on a file error other than the record existing.
 pub fn keep_trip(run: &Run, line: &str) -> Result<(), String> {
-    let path = run.path("tripped");
+    keep_first(&run.path("tripped"), &format!("{line}\n"))
+}
+
+/// Write `text` to the file at `path`, unless it is there.
+///
+/// # Errors
+/// Fails on a file error other than the file existing.
+pub(super) fn keep_first(path: &Path, text: &str) -> Result<(), String> {
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
+        .open(path)
     {
-        Ok(mut file) => std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+        Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes())
             .map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(format!("{}: {error}", path.display())),
@@ -1574,12 +1581,10 @@ pub fn context(args: &ContextArgs) -> Verb {
     }
     .ok_or_else(|| format!("no agent described `{description}`"))?;
     // The first drain's time and context are kept, once.
-    if args.driver && line.starts_with("hand-back") && !run.exists("draining") {
+    if args.driver && line.starts_with("hand-back") {
         let context = line.split(' ').nth(1).unwrap_or("0");
-        run.write(
-            "draining",
-            &format!("{}\t{context}\n", larch_core::implement_epic::utc_now()),
-        )?;
+        let now = larch_core::implement_epic::utc_now();
+        run.drain(&format!("{now}\t{context}\n"))?;
     }
     Ok(Outcome::ok(vec![line]))
 }

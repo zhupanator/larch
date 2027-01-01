@@ -1004,7 +1004,7 @@ fn unmoved(now: &Step, row: &Step) -> bool {
 /// waits for is no longer free.
 fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
     if super::ledger::is_cancelled(run)? {
-        let why = "the operator cancelled the invocation".to_owned();
+        let why = super::ledger::CANCELLATION.to_owned();
         return Ok(Some(Landing::Blocked(why)));
     }
     let table = run.table()?;

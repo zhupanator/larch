@@ -17,17 +17,19 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         bindings::set_test_var,
         carrying,
         cleaning::clean_step,
-        dispatch,
+        dispatch, epic_driver,
         ledger::{check_finished, read_pairs},
         looping::record_answer,
         origins::record_report,
         recovering::{admit, recover},
+        session_requests::save_operation,
         steps::{self, next},
     };
     use larch_core::implement_epic::{
         advance::{ADVANCE_FILE, Advance, HEADINGS, TRANSFER_FILE, Transfer},
         blocks::write_block,
         forge::{ChangeState, ForgeKind},
+        requests::Operation,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
         utc_seconds,
     };
@@ -408,6 +410,42 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         assert!(!rest.iter().any(|line| line.starts_with("stopped ")));
         assert!(rest.ends_with(&["recovered session 1".to_owned(), "recovered".to_owned()]));
         assert_free(&run);
+    }
+
+    /// A cancellation ends the work of an earlier session too, which broke off and isn't
+    /// settled, and names each agent and job of both: a job of the epic's review, and an
+    /// agent with a hand-back and no proof of its end.
+    #[test]
+    fn a_cancellation_reaches_an_earlier_broken_session() {
+        for kind in KINDS {
+            let ((looped, old), id) = first_with(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Working);
+            let step = old.dir.join("steps/s1");
+            fs::write(step.join("brief-own.md"), "the brief").expect("brief");
+            fs::write(step.join("handback.md"), "step: s1\n").expect("hand-back");
+            fs::write(old.dir.join("draining"), "first\t5\n").expect("its drain");
+            let registry = looped.scratch().join("registry");
+            let _landing = leave(&step, &registry, "landing-1");
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let review = epic_driver::dir(&run, 1);
+            fs::create_dir_all(&review).expect("the review's");
+            let job = ("@cycle-1", "grand-review", "grand-review-1");
+            save_operation(&review, &Operation::new(&id, job, 0)).expect("operation");
+            let _review = leave(&review, &registry, "grand-review-1");
+
+            let ended = looped.end_as(true).expect("loop-end");
+            for what in ["`s1 own`", "landing-1: process", "grand-review-1"] {
+                let named = |it: &&String| it.starts_with("still\t") && it.contains(what);
+                assert!(ended.iter().any(|it| named(&it)), "{what}: {ended:?}");
+            }
+            for run in [&old, &run] {
+                assert!(run.exists("cancelled"));
+            }
+            // The first drain is what the costs tell of.
+            assert_eq!(old.read("draining"), "first\t5\n");
+        }
     }
 
     /// Acceptance 3 and 4: a transcript quiet for 15 minutes proves no end,

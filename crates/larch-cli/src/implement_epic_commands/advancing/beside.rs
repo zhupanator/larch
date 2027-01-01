@@ -177,8 +177,15 @@ impl Operation<'_> {
                 }
             }
             loop {
+                let news = heard.take();
+                // A session that has ended posts nothing of it: the next one asks CI again.
+                if !news.is_empty()
+                    && let Some(halt) = self.stopped()?
+                {
+                    return Ok(halt);
+                }
                 // What CI shows comes first, so that the review asks for it too.
-                for one in heard.take() {
+                for one in news {
                     known.agreed = false;
                     if let Some(halt) = blocking(|| self.heard(one, &mut known))? {
                         return Ok(halt);

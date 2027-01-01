@@ -1265,8 +1265,8 @@ fn checkpoint_point(
 /// Write the run's `draining` record: the first drain's time and context,
 /// once.
 fn record_drain(run: &Run, tokens: &str, over: bool) {
-    if over && !run.exists("draining") {
-        let _ = run.write("draining", &format!("{}\t{tokens}\n", utc_now()));
+    if over {
+        let _ = run.drain(&format!("{}\t{tokens}\n", utc_now()));
     }
 }
 
@@ -1336,7 +1336,7 @@ fn protocol_two_text(
         ),
         render_checkpoints(&named, &points),
     ];
-    parts.extend(render_drains(&named, &run.read("draining")));
+    parts.extend(render_drains(&named, &run.read(super::DRAINING)));
     parts.extend(tagged.into_iter().map(|line| line + "\n"));
     (parts.join("\n"), refused)
 }

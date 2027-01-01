@@ -14,6 +14,7 @@ mod scripted_access_tests {
         forge::{AccessTier, Account, Branch, Comment, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
+    use larch_test_support::CallHook;
     use std::sync::atomic::Ordering;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -340,6 +341,52 @@ mod scripted_access_tests {
             let checked = rechecked(&world, &workspace, "s1").expect("check");
             let why = held(&world, &checked);
             assert!(why.contains(n.lib), "{why}");
+        }
+    }
+
+    /// The operator cancels while the chore deletes a branch: that is finished and on
+    /// record, the issue stays open, and the next session goes on with it.
+    #[test]
+    fn a_cancelled_chore_begins_no_other_action() {
+        for kind in KINDS {
+            let lib = names(kind).lib;
+            let world = chore_world(kind);
+            world.forge.set_tier(lib, "ann", AccessTier::Write);
+            let mark = world.run.path("cancelled");
+            let cancels = mark.clone();
+            let hook = move || std::fs::write(cancels, "\n").expect("the mark");
+            (world.forge.state().before)
+                .insert("delete_branch".to_owned(), CallHook(Box::new(hook)));
+            let (lines, code) = chore_run(&world);
+            assert_eq!(code, 1, "{lines:?}");
+            assert!(lines[0].starts_with("done 1 "), "{lines:?}");
+            let why = "the operator cancelled the invocation";
+            assert!(lines[1].contains(why), "{lines:?}");
+            let issue = format!("{lib}#9");
+            let open = || world.forge.state().issues[&issue].open;
+            assert!(open());
+            assert!(world.run.waiting().expect("waiting").is_empty());
+
+            std::fs::remove_file(mark).expect("the next session's run has none");
+            let (lines, code) = chore_run(&world);
+            assert_eq!(code, 0, "{lines:?}");
+            assert!(!open());
+        }
+    }
+
+    /// The operator cancels while the formatters run: nothing is pushed, and no change
+    /// is opened.
+    #[test]
+    fn a_cancelled_reformat_pushes_nothing() {
+        for kind in KINDS {
+            let world = world(kind, StepKind::Reformat, "```reformat\nmake fmt\n```\n");
+            let workspace = FakeWorkspace::default();
+            world.run.write("cancelled", "\n").expect("the mark");
+            let made = reformat_make(world.dyn_forge(), &world.pace, &world.run, &workspace, "s1");
+            let why = block_on(made).expect_err("refused");
+            assert_eq!(why, "the operator cancelled the invocation");
+            assert_eq!(workspace.pushed.load(Ordering::Relaxed), 0);
+            assert!(world.forge.state().changes.is_empty());
         }
     }
 }

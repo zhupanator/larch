@@ -148,19 +148,39 @@ fn broken_before(run: &Run, dir: &Path) -> Result<Vec<LedgerRow>, String> {
         .collect())
 }
 
-/// What of the session `row`, whose newest run is `run`, may still act: each of its
-/// agents and jobs that is not proven to have ended.
+/// The last of `rows`, the ledger of the loop in `dir`, and each before it that broke
+/// off or never ended and is not settled.
+///
+/// # Errors
+/// Names a loop file that can't be read.
+pub(super) fn unsettled<'a>(
+    dir: &Path,
+    rows: &'a [LedgerRow],
+) -> Result<Vec<&'a LedgerRow>, String> {
+    let settled = settled(dir)?;
+    let is_open =
+        |row: &LedgerRow| broke_off(row) && !settled.contains(&(row.id.clone(), "-".to_owned()));
+    let last = rows.len().saturating_sub(1);
+    let kept = rows.iter().enumerate();
+    let kept = kept.filter(|(at, row)| *at == last || is_open(row));
+    Ok(kept.map(|(_, row)| row).collect())
+}
+
+/// What of the session `row` may still act, as `run`, the loop's newest, knows it: each
+/// of its agents and jobs that is not proven to have ended.
 ///
 /// # Errors
 /// Names a run file that can't be read.
 pub(super) fn at_work(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<String>, String> {
     let broken = Broken::read(run, dir, row)?;
-    let mut holds = broken.agent_holds(false)?;
+    let mut holds = broken.agent_holds(true)?;
     for old in &broken.runs {
         for (step, dir) in swept(old, None)? {
             holds.extend(broken.job_holds(&step, &dir));
         }
     }
+    holds.extend(broken.driver_job_holds()?);
+    broken.unconfirmed(&mut holds)?;
     Ok(holds
         .iter()
         .map(|hold| format!("{}: {}", hold.who, hold.what))
@@ -789,7 +809,6 @@ impl<'a> Broken<'a> {
 
     /// What of the session may still act, or is still to be recorded.
     fn left(&self) -> Result<Vec<Hold>, String> {
-        let confirmed = settled(self.dir)?;
         let taken = taken(self.dir)?;
         // Another run of the session itself, which broke off too, is no end.
         let taken_over = |files: &str| {
@@ -826,13 +845,28 @@ impl<'a> Broken<'a> {
                 }
             }
         }
-        for (key, dir) in jobs_of_drivers(self.run, &self.row.id)? {
-            holds.extend(self.job_holds(&key, &dir));
-        }
+        holds.extend(self.driver_job_holds()?);
+        self.unconfirmed(&mut holds)?;
+        Ok(holds)
+    }
+
+    /// The jobs of the epic's review that the session started and that are not proven
+    /// gone.
+    fn driver_job_holds(&self) -> Result<Vec<Hold>, String> {
+        let dirs = jobs_of_drivers(self.run, &self.row.id)?;
+        Ok(dirs
+            .iter()
+            .flat_map(|(key, dir)| self.job_holds(key, dir))
+            .collect())
+    }
+
+    /// Leave out the agents of which the operator said that they have stopped.
+    fn unconfirmed(&self, holds: &mut Vec<Hold>) -> Result<(), String> {
+        let confirmed = settled(self.dir)?;
         holds.retain(|hold| {
             !hold.kind.agent() || !confirmed.contains(&(hold.id.clone(), hold.who.clone()))
         });
-        Ok(holds)
+        Ok(())
     }
 
     /// The runs of the sessions between this one and the run's own.

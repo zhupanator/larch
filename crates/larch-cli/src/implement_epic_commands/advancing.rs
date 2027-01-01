@@ -316,7 +316,7 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
         .filter(|(_, standing)| **standing == Standing::Unrecorded)
         .map(|(step, _)| format!("advanced {step}: run `record --step {step}`"))
         .collect();
-    let ends = run.exists("draining") || run.exists("tripped");
+    let ends = run.drains() || run.exists("tripped");
     let waiting = run.waiting()?;
     let held = scheduler::held(&table, &waiting);
     let wake = i64::try_from(wake).unwrap_or(600);
@@ -702,7 +702,7 @@ const HANDBACK_CHANGED: &str = "its handback.md changed after its record";
 
 /// Why the step may start nothing now.
 fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
-    if run.exists("draining") {
+    if run.drains() {
         return Ok(Some(DRAINS.to_owned()));
     }
     if run.exists("tripped") {

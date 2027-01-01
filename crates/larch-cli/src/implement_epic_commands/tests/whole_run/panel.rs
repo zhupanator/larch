@@ -434,7 +434,7 @@ fn role_of(stage: &str) -> &str {
 
 /// `body` as the staged role gives it back: the judge's as it is, any other's
 /// between the markers, under the staged heads if it names none.
-fn marked(stage: &str, mut body: String) -> String {
+pub fn marked(stage: &str, mut body: String) -> String {
     // Protocol 3's negotiator repeats the first line of its request.
     if let Some(items) = body.strip_prefix("## R") {
         let asks = fs::read_to_string(Path::new(stage).join("request.md")).unwrap_or_default();

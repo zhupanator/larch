@@ -281,6 +281,35 @@ mod handle_tests {
         }
     }
 
+    /// Not so those of a cancelled one: its owner's and its fixer's commands are refused,
+    /// by handle and by `--run`, and what cleans up after it goes on.
+    #[test]
+    fn the_handles_of_a_cancelled_sessions_agents_are_refused() {
+        let (world, [_, one, fixer]) = looped();
+        sessions(&world, &[BROKEN]);
+        put(&["log", "--handle", &one]).expect("at work");
+        world.run.write("cancelled", "\n").expect("the mark");
+        let verb = |words: Vec<String>| {
+            let words = std::iter::once("implement-epic".to_owned()).chain(words);
+            dispatch(Line::try_parse_from(words).expect("a verb").verb)
+        };
+        for handle in [&one, &fixer] {
+            let words = put(&["inbox", "--handle", handle]).expect("words");
+            let why = verb(words).map(drop).expect_err("refused");
+            assert!(why.starts_with("session 1 has ended"), "{why}");
+        }
+        let run = world.run.dir.display().to_string();
+        let verb = |words: &[&str]| {
+            let words = [words, &["--run", &run]].concat();
+            verb(words.into_iter().map(str::to_owned).collect())
+        };
+        for words in [&["inbox"][..], &["owner-turn", "--step", "s1"], &["show"]] {
+            let why = verb(words).map(drop).expect_err("refused");
+            assert!(why.starts_with("session 1 has ended"), "{words:?}: {why}");
+        }
+        verb(&["stop-jobs"]).expect("stops what is left");
+    }
+
     /// A session that broke off left its agents, whom `recover` waits for:
     /// theirs pass until a later session briefs the step.
     #[test]

@@ -21,7 +21,7 @@ mod beside_ci_tests {
         forge::{Branch, ChangeState, ForgeKind, Mergeability},
         handback::recording::{RecordLine, digest},
     };
-    use larch_test_support::git;
+    use larch_test_support::{CallHook, git};
     use std::{fs, path::Path};
 
     const ACCOUNT: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
@@ -278,6 +278,36 @@ mod beside_ci_tests {
             text.contains("## conflict ") && text.contains("merge-target"),
             "{text}"
         );
+    }
+
+    /// The operator cancels while CI is read: its red is posted nowhere.
+    #[test]
+    fn a_red_after_a_cancellation_is_not_posted() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (child, pr) = Child::begun_on(kind);
+            finds_nothing(&child);
+            let red = vec![check("test", Conclusion::Failure)];
+            let (app, head) = (names(kind).app, child.head());
+            let forge = &child.looped.world.forge;
+            forge.script_checks(app, &head, vec![vec![running("test")], red]);
+            handed(&child, &pr, "first review");
+            let (run, seen) = (child.run.clone(), forge.clone());
+            let (tells, before) = std::sync::mpsc::channel();
+            let cancels = move || {
+                for mark in ["cancelled", "draining"] {
+                    run.write(mark, "\n").expect(mark);
+                }
+                tells.send(seen.state().calls.clone()).expect("told");
+            };
+            let hook = CallHook(Box::new(cancels));
+            forge.state().before.insert("gating_ci".to_owned(), hook);
+            let lines = advance(&child).lines;
+            assert!(lines.iter().any(|it| it.contains("drains")), "{lines:?}");
+            let calls = forge.state().calls.clone();
+            assert_eq!(calls, before.try_recv().expect("CI was read"));
+            let round = child.step_dir().join("findings-1.md");
+            assert!(!round.exists());
+        }
     }
 
     /// While a job of the review works, `advance` leaves it alone, and an owner's look

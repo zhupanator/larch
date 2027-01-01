@@ -11,16 +11,17 @@ use super::{
     deciding_alone::is_operators,
     granting::read_ledger,
     issuing::occurrence,
+    ledger::remove_file,
     lifting::loop_dir,
     operator_answers::{hold_ledger, lift_begun, pending, running, withdrawn},
     write_atomic,
 };
 use larch_core::implement_epic::{
     evidence::Evidence,
+    ledger::is_session_id,
     looping::tab_question_line,
     operator_answers::{Answered, answerable},
     protocol,
-    records::is_session_key,
     table::WaitingRow,
 };
 use std::path::Path;
@@ -59,10 +60,11 @@ impl Told {
         let [reference, since, by] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
         let by = match by {
             AT_END => By::End,
-            id => By::Session(Some(id).filter(|id| is_session_key(id))?.to_owned()),
+            id => By::Session(Some(id).filter(|id| is_session_id(id))?.to_owned()),
         };
-        Some(Self {
-            reference: Some(reference).filter(|it| !it.is_empty())?.to_owned(),
+        let is_whole = ![reference, since].contains(&"");
+        is_whole.then(|| Self {
+            reference: reference.to_owned(),
             since: since.to_owned(),
             by,
         })
@@ -120,7 +122,8 @@ pub(super) fn unanswered(
 
 /// The questions of `run` that are the operator's, answered or not.
 fn asked(run: &Run) -> Result<Vec<WaitingRow>, String> {
-    let mut rows = run.waiting()?;
+    let waiting = run.waiting();
+    let mut rows = waiting.map_err(|why| format!("{}/waiting.tsv: {why}", run.dir.display()))?;
     rows.retain(|row| answerable(row.kind) && is_operators(run, row));
     Ok(rows)
 }
@@ -163,17 +166,29 @@ pub(super) fn handed_over(run: &Run, rows: &[WaitingRow], pace: &Pace) -> Result
     write_told(&dir, &told)
 }
 
-/// Note what the end of `run`'s session put to the operator: its questions if it `asks`,
-/// else nothing, so that the next session tells of what is still open. The caller holds
-/// the ledger lock.
+/// Whether an answer to a question of `run` came after its session last looked. The caller
+/// holds the ledger lock.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn is_late(dir: &Path, run: &Run) -> Result<bool, String> {
+    if !protocol::drives_session(run.protocol()?) {
+        return Ok(false);
+    }
+    let asked = asked(run)?;
+    Ok(unanswered(dir, run, asked.clone())?.len() < asked.len())
+}
+
+/// Note what an end put to the operator: the questions of the run `asking`, or nothing, so
+/// that the next session tells of what is still open. The caller holds the ledger lock.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
-pub(super) fn ended(dir: &Path, run: &Run, asks: bool) -> Result<(), String> {
-    if !run.protocol().is_ok_and(protocol::drives_session) {
-        return Ok(());
-    }
-    let rows = if asks { asked(run)? } else { Vec::new() };
+pub(super) fn ended(dir: &Path, asking: Option<&Run>) -> Result<(), String> {
+    let Some(run) = asking.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
+        return remove_file(&dir.join(TOLD));
+    };
+    let rows = asked(run)?;
     let told: Vec<Told> = rows.iter().map(|row| Told::new(row, By::End)).collect();
     write_told(dir, &told)
 }

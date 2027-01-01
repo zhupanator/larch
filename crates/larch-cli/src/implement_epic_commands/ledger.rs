@@ -367,7 +367,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
         is_any |= row.is_some();
         if let Some((costs, bad)) = costs {
             let gap = |(_, what): &(String, String)| what.clone();
-            let missing = costs.missing.iter();
+            let missing = costs.missing.iter().filter(|(item, _)| item == "-");
             sessions.push(Charged {
                 key: key.clone(),
                 missing: missing.map(gap).chain(bad).collect(),
@@ -379,7 +379,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>) -> String {
     if !is_any {
         return "spend\tnone".to_owned();
     }
-    // A row that is missing may be of any step, so nobody can count them.
+    // A row that is missing and names no step may be of any, so nobody can count them.
     let is_whole = sessions.len() == gathered.sessions.len()
         && sessions.iter().all(|one| one.missing.is_empty())
         && !gathered.faults.iter().any(|fault| fault.unreadable);
@@ -1489,8 +1489,8 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
 /// Keep the question rows of the session's `run` for the operator's answers
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
-/// `answers.md`. Those that the operator is still to answer, and whether the next
-/// session can go on with an answer that came too late for this one (#10686).
+/// `answers.md`. Those that the operator is still to answer, and whether another has an
+/// answer that came too late for this session (#10686).
 fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bool), String> {
     let mut asked = questions(run);
     if let (Some(run), false) = (run, asked.is_empty()) {
@@ -1517,9 +1517,8 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
     };
     let all = asked.len();
     let open = super::telling::unanswered(dir, &run, asked)?;
-    // An approval that isn't back ends each session before it reads an answer.
-    let goes_on = open.len() < all && run.read_kept(APPROVALS_LEFT)?.trim().is_empty();
-    Ok((open, goes_on))
+    let is_late = open.len() < all;
+    Ok((open, is_late))
 }
 
 /// Session `n`'s run, whose questions `loop-end` keeps and `loop-answer`
@@ -2050,7 +2049,7 @@ fn conclude_as(
     if let Some(file) = continuation {
         rows[at].continuation = file;
     }
-    keep_stop(dir, &rows[at], (ended, lines[0].starts_with("ask\t")), stop)?;
+    close_row(dir, &rows[at], (ended, &mut lines), stop)?;
     if let Some((_, keep_lines)) = relocated {
         keep_lines(&lines)?;
     }
@@ -2088,16 +2087,24 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
 
 /// Keep why the end of the session `row` stopped a loop that would go on, if
 /// it did. A `blocked` end stopped so, or any after a move, asked none of the
-/// questions of `run`, which are held back for the resumed loop. One that `asks` put
-/// them to the operator, and after any other the next session tells of them.
-fn keep_stop(
+/// questions of `run`, which are held back for the resumed loop. An end whose `lines`
+/// ask put them to the operator, and after any other the next session tells of them. Where
+/// one of them was answered too late for this session, the end asks none: the loop goes on.
+fn close_row(
     dir: &Path,
     row: &LedgerRow,
-    (run, asks): (Option<PathBuf>, bool),
+    (run, lines): (Option<PathBuf>, &mut Vec<String>),
     stop: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(run) = run.clone() {
-        super::telling::ended(dir, &Run { dir: run }, asks)?;
+    let asking = run.as_ref().filter(|_| lines[0].starts_with("ask\t"));
+    let asking = asking.map(|run| Run { dir: run.clone() });
+    if let Some(run) = &asking
+        && super::telling::is_late(dir, run)?
+    {
+        *lines = vec![format!("start\t{}", row.continuation)];
+        super::telling::ended(dir, None)?;
+    } else {
+        super::telling::ended(dir, asking.as_ref())?;
     }
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
@@ -2128,7 +2135,10 @@ fn verdict_lines(
         SessionVerdict::Next => {
             let resumed = cancel.then(|| resume_line(left()?)).transpose()?;
             keep()?;
-            lines.push(start(handback));
+            lines.push(format!(
+                "start\t{}",
+                handback.continuation.clone().unwrap_or_default()
+            ));
             lines.extend(resumed);
         }
         SessionVerdict::Done => {
@@ -2137,14 +2147,9 @@ fn verdict_lines(
         }
         SessionVerdict::Blocked => {
             let resumed = resume_line(left()?)?;
-            let (asked, goes_on) = keep()?;
-            if goes_on {
-                // The next session tells the operator of what is still open.
-                lines.push(start(handback));
-                lines.extend(cancel.then_some(resumed));
-                return Ok(lines);
-            }
-            if asked.is_empty() {
+            let (asked, is_late) = keep()?;
+            // `close_row` goes on with a late answer, unless something stops the loop.
+            if asked.is_empty() && !is_late {
                 lines.push(format!("stop\tblocked\t{why}"));
             } else {
                 lines.push(format!("ask\tblocked\t{why}"));
@@ -2168,12 +2173,6 @@ fn verdict_lines(
         }
     }
     Ok(lines)
-}
-
-/// The line that has the next session go on from `handback`.
-fn start(handback: &SessionHandback) -> String {
-    let file = handback.continuation.as_deref();
-    format!("start\t{}", file.unwrap_or_default())
 }
 
 /// Whether `loop-end`'s `lines` go on to a next session: they start with

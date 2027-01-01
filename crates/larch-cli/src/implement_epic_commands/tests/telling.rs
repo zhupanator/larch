@@ -139,7 +139,11 @@ mod telling_tests {
             let goes_on = ended[0].starts_with("start\t");
             assert_eq!(goes_on, !lifted, "{ended:?}");
             assert!(!ended.iter().any(|line| line.starts_with("question\t")));
-            let answers = fs::read_to_string(host.looped.dir().join("answers.md"));
+            // The loop is stopped, and the next session tells of what is open.
+            let dir = host.looped.dir();
+            assert_eq!(dir.join("stopped").exists(), lifted);
+            assert!(!dir.join("told-questions.tsv").exists());
+            let answers = fs::read_to_string(dir.join("answers.md"));
             assert!(answers.expect("kept").contains("go ahead"));
         }
     }

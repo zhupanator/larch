@@ -1217,7 +1217,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let short = [first.clone(), short];
         // The lost row may be of a step that no other names.
         assert_eq!(spend(&short, 2), "spend\t9.00\t-\t-");
-        let least = charged_comment(2, "2.0000", &[("c", "≥ 0.3000")], "");
+        // What a step's own row lacks, or the loop's driver, hides no other step.
+        let mut least = charged_comment(2, "2.0000", &[("c", "≥ 0.3000")], "");
+        let table = "\ntable session";
+        let gaps = "\nmissing c a transcript\nmissing loop its transcript\n";
+        least.body = least.body.replace(table, &format!("{gaps}{table}"));
         let least = [first.clone(), least];
         assert_eq!(spend(&least, 2), "spend\t9.00\t2.50\t≥ 1.77");
         let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");

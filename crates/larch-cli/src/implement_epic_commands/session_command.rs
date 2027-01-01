@@ -779,7 +779,7 @@ impl Driver<'_> {
         }
         view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
-            view.cut.insert("red-main".to_owned());
+            view.cut.extend(["red-main", RED].map(str::to_owned));
             view.acts.push(Act::judge("red-main", &why));
         }
         self.review_looked(&evidence, &mut view);
@@ -2392,7 +2392,7 @@ impl Driver<'_> {
         let act = loop {
             view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
                 (Kind::Confirm, _) => 0,
-                (_, "state" | "inbox" | "continuation" | "red-main") | (Kind::Send, _) => 1,
+                (_, "state" | INBOX | "continuation" | "red-main") | (Kind::Send, _) => 1,
                 (Kind::Start, name) if name.starts_with(RED) => 1,
                 (Kind::Start | Kind::Wake, _) => 2,
                 (Kind::Stop, _) => 3,

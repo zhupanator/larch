@@ -30,7 +30,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
         phases::Phase,
-        requests::{Cause, How, owner_of},
+        requests::{Cause, How, Request, owner_of},
         settings::Settings,
         split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -1498,6 +1498,25 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert!(counts.contains("host: 9 (start 3, wait 6)"), "{counts}");
         let of_it = "Requests of the red-main agent: 1 (repair 1)";
         assert!(counts.contains(of_it), "{counts}");
+    }
+
+    /// #10688: while the request of a repair can't be read, what was asked of it isn't
+    /// forgotten.
+    #[test]
+    fn a_repair_that_cannot_be_read_is_confirmed_once() {
+        let (host, _) = red();
+        let before = Pace::fake(Host::now() - 2000);
+        let lines = host.call_at(&before, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action start @red-main.1");
+        assert_eq!(host.next(), "confirm @red-main.1");
+        assert_eq!(host.next(), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        let file = host.run.dir.join("red-main").join(Request::file(1));
+        let text = fs::read(&file).expect("its text");
+        fs::write(&file, "damaged").expect("damaged");
+        assert_eq!(host.next(), "judge red-main");
+        fs::write(&file, text).expect("its text");
+        assert_eq!(host.next(), "wait -");
     }
 
     /// A repair whose call nothing shows is asked about, and never made twice.

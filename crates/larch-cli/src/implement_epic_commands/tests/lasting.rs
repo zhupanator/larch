@@ -35,8 +35,9 @@ mod lasting_tests {
 
         /// All that the forge shows.
         fn public(&self) -> String {
-            let state = self.host.looped.world.forge.state();
-            format!("{:?} {:?}", state.issues, state.changes)
+            let forge = &self.host.looped.world.forge;
+            let issues = format!("{:?}", forge.state().issues);
+            issues + &format!(" {:?}", forge.state().changes)
         }
     }
 

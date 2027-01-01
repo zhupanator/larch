@@ -439,10 +439,9 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
             item.demands = renamed(&item.demands, &moves)?;
         }
     }
-    let folder = folder(&run);
     let records = Records {
-        folder: &folder,
-        root: &folder.join(REVIEWS),
+        folder: &folder(&run),
+        root: &folder(&run).join(REVIEWS),
         moves: &moves,
         epic: &epic,
     };

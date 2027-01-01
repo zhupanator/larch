@@ -19,7 +19,7 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, progress,
+    outcomes, outside, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
@@ -1285,8 +1285,9 @@ impl Driver<'_> {
 #[derive(Default)]
 struct Pass {
     verdict: String,
-    /// Its `waiting` rows, and those of a red default branch that asks nothing of
-    /// this session, as printed.
+    /// Its `waiting` rows, those of a red default branch that asks nothing of this
+    /// session, and those of the steps that something outside the epic blocks, as
+    /// printed.
     rows: Vec<String>,
     /// Work is under way that no request or operation of a step shows.
     waits: bool,
@@ -1369,7 +1370,7 @@ impl Driver<'_> {
                     let why = lost[reference].as_str();
                     view.acts.push(Act::judge(reference, why));
                 }
-                ["waiting" | "red-main", ..] => pass.rows.push(line.clone()),
+                ["waiting" | "red-main" | "outside", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
                     if line.contains(" unrecorded ") {
@@ -2381,10 +2382,13 @@ impl Driver<'_> {
                 "infrastructure",
                 format!("no agent of {step} could be started: {why}"),
             ),
-            _ => (
-                "operator",
-                "only the operator, or what a row names, can free a step".to_owned(),
-            ),
+            _ => {
+                let mut why = "only the operator, or what a row names, can free a step".to_owned();
+                for told in pass.rows.iter().filter_map(|row| outside::told(row)) {
+                    why = format!("{why}; {told}");
+                }
+                ("operator", why)
+            }
         };
         self.conclude(Ending {
             cause: cause.to_owned(),

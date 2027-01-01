@@ -37,8 +37,8 @@ pub struct Inputs<'a> {
     pub recovering: &'a [String],
     /// The steps held while their hand-back is recorded only in part (#9790).
     pub unfinished: &'a [String],
-    /// The steps that no agent could be started for in this session (#9739):
-    /// each is held, takes no slot, and nothing waits for it.
+    /// The steps that no agent could be started for in this session (#9739), or
+    /// that something outside the epic blocks (#10673): each is held, takes no slot, and nothing waits for it.
     pub unstartable: &'a [String],
     /// The steps of a project whose red default branch this session repairs
     /// (#9739): each starts and lands later, and takes no slot until then.

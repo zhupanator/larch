@@ -4,18 +4,28 @@
 mod lasting_tests {
     use super::super::{
         grand_driver::grand_driver_tests::freeze,
+        loop_ledger::loop_ledger_tests::value,
         names,
         phases::phases_tests,
         session_command::session_command_tests::{Host, verb},
         whole_epic::whole_epic_tests::{Find, Plot, Whole, found},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, epic_snapshot, lasting, looping::record_answer, readers, review_anew,
+        binding::Pace, epic_snapshot, lasting, looping::record_answer, open_costs, readers,
+        review_anew,
     };
-    use larch_core::implement_epic::{
-        forge::ForgeKind, ledger::loop_key, phases::Position, relocation::RELOCATIONS,
+    use crate::review_engine_commands::driving::CONVERSATION;
+    use larch_core::{
+        implement_epic::{
+            forge::ForgeKind, ledger::loop_key, phases::Position, relocation::RELOCATIONS,
+        },
+        review_engine::{
+            conversation::{Charge, Conversation, Execution, State},
+            record::{take, write},
+        },
     };
     use std::{
+        collections::BTreeSet,
         fs,
         os::unix::fs::{PermissionsExt as _, symlink},
         path::{Path, PathBuf},
@@ -42,6 +52,44 @@ mod lasting_tests {
             if all {
                 fs::remove_dir_all(place).expect("the records");
             }
+        }
+
+        /// A conversation of the epic's review in which the session `key` launched a call
+        /// is left with that call open or, if not `open`, so that nobody can read it: what
+        /// is told of it, its file, and its text as it was.
+        fn leaves_open(&self, key: &str, open: bool) -> (&'static str, PathBuf, String) {
+            let mut dirs = vec![lasting::of(&self.host.run).expect("a lasting place")];
+            while let Some(dir) = dirs.pop() {
+                for one in fs::read_dir(dir).expect("a folder") {
+                    let at = one.expect("one").path();
+                    if at.is_dir() {
+                        dirs.push(at);
+                        continue;
+                    }
+                    let text = fs::read_to_string(&at).expect("a text");
+                    if !at.ends_with(CONVERSATION) || !text.contains(key) {
+                        continue;
+                    }
+                    let mut kept: Conversation = take(CONVERSATION, &text).expect("a conversation");
+                    let is_of = |one: &Execution| one.session == key;
+                    let mut calls = kept.calls.iter_mut();
+                    let last = calls.find(|call| call.executions.last().is_some_and(is_of));
+                    let Some(call) = last else {
+                        continue;
+                    };
+                    call.state = State::Started;
+                    let one = call.executions.last_mut().expect("the launch");
+                    (one.ended, one.charge) = (None, Charge::Unknown);
+                    let (why, left) = if open {
+                        ("isn't settled", write(&kept).expect("its text"))
+                    } else {
+                        ("of a review, ", "{".to_owned())
+                    };
+                    fs::write(&at, left).expect("the conversation");
+                    return (why, at, text);
+                }
+            }
+            panic!("{key} launched nothing")
         }
 
         /// All that the forge shows, or showed at any time.
@@ -106,7 +154,27 @@ mod lasting_tests {
         .into_iter()
         .enumerate()
         {
+            let (_, lost) = whole.host.run.session();
+            let open = matches!(number, 1 | 2).then(|| whole.leaves_open(&lost, number == 1));
             whole.loses_its_folder(FOLDERS[number], false);
+            let is_open = |whole: &Whole| {
+                let all = open_costs::all(&whole.host.looped.dir()).expect("read");
+                all.iter().any(|it| it.key == lost)
+            };
+            assert_eq!(is_open(&whole), open.is_some());
+            if let Some((why, file, text)) = open {
+                let mark = whole.host.run.read("carried-partial");
+                let of_it = format!("carried unread session {lost}: ");
+                let told = |it: &str| it.starts_with(&of_it) && it.contains(why);
+                assert!(mark.lines().any(told), "{mark}");
+                fs::write(file, text).expect("as it was");
+                // The next look finds it, and then there is nothing to wait for.
+                let run = whole.host.dir();
+                verb(&["checkpoint", "--run", &run]).expect("a checkpoint");
+                assert!(!is_open(&whole));
+                let mark = whole.host.run.read("carried-partial");
+                assert!(!mark.lines().any(told), "{mark}");
+            }
             // The records are apart from the folder, and the trees are in it.
             let cycle = epic_snapshot::cycle_dir(&whole.host.run, 1);
             assert!(!cycle.starts_with(whole.host.looped.scratch()));
@@ -115,9 +183,8 @@ mod lasting_tests {
             whole.stops_at(next);
         }
         whole.closes();
-        // What a session spent after its last priced checkpoint went with the folder when it
-        // broke off: #10696 has those charges counted.
-        assert!(whole.charged_once() <= whole.machine.panel.reads().len());
+        // Those too that a lost session made after its last priced checkpoint (#10696).
+        whole.costs_add_up();
         whole.did(&[
             ("search s1 ", 2),
             ("search 1-1 ", 7),
@@ -138,6 +205,157 @@ mod lasting_tests {
     #[test]
     fn a_review_outlives_the_folder_of_its_loop_on_gitlab() {
         the_review_goes_on(ForgeKind::GitLab);
+    }
+
+    /// The folder goes while a child is at work (#10696). What the lost session spent on it
+    /// is not all known, and each place with the run's sum says from which session on.
+    fn the_costs_name_the_lost_session(kind: ForgeKind, next: &'static str) {
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, Plot::default());
+        whole.stops_at(next);
+        let (_, lost) = whole.host.run.session();
+        whole.ends();
+        whole.forgets(false);
+        let looped = &whole.host.looped;
+        looped.folder.set(FOLDERS[0]);
+        let begun = looped
+            .start_limited(&looped.scratch(), None, &[], None, None)
+            .expect("loop-start");
+        // The new session is known as one with costs to come before it has an agent.
+        let keys = || {
+            let all = open_costs::all(&whole.host.looped.dir()).expect("read");
+            all.into_iter().map(|it| it.key).collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), [lost.as_str(), value(&begun, "id")]);
+        let since = format!("incomplete from session {lost} on");
+        let spend: Vec<&str> = value(&begun, "spend").split('\t').collect();
+        // It had published none of its costs.
+        assert_eq!(spend[0], "?");
+        assert_eq!(spend.last(), Some(&since.as_str()));
+
+        let id = (2, value(&begun, "id"));
+        (whole.host.run, whole.handle) = Host::loaded(&whole.host.looped, id, 3, None);
+        let run = &whole.host.run;
+        let mark = run.read("carried-partial");
+        let gone = format!(
+            "carried unread session {lost}: the panel's calls: a run directory of the session is gone"
+        );
+        assert!(mark.lines().any(|it| it == gone), "{mark}");
+        assert!(
+            open_costs::before(run, &looped.dir())
+                .expect("read")
+                .is_empty()
+        );
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        let own = whole.host.run.session().1;
+        let keys = || {
+            let all = open_costs::all(&whole.host.looped.dir()).expect("read");
+            all.into_iter().map(|it| it.key).collect::<Vec<_>>()
+        };
+        // It is one until it has handed back: a last checkpoint can be made again.
+        assert_eq!(keys(), [own]);
+        whole.closes();
+        let end = whole.host.looped.dir().join("session-2.md");
+        let end = fs::read_to_string(end).expect("the hand-back");
+        assert!(end.contains(&format!("costs {since}: ")), "{end}");
+        let summary = whole.host.run.read("summary.md");
+        // All launches here come to less than a cent, of which nothing is shown.
+        let sum = format!("\n- in all: ?, {since}\n");
+        assert!(summary.contains(&sum), "{summary}");
+        // The costs of the one that ended are on record.
+        assert_eq!(keys(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn costs_name_a_session_lost_in_a_step_on_github() {
+        the_costs_name_the_lost_session(ForgeKind::GitHub, "action start s1.1");
+    }
+
+    #[test]
+    fn costs_name_a_session_lost_in_a_step_on_gitlab() {
+        the_costs_name_the_lost_session(ForgeKind::GitLab, "action start s1.1");
+    }
+
+    /// Another `TMPDIR` begins a new loop and loses nothing of the old one: the session
+    /// that broke off there at `next` is recorded as one of the same loop is. One whose work
+    /// may not have ended is recorded as far as it is known, and looked at again.
+    fn another_folder_loses_nothing(kind: ForgeKind, next: &'static str, ended: bool) {
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, Plot::default());
+        whole.stops_at(next);
+        let (_, left) = whole.host.run.session();
+        whole.ends();
+        whole.host.looped.folder.set(FOLDERS[0]);
+        whole.follows();
+        let all = open_costs::all(&whole.host.looped.dir()).expect("read");
+        assert_eq!(all.iter().all(|it| it.key != left), ended);
+        let mark = whole.host.run.read("carried-partial");
+        let waits = format!("carried unread session {left}: its work has not ended: ");
+        assert_eq!(mark.contains(&waits), !ended, "{mark}");
+        let public = whole.public();
+        assert!(!public.contains("directory was lost"));
+        assert!(!public.contains("a run directory of the session is gone"));
+        assert!(public.contains("broke off: recorded by a later session"));
+    }
+
+    #[test]
+    fn another_folder_loses_nothing_on_github() {
+        another_folder_loses_nothing(ForgeKind::GitHub, "@cycle-1:epic-snapshot-1", true);
+    }
+
+    #[test]
+    fn another_folder_loses_nothing_on_gitlab() {
+        another_folder_loses_nothing(ForgeKind::GitLab, "action start s1.1", false);
+    }
+
+    /// A session that was lost before its agent began cost nothing, and nobody waits for
+    /// what it cost. A register that is a link is refused, and what it leads to stays.
+    #[test]
+    fn a_session_without_an_agent_has_no_costs_to_come() {
+        let steps = [("s1", names(ForgeKind::GitHub).app, "")];
+        let mut whole = Whole::answered("lasting", ForgeKind::GitHub, &steps, Plot::default());
+        whole.ends();
+        let looped = whole.host.looped.clone();
+        let start = || looped.start_limited(&looped.scratch(), None, &[], None, None);
+        let begun = start().expect("loop-start");
+        let lost = value(&begun, "id").to_owned();
+        looped.end();
+        whole.forgets(false);
+        looped.folder.set(FOLDERS[0]);
+        let begun = start().expect("loop-start");
+        let n = value(&begun, "session").parse().expect("a number");
+        (whole.host.run, whole.handle) = Host::loaded(&looped, (n, value(&begun, "id")), 3, None);
+        let all = open_costs::all(&looped.dir()).expect("read");
+        assert!(all.iter().all(|it| it.key != lost));
+        let mark = whole.host.run.read("carried-partial");
+        assert!(!mark.contains(&lost), "{mark}");
+
+        let (session, key) = whole.host.run.session();
+        let folder = lasting::of(&whole.host.run)
+            .expect("a place")
+            .join("open-costs");
+        let other = looped.scratch().join("other");
+        let files = |at: &Path| {
+            let all = fs::read_dir(at).expect("a folder");
+            let names = all.map(|it| it.expect("one").file_name());
+            names.collect::<BTreeSet<_>>()
+        };
+        let had = files(&folder);
+        fs::rename(&folder, &other).expect("moved");
+        symlink(&other, &folder).expect("a link");
+        let dir = looped.dir();
+        assert!(open_costs::all(&dir).is_err());
+        assert!(open_costs::begin(&dir, "20260101T000000Z", session).is_err());
+        assert!(open_costs::end(&dir, &key).is_err());
+        assert_eq!(files(&other), had);
+        // Nor does a key lead out of it.
+        fs::remove_file(&folder).expect("the link");
+        assert!(open_costs::begin(&dir, "../done", session).is_err());
+        assert!(open_costs::end(&dir, "../done").is_err());
+        // A file that is a link isn't read.
+        symlink(other.join(&key), folder.join(&key)).expect("a link");
+        assert!(open_costs::all(&dir).is_err());
     }
 
     /// The review loses its records twice: before its second cycle, and at the check of its

@@ -48,7 +48,7 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One
 - `continuation`;
 - `answers`, when it isn't `none`;
 - `steps`: all, done, merged, agreed, review, doing, todo, dropped;
-- `spend`: the dollars, and what a finished and a started step cost on average in the same sessions (`-`: not known);
+- `spend`: the dollars, the average finished and started step (`-`: unknown), and the session it is incomplete from;
 - `limit` and `tripwire`, each when it isn't `none`;
 - `skill`, when it says `older than the run's` or `stale`;
 - `pinned`, on a new run: the larch version and directory the run keeps, and its note, when it has one;

@@ -553,6 +553,40 @@ mod loop_driver_tests {
         }
     }
 
+    /// #10696: with the loop's directory gone nothing prices its driver again, so a late
+    /// record keeps what the session's comment had of it, as the least it came to.
+    #[test]
+    fn a_late_record_keeps_the_driver_of_a_lost_loop_on_both_forges() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind, 1, &[0]);
+            fixture.write_driver(&driver_lines(&[2]));
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            fixture.checkpointed(0, "2026-01-01T00:05:00Z");
+            let had = fixture.costs(&fixture.epic, IDS[0]);
+            fs::remove_dir_all(&fixture.dir).expect("the loop");
+            fs::remove_dir_all(&fixture.runs[0].dir).expect("the run");
+            // Once more: what it kept is kept again.
+            for _ in 0..2 {
+                let args = RecordSessionArgs {
+                    epic: fixture.epic.clone(),
+                    session: 1,
+                    run: None,
+                    key: Some(IDS[0].to_owned()),
+                    transcript: None,
+                    note: "recorded late".to_owned(),
+                };
+                let done = record_session(&args).expect("an outcome");
+                assert_eq!(done.code, 0, "{:?}", done.lines);
+                let costs = fixture.costs(&fixture.epic, IDS[0]);
+                assert_eq!(requests(&costs, IDS[0]), 1, "{costs}");
+                assert_eq!(interval(&costs), interval(&had));
+                let cost = |costs: &str| loop_cell(costs, IDS[0], "cost").expect("a cost");
+                assert_eq!(cost(&costs), format!("≥ {}", cost(&had)));
+                assert!(costs.contains("its loop's directory is gone"), "{costs}");
+            }
+        }
+    }
+
     /// A session that checkpointed, recorded late after the next session's
     /// cut, keeps what its last checkpoint counted: the two loop rows still
     /// hold every request once, and `driver.tsv` stays as it was.

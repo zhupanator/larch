@@ -33,7 +33,7 @@ use std::{
 
 /// The run's file with an end that isn't complete: its cause, why, and a line for
 /// each thing that isn't settled.
-const ENDING: &str = "ending";
+pub(in crate::implement_epic_commands) const ENDING: &str = "ending";
 /// How the line of an action begins that the session was given and didn't settle.
 const OPEN: &str = "open ";
 /// How the continuation's entry for one begins.
@@ -213,6 +213,7 @@ impl Driver<'_> {
             }
             ending.left.extend(asked);
             let (file, bugs) = self.hand_back(&ending, &unanswered)?;
+            super::super::open_costs::ended(self.run)?;
             larch_adapters::remove_file_if_present(&self.run.dir.join(ENDING))?;
             let mut lines = vec![
                 format!("why {}", ending.why),
@@ -311,6 +312,9 @@ impl Driver<'_> {
     /// without.
     fn last_records(&self, ending: &Ending, goes_on: bool) -> Result<Vec<String>, String> {
         let run = self.run_dir();
+        // What an earlier checkpoint published says nothing of the last one's costs.
+        let none_yet = || super::super::open_costs::published(self.run, false);
+        none_yet()?;
         if ending.verdict() == SessionVerdict::Done {
             return self
                 .verb(&["checkpoint", "--run", &run, "--epic-closed"])
@@ -341,6 +345,7 @@ impl Driver<'_> {
                 // A question in a closed epic would keep the loop from taking it for done.
                 return Ok(Vec::new());
             }
+            none_yet()?;
             let done = match self.verb(&["checkpoint", "--run", &run]) {
                 Ok(done) => done,
                 Err(why) if goes_on && !self.run.exists(SUPERSEDED) => {
@@ -539,6 +544,7 @@ impl Driver<'_> {
         report.extend(review_anew::told(self.run)?);
         report.extend(super::super::assignments::differences(self.run)?);
         report.extend(outside::links_left(self.run)?);
+        report.extend(super::super::open_costs::told(self.run)?);
         report.extend(deciding_alone::told(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;

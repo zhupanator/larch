@@ -6,7 +6,9 @@ use super::{
     Outcome, Run, TableArgs, Verb,
     binding::with_forge,
     checkpoint::{migrated, step_logs},
+    lifting::loop_dir,
     loop_driver::at_checkpoint,
+    open_costs,
     round_inputs::trusted,
     watching::{pricing, session_costs},
 };
@@ -69,6 +71,9 @@ pub fn limit_lines(run: &str, first: &str) -> Vec<String> {
         })
         .unwrap_or_else(|why| vec![none_line(&why)])
 }
+
+/// What a session lacks that never published its last costs.
+const LAST: &str = "what it spent after its last published costs";
 
 /// Which sessions a table is over.
 pub(super) enum Scope {
@@ -320,6 +325,28 @@ pub(super) async fn inputs(
                 .map(|(_, what)| what.clone())
                 .collect(),
         });
+    }
+    if let Some(dir) = loop_dir(run).filter(|_| wide) {
+        for one in open_costs::before(run, &dir)? {
+            let of = |it: &&mut Charged| it.key == one.key;
+            match inputs.sessions.iter_mut().find(of) {
+                Some(known) if known.missing.is_empty() => known.missing.push(LAST.to_owned()),
+                Some(_) => {}
+                None if inputs.since.as_ref().is_some_and(|first| one.key < *first) => {}
+                None => {
+                    inputs.sessions.push(Charged {
+                        key: one.key.clone(),
+                        missing: vec![LAST.to_owned()],
+                        ..Charged::default()
+                    });
+                    keys.push(one.key);
+                }
+            }
+        }
+        keys.sort();
+        inputs
+            .sessions
+            .sort_by(|one, other| one.key.cmp(&other.key));
     }
     inputs.prices_read = dates.into_iter().max();
     if wide {

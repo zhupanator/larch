@@ -64,6 +64,7 @@ mod merge_target;
 mod migrating;
 pub mod moving;
 mod one_owner;
+mod open_costs;
 mod operator_answers;
 mod origins;
 mod outage;

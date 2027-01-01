@@ -2030,6 +2030,8 @@ pub struct StepInputs {
     pub carried: Vec<CarriedRow>,
     /// Whether `start-run` carried them only in part.
     pub partial: bool,
+    /// The oldest session whose costs it carried so, when it is known.
+    pub since: Option<String>,
 }
 
 impl StepInputs {
@@ -2133,7 +2135,8 @@ pub fn step_tripwire(
         }
     }
     if steps.partial {
-        missing.push(missing_line(CARRIED, PARTIAL));
+        let since = (steps.since.as_ref()).map(|key| format!("{PARTIAL} from session {key} on"));
+        missing.push(missing_line(CARRIED, since.as_deref().unwrap_or(PARTIAL)));
     }
     if !inputs.missing.is_empty() || steps.partial {
         costliest = costliest.map(|(step, cost)| (step, cost.lacking()));

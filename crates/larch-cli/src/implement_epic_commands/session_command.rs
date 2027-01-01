@@ -86,7 +86,7 @@ const INBOX: &str = "inbox";
 const UNMATCHED: &str = "unmatched";
 /// What the name of the action begins with that has the session decide a question.
 const QUESTION: &str = "question:";
-mod ending;
+pub(super) mod ending;
 mod grand;
 pub(super) mod phases;
 mod places;

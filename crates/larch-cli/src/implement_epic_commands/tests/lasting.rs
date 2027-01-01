@@ -4,12 +4,13 @@
 mod lasting_tests {
     use super::super::{
         grand_driver::grand_driver_tests::freeze,
+        loop_ledger::loop_ledger_tests::value,
         names,
         session_command::session_command_tests::{Host, verb},
         whole_epic::whole_epic_tests::{Find, Plot, Whole, found},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, epic_snapshot, lasting, looping::record_answer, readers,
+        binding::Pace, epic_snapshot, lasting, looping::record_answer, open_costs, readers,
     };
     use larch_core::implement_epic::{forge::ForgeKind, ledger::loop_key, relocation::RELOCATIONS};
     use std::{
@@ -112,9 +113,8 @@ mod lasting_tests {
             whole.stops_at(next);
         }
         whole.closes();
-        // What a session spent after its last priced checkpoint went with the folder when it
-        // broke off: #10696 has those charges counted.
-        assert!(whole.charged_once() <= whole.machine.panel.reads().len());
+        // Those too that a lost session made after its last priced checkpoint (#10696).
+        whole.costs_add_up();
         whole.did(&[
             ("search s1 ", 2),
             ("search 1-1 ", 7),
@@ -135,6 +135,61 @@ mod lasting_tests {
     #[test]
     fn a_review_outlives_the_folder_of_its_loop_on_gitlab() {
         the_review_goes_on(ForgeKind::GitLab);
+    }
+
+    /// The folder goes while a child is at work (#10696). What the lost session spent on it
+    /// is not all known, and each place with the run's sum says from which session on.
+    fn the_costs_name_the_lost_session(kind: ForgeKind, next: &'static str) {
+        let steps = [("s1", names(kind).app, "")];
+        let mut whole = Whole::answered("lasting", kind, &steps, Plot::default());
+        whole.stops_at(next);
+        let (_, lost) = whole.host.run.session();
+        whole.ends();
+        whole.forgets(false);
+        let looped = &whole.host.looped;
+        looped.folder.set(FOLDERS[0]);
+        let begun = looped
+            .start_limited(&looped.scratch(), None, &[], None, None)
+            .expect("loop-start");
+        let since = format!("incomplete from session {lost} on");
+        let spend: Vec<&str> = value(&begun, "spend").split('\t').collect();
+        assert!(spend[0].starts_with('≥'), "{spend:?}");
+        assert_eq!(spend.last(), Some(&since.as_str()));
+
+        let id = (2, value(&begun, "id"));
+        (whole.host.run, whole.handle) = Host::loaded(&whole.host.looped, id, 3, None);
+        let run = &whole.host.run;
+        let mark = run.read("carried-partial");
+        let gone = format!(
+            "carried unread session {lost}: the panel's calls: a run directory of the session is gone"
+        );
+        assert!(mark.lines().any(|it| it == gone), "{mark}");
+        assert!(
+            open_costs::before(run, &looped.dir())
+                .expect("read")
+                .is_empty()
+        );
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        whole.closes();
+        let end = whole.host.looped.dir().join("session-2.md");
+        let end = fs::read_to_string(end).expect("the hand-back");
+        assert!(end.contains(&format!("costs {since}: ")), "{end}");
+        let summary = whole.host.run.read("summary.md");
+        let sum = (summary.lines()).find(|it| it.starts_with("- in all: "));
+        let sum = sum.expect("the sum");
+        assert!(sum.starts_with("- in all: ≥"), "{sum}");
+        assert!(sum.ends_with(&format!(", {since}")), "{sum}");
+    }
+
+    #[test]
+    fn costs_name_a_session_lost_in_a_step_on_github() {
+        the_costs_name_the_lost_session(ForgeKind::GitHub, "action start s1.1");
+    }
+
+    #[test]
+    fn costs_name_a_session_lost_in_a_step_on_gitlab() {
+        the_costs_name_the_lost_session(ForgeKind::GitLab, "action start s1.1");
     }
 
     /// An epic with one child, in a project that not all its readers can read, and a

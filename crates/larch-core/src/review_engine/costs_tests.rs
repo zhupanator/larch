@@ -190,6 +190,7 @@ mod review_engine_costs_tests {
             steps: Vec::new(),
             carried,
             partial: false,
+            since: None,
         };
         let sum = |inputs| step_totals(&all, &inputs)[CYCLE];
         assert_eq!(sum(steps(carried(&all, "s-1"))), Amount::Known(21 * DOLLAR));
@@ -288,6 +289,7 @@ mod review_engine_costs_tests {
             steps: Vec::new(),
             carried: carried(&open, "s-1"),
             partial: false,
+            since: None,
         };
         let sum = step_totals(&ended, &inputs)[CYCLE];
         assert_eq!(sum, Amount::AtLeast(6 * DOLLAR));

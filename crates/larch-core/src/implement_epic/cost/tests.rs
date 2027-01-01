@@ -1152,6 +1152,7 @@ mod tripwire_tests {
                 carried("k0.1", "old-root", "1", "session", 50),
             ],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
         assert_eq!(
@@ -1198,6 +1199,7 @@ mod tripwire_tests {
             steps: owned(&["a"]),
             carried: vec![check("2026-01-01T00:01:00Z", 6)],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
         assert_eq!(
@@ -1241,6 +1243,7 @@ mod tripwire_tests {
                 steps: owned(&["a"]),
                 carried: read_carried(rows),
                 partial: false,
+                since: None,
             };
             step_totals(&[], &steps)["a"]
         };
@@ -1283,6 +1286,7 @@ mod tripwire_tests {
                 carried("k0.1", "old-w", "@q7", "rewrite", 30),
             ],
             partial: false,
+            since: None,
         };
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
         assert_eq!(trip.lines[5], "steps 2 @q6 17.00");
@@ -1518,6 +1522,7 @@ mod known_cost_tests {
             steps: vec!["a".to_owned()],
             carried: earlier,
             partial: false,
+            since: None,
         };
         let total = step_totals(&of(3).rows, &steps)["a"];
         assert_eq!(total, Amount::Known(254 * DOLLAR));
@@ -2167,6 +2172,7 @@ mod known_cost_tests {
                 cost,
             }],
             partial: false,
+            since: None,
         }
     }
 

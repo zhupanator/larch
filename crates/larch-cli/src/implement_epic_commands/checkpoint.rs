@@ -13,11 +13,13 @@ use super::{
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
+    open_costs,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
     owed_checks, progress,
     readers::{self, Readers, projects_of},
     revision,
     room::Unfiled,
+    session_command::ending::ENDING,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -233,6 +235,7 @@ fn start_run_with(
         // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
+            open_costs::begin(&run)?;
         }
         lines.extend(owed_checks::adopt(&run)?);
         // Counted only now that no older run of the session may start a step.
@@ -1835,7 +1838,11 @@ pub async fn checkpoint_with(
             Ok(costs_text.map(|text| shown(&hidden, withheld_words::costs, text))),
         ),
     ];
-    lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
+    let posted = post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await;
+    lines.extend(posted.lines);
+    if posted.has_costs {
+        lines.extend(costs_kept(run, &key));
+    }
     lines.extend(sync_children(forge, run).await?);
     for step in super::cleaning::with_clones(run, &run.table()?.steps) {
         let cleaned = if super::cleaning::is_settled(step.state) {
@@ -1864,18 +1871,26 @@ pub async fn checkpoint_with(
     Ok(Outcome::with_code(lines, exit))
 }
 
+/// What became of the checkpoint's comments.
+#[derive(Default)]
+struct Posted {
+    /// A line for each refusal.
+    lines: Vec<String>,
+    /// Whether the session's costs were written.
+    has_costs: bool,
+}
+
 /// Write the checkpoint's comments, leaving each one with no update as it is
 /// and retiring one whose update is empty. The loop driver's
-/// cut is recorded once the costs comment is written. Gives a line for each
-/// refusal.
+/// cut is recorded once the costs comment is written.
 async fn post_comments(
     forge: &dyn RunForge,
     epic: &str,
     key: &str,
     comments: [(&str, Update); 3],
     loop_row: Option<&LoopRow>,
-) -> Vec<String> {
-    let mut lines = Vec::new();
+) -> Posted {
+    let mut posted = Posted::default();
     for (name, update) in comments {
         let written = match update {
             Ok(None) => continue,
@@ -1883,16 +1898,25 @@ async fn post_comments(
             Err(why) => Err(why),
         };
         match written {
-            Err(why) => lines.push(format!("comment {name} refused {why}")),
+            Err(why) => posted.lines.push(format!("comment {name} refused {why}")),
             Ok(()) if name == "costs" => {
+                posted.has_costs = true;
                 if let Some(Err(why)) = loop_row.map(LoopRow::record) {
-                    lines.push(format!("{DRIVER_TSV} refused {why}"));
+                    posted.lines.push(format!("{DRIVER_TSV} refused {why}"));
                 }
             }
             Ok(()) => {}
         }
     }
-    lines
+    posted
+}
+
+/// Keep that the session's last costs are on record now that it ends, and else that they
+/// are still to come: a line when that fails.
+fn costs_kept(run: &Run, key: &str) -> Option<String> {
+    let ended = loop_dir(run).filter(|_| run.exists(ENDING));
+    let kept = ended.map_or_else(|| open_costs::begin(run), |dir| open_costs::end(&dir, key));
+    (kept.err()).map(|why| format!("comment costs unnoted {}", one_line_of(&why)))
 }
 
 /// The changes of the plan that no comment tells yet.

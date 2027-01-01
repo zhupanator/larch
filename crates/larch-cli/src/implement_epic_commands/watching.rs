@@ -1076,7 +1076,7 @@ pub fn calls_of<'a>(
 
 impl CliCosts {
     /// Add another run directory's calls.
-    fn add(&mut self, more: Self) {
+    pub(super) fn add(&mut self, more: Self) {
         for row in more.rows {
             let is_launch = |key: &str| costs::ExecutionKey::parse(key).is_some();
             let launch = row.cli_key.as_deref().filter(|key| is_launch(key));
@@ -1193,9 +1193,9 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     if protocol::names_reviewers(run.protocol()?) {
         // The epic's own review is shared by the sessions of the loop.
         for root in [run.dir.clone(), super::epic_snapshot::folder(run)] {
-            let (launched, faults) = conversed(&root.join(REVIEWS), &session);
-            rows.extend(launched);
-            gaps.extend((faults.iter()).map(|fault| format!("{}: {fault}", cli::CALLS_GAP)));
+            let launched = conversed(&root.join(REVIEWS), &session);
+            rows.extend(launched.rows);
+            gaps.extend(launched.gaps);
         }
     }
     Ok(CliCosts {
@@ -1208,7 +1208,7 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
 /// one for each launch in a conversation of the reviews in `root`, and what
 /// can't be read.
-fn conversed(root: &Path, session: &str) -> (Vec<AgentRow>, Vec<String>) {
+fn conversed(root: &Path, session: &str) -> CliCosts {
     let mut faults = Vec::new();
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
@@ -1246,7 +1246,20 @@ fn conversed(root: &Path, session: &str) -> (Vec<AgentRow>, Vec<String>) {
             Err(error) => faults.push(format!("{name}: {error}")),
         }
     }
-    (rows, faults)
+    let gap = |fault| format!("{}: {fault}", cli::CALLS_GAP);
+    CliCosts {
+        rows,
+        gaps: faults.into_iter().map(gap).collect(),
+        under_way: Vec::new(),
+    }
+}
+
+/// The launches that the session `key` made in the epic's review, as the place that
+/// outlasts the loop in `dir` has them (#10696).
+pub(super) fn launched_by(dir: &Path, key: &str) -> CliCosts {
+    let place = super::lasting::of_loop(dir);
+    let review = place.map(|place| super::epic_snapshot::in_loop(&place).join(REVIEWS));
+    review.map_or_default(|review| conversed(&review, key))
 }
 
 /// The tripwire inputs of this session.
@@ -1301,10 +1314,12 @@ pub fn step_inputs(run: &Run) -> StepInputs {
         || rows
             .as_ref()
             .is_none_or(|rows| rows.iter().any(Option::is_none));
+    let gap = super::late_costs::first_gap(run).unwrap_or_default();
     StepInputs {
         steps,
         carried: rows.into_iter().flatten().flatten().collect(),
         partial,
+        since: gap.map(|(key, _)| key),
     }
 }
 

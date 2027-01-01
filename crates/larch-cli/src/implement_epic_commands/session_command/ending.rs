@@ -25,7 +25,7 @@ use std::{fmt::Write as _, path::PathBuf};
 
 /// The run's file with an end that isn't complete: its cause, why, and a line for
 /// each thing that isn't settled.
-const ENDING: &str = "ending";
+pub(in crate::implement_epic_commands) const ENDING: &str = "ending";
 /// How the line of an action begins that the session was given and didn't settle.
 const OPEN: &str = "open ";
 /// How the continuation's entry for one begins.
@@ -391,6 +391,7 @@ impl Driver<'_> {
         let mut report = vec![steps_line(&self.run.table()?)];
         report.extend(super::super::assignments::differences(self.run)?);
         report.extend(outside::links_left(self.run)?);
+        report.extend(super::super::open_costs::told(self.run)?);
         report.extend(deciding_alone::told(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;

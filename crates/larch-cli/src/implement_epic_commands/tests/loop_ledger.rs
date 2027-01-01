@@ -1208,7 +1208,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let second = [("b", "1.0000"), ("c", "0.3000"), ("-", "0.2000")];
         let second = charged_comment(2, "2.0000", &second, "");
         let all = [first.clone(), second];
-        let spend = |comments: &[Comment], done| ledger::spend_line(comments, Some(&steps(done)));
+        let spend =
+            |comments: &[Comment], done| ledger::spend_line(comments, Some(&steps(done)), &[]);
         assert_eq!(spend(&all, 2), "spend\t9.00\t3.00\t2.10");
         // `d` cost nothing that larch knows of: it counts in neither.
         assert_eq!(spend(&all, 4), "spend\t9.00\t2.10\t2.10");

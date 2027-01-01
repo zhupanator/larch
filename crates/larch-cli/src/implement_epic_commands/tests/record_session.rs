@@ -767,6 +767,8 @@ mod record_session_tests {
             review_gap("conversation.json: cut"),
             review_gap(WITHHELD),
             calls_gap(WITHHELD),
+            // As an earlier larch wrote it.
+            WITHHELD.to_owned(),
         ] {
             let epic = names(ForgeKind::GitHub).epic;
             let (world, transcript) = world(ForgeKind::GitHub, "claude-haiku-5-5");

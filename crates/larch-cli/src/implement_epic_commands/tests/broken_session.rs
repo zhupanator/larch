@@ -778,8 +778,24 @@ mod broken_session_tests {
         assert_eq!(carried(&second), (50, true));
         fs::remove_file(second.path(CARRIED_FILE)).expect("not carried");
         second.write(CARRIED_PARTIAL_FILE, CARRYING).expect("mark");
+        // Rows that can't be kept leave the mark, so each command tries again and says so.
+        fs::create_dir(second.path(CARRIED_FILE)).expect("in the way");
+        for _ in 0..2 {
+            let printed = recovered(&second);
+            let fails = |it: &String| it.starts_with("carried unread ");
+            assert!(printed.iter().any(fails), "{printed:?}");
+            let mark = second.read(CARRIED_PARTIAL_FILE);
+            assert!(mark.starts_with(CARRYING), "{mark}");
+        }
+        fs::remove_dir(second.path(CARRIED_FILE)).expect("out of the way");
         recovered(&second);
         assert_eq!(carried(&second), (50, true));
+        // So does a mark that can be neither read nor written.
+        fs::remove_file(second.path(CARRIED_PARTIAL_FILE)).expect("no mark");
+        fs::create_dir(second.path(CARRIED_PARTIAL_FILE)).expect("in the way");
+        let printed = recovered(&second);
+        let fails = |it: &String| it.starts_with("carried unread ");
+        assert!(printed.iter().any(fails), "{printed:?}");
     }
 
     /// End the session under way as one that ended in order.

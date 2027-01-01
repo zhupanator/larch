@@ -38,7 +38,7 @@ use larch_core::implement_epic::{
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
-    withheld_words::{self, Hidden},
+    withheld_words::{self, Hidden, WITHHELD},
 };
 use larch_core::review_engine::costs::{ExecutionKey, tells_as_much};
 use std::{
@@ -423,7 +423,9 @@ fn price_session<'a>(
         let missing = earlier.into_iter().flat_map(|costs| &costs.missing);
         members.gaps.extend(
             missing
-                .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
+                .filter(|(item, _)| item == "-")
+                // One whose words were withheld whole may be of the calls.
+                .filter(|(_, what)| what.starts_with(CALLS_GAP) || what == WITHHELD)
                 // One of the epic's review stands until its records are read again.
                 .filter(|(_, what)| !(review_read && is_review_gap(what)))
                 .map(|(_, what)| what.clone()),

@@ -273,11 +273,17 @@ pub(super) fn first_gap(run: &Run) -> Result<Option<(String, String)>, String> {
     Ok(first_unread(&run.read_kept(CARRIED_PARTIAL_FILE)?))
 }
 
+/// Whether the costs that `run` carries have to be carried again.
+fn is_pending(run: &Run) -> bool {
+    let mark = run.read_kept(CARRIED_PARTIAL_FILE);
+    mark.map_or(true, |mark| mark.starts_with(CARRYING))
+}
+
 /// Whether a session that `run` waits for has no work under way, or has by now settled
-/// what was open when it was recorded. Also whether the last carry was cut short: what it
-/// recorded is in no total of `run` yet.
+/// what was open when it was recorded. Also whether the last carry was cut short or failed:
+/// what it recorded is in no total of `run` yet. A mark that can't be read may say so.
 pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
-    if run.read(CARRIED_PARTIAL_FILE) == CARRYING {
+    if is_pending(run) {
         return Ok(true);
     }
     let waiting = run.read_kept(WAITING)?;
@@ -298,18 +304,20 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
 
 /// Carry the costs again once the work of a session that `run` waits for has
 /// ended, and again after a recording that failed: the carry's lines, none
-/// while there is no such session or when nothing came of it.
+/// while there is no such session or when nothing came of it. A carry that failed is told
+/// each time.
 ///
 /// # Errors
-/// Names a file of the loop or of a run that can't be read.
+/// Names a file of the loop or of a run that can't be read, or a mark that can't be written.
 pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
     if !any_ended(run)? {
         return Ok(Vec::new());
     }
     let (_, key) = run.session();
     let before = run.read_kept(CARRIED_PARTIAL_FILE).ok();
-    let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
-    let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
+    let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await?;
+    let nothing_new = !is_pending(run)
+        && run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
         && !lines.iter().any(|line| line.starts_with("recorded "));
     Ok(if nothing_new { Vec::new() } else { lines })
 }

@@ -228,7 +228,7 @@ fn start_run_with(
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
         }
-        lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
+        lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await?);
         let continuation = readable_continuation(&read);
         lines.push(keep_continuation(&run, continuation.as_deref())?);
         if let Some(text) = continuation {
@@ -300,24 +300,25 @@ fn keep_continuation(run: &Run, text: Option<&str>) -> Result<String, String> {
     Ok(format!("continuation {}", path.display()))
 }
 
-/// The mark of a carry that is under way.
+/// How the mark of a carry begins whose rows aren't kept yet: it is made again.
 pub(super) const CARRYING: &str = "carrying\n";
 
 /// Record the broken sessions of the run's loop `loop_dir` whose work has
 /// ended, then carry the costs ([`carry_rows`]). Those of one still at work are
 /// a fault, and incomplete (#9791).
+///
+/// # Errors
+/// The mark can't be written. Then nothing was recorded.
 pub(super) async fn carry_costs(
     forge: &dyn RunForge,
     epic: &str,
     run: &Run,
     key: &str,
     loop_dir: Option<&std::path::Path>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     // Marked before anything is recorded: a recorded session is never looked at again, so a
     // carry cut short has to be known by its mark ([`late_costs::any_ended`]).
-    if let Err(why) = run.write(CARRIED_PARTIAL_FILE, CARRYING) {
-        return vec![format!("carried unread {}", one_line_of(&why))];
-    }
+    run.write(CARRIED_PARTIAL_FILE, CARRYING)?;
     let ended = match loop_dir.filter(|dir| dir.is_dir()) {
         Some(dir) => record_ended(forge, run, dir).await,
         None => Recorded::default(),
@@ -326,7 +327,7 @@ pub(super) async fn carry_costs(
     let mut lines = carry_rows(forge, epic, run, key, loop_dir, faults).await;
     lines.extend(ended.keep(run));
     lines.extend(ended.lines);
-    lines
+    Ok(lines)
 }
 
 /// Protocol 2 (#9354): keep in the run every row of the epic's trusted
@@ -337,7 +338,8 @@ pub(super) async fn carry_costs(
 /// named, and a failed read keeps nothing. Its lines: `carried
 /// <rows> rows of <sessions> sessions`, then one `carried unread <why>`
 /// line for each fault. The run's `carried-partial` mark holds the faults,
-/// and is empty only when every row was carried. The questions the comments
+/// and is empty only when every row was carried. It begins with [`CARRYING`]
+/// where the rows could not be read or kept. The questions the comments
 /// show raise the run's counter; while a failed read keeps them unknown, the
 /// run's `questions-uncounted` mark says why. `loop_dir` is the run's loop,
 /// and `lines` are lines of the same form of what is missing already.
@@ -354,7 +356,7 @@ async fn carry_rows(
         Err(why) => {
             lines.insert(0, format!("carried unread {}", one_line_of(&why)));
             lines.extend(mark_uncounted(run, Err(why)));
-            return mark_partial(run, lines);
+            return mark_partial(run, CARRYING, lines);
         }
     };
     let gathered = larch_core::implement_epic::records::gather(&comments);
@@ -434,9 +436,9 @@ async fn carry_rows(
     let count = text.lines().count().saturating_sub(1);
     if let Err(why) = run.write(CARRIED_FILE, &text) {
         lines.push(format!("carried unread {}", one_line_of(&why)));
-        return mark_partial(run, lines);
+        return mark_partial(run, CARRYING, lines);
     }
-    let mut lines = mark_partial(run, lines);
+    let mut lines = mark_partial(run, "", lines);
     lines.insert(0, format!("carried {count} rows of {sessions} sessions"));
     lines
 }
@@ -465,7 +467,7 @@ async fn count_again(
     if run.read_kept(UNCOUNTED)?.trim().is_empty() {
         return Ok(Vec::new());
     }
-    Ok(carry_costs(forge, epic, run, key, loop_dir(run).as_deref()).await)
+    carry_costs(forge, epic, run, key, loop_dir(run).as_deref()).await
 }
 
 /// Raise the run's question counter past every question the epic's
@@ -511,10 +513,10 @@ fn part_questions(
         })
 }
 
-/// Keep the carry's fault `lines` as the run's `carried-partial` mark,
+/// Keep `begins` and the carry's fault `lines` as the run's `carried-partial` mark,
 /// emptied when there are none; a mark that can't be written adds a line.
-fn mark_partial(run: &Run, mut lines: Vec<String>) -> Vec<String> {
-    let mut text = String::new();
+fn mark_partial(run: &Run, begins: &str, mut lines: Vec<String>) -> Vec<String> {
+    let mut text = begins.to_owned();
     for line in &lines {
         text.push_str(line);
         text.push('\n');
@@ -1776,7 +1778,9 @@ pub async fn checkpoint_with(
     let epic = run.epic();
     let (_, key) = run.session();
     let mut counted = count_again(forge, &epic, run, &key).await?;
-    counted.extend(carry_ended(forge, run).await?);
+    if counted.is_empty() {
+        counted = carry_ended(forge, run).await?;
+    }
     // A record that can't name the session's copy is not published.
     let patch = super::moving::copy_of_checkpoint(&epic, run, &key)?;
     let told = (note, patch.as_deref());

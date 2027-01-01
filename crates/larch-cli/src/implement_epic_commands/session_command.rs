@@ -2745,8 +2745,8 @@ impl Driver<'_> {
         }
         if state == "red" || fails {
             let see = if state == "red" {
-                owed_checks::diagnosis(self.run, &dir, (project, commit))
-                    .map_or_else(|why| why, |path| path.display().to_string())
+                let file = owed_checks::diagnosis(self.run, &dir, (project, commit))?;
+                file.display().to_string()
             } else {
                 last
             };

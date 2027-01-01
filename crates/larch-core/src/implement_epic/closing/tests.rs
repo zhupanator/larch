@@ -267,6 +267,7 @@ mod closing_tests {
                 ("acme/app#3".to_owned(), known(4)),
                 ("acme/app#2".to_owned(), known(3)),
             ],
+            since: None,
         };
         let figures = Figures {
             times: Some([7200, 3660, 0, 60, 0]),
@@ -313,6 +314,17 @@ Time and dollars by phase, up to the closing:
 
 Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 6.50, and 10.00 with a share of all else.";
         assert_eq!(text, want);
+        // With a session whose last costs are lost (#10696), the sum says from which on.
+        let mut short = spent.clone();
+        short.phases = short.phases.map(Amount::lacking);
+        short.since = Some("20260101T000000Z".to_owned());
+        let of_short = Figures {
+            spent: Ok(&short),
+            ..figures
+        };
+        let text = summary(None, &over(), of_short);
+        let sum = "\n- in all: ≥ 20.00, incomplete from session 20260101T000000Z on\n";
+        assert!(text.contains(sum), "{text}");
         let public = summary(None, &over(), figures);
         for private in [
             "Shipped",

@@ -177,10 +177,9 @@ mod lasting_tests {
         let end = fs::read_to_string(end).expect("the hand-back");
         assert!(end.contains(&format!("costs {since}: ")), "{end}");
         let summary = whole.host.run.read("summary.md");
-        let sum = (summary.lines()).find(|it| it.starts_with("- in all: "));
-        let sum = sum.expect("the sum");
-        assert!(sum.starts_with("- in all: ≥"), "{sum}");
-        assert!(sum.ends_with(&format!(", {since}")), "{sum}");
+        // All launches here come to less than a cent, of which nothing is shown.
+        let sum = format!("\n- in all: ?, {since}\n");
+        assert!(summary.contains(&sum), "{summary}");
     }
 
     #[test]

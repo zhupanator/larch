@@ -1179,6 +1179,14 @@ mod tripwire_tests {
         steps.partial = true;
         let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
         assert_eq!(trip.lines[5], "steps 2 b ≥ 21.00 partial");
+        // It says from which session on, when that is known (#10696), also as it trips.
+        let carried = "missing carried costs of earlier sessions, carried only in part";
+        assert!(trip.lines.iter().any(|line| line == carried));
+        steps.since = Some("20260101T000000Z".to_owned());
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert!(trip.tripped);
+        let named = format!("{carried} from session 20260101T000000Z on");
+        assert!(trip.lines.contains(&named), "{:?}", trip.lines);
         let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
         assert_eq!(none.lines[5], "steps 0 - -");
         assert_eq!(none.lines[6], "tripwire 1.00 ok");

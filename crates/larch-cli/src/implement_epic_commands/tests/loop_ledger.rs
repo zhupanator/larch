@@ -1216,6 +1216,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         assert_eq!(spend(&all, 0), "spend\t9.00\t-\t2.10");
         let short = charged_comment(2, "2.0000", &[("c", "0.3000")], "\nmissing - lost");
         let short = [first.clone(), short];
+        // With a session whose last costs are not on record, all is at least so (#10696).
+        let open = ["k9".to_owned(), "k0".to_owned()];
+        let told = ledger::spend_line(&all, Some(&steps(2)), &open);
+        assert_eq!(told, "spend\t≥ 9.00\t-\t-\tincomplete from session k0 on");
         // The lost row may be of a step that no other names.
         assert_eq!(spend(&short, 2), "spend\t9.00\t-\t-");
         // What a step's own row lacks, or the loop's driver, hides no other step.
@@ -1234,7 +1238,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
         let mut unread = charged_comment(2, "2.0000", &[("c", "0.3000")], "");
         unread.body = unread.body.replace("table agents", "table other");
-        assert_eq!(spend(&[first, unread], 2), "spend\t≥ 7.00\t-\t-");
+        let since = "incomplete from session 20260102T000000Z-00aa on";
+        let line = format!("spend\t≥ 7.00\t-\t-\t{since}");
+        assert_eq!(spend(&[first, unread], 2), line);
     }
 
     // ---- Questions and answers ledger (#9159) ------------------------------

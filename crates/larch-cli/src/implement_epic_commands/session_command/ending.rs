@@ -121,7 +121,10 @@ fn where_it_stood(text: &str) -> Vec<String> {
     let lines = text.lines().skip_while(|line| line.trim_end() != own);
     let lines = lines.skip(1).take_while(|line| line.trim_end() != next);
     let told = |line: &&str| !line.starts_with(PHASE) && !line.starts_with(ENDED);
-    let lines = lines.filter(told).filter(|line| !line.trim().is_empty());
+    let lines = lines
+        .map(str::trim)
+        .filter(told)
+        .filter(|line| !line.trim().is_empty());
     lines.map(str::to_owned).collect()
 }
 
@@ -161,11 +164,21 @@ impl Driver<'_> {
                 Ok(lines) => lines,
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
+            // No epic is done while a question waits, so the last record is tried without.
+            let taken = if goes_on && ending.verdict() == SessionVerdict::Done {
+                declined::take_back(self.run, ENDS, "larch makes the last record once more")?
+            } else {
+                Vec::new()
+            };
             let asked = match self.last_records(&ending, goes_on) {
                 Ok(asked) => asked,
-                Err(why) if self.run.exists(SUPERSEDED) => return Err(why),
+                Err(why) if self.run.exists(SUPERSEDED) => {
+                    declined::ask_again(self.run, taken)?;
+                    return Err(why);
+                }
                 // A phase without its last record isn't done.
                 Err(why) if goes_on && ending.verdict() == SessionVerdict::Done => {
+                    declined::ask_again(self.run, taken)?;
                     ending.left.insert(0, not_made(&why));
                     "declined".clone_into(&mut ending.cause);
                     "the epic is done, and what its last record needs was declined"
@@ -311,6 +324,10 @@ impl Driver<'_> {
             if !superseded.is_empty() {
                 // It may write nothing of the epic.
                 return Ok(vec![not_made(&superseded)]);
+            }
+            if finished(self.run)? {
+                // A question in a closed epic would keep the loop from taking it for done.
+                return Ok(Vec::new());
             }
             let done = match self.verb(&["checkpoint", "--run", &run]) {
                 Ok(done) => done,

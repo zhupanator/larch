@@ -84,6 +84,8 @@ const QUESTIONS: &str = "notice:questions";
 /// question is known for.
 const INBOX: &str = "inbox";
 const UNMATCHED: &str = "unmatched";
+/// How the key of [`INBOX`] goes on where it can't be read: it has no lines then.
+const UNREAD: &str = "unread: ";
 /// The action that ends a session whose epic `finish` has to close first, and the one for
 /// an end that something keeps from being complete.
 const PHASE_DONE: &str = "phase-done";
@@ -91,7 +93,7 @@ const ENDS: &str = "ending";
 /// How the action ends that asks about the older defects of a step's review.
 const OLDER: &str = ":older";
 /// What the name of the action begins with that has the session decide a question.
-const QUESTION: &str = "question:";
+pub(super) const QUESTION: &str = "question:";
 mod ending;
 mod grand;
 pub(super) mod phases;
@@ -537,8 +539,9 @@ impl Driver<'_> {
             return refused(&format!("no action `{name}` is open"));
         };
         // One that can't be read has no lines to name.
-        let inbox = if [INBOX, UNMATCHED].contains(&name) {
-            self.inbox_lines().unwrap_or_default()
+        let is_unread = key.contains(&format!(" {INBOX} {UNREAD}"));
+        let inbox = if [INBOX, UNMATCHED].contains(&name) && !is_unread {
+            self.inbox_lines()?
         } else {
             Vec::new()
         };
@@ -760,7 +763,7 @@ impl Driver<'_> {
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
         let mut notes = Vec::new();
         if let Some(ending) = Ending::begun(self.run)?
-            && self.superseded()?.is_none()
+            && !self.run.exists(SUPERSEDED)
         {
             return self.give(&self.conclude(ending)?, &notes);
         }
@@ -986,7 +989,13 @@ impl Driver<'_> {
         view.left_at_work.clone_from(evidence.left_at_work());
         let inbox = self.inbox().unwrap_or_else(|why| {
             view.cut.extend([INBOX, UNMATCHED].map(str::to_owned));
-            Some(Act::judge(INBOX, &why))
+            let lines = vec![format!("why {}", one_line(&why))];
+            Some(Act::new(
+                Kind::Judge,
+                INBOX,
+                &format!("{UNREAD}{why}"),
+                lines,
+            ))
         });
         view.acts.extend(inbox);
         match deciding_alone::left(self.run, self.pace) {
@@ -2248,7 +2257,11 @@ impl Driver<'_> {
 
     fn checkpoint_act(&self, why: &str) -> Act {
         // Each count that grew is owed a checkpoint of its own.
-        let key = format!("{why} {:?}", modified(&self.run.dir.join(COUNTED_FILE)));
+        let of_run = declined::OF_RUN;
+        let key = format!(
+            "{why}{of_run}{:?}",
+            modified(&self.run.dir.join(COUNTED_FILE))
+        );
         let command = format!("command checkpoint --run {}", self.run_argument());
         let lines = vec![format!("why {why}"), command];
         Act::new(Kind::Record, "checkpoint", &key, lines)

@@ -191,6 +191,19 @@ mod declined_tests {
         assert!(hands_back(&host, &end).contains("declined `Edit` for `inbox`"));
     }
 
+    /// It may be read again before the agent answers: what it was given had no line.
+    #[test]
+    fn a_declined_repair_of_an_inbox_that_is_read_again_is_taken() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        fs::write(host.looped.dir().join("words.tsv"), "damaged\n").expect("words");
+        assert_eq!(host.next(), "judge inbox");
+        word(&host);
+        let declined = ["--declined", "inbox", "--call", "Edit", "--why", WHY];
+        let lines = host.call(&declined);
+        assert_eq!(lines[0], "action judge inbox", "{lines:?}");
+        assert!(lines.join("\n").contains(WORDS), "{lines:?}");
+    }
+
     /// The operator's answer that the session couldn't act on came in time, so the loop
     /// asks about the call and doesn't start at once.
     #[test]
@@ -489,9 +502,16 @@ mod declined_tests {
         assert!(!ended[0].contains("broken"), "{ended:?}");
     }
 
-    /// A phase whose last record isn't made is not done.
+    /// A phase whose last record isn't made is not done. Made after all, it is, and nothing
+    /// is asked.
     #[test]
     fn a_declined_last_record_of_a_done_epic_is_blocked() {
+        for fails in [1, 2] {
+            last_record(fails);
+        }
+    }
+
+    fn last_record(fails: usize) {
         let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
         host.finish("a");
         let summary = "FYI: Epic done: https://forge.test/e\nx\nChild Issues: 1\nSummary: x\n";
@@ -499,10 +519,19 @@ mod declined_tests {
         host.run
             .write("ending", "phase-done\nevery phase is done\n")
             .expect("an end");
-        *host.no_checkpoints.borrow_mut() = vec![Some("no checkpoint"); 3];
+        *host.no_checkpoints.borrow_mut() = vec![Some("no checkpoint"); fails];
         assert_eq!(host.next(), "judge ending");
+        let before = public(&host);
         let declined = ["--declined", "ending", "--call", "Bash", "--why", WHY];
         let end = host.call(&declined);
+        if fails == 1 {
+            assert_eq!(end[0], "action end phase-done", "{end:?}");
+            assert_eq!(host.run.waiting().expect("rows"), []);
+            assert!(hands_back(&host, &end).contains("verdict: done"));
+            return;
+        }
+        // The closed epic is left as it is.
+        assert_eq!(public(&host), before);
         assert_eq!(end[0], "action end declined", "{end:?}");
         let text = hands_back(&host, &end);
         assert!(text.contains("verdict: blocked"), "{text}");

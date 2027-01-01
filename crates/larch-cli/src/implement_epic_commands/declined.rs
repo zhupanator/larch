@@ -14,6 +14,7 @@ use super::{
     deciding_alone::{give_up_steps, tell, withdraw},
     granting::read_ledger,
     recovering::{is_answered, loop_of},
+    session_command::QUESTION,
     waitlist::add_row,
     write_atomic,
 };
@@ -32,9 +33,8 @@ pub(super) const DECLINED: &str = "declined.tsv";
 const BEGUN: &str = "declined-begun";
 /// In place of the question that was taken back, since its session ended.
 const BACK: &str = "back";
-/// In place of the key of an action that was declined in two sessions: whatever it is
-/// about now, it isn't given.
-const ANY: &str = "*";
+/// What of an action's key behind this is of one run, and doesn't make it another action.
+pub(super) const OF_RUN: &str = " @run ";
 const CELLS: usize = 8;
 
 /// What a call was for.
@@ -68,8 +68,16 @@ impl Of {
     }
 }
 
+const AGENT: &str = "agent ";
+const OWNER: &str = "owner ";
+
 fn agent_of(whom: &str) -> String {
-    format!("agent {whom}")
+    format!("{AGENT}{whom}")
+}
+
+/// What of an action's key another run gives it too.
+fn lasting(key: &str) -> &str {
+    key.split_once(OF_RUN).map_or(key, |(key, _)| key)
 }
 
 /// A call that was declined.
@@ -128,8 +136,7 @@ impl Declined {
     /// Whether the action with the key `key` isn't given for it. A line of the inbox
     /// keeps back nothing but itself.
     pub(super) fn bars(&self, key: &str) -> bool {
-        let is_any = self.of.key == ANY && self.of.about == Of::act(key).about;
-        self.word == "-" && (is_any || self.of.key == key)
+        self.word == "-" && (self.of.key == key || self.of.key == lasting(key))
     }
 
     /// Whether it set an agent of `whom` to work.
@@ -139,15 +146,24 @@ impl Declined {
 
     /// Whether `other` is the same call for the same.
     fn is_same(&self, other: &Self) -> bool {
-        self.of.about == other.of.about && self.word == other.word && self.call == other.call
+        let whole = self.word != "-"
+            || [AGENT, OWNER]
+                .iter()
+                .any(|of| self.of.about.starts_with(of));
+        self.of.about == other.of.about
+            && self.word == other.word
+            && self.call == other.call
+            && (whole || lasting(&self.of.key) == lasting(&other.of.key))
     }
 
     /// Whether another run can have the same action: the number of a request, or of a job,
     /// is the run's own.
     fn outlives_its_run(&self) -> bool {
         let name = &self.of.name;
-        let is_numbered = Request::named(name).is_some() || name.contains(':');
-        self.word != "-" || self.of.about.starts_with("agent ") || !is_numbered
+        // A question's number is the epic's.
+        let of_job = name.contains(':') && !name.starts_with(QUESTION);
+        let is_numbered = of_job || Request::named(name).is_some();
+        self.word != "-" || self.of.about.starts_with(AGENT) || !is_numbered
     }
 }
 
@@ -227,7 +243,7 @@ pub(super) fn begin(run: &Run) -> Result<(), String> {
         });
         for one in all.iter_mut().filter(|one| asks(one)) {
             if twice {
-                ANY.clone_into(&mut one.of.key);
+                one.of.key = lasting(&one.of.key).to_owned();
             } else {
                 BACK.clone_into(&mut one.question);
             }
@@ -239,6 +255,38 @@ pub(super) fn begin(run: &Run) -> Result<(), String> {
         }
     }
     write_atomic(&begun, &own)
+}
+
+/// Take back the question about the action `name`, which this session tries itself once
+/// more, for `why`. Its records, for [`ask_again`].
+///
+/// # Errors
+/// As [`open`], and when the question can't be settled.
+pub(super) fn take_back(run: &Run, name: &str, why: &str) -> Result<Vec<Declined>, String> {
+    let mut taken = open(run)?;
+    taken.retain(|one| one.of.name == name);
+    for row in run.waiting()? {
+        if taken.iter().any(|one| one.question == row.reference) {
+            withdraw(run, &row, why)?;
+        }
+    }
+    Ok(taken)
+}
+
+/// Ask again what [`take_back`] gave.
+///
+/// # Errors
+/// As [`keep`].
+pub(super) fn ask_again(run: &Run, taken: Vec<Declined>) -> Result<(), String> {
+    for one in taken {
+        let call = Call {
+            name: &one.call,
+            why: &one.why,
+            holds: &[],
+        };
+        keep(run, one.of, None, &call)?;
+    }
+    Ok(())
 }
 
 /// A call that was declined, as its agent tells it.
@@ -266,8 +314,7 @@ pub(super) fn keep(
     // One that the operator has answered asks nothing any more.
     let mut question = None;
     for row in run.waiting()? {
-        let holds = call.holds.iter().all(|step| row.holds.contains(step));
-        if row.why == asked && holds && !is_answered(run, &row.reference)? {
+        if row.why == asked && row.holds == call.holds && !is_answered(run, &row.reference)? {
             question = Some(row.reference);
             break;
         }
@@ -304,7 +351,7 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let name = name.trim_matches('`');
     let name = if is_token(name) { name } else { "a-call" };
     let holds = [step.to_owned()];
-    let of = Of::act(&format!("owner {step}:owner"));
+    let of = Of::act(&format!("{OWNER}{step}:owner"));
     let before = all(run)?.into_iter().any(|one| {
         let same = one.of.about == of.about && one.call == name;
         one.question == BACK && same
@@ -378,7 +425,7 @@ pub(super) fn brief_part(run: &Run, is_panel: bool) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DECLINED, Declined, Of, all};
+    use super::{DECLINED, Declined, Of, all, lasting};
     use crate::implement_epic_commands::Run;
 
     const LINE: &str = "q1\tjudge inbox\tinbox\tjudge inbox x\tw1\trule\tno\tHold b";
@@ -409,9 +456,15 @@ mod tests {
         assert!(!one.outlives_its_run());
         one.of = Of::agent("start a.1 -", "a");
         assert!(one.outlives_its_run() && one.is_agent_of("a"));
-        one.of = Of::act("record checkpoint one");
-        assert!(!one.bars("record checkpoint two"));
-        "*".clone_into(&mut one.of.key);
-        assert!(one.bars("record checkpoint two") && one.outlives_its_run());
+        // Another run's count is no other action, and another reason is.
+        one.of = Of::act("record checkpoint one @run 1");
+        assert!(!one.bars("record checkpoint one @run 2") && one.outlives_its_run());
+        one.of.key = lasting(&one.of.key).to_owned();
+        assert!(one.bars("record checkpoint one @run 2"));
+        assert!(!one.bars("record checkpoint two @run 2"));
+        one.of = Of::act("judge question:q1 x");
+        assert!(one.outlives_its_run());
+        one.of = Of::act("judge a:land-1 -");
+        assert!(!one.outlives_its_run());
     }
 }

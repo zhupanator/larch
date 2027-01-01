@@ -368,6 +368,14 @@ pub fn after_run(text: &str) -> bool {
     triggers(text).is_none_or(|events| events.contains_key("workflow_run"))
 }
 
+/// The names of the workflows after whose runs the workflow file `text` starts,
+/// `None` where it doesn't tell them.
+#[must_use]
+pub fn runs_after(text: &str) -> Option<Vec<String>> {
+    let mut filters = triggers(text)?.remove("workflow_run")??;
+    filters.remove("workflows")
+}
+
 /// `text`, which may hold names a PR's author chose, with no control
 /// characters: it is printed on lines others read.
 fn printable(text: &str) -> String {
@@ -416,6 +424,9 @@ pub enum Expected {
     Nothing,
     /// Checks should register: what shows it.
     Checks(String),
+    /// The target has this check of another provider, and the heads merged there
+    /// had none: it may come late, or for pushes to the target alone.
+    OnTarget(String),
     /// Whether this applies can't be told. `quiet`: a comparable earlier head
     /// had no run of it.
     Unsure { what: String, quiet: bool },
@@ -434,6 +445,12 @@ impl Expected {
     #[must_use]
     pub fn shown(what: &str) -> Self {
         Self::Checks(printable(what))
+    }
+
+    /// Checks that `what` shows of the target alone.
+    #[must_use]
+    pub fn on_target(what: &str) -> Self {
+        Self::OnTarget(printable(what))
     }
 }
 
@@ -567,6 +584,14 @@ impl Evidence {
         let (bound, end) = match &self.expected {
             Expected::Unread(what) => return Absence::Unread(what.clone()),
             Expected::Checks(what) => (limits::CI_REGISTER_SECONDS, Absence::Late(what.clone())),
+            Expected::OnTarget(what) => (
+                limits::CI_REGISTER_SECONDS,
+                Absence::NoCi(Some(format!(
+                    "no check at {} after {} s, and only {what}: taken as no CI",
+                    self.head,
+                    limits::CI_REGISTER_SECONDS
+                ))),
+            ),
             Expected::Unsure { what, quiet: false } => (
                 limits::CI_UNSURE_SECONDS,
                 Absence::NoCi(Some(format!(
@@ -860,6 +885,40 @@ mod tests {
         for workflows in [vec![], workflow(Applies::Unsure { paths: false })] {
             let what = "the earlier heads".to_owned();
             assert_eq!(expected(&workflows, unread()), Expected::Unread(what));
+        }
+    }
+
+    /// #10537: it is waited for as late CI, and a provider that reports on the
+    /// target alone holds nothing up.
+    #[test]
+    fn a_check_on_the_target_alone_is_waited_for_and_no_more() {
+        let evidence = Evidence {
+            head: "h".to_owned(),
+            target: "main".to_owned(),
+            unshown: Unshown::default(),
+            present: BTreeSet::new(),
+            expected: Expected::on_target("main has the check x"),
+        };
+        assert_eq!(evidence.decide(899, true), Absence::Wait);
+        let Absence::NoCi(Some(note)) = evidence.decide(900, true) else {
+            panic!("no end");
+        };
+        assert!(note.contains("main has the check x"), "{note}");
+    }
+
+    #[test]
+    fn a_follower_names_the_workflows_it_runs_after() {
+        for (text, names) in [
+            (
+                "on:\n  workflow_run:\n    workflows: [A, 'B c']\n",
+                Some(vec!["A", "B c"]),
+            ),
+            ("on:\n  workflow_run:\n    types: [completed]\n", None),
+            ("on: push\n", None),
+            ("on: &odd\n", None),
+        ] {
+            let names = names.map(|all| all.into_iter().map(str::to_owned).collect());
+            assert_eq!(runs_after(text), names, "{text}");
         }
     }
 

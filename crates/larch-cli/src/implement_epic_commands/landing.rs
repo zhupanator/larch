@@ -3837,6 +3837,13 @@ async fn post_merge_look(
         let mut say = |note: String| eprintln!("{note}");
         read.checks = patience.judged(pace.now(), &read.checks, &mut say);
         let retries = most_retries(&read.retries, &progress.own);
+        // After a retry, by this check or as the forge lists it, a failed state may be
+        // the one before it.
+        let was_retried = !progress.own.is_empty() || retries.values().any(|count| *count > 0);
+        let may_lag = read.status == "failed" && was_retried;
+        if let Some(own) = read.own.take().filter(|_| !may_lag) {
+            ci::reconcile(&mut read.checks, own);
+        }
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         let is_probed = elapsed >= limits::CI_NONE_PROBE_SECONDS;
         if requires_checks && !progress.seen && is_probed && !looked_back {
@@ -3851,7 +3858,7 @@ async fn post_merge_look(
                 NO_PUSH_CI.clone_into(&mut read.status);
             }
         }
-        let look = judged_look(progress, &read, &retries, elapsed, requires_checks);
+        let look = judged_look(progress, &read, &retries, may_lag, elapsed, requires_checks);
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
             // The retries' time is over: the red stands.
@@ -3934,15 +3941,15 @@ async fn settled_by(
 }
 
 /// What one `read` of a default branch's CI says, by what this wait has seen
-/// and retried.
+/// and retried. `may_lag` as [`ci::post_merge_look`] has it.
 fn judged_look(
     progress: &Progress,
     read: &DefaultCi,
     retries: &BTreeMap<String, u32>,
+    may_lag: bool,
     elapsed: u64,
     requires_checks: bool,
 ) -> ci::Look {
-    let after_retry = !progress.own.is_empty() || retries.values().any(|count| *count > 0);
     // A retried job has ended once a newer push cancelled it, or a newer
     // run of the same commit replaced its run.
     let ended = |retried: &RetriedJob| {
@@ -3966,8 +3973,7 @@ fn judged_look(
         &read.checks,
         retries,
         &latest,
-        read.status == "failed",
-        after_retry,
+        may_lag,
         elapsed,
         requires_checks,
     )

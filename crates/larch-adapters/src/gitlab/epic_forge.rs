@@ -99,11 +99,11 @@ impl<'a> GitLabEpicForge<'a> {
         if item.has_status_widget && status.is_empty() {
             return refuse("has no readable status");
         }
-        let Ok(state) = lifecycle.lifecycle_of(&item) else {
-            return refuse("carries both lifecycle labels");
-        };
         let (Some(body), Some(labels)) = (&item.description, &item.labels) else {
             return refuse("has no readable description or labels");
+        };
+        let Ok(state) = lifecycle.lifecycle_of(&item) else {
+            return refuse("carries both lifecycle labels");
         };
         let labels: Vec<String> = labels.iter().map(|label| label.title.clone()).collect();
         if state.is_managed()

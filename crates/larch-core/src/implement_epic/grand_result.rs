@@ -161,6 +161,7 @@ fn raised(
         at,
         text,
         older: None,
+        beside: None,
         carried: std::collections::BTreeSet::new(),
         unseen: unseen.clone(),
         kept: unseen.as_ref().is_some_and(is_private),

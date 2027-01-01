@@ -144,8 +144,10 @@ mod accounts_tests {
             // A check that fails must not leave it locked.
             drop(plot);
             let is_judged = |it: &&Find| !unsorted.contains(&it.at);
+            // What a check raises has its own rules: see `every_cycle_finds_something`.
+            let searched = finds.iter().filter(|it| !it.at.starts_with('@'));
             let (gone, kept): (Vec<&Find>, Vec<&Find>) =
-                (finds.iter()).partition(|it| is_judged(it) && it.judged.starts_with("DISCARD"));
+                searched.partition(|it| is_judged(it) && it.judged.starts_with("DISCARD"));
             let mut rounds: BTreeMap<(&str, &str), usize> = BTreeMap::new();
             for one in kept {
                 let Some((cycle, round)) = one.at.split_once('-') else {
@@ -168,7 +170,7 @@ mod accounts_tests {
             for ((cycle, round), count) in rounds {
                 let start = format!("- cycle {cycle}, round {round}: C");
                 let line = summary.lines().find_map(|it| it.strip_prefix(&start));
-                let (counts, _) = line.expect("the round").split_once(" = ").expect("its sum");
+                let counts = line.expect("the round");
                 let (critical, blocking) = counts.split_once(" B").expect("two counts");
                 let number = |it: &str| it.parse::<usize>().expect("a number");
                 assert_eq!(number(critical) + number(blocking), count, "{summary}");

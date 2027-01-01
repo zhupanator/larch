@@ -399,6 +399,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_par
 larch-cli/larch_cli	implement_epic_commands::tests::owner_brief_v2::owner_brief_v2_tests::the_session_brief_names_each_commands_required_arguments	mac	a likely mistake: a brief that no longer fits the commands
 larch-cli/larch_cli	implement_epic_commands::tests::panel_briefs::panel_brief_tests::a_limit_that_ended_gives_a_fixer_no_paths_rule	github	0.23 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::a_child_may_come_among_the_repairs	github	4.66 s of processor time; a whole epic through its phases
+larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::a_child_that_comes_after_the_last_search_is_finished_and_checked	github	5.91 s of processor time; a whole epic through its phases
 larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::a_new_session_goes_on_among_the_repairs	github	4.88 s of processor time; a whole epic through its phases, with new sessions
 larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::an_epic_finishes_after_the_switch_was_turned_back_on_github	github	4.14 s of processor time; a whole epic through its phases
 larch-cli/larch_cli	implement_epic_commands::tests::phase_order::phase_order_tests::an_epic_finishes_after_the_switch_was_turned_back_on_gitlab	github	4.17 s of processor time; a whole epic through its phases

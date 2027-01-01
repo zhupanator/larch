@@ -87,6 +87,7 @@ mod told_tests {
                 texts: vec![(*text).to_owned()],
                 from: vec![finding("epic-data", at)],
                 older: None,
+                beside: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
                 kept: false,
@@ -840,6 +841,7 @@ mod told_tests {
         };
         let left = ItemId::new("b1.repair.R1-B005").expect("item");
         Verified {
+            noted: Vec::new(),
             place: check,
             revisions: one.inventory.revisions.clone(),
             repairs: vec![Repaired {

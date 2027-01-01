@@ -323,6 +323,12 @@ fn shown(claim: &Claim) -> String {
     if let Some(older) = &claim.older {
         let _ = writeln!(text, "Said to be older than the change: {older}");
     }
+    if let Some(beside) = &claim.beside {
+        let _ = writeln!(
+            text,
+            "Said to lie beside the repairs that were checked, and to be ultra-serious: {beside}"
+        );
+    }
     let _ = writeln!(text, "\n{}", claim.texts.join("\n\n"));
     text
 }

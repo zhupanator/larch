@@ -915,6 +915,13 @@ fn proposals(text: &mut String, what: &str, claim: &Claim) {
     if let Some(older) = &claim.older {
         let _ = writeln!(text, "Its finder calls it older:\n\n{}", cited(older));
     }
+    if let Some(beside) = &claim.beside {
+        let _ = writeln!(
+            text,
+            "It lies beside the repairs that were checked, and its finder calls it ultra-serious:\n\n{}\n\nIt is repaired only when the code shows that: then it is `repair critical`. One that is real and smaller is `not needed: smaller`.\n",
+            cited(beside)
+        );
+    }
 }
 
 fn body(

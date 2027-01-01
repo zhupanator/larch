@@ -283,6 +283,12 @@ struct Decided<'a> {
     refuted_by: Vec<&'a Refutation>,
 }
 
+/// Whether all `claims` of an item lie beside the repairs that were checked.
+pub(super) fn is_beside<'c>(claims: impl IntoIterator<Item = &'c Claim>) -> bool {
+    let mut claims = claims.into_iter().peekable();
+    claims.peek().is_some() && claims.all(|it| it.beside.is_some())
+}
+
 /// The records of one discussion, checked against each other.
 pub struct Table<'a> {
     pub(super) discussion: &'a Discussion,
@@ -555,6 +561,16 @@ impl<'a> Table<'a> {
             && !self.discussion.earlier.iter().any(|it| it.id == *known)
         {
             return Err(format!("{id}: no earlier defect {known} was shown"));
+        }
+        if let View::Repair {
+            severity: Severity::Blocking,
+            ..
+        } = &one.view
+            && is_beside(of.iter().flat_map(|at| &self.kept[*at].claims).copied())
+        {
+            return Err(format!(
+                "{id}: it lies beside the repairs that were checked, so it is `repair critical`, or `not needed: smaller`"
+            ));
         }
         match &one.view {
             View::NotNeeded {

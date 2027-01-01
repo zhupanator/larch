@@ -319,6 +319,7 @@ mod repair_children_tests {
             }],
             new: New::default(),
             left: Vec::new(),
+            noted: Vec::new(),
         };
         let first = |all: &[Findings], checks: &[Verified]| {
             let none = Resolution::new(EPIC);

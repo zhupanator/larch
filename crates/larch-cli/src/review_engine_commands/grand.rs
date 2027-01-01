@@ -30,6 +30,7 @@ use larch_core::{
     },
     review_engine::{
         call::Duty,
+        checked::ultra_serious,
         claims::Inventory,
         conversation::{Launched, Missed, RunsOn},
         discussion::{Discussion, Seat},
@@ -253,6 +254,7 @@ impl Review<'_> {
             material: &material,
             keeper: self.keeper,
             panel: self.panel,
+            only_repairs: false,
         };
         let sorted = match settling.settled(&found, &earlier, calls, tell)? {
             Ok(sorted) => sorted,
@@ -548,6 +550,8 @@ pub(super) struct Settling<'a> {
     /// Its unit is that of `place`.
     pub keeper: &'a Keeper<'a>,
     pub panel: &'a Panel,
+    /// As in [`Repairs::only_repairs`].
+    pub only_repairs: bool,
 }
 
 impl Settling<'_> {
@@ -596,6 +600,14 @@ impl Settling<'_> {
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees(&found.revisions)?;
         let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
+        let mut scope = JUDGES_SCOPE.to_owned();
+        if self.only_repairs {
+            let _ = write!(
+                scope,
+                " These claims come from a check that read only repairs and what they changed. Keep one that is said to lie beside the repairs only when the code shows that {}. One that is real and smaller is `DISCARD minor`: the operator is told its name.",
+                ultra_serious()
+            );
+        }
         let asked = sorting::Asked {
             dir: self.dir,
             conversation: &conversation,
@@ -605,7 +617,7 @@ impl Settling<'_> {
             holds: calls.holds,
             ledger: calls.ledger,
             material: &Material {
-                scope: JUDGES_SCOPE,
+                scope: &scope,
                 files: &material,
                 spec: &spec,
                 known_as: &known_as,

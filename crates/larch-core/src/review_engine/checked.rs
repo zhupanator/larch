@@ -6,7 +6,7 @@
 
 use super::{
     call::{CallId, Duty},
-    claims::{Inventory, Proposal, failure},
+    claims::{Inventory, Proposal, even, failure},
     conversation::review_of,
     left::Cause,
     posted::public,
@@ -54,6 +54,157 @@ pub struct Raised {
     pub text: String,
     /// The evidence that the defect is older than the change.
     pub older: Option<String>,
+    /// Where it lies, in a check of [nothing but repairs](Repairs::only_repairs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+}
+
+/// Where a new claim lies, in a check that reads only repairs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Reach {
+    /// In what a repair changed, or what that reaches: what brings it.
+    Change(String),
+    /// Beside the repairs, and ultra-serious: one of [`GROUNDS`] with the evidence.
+    Beside(String),
+    /// Beside them, and smaller. It is only named, and no judge gets it.
+    Smaller,
+}
+
+/// What makes a defect beside the repairs ultra-serious.
+struct Ground {
+    /// As a checker writes it.
+    word: &'static str,
+    what: &'static str,
+    /// Whether nobody may read of it in public.
+    is_private: bool,
+}
+
+const GROUNDS: [Ground; 4] = [
+    Ground {
+        word: "data",
+        what: "it loses or damages data",
+        is_private: false,
+    },
+    Ground {
+        word: "private",
+        what: "it publishes what is private",
+        is_private: true,
+    },
+    Ground {
+        word: "security",
+        what: "it opens a security hole",
+        is_private: true,
+    },
+    Ground {
+        word: "unusable",
+        what: "it makes the epic's result unusable",
+        is_private: false,
+    },
+];
+
+/// The ground that `what`, behind `beside:`, names, and what it says of it.
+fn ground(what: &str) -> Option<(Ground, &str)> {
+    let (word, shown) = what.split_once(':')?;
+    let of = GROUNDS.into_iter().find(|it| it.word == word.trim())?;
+    Some((of, shown.trim()))
+}
+
+/// The lines that say where a new claim lies, and the word for a smaller one.
+const CHANGE: &str = "change:";
+const BESIDE: &str = "beside:";
+const SMALL: &str = "smaller";
+
+/// The words of [`GROUNDS`], as `a, b or c`, each between two `mark`s.
+fn grounds(mark: &str) -> String {
+    let [one, two, three, last] = GROUNDS.map(|it| format!("{mark}{}{mark}", it.word));
+    format!("{one}, {two}, {three} or {last}")
+}
+
+/// What makes a defect beside the repairs ultra-serious, as the end of a sentence.
+#[must_use]
+pub fn ultra_serious() -> String {
+    let [one, two, three, last] = GROUNDS.map(|it| it.what);
+    format!("{one}, {two}, {three}, or {last}")
+}
+
+/// What a checker that reads only repairs is told of its round.
+pub(super) fn only_repairs() -> String {
+    let mut text = format!(
+        "
+## Which kind of round this is
+
+The epic was searched as a whole twice, and isn't searched again. This round establishes one thing: whether each change since the last round repairs the problem that an earlier round found, and breaks nothing else. Read those changes and what they touch, and search nothing beyond them. This holds in place of what is said above on new claims.
+
+A new claim says in its line `{CHANGE}` which change brings it. One that lies beside the repairs is the exception. Raise it only when you can show by the code that it is ultra-serious, with one of these words in its line `{BESIDE}`:
+
+"
+    );
+    for Ground { word, what, .. } in GROUNDS {
+        let _ = writeln!(text, "- `{word}`: {what}");
+    }
+    let _ = write!(
+        text,
+        "
+Don't look for anything smaller beside the repairs. What you happen to see gets the line `{BESIDE} {SMALL}`: the operator is told its name, and nothing else follows from it.
+"
+    );
+    text
+}
+
+impl Reach {
+    /// Whether the defect concerns what nobody may read in public.
+    fn is_private(&self) -> bool {
+        matches!(self, Self::Beside(what) if ground(what).is_some_and(|it| it.0.is_private))
+    }
+
+    /// What a `line` below a claim's heading says of it, `None` for any other line.
+    fn read(line: &str) -> Option<Result<Self, Fault>> {
+        let fault = |text: &str| Err(Fault::new(text.to_owned()));
+        if let Some(what) = line.strip_prefix(CHANGE) {
+            let what = what.trim();
+            return Some(if what.is_empty() {
+                fault(&format!("a `{CHANGE}` line names nothing"))
+            } else {
+                Ok(Self::Change(what.to_owned()))
+            });
+        }
+        let what = line.strip_prefix(BESIDE)?.trim();
+        if what == SMALL {
+            return Some(Ok(Self::Smaller));
+        }
+        let is_shown = ground(what).is_some_and(|it| !it.1.is_empty());
+        Some(if is_shown {
+            Ok(Self::Beside(what.to_owned()))
+        } else {
+            fault(&format!(
+                "a `{BESIDE}` line is neither `{SMALL}` nor `<{}>: <what shows it>`",
+                grounds("")
+            ))
+        })
+    }
+}
+
+/// The smaller defects beside the repairs that `all` name, a line each. What another
+/// of them raised as a claim is settled as one, and its settlement says what it is.
+#[must_use]
+pub fn smaller(all: &[Checked]) -> Vec<String> {
+    let said = |it: &Raised| (even(&it.at), failure(&it.text));
+    let raised = all.iter().flat_map(|it| &it.raised);
+    let (smaller, claims): (Vec<&Raised>, Vec<&Raised>) =
+        raised.partition(|it| it.reach == Some(Reach::Smaller));
+    let claims: Vec<_> = claims.into_iter().map(said).collect();
+    (smaller.into_iter())
+        .filter(|it| !claims.contains(&said(it)))
+        .map(|it| named(&it.at, &it.title, &it.text))
+        .collect()
+}
+
+/// A defect that is only named, in one line.
+#[must_use]
+pub fn named(at: &str, title: &str, text: &str) -> String {
+    let words = [at, ": ", title, ": ", &failure(text)].concat();
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl AsRef<CallId> for Checked {
@@ -140,7 +291,8 @@ impl Checked {
 /// The same checks always give the same inventory, so they are judged
 /// once. One that repeats a claim of `before`, the review's earlier inventories,
 /// isn't judged again. Without a new claim there is nothing to decide, and no judge
-/// is called. They are `kept` on this machine where what was checked is.
+/// is called. They are `kept` on this machine where what was checked is, and so is one
+/// that publishes what is private or opens a security hole.
 ///
 /// # Errors
 /// What [`Record::check`] refuses, no check, and checks of different revisions.
@@ -157,15 +309,22 @@ pub fn together(
             return Err(format!("{} checked other revisions", one.call));
         }
         for (number, raised) in (1..).zip(&one.raised) {
+            if raised.reach == Some(Reach::Smaller) {
+                continue;
+            }
             proposals.push(Proposal {
                 from: one.reference(number)?,
                 title: &raised.title,
                 at: &raised.at,
                 text: &raised.text,
                 older: raised.older.as_deref(),
+                beside: match &raised.reach {
+                    Some(Reach::Beside(what)) => Some(what),
+                    _ => None,
+                },
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
-                kept,
+                kept: kept || raised.reach.as_ref().is_some_and(Reach::is_private),
             });
         }
     }
@@ -194,9 +353,17 @@ pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
             due.cause
         );
     }
+    let reach = if repairs.only_repairs {
+        format!(
+            "{CHANGE} <the changed file and line that brings it, or `raised before`. Without that, a line `{BESIDE}` in place of this one: `{SMALL}`, or {} with a colon and what shows it>\n",
+            grounds("`")
+        )
+    } else {
+        String::new()
+    };
     let _ = write!(
         text,
-        "## new 1. <what is wrong, in one line>\nat: <file>:<line>\nolder: <only for a defect older than the change: the evidence>\n<the situation, what should happen, and how the code does otherwise>\nAssumption: <what you could not verify, or none>\nRepair: <the smallest change that meets the need>\nnew: <how many new claims, 0 without one>\n{CLOSE}\n"
+        "## new 1. <what is wrong, in one line>\nat: <file>:<line>\nolder: <only for a defect older than the change: the evidence>\n{reach}<the situation, what should happen, and how the code does otherwise>\nAssumption: <what you could not verify, or none>\nRepair: <the smallest change that meets the need>\nnew: <how many new claims, 0 without one>\n{CLOSE}\n"
     );
     text
 }
@@ -254,6 +421,7 @@ pub fn read_answer(
     let mut raised: Vec<Raised> = Vec::new();
     // The part that the lines below a heading go on.
     let mut part: Option<Part> = None;
+    let limited = repairs.only_repairs;
     for (index, line) in body.iter().enumerate() {
         let heading = line
             .strip_prefix("## ")
@@ -288,13 +456,19 @@ pub fn read_answer(
             }
             Some(Part::New) => {
                 if let Some(claim) = raised.last_mut() {
-                    claim.line(line);
+                    claim.line(line, limited)?;
                 }
             }
             None => before_headings(line)?,
         }
     }
     check_raised(&raised, count)?;
+    if limited && let Some(at) = raised.iter().position(|it| it.reach.is_none()) {
+        return Err(Fault::new(format!(
+            "new claim {} has neither a `{CHANGE}` nor a `{BESIDE}` line above its text",
+            at + 1
+        )));
+    }
     let missing: Vec<String> = (due.iter().zip(&verdicts))
         .filter(|(_, verdict)| verdict.is_none())
         .map(|(due, _)| due.cause.to_string())
@@ -354,6 +528,7 @@ fn new_claim(due: usize, number: &str, title: &str) -> Result<Raised, Fault> {
         at: String::new(),
         text: String::new(),
         older: None,
+        reach: None,
     })
 }
 
@@ -384,22 +559,31 @@ pub(super) fn push(text: &mut String, line: &str) {
 }
 
 impl Raised {
-    /// Take one line below the heading: its place first, then its age, then
-    /// the text.
-    fn line(&mut self, line: &str) {
+    /// Take one line below the heading: its place first, then its age, in a `limited`
+    /// check where it lies, then the text.
+    fn line(&mut self, line: &str, limited: bool) -> Result<(), Fault> {
         if self.text.is_empty() {
             if let Some(at) = line.strip_prefix("at:").filter(|_| self.at.is_empty()) {
                 at.trim().clone_into(&mut self.at);
-                return;
+                return Ok(());
             }
             if let Some(older) = line.strip_prefix("older:") {
                 self.older = Some(older.trim().to_owned());
-                return;
+                return Ok(());
+            }
+            if let Some(reach) = Reach::read(line).filter(|_| limited) {
+                if self.reach.replace(reach?).is_some() {
+                    return Err(Fault::new(format!(
+                        "a new claim says twice where it lies: one line `{CHANGE}` or `{BESIDE}`"
+                    )));
+                }
+                return Ok(());
             }
             if line.trim().is_empty() {
-                return;
+                return Ok(());
             }
         }
         push(&mut self.text, line);
+        Ok(())
     }
 }

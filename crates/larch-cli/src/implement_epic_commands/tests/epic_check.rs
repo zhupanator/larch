@@ -13,7 +13,7 @@ pub(super) mod epic_check_tests {
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, handed_on, works},
             epic_driver::{
-                dir, name_of, open, position, review_at, stand_file, standing, take,
+                asked, dir, keep, name_of, open, position, review_at, stand_file, standing, take,
                 waits_for_answer,
             },
             epic_resolution,
@@ -46,7 +46,7 @@ pub(super) mod epic_check_tests {
             },
             forge::{ForgeKind, RunForge as _},
             going_on::{Action, check_place},
-            grand_driver::asked_in,
+            grand_driver::{Standing, asked_in},
             grand_review::Finding,
             landed::Landed as Landings,
             ops::Op,
@@ -266,14 +266,20 @@ pub(super) mod epic_check_tests {
                         serde_json::to_string(&map).expect("text")
                     }
                     "repairs" => {
-                        let finding = if is_round { "C1-R1-F1" } else { "C1-V-F1" };
+                        let finding = if is_round {
+                            format!("C{cycle}-R1-F1")
+                        } else {
+                            "C1-V-F1".to_owned()
+                        };
                         let group = format!(
                             "## 1 in {}\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: {finding}\nchanges: src/a.rs\n",
                             self.epic.app()
                         );
                         positions(&request, &group)
                     }
-                    "choice" if is_round => positions(&request, "## C1-R1-B001. as 2\n"),
+                    "choice" if is_round => {
+                        positions(&request, &format!("## C{cycle}-R1-B001. as 2\n"))
+                    }
                     "choice" => {
                         let late = "closing-late-1-R1-B001";
                         let repairs = "C1-repairs-repairs-R1-B001";
@@ -314,9 +320,6 @@ pub(super) mod epic_check_tests {
         fn repaired(&self) -> Step {
             self.to_the_end(1, || self.review(true));
             let repair = self.last(2).name;
-            assert_eq!(self.due(), [Action::Search { cycle: 1, round: 2 }]);
-            self.moved(Phase::GrandReview, (1, 2));
-            self.to_the_end(1, || self.review(false));
             assert_eq!(self.due(), [Action::Wait(vec![repair.clone()])]);
             let told = reviewed(&self.epic.run, BTreeSet::new()).expect("records");
             let line = &told.findings[0];
@@ -324,7 +327,7 @@ pub(super) mod epic_check_tests {
                 line.contains(&repair) && line.ends_with("; not checked"),
                 "{line}"
             );
-            self.moved(Phase::Repairs, (1, 2));
+            self.moved(Phase::Repairs, (1, 1));
             assert_eq!(works(&self.epic.run), Ok(Vec::new()));
             self.lands(&repair, 12, "one\nthree\n");
             self.launched();
@@ -583,12 +586,7 @@ pub(super) mod epic_check_tests {
         let said = course(&epic.epic.run).expect("a course").decided;
         let line = &said.last().expect("a line").1;
         let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);
-        for line in [
-            "round 1: C1 B0 = 12, another round",
-            "round 2: C0 B0 = 0, enough",
-        ] {
-            assert_eq!(log.matches(line).count(), 1, "{log}");
-        }
+        assert_eq!(log.matches("round 1: C1 B0\n").count(), 1, "{log}");
         assert_eq!(log.matches(line).count(), 1, "{log}");
         for reason in [
             "repairs 1, critical 1, boundaries changed by 1, conditions not met 0",
@@ -614,6 +612,56 @@ pub(super) mod epic_check_tests {
             "{what}; then `repair` in the resolution: x9, a/app#99, dropped; it changed nothing"
         );
         assert!(told.findings[0].ends_with(&then), "{:?}", told.findings);
+    }
+
+    /// Acceptance 4 of #10655: an earlier larch began a second round of the first cycle.
+    /// It is finished, counts like the first, and no other follows it.
+    #[test]
+    fn a_second_round_of_an_earlier_larch_is_finished() {
+        let epic = Reviewed::new();
+        epic.to_the_end(1, || epic.review(true));
+        let repair = epic.last(2).name;
+        epic.moved(Phase::GrandReview, (1, 2));
+        let told = epic.epic.verb("next").expect("next").join("\n");
+        let runs = "phase grand-review cycle 1 round 2 runs grand-review";
+        assert!(told.contains(runs), "{told}");
+        epic.launched();
+        epic.to_the_end(1, || epic.review(false));
+        assert_ne!(epic.launched(), Vec::<String>::new());
+        assert_eq!(epic.due(), [Action::Wait(vec![repair.clone()])]);
+        epic.moved(Phase::Repairs, (1, 2));
+        epic.lands(&repair, 12, "one\nthree\n");
+        epic.to_the_end(1, || epic.checked());
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+        let said = course(&epic.epic.run).expect("a course").decided;
+        let said: Vec<&str> = said.iter().map(|it| it.1.as_str()).collect();
+        assert_eq!(said[..2], ["round 1: C1 B0", "round 2: C0 B0"]);
+    }
+
+    /// #10655: an earlier larch froze a third cycle and asked for its map. It has no
+    /// search any more, so nobody is asked, and a late answer is refused. A map says
+    /// that the search began, and the other cycles have one.
+    #[test]
+    fn a_search_that_never_began_asks_nobody() {
+        let epic = Reviewed::new();
+        let run = &epic.epic.run;
+        for (cycle, began, asks) in [(2, false, true), (3, false, false), (3, true, true)] {
+            let folder = dir(run, cycle);
+            fs::create_dir_all(&folder).expect("a folder");
+            let file = folder.join("map.md");
+            fs::write(&file, "Judge the map\n").expect("a question");
+            let question = asked(run, "map", &file).expect("a question");
+            keep(run, &folder, "round-1", Standing::asking(vec![question])).expect("kept");
+            if began {
+                fs::write(cycle_dir(run, cycle).join("map.json"), "{}").expect("a map");
+            }
+            let open = open(run, &folder).expect("read");
+            assert_eq!(!open.is_empty(), asks, "cycle {cycle}, {began}");
+            if !asks {
+                let late = take(run, cycle, "round-1/map", "satisfied").expect_err("late");
+                assert!(late.contains("is not asked"), "{late}");
+            }
+        }
     }
 
     /// What a cycle hands on of a private finding's repair says so, in whatever words.
@@ -1017,7 +1065,7 @@ pub(super) mod epic_check_tests {
         epic.repaired();
         epic.holds = false;
         epic.to_the_end(1, || epic.checked());
-        epic.moved(Phase::Resolution, (1, 2));
+        epic.moved(Phase::Resolution, (1, 1));
         let done = epic.epic.verb("grand-resolve").expect("grand-resolve");
         assert_eq!(done, ["asked harms-1"]);
         let run = &epic.epic.run;

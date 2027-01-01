@@ -31,7 +31,7 @@ use super::{
     fell_short::{self, By},
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
-    named_step, own_text,
+    named_step, own_merge, own_text,
     recovering::refuse_hiding,
     remainders,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
@@ -482,6 +482,22 @@ fn saved_before(run: &Run, step: &str, handback: &mut OwnerHandbackV2) -> Result
     Ok(saved)
 }
 
+/// The moves of `handback` of `step`. None for an `already-done` by the step's own merged
+/// PR: it is taken, and the next pass settles the step by that merge.
+fn moves_of(
+    run: &Run,
+    step: &Step,
+    handback: &OwnerHandbackV2,
+    protocol: u8,
+) -> Result<Vec<Move>, String> {
+    if let (Verdict::AlreadyDone, Some(pr)) = (handback.owner.verdict, &handback.owner.done_by)
+        && own_merge::is_done_by(run, step, pr)?
+    {
+        return Ok(Vec::new());
+    }
+    Ok(recording::moves(handback, protocol))
+}
+
 /// A hand-back that is no replay: checked, its moves made, and recorded.
 fn record_anew(
     run: &Run,
@@ -534,7 +550,7 @@ fn record_anew(
         text: &text,
         shown: shown && unread.is_none(),
     };
-    let moves = recording::moves(&handback, table.protocol);
+    let moves = moves_of(run, row, &handback, table.protocol)?;
     // What the forge shows now may not be what a recording begun kept.
     if !going_on || shown {
         unfinished::begin(run, dir, &handback, &moves, &identity)?;

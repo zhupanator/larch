@@ -304,8 +304,10 @@ impl Incident {
         // A very old record names none.
         !self.workflows.is_empty()
             && self.workflows.keys().all(|name| {
-                let has_all =
-                    |proof: &Proof| commits.iter().all(|one| proof.contained.contains(one));
+                let has_all = |proof: &Proof| {
+                    !proof.lost.contains(&self.id)
+                        && commits.iter().all(|one| proof.contained.contains(one))
+                };
                 proofs.get(name).is_some_and(has_all)
             })
     }
@@ -429,12 +431,13 @@ impl Claim {
         serde_json::to_string(self)
     }
 
-    /// Take out the failures of a workflow that has no run any more, because
-    /// nothing can prove their repair.
+    /// Take out the failures of a workflow that has no run any more, or of a check
+    /// that is gone, because nothing can prove their repair.
     fn end_lost(&mut self, proofs: &BTreeMap<String, Proof>) -> Vec<Incident> {
         let is_lost = |one: &mut Incident| {
             let mut names = one.workflows.keys();
-            one.workflows.is_empty() || names.any(|name| !proofs.contains_key(name))
+            let is_lost = |proof: &Proof| proof.lost.contains(&one.id);
+            one.workflows.is_empty() || names.any(|name| proofs.get(name).is_none_or(is_lost))
         };
         self.incidents.extract_if(.., is_lost).collect()
     }
@@ -622,6 +625,8 @@ pub struct Proof {
     pub retried: bool,
     /// Those of [`Claim::merge_commits`] that the run contains.
     pub contained: BTreeSet<String>,
+    /// The ids of the incidents that it can't prove, nor any later one.
+    pub lost: BTreeSet<String>,
 }
 
 /// What main's newest runs with a result say.
@@ -861,6 +866,7 @@ mod tests {
             let proofs = proofs.filter_map(|(name, run)| {
                 let (run, has_fix) = run?;
                 let proof = Proof {
+                    lost: BTreeSet::new(),
                     seen: Seen { run, attempt: 1 },
                     retried: false,
                     contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
@@ -904,6 +910,7 @@ mod tests {
         };
         for has_fix in [false, true] {
             let proof = Proof {
+                lost: BTreeSet::new(),
                 seen: Seen { run: 8, attempt: 1 },
                 retried: false,
                 contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
@@ -928,6 +935,7 @@ mod tests {
         let read = Claim::parse(&old).expect("read");
         assert_eq!(read.incidents[0].workflows, BTreeMap::new());
         let proof = Proof {
+            lost: BTreeSet::new(),
             seen: Seen { run: 9, attempt: 1 },
             retried: true,
             contained: BTreeSet::new(),
@@ -962,6 +970,7 @@ mod tests {
             Reading::Green { seen, retried } => {
                 let contained = contained.iter().map(ToString::to_string).collect();
                 let proof = Proof {
+                    lost: BTreeSet::new(),
                     seen,
                     retried,
                     contained,

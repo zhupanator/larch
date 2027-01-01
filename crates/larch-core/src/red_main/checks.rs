@@ -10,9 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// All checks together, as a claim names them beside the workflows.
 pub const CHECKS: &str = "the checks of the default branch";
-/// Good checks, when one that a claim names is gone. No claim names these, so
-/// they prove nothing about it.
-pub(super) const OTHER_CHECKS: &str = "the other checks of the default branch";
 /// The most of the newest commits that are looked at. A filter by path can keep
 /// a check from the newest ones.
 pub const MOST_COMMITS: usize = 10;
@@ -75,6 +72,13 @@ pub fn name_of(check: &Check) -> String {
 /// That of a run whose failure no job shows, as one that couldn't start.
 fn name_of_run(workflow: &str) -> String {
     format!("{NAMED}run of {workflow}")
+}
+
+/// The names of all checks of `commits`, whatever their results.
+#[must_use]
+pub fn names(commits: &[(String, Vec<Check>)]) -> BTreeSet<String> {
+    let all = commits.iter().flat_map(|(_, checks)| checks);
+    all.map(name_of).collect()
 }
 
 /// Whether a job has ended that its run passes without, whatever its result.

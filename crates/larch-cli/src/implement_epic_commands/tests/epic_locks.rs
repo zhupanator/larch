@@ -12,7 +12,7 @@ mod epic_locks_tests {
         Run,
         bindings::set_test_var,
         checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, queue_behind, write_failed},
-        ledger::{issue_start, v2_loop_dir},
+        ledger::{StartedBy, issue_start, v2_loop_dir},
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
             lock_dir, set_test_locks,
@@ -590,7 +590,7 @@ mod epic_locks_tests {
                     workdir: &scratch,
                     limit: None,
                     asap: false,
-                    by_person: false,
+                    started_by: StartedBy::Loop,
                     debugged: false,
                 },
                 None,

@@ -54,7 +54,7 @@ pub(in crate::red_main) mod enter_tests {
         is_reader: bool,
         pub(in crate::red_main) checks: BranchState,
         unread: Option<String>,
-        gone: BTreeSet<String>,
+        names: BTreeSet<String>,
         /// Whether the checks can't be read.
         no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
@@ -187,7 +187,7 @@ pub(in crate::red_main) mod enter_tests {
                     Ok(Checked {
                         state: own.checks.clone(),
                         unread: own.unread.clone(),
-                        gone: own.gone.clone(),
+                        names: own.names.clone(),
                     })
                 }
             });
@@ -724,6 +724,7 @@ pub(in crate::red_main) mod enter_tests {
                 merge_commit: commit(5),
             };
         });
+        fake.state(|own| own.names = BTreeSet::from(["check required/buildkite/build".to_owned()]));
         // The check that failed proves it, and no other one does.
         let lint = |at| passed("lint", at, 300);
         for (state, entry) in [
@@ -769,21 +770,55 @@ pub(in crate::red_main) mod enter_tests {
     }
 
     /// Nothing proves the repair of a check that the branch has no more, so its
-    /// claim ends without a proof once nobody holds it.
+    /// claim ends without a proof once nobody holds it. Another one's is proven.
     #[test]
     fn the_claim_on_a_check_that_is_gone_ends_when_it_is_free() {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
-        repaired(&fake);
-        fake.state(|state| {
-            state.checks = BranchState::Open(vec![passed("lint", 6, 300)]);
-            state.gone = BTreeSet::from(["check required/docs".to_owned()]);
+        let of = |names: &[&str]| {
+            let names = names.iter().map(|name| format!("check required/{name}"));
+            names.collect::<BTreeSet<_>>()
+        };
+        let red = |at: u64, name: &str| {
+            fake.state(|state| state.checks = checks(at, 100 + at, &[name]));
+            let incident = claim::short_hash(name);
+            let me = Me {
+                incident: &incident,
+                ..a.at(0)
+            };
+            assert_eq!(fake.enter(&me).entry, Entry::Mine);
+        };
+        red(3, "docs");
+        red(4, "build");
+        fake.change_claim(|claim| {
+            assert_eq!(claim.incidents.len(), 2);
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
         });
-        // The other one has no result yet.
-        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Unknown);
-        fake.state(|state| state.checks = BranchState::Open(vec![passed("build", 6, 300)]));
-        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        let good = |name: &str| BranchState::Open(vec![passed(name, 6, 300)]);
+        for (state, names, unread, entry) in [
+            // The other one has no result yet.
+            (good("lint"), of(&["lint", "build"]), None, Entry::Unknown),
+            // Whether it is gone isn't known.
+            (good("build"), of(&["build"]), Some("no"), Entry::Unknown),
+            (good("build"), of(&["build", "docs"]), None, Entry::Unknown),
+            (good("build"), of(&["build"]), None, Entry::Verifying),
+        ] {
+            fake.state(|own| {
+                (own.checks, own.names) = (state, names);
+                own.unread = unread.map(str::to_owned);
+            });
+            assert_eq!(fake.enter(&a.at(60)).entry, entry);
+        }
         let free = fake.enter(&b.at(3700));
-        assert_eq!((free.entry, free.claim), (Entry::Green, None));
+        assert_eq!((free.entry, free.run), (Entry::Green, None));
+        assert_eq!(free.claim, None);
+        for (title, issue) in fake.issues() {
+            assert_eq!(issue.open, title.contains("docs"), "{title}");
+        }
     }
 
     #[test]

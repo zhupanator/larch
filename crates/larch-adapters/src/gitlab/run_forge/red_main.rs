@@ -397,7 +397,8 @@ mod tests {
             ["issues"] => Some(json!(project.issues)),
             ["repository", "branches", "main"] => {
                 let head = project.head.unwrap_or(project.commits.len());
-                Some(json!({"name": "main", "commit": {"id": sha(head)}}))
+                (project.head != Some(0))
+                    .then(|| json!({"name": "main", "commit": {"id": sha(head)}}))
             }
             ["merge_requests", "5"] => Some(json!({"id": 1005, "iid": 5, "project_id": 42,
                 "title": "T", "state": "opened", "source_branch": "b", "target_branch": "main",
@@ -824,6 +825,10 @@ mod tests {
                 let (own, unread) = seen(&repair).await;
                 assert_eq!((own, unread.is_some()), (failed, is_told), "{lint:?}");
             }
+            // The branch itself can't be read.
+            change(&|own| own.head = Some(0));
+            let (own, unread) = seen(&repair).await;
+            assert_eq!((own, unread.is_some()), (red.clone(), true));
             // What removed it started no pipeline.
             change(&|own| {
                 own.commits.remove(0);

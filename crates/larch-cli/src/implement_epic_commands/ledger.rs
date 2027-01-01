@@ -597,8 +597,7 @@ pub struct SessionStart<'a> {
     pub epic: &'a str,
     pub key: &'a str,
     pub new_loop: bool,
-    /// A person starts or resumes the loop with this session.
-    pub by_person: bool,
+    pub started_by: StartedBy,
     /// The epic's protocol, which pins a new loop.
     pub protocol: u8,
     pub scratch: &'a Path,
@@ -624,6 +623,15 @@ pub struct SessionStart<'a> {
 /// The loop's file with the id of the last session that a person started or
 /// resumed it with.
 const BY_PERSON: &str = "by-person";
+
+/// Who starts a session of a loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartedBy {
+    /// A person, who starts or resumes the loop with it.
+    Person,
+    /// The loop itself, after its last session.
+    Loop,
+}
 
 /// The session of [`BY_PERSON`], or none when the loop in `dir` has no such file.
 ///
@@ -725,13 +733,32 @@ fn write_brief(
     write_atomic(path, &filled)
 }
 
-/// Remove what only the start of the session that the ledger now has needed.
-fn clear(dir: &Path, by_person: bool) {
-    if by_person {
-        // Who comes back wants the repairs that were given up tried again. A start
-        // that failed has kept them.
-        let _ = remove_file(&dir.join(super::red_main::LEFT));
+/// Write the ledger `rows` with the new session `id`.
+///
+/// Who comes back wants the repairs that were given up tried again. So they go
+/// before the session is there, and a ledger that can't be written brings them
+/// back.
+fn publish(dir: &Path, rows: &[LedgerRow], by: StartedBy, id: &str) -> Result<(), String> {
+    let ledger = || write_atomic(&dir.join(LEDGER), &render_ledger(rows));
+    if by == StartedBy::Loop {
+        return ledger();
     }
+    write_atomic(&dir.join(BY_PERSON), id)?;
+    let left = dir.join(super::red_main::LEFT);
+    let aside = left.with_extension("before");
+    let moved = match fs::rename(&left, &aside) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("{}: {error}", left.display())),
+    };
+    ledger().map_err(|why| match fs::rename(&aside, &left) {
+        Err(error) if moved => format!("{why}; {}: {error}", left.display()),
+        _ => why,
+    })
+}
+
+/// Remove what only the start of the session that the ledger now has needed.
+fn clear(dir: &Path) {
     // Left behind, it is of a session the ledger has, so it says nothing.
     let _ = remove_file(&dir.join(BEFORE));
     // The session is issued and its file holds these. Left behind, they are
@@ -822,9 +849,6 @@ pub fn start_session(
         }
         keep_limit(dir, start, &issued)?;
         (start.keep)(&issued.loop_id, &issued.id)?;
-        if start.by_person {
-            write_atomic(&dir.join(BY_PERSON), &issued.id)?;
-        }
         rows.push(LedgerRow {
             session,
             id: issued.id.clone(),
@@ -834,12 +858,12 @@ pub fn start_session(
             verdict: "-".to_owned(),
             why: "-".to_owned(),
         });
-        write_atomic(&dir.join(LEDGER), &render_ledger(&rows))
+        publish(dir, &rows, start.started_by, &issued.id)
     })();
     if let Err(why) = recorded {
         return Err(unstart(start, &answers, &issued, &brief_path, why));
     }
-    clear(dir, start.by_person);
+    clear(dir);
     let mut lines = vec![
         format!("protocol\t{}", start.protocol),
         format!("loop\t{}", dir.display()),

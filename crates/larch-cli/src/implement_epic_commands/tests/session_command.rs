@@ -1583,8 +1583,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
         // Which of the two can't be told.
         let (host, _) = red();
-        fs::create_dir(host.looped.dir().join("by-person")).expect("no file");
-        assert!(host.call_at(&Pace::fake(Host::now()), &[]).is_err());
+        let mark = host.looped.dir().join("by-person");
+        fs::remove_file(&mark).expect("the mark");
+        fs::create_dir(&mark).expect("no file");
+        let told = host.call_at(&Pace::fake(Host::now()), &[]);
+        assert!(told.err().is_some_and(|why| why.contains("by-person")));
     }
 
     /// Another run of the same session finds the repair that is at work.

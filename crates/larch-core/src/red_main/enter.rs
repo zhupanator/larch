@@ -3,7 +3,7 @@
 
 use super::{
     FailureKey, MainState, RedRun,
-    checks::{BranchState, CHECKS, Failed, NAMED, OTHER_CHECKS, Passed, Verdict, ended, name_of},
+    checks::{BranchState, CHECKS, Failed, NAMED, Passed, Verdict, ended, name_of},
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
         Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
@@ -72,9 +72,9 @@ pub struct Checked {
     pub state: BranchState,
     /// What couldn't be read, so that nobody knows whether it is red.
     pub unread: Option<String>,
-    /// The names of the failed checks that the branch has no more, which
-    /// `state` leaves out.
-    pub gone: BTreeSet<String>,
+    /// The names of all checks that the commits have and the branch didn't drop,
+    /// whatever their results.
+    pub names: BTreeSet<String>,
 }
 
 /// How far back [`RepairForge::checks`] reads.
@@ -246,7 +246,7 @@ impl Entered {
 enum Read {
     NoRuns,
     Unknown,
-    Green(Green),
+    Green(Box<Green>),
     /// Each workflow that is red. Those without `keys` come last.
     Red(Vec<Red>),
 }
@@ -255,6 +255,9 @@ struct Green {
     run: WorkflowRun,
     /// All commits whose results it takes.
     commits: Vec<String>,
+    /// The incidents that nothing can prove, by their ids: a check of theirs is
+    /// gone.
+    lost: BTreeSet<String>,
     retried: bool,
     /// The green runs of the other workflows.
     beside: Vec<Self>,
@@ -407,7 +410,7 @@ async fn decide_all(
     };
     if let Read::Green(green) = read {
         let mut proofs = BTreeMap::new();
-        for green in std::iter::once(green).chain(&green.beside) {
+        for green in std::iter::once(&**green).chain(&green.beside) {
             let mut everywhere = claim.merge_commits();
             for commit in &green.commits {
                 let own = contained(forge, claim, commit).await?;
@@ -419,6 +422,7 @@ async fn decide_all(
                     attempt: green.run.attempt,
                 },
                 retried: green.retried,
+                lost: green.lost.clone(),
                 contained: everywhere.into_iter().map(str::to_owned).collect(),
             };
             proofs.insert(green.run.workflow_name.clone(), proof);
@@ -653,7 +657,7 @@ async fn read_main(
                 is_open = true;
                 is_unknown |= named.contains(workflow);
             }
-            Some(Read::Green(green)) => greens.push(green),
+            Some(Read::Green(green)) => greens.push(*green),
             Some(Read::Red(red)) => reds.extend(red),
         }
     }
@@ -668,11 +672,11 @@ async fn read_main(
     let Checked {
         state,
         unread,
-        gone,
+        names,
     } = checked.unwrap_or_else(|error| Checked {
         state: BranchState::Open(Vec::new()),
         unread: Some(error.detail),
-        gone: BTreeSet::new(),
+        names: BTreeSet::new(),
     });
     match state {
         BranchState::Known(verdict) if !verdict.failed.is_empty() => {
@@ -683,7 +687,9 @@ async fn read_main(
             }
         }
         BranchState::Known(Verdict { passed, .. }) | BranchState::Open(passed) if is_named => {
-            let proof = claim.and_then(|claim| proof(claim, &passed, &gone));
+            // With a part unread, one may be there that isn't among the names.
+            let all = unread.is_none().then_some(&names);
+            let proof = claim.and_then(|claim| proof(claim, &passed, all));
             is_unknown |= proof.is_none();
             greens.extend(proof);
         }
@@ -701,7 +707,7 @@ async fn read_main(
     if is_unknown {
         return Ok(Some((Read::Unknown, unread)));
     }
-    let read = all_green(greens, &named).map_or(Read::NoRuns, Read::Green);
+    let read = all_green(greens, &named).map_or(Read::NoRuns, |green| Read::Green(Box::new(green)));
     Ok(Some((read, unread)))
 }
 
@@ -719,30 +725,28 @@ fn checks_run(commit: &str, ended: u64, conclusion: &str) -> WorkflowRun {
 }
 
 /// The newer good results of the checks that `claim` names, `None` while one of
-/// them has none. What other checks say proves nothing about these, and nothing
-/// proves the repair of one that is `gone`.
-fn proof(claim: &Claim, passed: &[Passed], gone: &BTreeSet<String>) -> Option<Green> {
+/// them has none. What other checks say proves nothing about these. Nothing
+/// proves the repair of one that is not among `names`, all that the branch has.
+fn proof(claim: &Claim, passed: &[Passed], names: Option<&BTreeSet<String>>) -> Option<Green> {
     let mut all: Vec<&Passed> = Vec::new();
-    let mut is_gone = false;
+    let mut lost = BTreeSet::new();
     let incidents = claim.incidents.iter();
     for incident in incidents.filter(|one| one.workflows.contains_key(CHECKS)) {
         // One that is of a named workflow too has that workflow's own proof.
         for failure in incident.failures.iter().filter(|own| own.is_named(NAMED)) {
             let before = all.len();
             all.extend(passed.iter().filter(|own| failure.is_of(&own.name)));
-            if all.len() == before {
-                if !gone.iter().any(|name| failure.is_of(name)) {
-                    return None;
-                }
-                is_gone = true;
+            if all.len() > before {
+                continue;
             }
+            if names?.iter().any(|name| failure.is_of(name)) {
+                return None;
+            }
+            lost.insert(incident.id.clone());
         }
     }
-    if is_gone {
-        let newest = passed.first()?;
-        let mut green = green_checks(vec![newest.commit.clone()], newest.ended);
-        OTHER_CHECKS.clone_into(&mut green.run.workflow_name);
-        return Some(green);
+    if all.is_empty() {
+        all.extend(passed.first().filter(|_| !lost.is_empty()));
     }
     let ended = all.iter().map(|own| own.ended).min()?;
     let commits: BTreeSet<_> = all.iter().map(|own| &own.commit).collect();
@@ -754,7 +758,10 @@ fn proof(claim: &Claim, passed: &[Passed], gone: &BTreeSet<String>) -> Option<Gr
             ordered.push(commit.clone());
         }
     }
-    Some(green_checks(ordered, ended))
+    Some(Green {
+        lost,
+        ..green_checks(ordered, ended)
+    })
 }
 
 /// The checks as good at `commits`, the last of which the claim keeps.
@@ -763,6 +770,7 @@ fn green_checks(commits: Vec<String>, ended: u64) -> Green {
     Green {
         run: checks_run(last, ended, "success"),
         commits,
+        lost: BTreeSet::new(),
         retried: false,
         beside: Vec::new(),
         failed_before: Vec::new(),
@@ -858,14 +866,16 @@ async fn read_workflow(
             if run.attempt > 1 {
                 failed_before.insert(0, run.clone());
             }
-            return Ok(Some(Read::Green(Green {
+            let green = Green {
                 commits: vec![run.head_sha.clone()],
+                lost: BTreeSet::new(),
                 // It matters to a claim alone.
                 retried: is_claimed && is_retried(forge, &run).await?,
                 beside: Vec::new(),
                 run,
                 failed_before,
-            })));
+            };
+            return Ok(Some(Read::Green(Box::new(green))));
         }
         Settled::Other(MainState::NoRuns) => return Ok(Some(Read::NoRuns)),
         Settled::Other(_) => return Ok(Some(Read::Unknown)),

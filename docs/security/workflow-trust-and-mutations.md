@@ -1143,9 +1143,10 @@ land their steps, so they may merge a repair too.
   job is read for the names of tests; without one the name of the check is the
   failure. A repair is proven only by what failed: it needs a newer good result of
   the same workflow, or of the same check by its provider and its name, on a commit
-  with the repair; each of these commits has to have it. A workflow, or a job on
-  GitLab, that isn't there any more proves nothing: what waits for it ends without a
-  proof once nobody has the claim.
+  with the repair; each of these commits has to have it. A workflow or a job on
+  GitLab that isn't there any more, and a check that none of the 10 newest commits
+  has, prove nothing: what waits for them ends without a proof once nobody has the
+  claim, and its issue stays open.
 - An open alert of code scanning is repaired like any other failure. Its text is
   not public: the command doesn't read it, and the agent that repairs names at most
   its number in anything public. The agent never dismisses an alert and takes

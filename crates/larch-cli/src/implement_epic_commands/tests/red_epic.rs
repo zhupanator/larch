@@ -180,7 +180,7 @@ mod red_epic_tests {
 
         fn checks(&self, _: Reach) -> RunFuture<'_, Checked> {
             done(self.state(|own| Checked {
-                gone: BTreeSet::new(),
+                names: BTreeSet::new(),
                 state: judge(&own.pipelines),
                 unread: None,
             }))

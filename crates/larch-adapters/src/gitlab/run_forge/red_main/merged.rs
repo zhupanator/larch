@@ -139,6 +139,11 @@ impl Found {
         let why = format!("the pipeline that `{name}` starts can't be read");
         self.unread.get_or_insert(why);
     }
+
+    fn unconfigured(&mut self) {
+        let why = "the CI configuration of the default branch can't be read, so a job that failed may be gone";
+        self.unread.get_or_insert_with(|| why.to_owned());
+    }
 }
 
 impl GitLabRepair<'_> {
@@ -382,11 +387,10 @@ impl GitLabRepair<'_> {
             commits.push((pipeline.sha.clone(), checks));
             state = checks::judge(&commits);
         }
-        let mut gone = BTreeSet::new();
         if let BranchState::Known(verdict) = &state {
             let failed = verdict.failed.iter().map(|own| name_of(&own.check));
             let failed = failed.collect();
-            gone = (self.gone(&branch, failed, &all, &commits, &mut found)).await?;
+            let gone = (self.gone(&branch, failed, &all, &commits, &mut found)).await?;
             if !gone.is_empty() {
                 for (_, checks) in &mut commits {
                     checks.retain(|check| !gone.contains(&name_of(check)));
@@ -397,7 +401,7 @@ impl GitLabRepair<'_> {
         Ok(Checked {
             state,
             unread: found.unread,
-            gone,
+            names: checks::names(&commits),
         })
     }
 
@@ -417,11 +421,13 @@ impl GitLabRepair<'_> {
         }
         let own = project(self.project)?;
         let (client, stop) = (self.forge.client, self.forge.cancellation);
-        let head = client.branch(&own, branch, stop).await;
-        let head = head.map_err(|error| failure(&error))?.commit.id;
+        let Ok(head) = client.branch(&own, branch, stop).await else {
+            found.unconfigured();
+            return Ok(BTreeSet::new());
+        };
         for ((pipeline, _), (sha, checks)) in all.iter().zip(commits) {
             // The branch has it as it is now.
-            if *sha == head && pipeline.source.as_deref() != Some(EXTERNAL) {
+            if *sha == head.commit.id && pipeline.source.as_deref() != Some(EXTERNAL) {
                 for check in checks {
                     failed.remove(&name_of(check));
                 }
@@ -434,8 +440,7 @@ impl GitLabRepair<'_> {
         let query = [("include_jobs", "true")];
         let read = client.get_json::<Configured>(&path, &query, stop).await;
         let Some(configured) = read.ok().filter(Configured::is_known) else {
-            let why = "the CI configuration of the default branch can't be read, so a job that failed may be gone";
-            found.unread.get_or_insert_with(|| why.to_owned());
+            found.unconfigured();
             return Ok(BTreeSet::new());
         };
         failed.retain(|name| {

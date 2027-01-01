@@ -5,7 +5,7 @@
 
 use super::binding::{Pace, epic_host, is_gitlab};
 use super::installation::{self, Admitted};
-use super::ledger::{self, Located, OpenEnd, SessionStart};
+use super::ledger::{self, Located, OpenEnd, SessionStart, StartedBy};
 use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, older_locks,
     release_loop, take_loop,
@@ -122,7 +122,11 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             workdir: &workdir,
             limit: args.limit.as_deref(),
             asap: args.asap,
-            by_person: args.by_person,
+            started_by: if args.by_person {
+                StartedBy::Person
+            } else {
+                StartedBy::Loop
+            },
             debugged: super::debugging::from_debugger(args.parent_context.as_deref())?,
         },
         args.continuation.as_deref(),
@@ -225,9 +229,8 @@ pub struct LoopPlace<'a> {
     pub limit: Option<&'a str>,
     /// `--asap`, which a refusal's command must keep (#10413).
     pub asap: bool,
-    /// A person starts or resumes the loop with this session, which doesn't start
-    /// by itself after another one (#10622).
-    pub by_person: bool,
+    /// Who starts this session (#10622).
+    pub started_by: StartedBy,
     /// `/run-and-debug` runs the epic (#9915).
     pub debugged: bool,
 }
@@ -554,7 +557,11 @@ fn start_two(
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
-                by_person: two.new_loop || site.by_person,
+                started_by: if two.new_loop {
+                    StartedBy::Person
+                } else {
+                    site.started_by
+                },
                 protocol: two.protocol,
                 scratch: site.scratch,
                 body: two.body,

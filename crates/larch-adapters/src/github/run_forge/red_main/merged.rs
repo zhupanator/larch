@@ -65,6 +65,8 @@ pub(super) struct Branch {
 struct Suites {
     runs: BTreeMap<String, Vec<Value>>,
     has_own: bool,
+    /// Of all checks at the commits, when they were last judged.
+    names: BTreeSet<String>,
 }
 
 /// Runs that were asked for, and whether there are more.
@@ -100,6 +102,11 @@ fn rows<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
 fn time(row: &Value, key: &str) -> Option<i64> {
     let time = text(row, key).parse::<jiff::Timestamp>().ok()?;
     Some(time.as_second())
+}
+
+/// When the first of the runs `rows` began.
+fn oldest(rows: &[Value]) -> Option<i64> {
+    rows.iter().filter_map(|row| time(row, "created_at")).min()
 }
 
 fn commit(row: &Value) -> Commit {
@@ -334,20 +341,19 @@ impl GitHubRepair<'_> {
         Ok(runs)
     }
 
-    /// Whether `listed`, the runs of a workflow that follows others, may miss one
-    /// that follows a merge. `first` is when the oldest known merge had its runs,
-    /// and `is_cut` whether older ones were left out.
-    fn misses(&self, listed: &Listed, first: Option<i64>, is_cut: bool) -> bool {
-        let times = listed.rows.iter().filter_map(|row| time(row, "created_at"));
-        let has_failed = |row: &&Value| {
+    /// The workflows of those of `listed` that failed after another run from before
+    /// the time where one of the `causes` is cut: one that isn't listed may have
+    /// caused them.
+    fn uncaused(&self, listed: &[Value], causes: [&Listed; 2]) -> Vec<String> {
+        let cut = causes.into_iter().filter(|own| own.is_cut);
+        let horizon = cut.filter_map(|own| oldest(&own.rows)).max();
+        let is_unclear = |row: &&Value| {
             let run = self.push_run(row, "");
-            run.is_some_and(|own| result(&own.run) == Some(false))
+            text(row, "event") == "workflow_run"
+                && time(row, "created_at") < horizon
+                && run.is_some_and(|own| result(&own.run) == Some(false))
         };
-        let bad = listed.rows.iter().filter(has_failed);
-        let mut bad = bad.filter_map(|row| time(row, "created_at"));
-        // A run that isn't listed may follow one of the merges, and one that failed
-        // may follow a merge that isn't.
-        (listed.is_cut && times.min() > first) || (is_cut && bad.any(|at| Some(at) < first))
+        listed.iter().filter(is_unclear).map(run_file).collect()
     }
 
     /// The rows of [`Self::merged_runs`]. What was left out goes to the
@@ -375,7 +381,7 @@ impl GitHubRepair<'_> {
         let of_branch = |event: &str| format!("actions/runs?branch={at}&event={event}");
         let of_push = self.listed(repository, &of_branch("push")).await?;
         let dynamic = self.listed(repository, &of_branch("dynamic")).await?;
-        let mut listed = [of_push.rows, dynamic.rows].concat();
+        let mut listed = [of_push.rows.clone(), dynamic.rows.clone()].concat();
         let mut is_follow_cut = false;
         if follows {
             let own = self.listed(repository, &of_branch("workflow_run")).await?;
@@ -438,12 +444,14 @@ impl GitHubRepair<'_> {
             }
             listed.extend(own.rows);
         }
-        found = of_merges(listed, name);
-        // When the oldest known merge had its runs.
-        let first = found.iter().filter_map(|row| time(row, "created_at")).min();
+        found = of_merges(listed.clone(), name);
+        // A run that isn't listed may follow the oldest known merge.
+        let first = oldest(&found);
         let missed = followers.into_iter();
-        let missed = missed.filter(|(_, own)| self.misses(own, first, of_push.is_cut));
+        let missed = missed.filter(|(_, own)| own.is_cut && oldest(&own.rows) > first);
         cut.extend(missed.map(|(path, _)| path));
+        let uncaused = self.uncaused(&listed, [&of_push, &dynamic]);
+        cut.extend(uncaused.into_iter().filter(|path| is_there(path)));
         left_out = left_out.or_else(|| cut.into_iter().find(|path| !has_result(&found, path)));
         found.retain(|row| is_there(&run_file(row)));
         if let Some(path) = left_out {
@@ -503,7 +511,7 @@ impl GitHubRepair<'_> {
         Ok(Checked {
             state,
             unread,
-            ..Checked::default()
+            names: suites.names,
         })
     }
 
@@ -566,6 +574,7 @@ impl GitHubRepair<'_> {
             (commit.id.clone(), checks)
         };
         let commits: Vec<_> = commits.iter().map(checks_of).collect();
+        known.names = checks::names(&commits);
         Ok(checks::judge(&commits))
     }
 }

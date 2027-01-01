@@ -12,6 +12,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     use crate::implement_epic_commands::{
         DraftArgs, Run, RunArgs, StartRunArgs,
         checkpoint::{checkpoint_with, start_run},
+        ledger::StartedBy,
         looping::{LoopPlace, Stops, start_loop},
         steps,
     };
@@ -231,7 +232,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
                 workdir: &scratch,
                 limit: None,
                 asap: false,
-                by_person: false,
+                started_by: StartedBy::Loop,
                 debugged: false,
             },
             None,

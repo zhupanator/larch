@@ -12,7 +12,7 @@ mod skill_version_tests {
         binding::Pace,
         bindings::set_test_var,
         checkpoint::checkpoint,
-        ledger::v2_loop_dir,
+        ledger::{StartedBy, v2_loop_dir},
         looping::{LoopPlace, Stops, loop_dir, start_loop},
         version::{Release, set_test_release},
     };
@@ -284,7 +284,7 @@ mod skill_version_tests {
                 workdir,
                 limit: None,
                 asap: false,
-                by_person: false,
+                started_by: StartedBy::Loop,
                 debugged: false,
             },
             None,

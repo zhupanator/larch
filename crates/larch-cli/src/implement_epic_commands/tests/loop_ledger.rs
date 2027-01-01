@@ -11,7 +11,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         bindings::bindings_dir,
         checkpoint::start_run,
         debugging::from_debugger,
-        ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
+        ledger::{self, RUN_TSV, StartedBy, read_pairs, v2_loop_dir},
         looping::{
             LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir, record_answer,
             start_loop,
@@ -69,8 +69,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
         /// `--parent-context` of each `loop-start` (#9915).
         parent: RefCell<Option<PathBuf>>,
-        /// Whether a person starts or resumes the loop with the next `loop-start`.
-        by_person: Cell<bool>,
+        /// Who runs the next `loop-start`.
+        started_by: Cell<StartedBy>,
     }
 
     impl Loop {
@@ -104,7 +104,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript,
                 epic,
                 parent: RefCell::new(None),
-                by_person: Cell::new(false),
+                started_by: Cell::new(StartedBy::Loop),
             }
         }
 
@@ -193,7 +193,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     workdir: scratch,
                     limit,
                     asap: false,
-                    by_person: self.by_person.get(),
+                    started_by: self.started_by.get(),
                     debugged: from_debugger(self.parent.borrow().as_deref())?,
                 },
                 given,
@@ -1199,13 +1199,19 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         session_with(&looped, 3, "next", &[]);
         assert_eq!((read(&mark), read(&left)), (first.clone(), "o/r\n".into()));
         looped.end();
-        looped.by_person.set(true);
+        looped.started_by.set(StartedBy::Person);
         // A start that fails keeps what it found.
         fs::remove_file(&mark).expect("the mark");
         fs::create_dir(&mark).expect("no file");
         assert!(looped.start_in_scratch().is_err());
         assert_eq!(read(&left), "o/r\n");
         fs::remove_dir(&mark).expect("removed");
+        // So does one that can't take it away.
+        let aside = left.with_extension("before");
+        fs::create_dir(&aside).expect("in the way");
+        assert!(looped.start_in_scratch().is_err());
+        assert_eq!(read(&left), "o/r\n");
+        fs::remove_dir(&aside).expect("removed");
         let id = value(&looped.start(), "id").to_owned();
         assert_ne!(id, first);
         assert_eq!((read(&mark), read(&left)), (id, String::new()));

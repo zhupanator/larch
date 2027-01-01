@@ -972,6 +972,40 @@ mod tests {
         }
     }
 
+    /// One that failed after a run that isn't listed is told, also where the list
+    /// of all followers is whole and an older run of another kind is listed.
+    #[tokio::test]
+    async fn a_failed_follower_whose_cause_is_left_out_is_told() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        let after = (".github/workflows/after.yml", "After");
+        let pages = ("dynamic/pages/pages-build-deployment", "Pages");
+        let at = |run: Value, at: &str| with(run, &[("created_at", at), ("updated_at", at)]);
+        for (pushed, state, is_told) in [
+            (1, "failure", false),
+            (500, "failure", true),
+            (500, "success", false),
+        ] {
+            let noon = "2026-12-01T12:00:00Z";
+            let pushes = [at(run(9, ship, "push", "success"), "2026-12-01T14:00:00Z")];
+            let morning = at(run(2, pages, "dynamic", "success"), "2026-12-01T08:00:00Z");
+            let followed = at(run(3, after, "workflow_run", state), noon);
+            let active = json!({"state": "active"});
+            let answers = vec![
+                repo(),
+                branch(&[("ship.yml", ON_PUSH), ("after.yml", AFTER)], &[]),
+                ("GET", RUNS, 200, runs(&pushes, pushed)),
+                ("GET", RUNS, 200, runs(&[morning], 1)),
+                ("GET", RUNS, 200, runs(&[followed], 1)),
+                ("GET", "/repos/o/r/actions/workflows/40", 200, active),
+            ];
+            let (unread, log) = ask!(answers, |own| async {
+                own.runs().await.expect("runs");
+                own.checks(Reach::Newest).await.expect("an answer").unread
+            });
+            assert_eq!(unread.is_some(), is_told, "{pushed} {state}: {log:#?}");
+        }
+    }
+
     /// The claim is public, and holds what this gives as a name.
     #[tokio::test]
     async fn a_workflow_whose_name_holds_a_secret_is_told_by_its_number() {

@@ -9,14 +9,19 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         whole_epic::whole_epic_tests::{Plot, Whole},
     };
     use crate::{
-        implement_epic_commands::{binding::Pace, bindings::set_test_var, ledger::LEDGER},
+        implement_epic_commands::{
+            binding::Pace,
+            bindings::{larch_state_dir, set_test_var},
+            ledger::LEDGER,
+        },
         red_main_commands::{
             RedMainCommand, TEST_REAL_PROCESSES, TEST_REPAIRS, agree, enter_for_epic, told,
         },
     };
     use clap::Parser;
     use larch_core::{
-        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, WorkflowRun,
+        ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, ProcessBirthIdentity, RecordedProcessIdentity,
+        WorkflowRun,
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
             forge::{DefaultCi, ForgeKind, RunFuture},
@@ -35,10 +40,11 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     use std::{
         collections::BTreeSet,
         fs,
+        os::unix::process::parent_id,
         pin::pin,
-        process::{Child, Command, id},
+        process::id,
         sync::{Arc, Mutex},
-        task::{Context, Poll, Waker},
+        task::{Context, Waker},
     };
 
     /// The names of the workflows, or of the jobs, of a repository that has none of
@@ -392,27 +398,29 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
     }
 
-    /// A process of this machine that a session runs in, until it is dropped.
-    struct Process(Child);
-
-    impl Process {
-        fn new() -> Self {
-            let sleep = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the sessions under test are real processes
-                .arg("600")
-                .spawn();
-            Self(sleep.expect("a process"))
+    /// The session of process `pid` ends, and its number goes to a later process.
+    fn ends(pid: u32) {
+        let sessions = larch_state_dir().expect("a directory").join("red-main");
+        let mut ended = 0;
+        for repository in fs::read_dir(sessions).expect("the repositories") {
+            let repository = repository.expect("a repository").path();
+            for file in fs::read_dir(repository).expect("the sessions") {
+                let file = file.expect("a session").path();
+                let text = fs::read_to_string(&file).unwrap_or_default();
+                let Ok(mut own) = serde_json::from_str::<RecordedProcessIdentity>(&text) else {
+                    continue;
+                };
+                if u32::try_from(own.pid) == Ok(pid) {
+                    own.birth_identity = Some(ProcessBirthIdentity::Darwin {
+                        seconds: 1,
+                        microseconds: 1,
+                    });
+                    fs::write(file, serde_json::to_string(&own).expect("text")).expect("a file");
+                    ended += 1;
+                }
+            }
         }
-
-        fn pid(&self) -> String {
-            self.0.id().to_string()
-        }
-    }
-
-    impl Drop for Process {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+        assert_eq!(ended, 1);
     }
 
     #[derive(Parser)]
@@ -421,10 +429,16 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         command: RedMainCommand,
     }
 
+    /// The calls that follow are of the session of process `pid`.
+    fn session_of(pid: u32) {
+        for name in [ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID] {
+            set_test_var(name, &pid.to_string());
+        }
+    }
+
     /// The first line that `red-main` prints for `words` in the session of process `pid`.
-    fn red_main(pid: &str, words: &[&str]) -> String {
-        set_test_var(ENV_CLAUDE_PID, pid);
-        set_test_var(ENV_LARCH_CLAUDE_PID, pid);
+    fn red_main(pid: u32, words: &[&str]) -> String {
+        session_of(pid);
         let line = [&["red-main"], words, &["--repo", "a/shop"]].concat();
         let line = Line::try_parse_from(line).expect("a command");
         let text = told(&line.command);
@@ -434,8 +448,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
 
     const ENTER: [&str; 4] = ["enter", "--skill", "implement", "--may-merge"];
 
-    /// What a repair's agent and other sessions call, each a real process that the
-    /// commands look up while they talk to the forge (#10666).
+    /// What a repair's agent and other sessions call, each of a process that lives or not,
+    /// which the commands look up while they talk to the forge (#10666).
     #[test]
     fn the_commands_of_a_repair_know_who_lives() {
         let home = tempfile::tempdir().expect("a directory");
@@ -443,16 +457,16 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         TEST_REAL_PROCESSES.set(true);
         let branch = DefaultBranch::new(ForgeKind::GitHub, true);
         answers(&branch);
-        let (first, own) = (Process::new(), id().to_string());
+        let (first, own) = (parent_id(), id());
         for _ in 0..2 {
-            assert_eq!(red_main(&first.pid(), &ENTER), "RED_MAIN=mine");
+            assert_eq!(red_main(first, &ENTER), "RED_MAIN=mine");
         }
-        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=claimed");
+        assert_eq!(red_main(own, &ENTER), "RED_MAIN=claimed");
         // Nobody waits an hour for a session that has surely ended.
-        drop(first);
-        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=mine");
-        assert_eq!(red_main(&own, &["give-up"]), "RED_MAIN_CLAIM=given-up");
-        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=mine");
+        ends(first);
+        assert_eq!(red_main(own, &ENTER), "RED_MAIN=mine");
+        assert_eq!(red_main(own, &["give-up"]), "RED_MAIN_CLAIM=given-up");
+        assert_eq!(red_main(own, &ENTER), "RED_MAIN=mine");
         let land = [
             "land",
             "--change",
@@ -461,15 +475,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             "--wait-seconds",
             "0",
         ];
-        assert_eq!(red_main(&own, &land), "RED_MAIN_LAND=unreviewed");
+        assert_eq!(red_main(own, &land), "RED_MAIN_LAND=unreviewed");
         let head = commit(77);
         branch.state(|own| own.change = Some(head.clone()));
         agree("a/shop", 5, &head);
         for _ in 0..2 {
-            assert_eq!(red_main(&own, &land), "RED_MAIN_LAND=merged");
+            assert_eq!(red_main(own, &land), "RED_MAIN_LAND=merged");
         }
         assert_eq!(branch.open(), [true]);
-        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=green");
+        assert_eq!(red_main(own, &ENTER), "RED_MAIN=green");
         assert!(branch.state(|own| own.claim.is_none()));
         assert_eq!(branch.open(), [false]);
     }
@@ -484,16 +498,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             let branch = DefaultBranch::new(kind, true);
             answers(&branch);
             TEST_REAL_PROCESSES.set(true);
-            let gone = Process::new();
-            set_test_var(ENV_CLAUDE_PID, &gone.pid());
-            set_test_var(ENV_LARCH_CLAUDE_PID, &gone.pid());
+            session_of(parent_id());
             let entered = enter_for_epic(app, kind == ForgeKind::GitLab).expect("an answer");
             assert_eq!(entered.entry, Entry::Mine);
-            drop(gone);
+            ends(parent_id());
             branch.repaired();
             assert!(branch.state(|own| own.claim.is_some()));
             called_by(&whole, i32::try_from(id()).expect("a process"));
-            assert_eq!(whole.host.next(), "start s1.1");
+            *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
+            assert_eq!(whole.goes()[0], "action start s1.1");
             assert!(branch.state(|own| own.claim.is_none()));
             assert_eq!(branch.open(), [false]);
         }

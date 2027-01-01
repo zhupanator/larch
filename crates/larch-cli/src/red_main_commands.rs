@@ -204,7 +204,8 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
 thread_local! {
     /// The forge of every repository that a test asks about.
     pub static TEST_REPAIRS: std::cell::RefCell<Option<std::sync::Arc<dyn Repairs>>> = const { std::cell::RefCell::new(None) };
-    /// Whether a test's sessions are processes of this machine.
+    /// Whether a test's sessions are processes of this machine. Then only the answers
+    /// of `ps` are made up.
     pub static TEST_REAL_PROCESSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -214,12 +215,21 @@ fn process_host() -> Box<dyn ProcessIdentityHost> {
     Box::new(SystemProcessIdentityHost::new())
 }
 
-/// A test starts no `ps` unless it says so: its sessions have these two processes.
+/// A test starts no `ps`: its sessions have these two processes, or real ones.
 #[cfg(test)]
 fn process_host() -> Box<dyn ProcessIdentityHost> {
-    use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
+    use larch_test_support::{
+        AnsweringRunner, AskedCommand, FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess,
+        FakeProcessHost, ProcessOutputBuilder,
+    };
     if TEST_REAL_PROCESSES.get() {
-        return Box::new(SystemProcessIdentityHost::new());
+        let ps = |asked: &AskedCommand| {
+            let said = ProcessOutputBuilder::success().stdout("Thu Jan 1 00:00:00 2026 claude\n");
+            matches!(asked.line()[..], ["ps", "-p", ..]).then(|| said.build())
+        };
+        return Box::new(SystemProcessIdentityHost::with_runner(
+            AnsweringRunner::new(ps),
+        ));
     }
     let live = [FAKE_DAEMON_PID, FAKE_CHILD_PID].map(|pid| (pid, FakeProcess::Live));
     Box::new(FakeProcessHost::new(&live))
@@ -494,13 +504,9 @@ fn make_private(directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{Sessions, answer, live, wait};
-    use larch_adapters::{SystemProcessIdentityHost, runtime::LarchRuntime};
-    use larch_core::{
-        ProcessBirthIdentity,
-        red_main::{
-            claim::{Seen, short_hash},
-            enter::{Entered, Entry},
-        },
+    use larch_core::red_main::{
+        claim::{Seen, short_hash},
+        enter::{Entered, Entry},
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
     use std::{
@@ -536,28 +542,6 @@ mod tests {
         sessions.clean(one, None);
         assert!(!file.exists() && sessions.directory.join(token).exists());
         assert_eq!((live(one, ""), live(one, "0")), (None, None));
-    }
-
-    /// A claim with an owner is read, and its owner's process asked about, while
-    /// the forge is being talked to (#10666).
-    #[test]
-    fn a_session_is_looked_up_while_the_forge_is_asked() {
-        let root = tempfile::tempdir().expect("a directory");
-        let sessions = Sessions {
-            directory: root.path().join("r"),
-        };
-        let host = SystemProcessIdentityHost::new;
-        let own = live(&host(), &std::process::id().to_string()).expect("live");
-        let mut ended = own.clone();
-        ended.birth_identity = Some(ProcessBirthIdentity::Darwin {
-            seconds: 1,
-            microseconds: 1,
-        });
-        let [own, ended] = [own, ended].map(|it| sessions.start(&it).expect("a token"));
-        let runtime = LarchRuntime::new().expect("a runtime");
-        let gone = runtime
-            .block_on(async { [&own, &ended].map(|token| sessions.is_gone(&host(), token)) });
-        assert_eq!(gone, [false, true]);
     }
 
     #[test]

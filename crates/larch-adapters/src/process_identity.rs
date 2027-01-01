@@ -123,7 +123,7 @@ fn ps_identity_arguments(process_id: i32) -> [String; 6] {
 /// drives a runtime: each probe runs in a runtime of its own, on a thread of its
 /// own (#10666).
 pub struct SystemProcessIdentityHost {
-    runner: TokioProcessRunner,
+    runner: Box<dyn ExternalProcessRunner>,
     started: Instant,
     /// When every probe ends, on the clock of `started`.
     probes_until: Cell<Option<Duration>>,
@@ -133,8 +133,14 @@ impl SystemProcessIdentityHost {
     /// Build a host. Its probes don't depend on the current directory.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_runner(TokioProcessRunner::new(Arc::new(NoopProcessObserver)))
+    }
+
+    /// [`Self::new`], where `runner` runs `ps` and `pgrep`.
+    #[must_use]
+    pub fn with_runner(runner: impl ExternalProcessRunner + 'static) -> Self {
         Self {
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: Box::new(runner),
             started: Instant::now(),
             probes_until: Cell::new(None),
         }

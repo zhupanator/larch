@@ -8,6 +8,7 @@
 use super::{
     is_token,
     lift::note_parts,
+    skill_step,
     sync::is_any_closed_early_question,
     table::{Step, WaitingKind, WaitingRow, one_line},
 };
@@ -203,8 +204,12 @@ pub fn given_up(row: &WaitingRow) -> Option<&str> {
     why.filter(|_| row.kind == WaitingKind::Decision)
 }
 
+/// The words that tell what was `asked`, the same for a stop of a skill that comes back
+/// under another request.
 fn about(asked: &str) -> String {
-    let words = one_line(asked).replace(';', ",").replace('"', "'");
+    let words = one_line(&skill_step::any_stop(asked))
+        .replace(';', ",")
+        .replace('"', "'");
     words.chars().take(ABOUT).collect()
 }
 
@@ -301,6 +306,19 @@ mod tests {
             same[0].ends_with("It is, s1 does it. Why: the plan, 2"),
             "{same:?}"
         );
+    }
+
+    /// The stop of a skill names its request, so a stop that comes back has another one.
+    #[test]
+    fn a_stop_that_comes_back_shows_the_decision_before() {
+        let stop = |request: &str, why: &str| format!("skill stopped ({request}): {why}");
+        // Longer than an entry keeps of it.
+        let why = "two targets are left ".repeat(20);
+        let said = (&*stop("a.9", &why), "Go on without them", "they are empty");
+        let first = entry(std::iter::empty(), "(q1)", said).expect("an entry");
+        let had = || std::iter::once(first.as_str());
+        assert_eq!(earlier(had(), &stop("a.10", &why)).count(), 1, "{first}");
+        assert_eq!(earlier(had(), &stop("a.10", "a conflict")).count(), 0);
     }
 
     /// What a reason quotes is no decision on another question, and free words that begin

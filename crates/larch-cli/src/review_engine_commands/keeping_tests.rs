@@ -79,6 +79,7 @@ pub mod review_engine_keeping_tests {
             now: &|| AT.to_owned(),
             admit: &|_, _| Ok(()),
             leave: &|_| (),
+            retries: &|_, _| Ok(()),
         }
     }
 
@@ -709,11 +710,34 @@ pub mod review_engine_keeping_tests {
             // Its file comes too late as well.
             let file = there.path().join("@cycle-1").join(lost.file().to_string());
             fs::write(file, write(&lost).expect("written")).expect("late");
-            let answer = answered(ask(there.path(), &call, "one", None, &mut |launch, _| {
-                assert_eq!(launch.unseen, []);
-                Ok(brought(Ran::Answered, "again", "s2"))
-            }));
+            // #10705: the retry has its reason, which a stop or a failed write doesn't lose.
+            let told = Mutex::new(Vec::new());
+            let asks = |launch: Launcher<'_>, is_kept: bool| {
+                let retries = |call: &CallId, why: &str| {
+                    told.lock()
+                        .expect("told")
+                        .push((call.attempt, why.to_owned()));
+                    is_kept
+                        .then_some(())
+                        .ok_or_else(|| "a full disk".to_owned())
+                };
+                let ledger = Ledger {
+                    retries: &retries,
+                    ..ledger()
+                };
+                ask_by(ledger, (there.path(), &call, "one"), None, launch)
+            };
+            assert_eq!(asks(&mut nobody, false), Err("a full disk".to_owned()));
+            let answer = answered(asks(
+                &mut |launch, _| {
+                    assert_eq!(launch.unseen, []);
+                    Ok(brought(Ran::Answered, "again", "s2"))
+                },
+                true,
+            ));
             assert_eq!(answer.call.attempt, 2);
+            let why = "nobody knows how it ended, or its answer is gone".to_owned();
+            assert_eq!(*told.lock().expect("told"), [(1, why.clone()), (1, why)]);
             assert_eq!(post(forge, runtime, there.path()), Ok(()));
             // The lost one comes as a comment after all, and the conversation refuses it.
             comments(forge, runtime, &lost);

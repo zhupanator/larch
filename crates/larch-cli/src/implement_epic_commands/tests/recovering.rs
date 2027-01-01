@@ -168,6 +168,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             operation: operation.to_owned(),
             step: step.to_owned(),
             argument: None,
+            answer: None,
         }))
     }
 

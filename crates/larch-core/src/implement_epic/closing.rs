@@ -396,7 +396,7 @@ fn spent(Figures { times, spent }: Figures<'_>) -> String {
     });
     let _ = writeln!(
         text,
-        "- the sessions, the loop and what no step owns: {}\n- in all: {}{since}",
+        "- the sessions, the loop and what no step owns, without what the closing still costs: {}\n- in all: {}{since}",
         spent.shared.show(dollars),
         spent.total().show(dollars)
     );

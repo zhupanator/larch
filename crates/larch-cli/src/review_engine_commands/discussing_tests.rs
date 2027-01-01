@@ -2,7 +2,7 @@
 mod review_engine_discussing_tests {
     use super::super::{
         discussing::{EVIDENCE, Held, Negotiated, Negotiator, Step, keep_evidence},
-        driving::{Brought, Out},
+        driving::{Brought, Ledger, Out},
         keeping::{Keeper, Shown},
         keeping_tests::review_engine_keeping_tests::ledger,
         local_findings::Told,
@@ -145,6 +145,8 @@ mod review_engine_discussing_tests {
         calls: RefCell<Vec<String>>,
         /// The batches that were let begin.
         begun: Mutex<Vec<String>>,
+        /// Why calls of negotiators were made again.
+        retried: Mutex<Vec<String>>,
     }
 
     impl Round {
@@ -159,6 +161,7 @@ mod review_engine_discussing_tests {
                 part_chars,
                 calls: RefCell::default(),
                 begun: Mutex::default(),
+                retried: Mutex::default(),
             }
         }
 
@@ -229,6 +232,11 @@ mod review_engine_discussing_tests {
         ) -> Result<Negotiated, String> {
             let conversation = self.folder.path().join(CONVERSED);
             let begun = &self.begun;
+            let told = &self.retried;
+            let retries = |_: &CallId, why: &str| {
+                told.lock().expect("retried").push(why.to_owned());
+                Ok(())
+            };
             let assignment = whole();
             let review = [("diff.patch".to_owned(), "the diff".to_owned())];
             self.with(|held| {
@@ -248,7 +256,10 @@ mod review_engine_discussing_tests {
                             Ok(None)
                         }),
                         holds: &|_| Ok(true),
-                        ledger: ledger(),
+                        ledger: Ledger {
+                            retries: &retries,
+                            ..ledger()
+                        },
                     },
                     &mut |call: &CallId, chosen: &Launch, stage: &Path| {
                         let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
@@ -313,6 +324,7 @@ mod review_engine_discussing_tests {
                 inventory: self.inventory.clone(),
                 part_chars: self.part_chars,
                 begun: Mutex::default(),
+                retried: Mutex::default(),
                 calls: RefCell::default(),
             };
             let runtime = LarchRuntime::current_thread().expect("runtime");
@@ -490,6 +502,11 @@ mod review_engine_discussing_tests {
         });
         assert_eq!(ended, Ok(Negotiated::Answered));
         assert_eq!(round.calls().len(), 2);
+        // #10705: a log is told so, and no path of this machine.
+        assert_eq!(
+            *round.retried.lock().expect("retried"),
+            ["it gave no answer: its request was changed"]
+        );
         let settled = round.settled();
         assert_eq!(settled.items.len(), 2);
 

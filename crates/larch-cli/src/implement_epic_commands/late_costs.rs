@@ -14,7 +14,8 @@ use super::{
     recovering::{COSTS, settle, still_acting, uncounted},
 };
 use larch_core::implement_epic::{
-    cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, table::one_line,
+    cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, protocol::names_reviewers,
+    table::one_line,
 };
 use std::path::Path;
 
@@ -180,11 +181,15 @@ async fn record_late(forge: &dyn RunForge, dir: &Path, late: &Late) -> Result<Ve
     Ok(outcome.lines)
 }
 
-/// The oldest session whose costs `run` carried in part, and why.
+/// The oldest session whose costs `run` carried in part, and why: under protocol 3 alone,
+/// whose texts name it.
 ///
 /// # Errors
 /// Names the run's mark when it can't be read.
 pub(super) fn first_gap(run: &Run) -> Result<Option<(String, String)>, String> {
+    if !names_reviewers(run.protocol()?) {
+        return Ok(None);
+    }
     let mark = run.read_kept(CARRIED_PARTIAL_FILE)?;
     let gaps = mark.lines().filter_map(|line| {
         let (key, why) = line.strip_prefix(UNREAD)?.split_once(": ")?;

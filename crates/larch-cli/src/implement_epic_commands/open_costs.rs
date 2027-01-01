@@ -5,7 +5,7 @@
 //! recorded it. So a session that broke off is known though its directory is gone.
 
 use super::{Run, lasting, late_costs, lifting::loop_dir, write_atomic};
-use larch_core::implement_epic::records::is_session_key;
+use larch_core::implement_epic::{protocol::names_reviewers, records::is_session_key};
 use std::{
     fs,
     io::ErrorKind,
@@ -74,6 +74,16 @@ pub(super) fn all(dir: &Path) -> Result<Vec<Open>, String> {
     }
     open.sort_by(|one, other| one.key.cmp(&other.key));
     Ok(open)
+}
+
+/// The keys of [`all`], under a `protocol` that keeps them.
+///
+/// # Errors
+/// As [`all`].
+pub(super) fn keys(dir: &Path, protocol: u8) -> Result<Option<Vec<String>>, String> {
+    let keeps = names_reviewers(protocol).then(|| all(dir));
+    let open = keeps.transpose()?;
+    Ok(open.map(|open| open.into_iter().map(|one| one.key).collect()))
 }
 
 /// Those that began before `run`'s own session.

@@ -189,6 +189,19 @@ pub fn with_gitlab_filing<T>(
     })
 }
 
+/// Whether `item` is open, from its state's own rule in `larch_core::gitlab`.
+///
+/// # Errors
+/// The state `wire`, which that rule doesn't know: it is unread, neither open nor
+/// closed (#10703).
+pub fn known_open(
+    open: Option<bool>,
+    item: &impl std::fmt::Display,
+    wire: &str,
+) -> Result<bool, String> {
+    open.ok_or_else(|| format!("{item} is in the unknown state {wire:?}"))
+}
+
 /// Run one operation on the single GitLab client for `origin`'s host.
 pub fn with_gitlab_client<T>(
     origin: &GitLabOrigin,

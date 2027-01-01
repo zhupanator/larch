@@ -256,6 +256,24 @@ mod closing_tests {
         assert_eq!(times(&lacking, now), None, "one between is not told");
     }
 
+    /// #10696: with a session whose last costs are lost, the sum says from which on.
+    #[test]
+    fn the_sum_names_the_first_session_with_lost_costs() {
+        let spent = Spent {
+            phases: [Amount::AtLeast(200_000); 5],
+            shared: Amount::Known(10_000),
+            issues: Vec::new(),
+            since: Some("20260101T000000Z".to_owned()),
+        };
+        let figures = Figures {
+            times: None,
+            spent: Ok(&spent),
+        };
+        let text = summary(None, &over(), figures);
+        let sum = "\n- in all: ≥ 101.00, incomplete from session 20260101T000000Z on";
+        assert!(text.contains(sum), "{text}");
+    }
+
     #[test]
     fn the_summary_has_the_records_figures_and_the_public_copy_no_text() {
         let known = |dollars: u128| Amount::Known(dollars * 10_000);
@@ -309,22 +327,11 @@ Time and dollars by phase, up to the closing:
 - its repairs and their checks: 0 h 0 min, 3.00
 - its resolution: 0 h 1 min, 2.00
 - the closing: 0 h 0 min, 0.00
-- the sessions, the loop and what no step owns: 1.00
+- the sessions, the loop and what no step owns, without what the closing still costs: 1.00
 - in all: 20.00
 
 Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 6.50, and 10.00 with a share of all else.";
         assert_eq!(text, want);
-        // With a session whose last costs are lost (#10696), the sum says from which on.
-        let mut short = spent.clone();
-        short.phases = short.phases.map(Amount::lacking);
-        short.since = Some("20260101T000000Z".to_owned());
-        let of_short = Figures {
-            spent: Ok(&short),
-            ..figures
-        };
-        let text = summary(None, &over(), of_short);
-        let sum = "\n- in all: ≥ 20.00, incomplete from session 20260101T000000Z on\n";
-        assert!(text.contains(sum), "{text}");
         let public = summary(None, &over(), figures);
         for private in [
             "Shipped",

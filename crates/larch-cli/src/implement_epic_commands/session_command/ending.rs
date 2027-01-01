@@ -4,11 +4,13 @@
 //! off, or whose checkpoint failed, is made again as the same one.
 
 use super::{
-    Act, Driver, Kind, approvals_left, argument,
+    Act, Driver, ENDS, Kind, approvals_left, argument,
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, debugging, deciding_alone, instructions, outcomes, outside, progress,
+    Run,
+    carrying::{self, CONTINUED},
+    debugging, deciding_alone, declined, instructions, outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -21,7 +23,10 @@ use larch_core::implement_epic::{
     settings::limits::CONTINUATION_LINES,
     table::one_line,
 };
-use std::{fmt::Write as _, path::PathBuf};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 /// The run's file with an end that isn't complete: its cause, why, and a line for
 /// each thing that isn't settled.
@@ -30,6 +35,8 @@ pub(in crate::implement_epic_commands) const ENDING: &str = "ending";
 const OPEN: &str = "open ";
 /// How the continuation's entry for one begins.
 const UNSETTLED: &str = "Not settled by the session before: ";
+/// How the continuation's line begins that says how the session ended.
+const ENDED: &str = "The session ended `";
 /// The run's file with what the last checkpoint left to the session.
 const ASKED: &str = "checkpoint-asked";
 /// How often the last checkpoint is made until the continuation agrees with it.
@@ -53,6 +60,7 @@ impl Ending {
             "limit" => SessionVerdict::Limit,
             "tripwire" => SessionVerdict::Tripwire,
             "phase-done" => SessionVerdict::Done,
+            // `declined` too: only the operator can allow the call.
             _ => SessionVerdict::Blocked,
         }
     }
@@ -88,8 +96,12 @@ impl Ending {
                 .to_owned(),
         );
         lines.push(format!("then session --run {}", argument(&run.dir)));
-        Act::new(Kind::Judge, "ending", "-", lines)
+        Act::new(Kind::Judge, ENDS, "-", lines)
     }
+}
+
+fn not_made(why: &str) -> String {
+    format!("the last checkpoint isn't made: {}", one_line(why))
 }
 
 /// Whether `finish` completed the epic of `run`: it wrote the summary.
@@ -100,6 +112,20 @@ fn finished(run: &Run) -> Result<bool, String> {
         .next()
         .and_then(|line| line.split(' ').next_back());
     Ok(url.is_some_and(|url| is_done_summary(&text, url)))
+}
+
+/// What the continuation `text` says of where the run stood, but for its phase and how
+/// its session ended.
+fn where_it_stood(text: &str) -> Vec<String> {
+    let [own, next, _] = CONTINUATION_HEADINGS;
+    let lines = text.lines().skip_while(|line| line.trim_end() != own);
+    let lines = lines.skip(1).take_while(|line| line.trim_end() != next);
+    let told = |line: &&str| !line.starts_with(PHASE) && !line.starts_with(ENDED);
+    let lines = lines
+        .map(str::trim)
+        .filter(told)
+        .filter(|line| !line.trim().is_empty());
+    lines.map(str::to_owned).collect()
 }
 
 /// Under each heading its paragraphs, `none.` for none.
@@ -130,13 +156,35 @@ impl Driver<'_> {
                 return Ok(self.unfinished(ending));
             }
             self.run.write(ENDING, &ending.render())?;
-            let unanswered = match self.wind_down() {
+            // What keeps it from being complete was declined: it ends with what there is.
+            let goes_on = declined::open(self.run)?
+                .iter()
+                .any(|one| one.of.name == ENDS);
+            let unanswered = match self.wind_down(goes_on) {
                 Ok(lines) => lines,
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
-            let asked = match self.last_records(&ending) {
+            // No epic is done while a question waits, so the last record is tried without.
+            let taken = if goes_on && ending.verdict() == SessionVerdict::Done {
+                declined::take_back(self.run, ENDS, "larch makes the last record once more")?
+            } else {
+                Vec::new()
+            };
+            let asked = match self.last_records(&ending, goes_on) {
                 Ok(asked) => asked,
-                Err(why) if self.run.exists(SUPERSEDED) => return Err(why),
+                Err(why) if self.run.exists(SUPERSEDED) => {
+                    declined::ask_again(self.run, taken)?;
+                    return Err(why);
+                }
+                // A phase without its last record isn't done.
+                Err(why) if goes_on && ending.verdict() == SessionVerdict::Done => {
+                    declined::ask_again(self.run, taken)?;
+                    ending.left.insert(0, not_made(&why));
+                    "declined".clone_into(&mut ending.cause);
+                    "the epic is done, and what its last record needs was declined"
+                        .clone_into(&mut ending.why);
+                    continue;
+                }
                 Err(why) => return Ok(ending.incomplete(self.run, &why)),
             };
             // The checkpoint restores approvals and prices the run: what it found
@@ -198,13 +246,28 @@ impl Driver<'_> {
     }
 
     /// Give up each step that nobody will hand back in this session, and stop
-    /// the jobs that an owner left: those whose stop nobody answered.
-    fn wind_down(&self) -> Result<Vec<String>, String> {
+    /// the jobs that an owner left: those whose stop nobody answered. Where a call to put
+    /// that right was declined, it `goes_on`, and says what wasn't done.
+    fn wind_down(&self, goes_on: bool) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
         for step in left_running(self.run)? {
-            self.off_the_list(&step)?;
+            if let Err(why) = self.off_the_list(&step) {
+                if !goes_on {
+                    return Err(why);
+                }
+                // No continuation stands while a step of it is taken for running.
+                self.unlist(&step)?;
+                lines.push(format!("{step} isn't given up in order: {why}"));
+            }
         }
-        let mut lines = self.verb(&["stop-jobs", "--run", &self.run_dir()])?.lines;
-        lines.retain(|line| line.starts_with("unanswered "));
+        match self.verb(&["stop-jobs", "--run", &self.run_dir()]) {
+            Ok(done) => {
+                let unanswered = |line: &String| line.starts_with("unanswered ");
+                lines.extend(done.lines.into_iter().filter(unanswered));
+            }
+            Err(why) if goes_on => lines.push(format!("what still runs is unknown: {why}")),
+            Err(why) => return Err(why),
+        }
         Ok(lines)
     }
 
@@ -232,8 +295,9 @@ impl Driver<'_> {
     }
 
     /// Write and check the continuation, and make the last checkpoint: what that
-    /// leaves to a session.
-    fn last_records(&self, ending: &Ending) -> Result<Vec<String>, String> {
+    /// leaves to a session. Where a call for the checkpoint was declined, it `goes_on`
+    /// without.
+    fn last_records(&self, ending: &Ending, goes_on: bool) -> Result<Vec<String>, String> {
         let run = self.run_dir();
         if ending.verdict() == SessionVerdict::Done {
             return self
@@ -242,6 +306,11 @@ impl Driver<'_> {
         }
         let file = self.run.dir.join("continue.md");
         let path = file.display().to_string();
+        // The entries that the session was given and didn't read are the next one's.
+        if let Some(unread) = self.unread()? {
+            let (text, _) = carrying::given(self.run, unread.file().map(Path::new))?;
+            self.run.write(CONTINUED, &text.unwrap_or_default())?;
+        }
         // The continuation says what the checkpoint asks for, and the epic has the
         // questions it asked: both are written again until nothing is new.
         for _ in 0..PASSES {
@@ -251,7 +320,22 @@ impl Driver<'_> {
             if let Some(left) = kept.lines.iter().find(|line| line.starts_with("left ")) {
                 return Err(format!("the continuation dropped an entry: {left}"));
             }
-            let done = self.verb(&["checkpoint", "--run", &run])?;
+            let superseded = self.run.read_kept(SUPERSEDED)?;
+            if !superseded.is_empty() {
+                // It may write nothing of the epic.
+                return Ok(vec![not_made(&superseded)]);
+            }
+            if finished(self.run)? {
+                // A question in a closed epic would keep the loop from taking it for done.
+                return Ok(Vec::new());
+            }
+            let done = match self.verb(&["checkpoint", "--run", &run]) {
+                Ok(done) => done,
+                Err(why) if goes_on && !self.run.exists(SUPERSEDED) => {
+                    return Ok(vec![not_made(&why)]);
+                }
+                Err(why) => return Err(why),
+            };
             let asked = self.keep_asked(&done.lines)?;
             if (self.run.read_kept(ASKED)?, self.run.waiting()?) == before {
                 return Ok(asked);
@@ -271,14 +355,23 @@ impl Driver<'_> {
                 dirs.push(dir);
             }
         }
+        let unread = if self.unread()?.is_some() {
+            where_it_stood(&self.run.read_kept(CONTINUED)?)
+        } else {
+            Vec::new()
+        };
         let stands = |why: &str| -> Result<Vec<String>, String> {
             let mut lines = Vec::new();
             if let Some(progress) = progress::of_run(self.run)? {
                 lines.push(format!("{PHASE}{}", progress.position));
             }
             let verdict = ending.verdict().as_str();
-            lines.push(format!("The session ended `{verdict}`: {why}"));
-            lines.push(steps_line(&self.run.table()?));
+            lines.push(format!("{ENDED}{verdict}`: {why}"));
+            let steps = steps_line(&self.run.table()?);
+            // Their directories come first: the next session takes a file from the first
+            // that has it.
+            lines.extend(unread.iter().filter(|line| **line != steps).cloned());
+            lines.push(steps);
             if !dirs.is_empty() {
                 lines.push(format!("Under way or just recorded: {}", dirs.join(", ")));
             }
@@ -389,6 +482,8 @@ impl Driver<'_> {
             one_line(&ending.why)
         );
         let mut report = vec![steps_line(&self.run.table()?)];
+        // First, since only the operator can go on from there.
+        report.extend(declined::told(self.run)?);
         report.extend(super::super::assignments::differences(self.run)?);
         report.extend(outside::links_left(self.run)?);
         report.extend(super::super::open_costs::told(self.run)?);
@@ -399,8 +494,9 @@ impl Driver<'_> {
             let more = report.len() - most + 1;
             report.truncate(most - 1);
             report.push(format!(
-                "and {more} more in the epic's waiting list and state, and in the files `alone` of the run and `{}` of its loop",
-                deciding_alone::OF_NO_STEP
+                "and {more} more in the epic's waiting list and state, and in the files `alone` of the run and `{}` and `{}` of its loop",
+                deciding_alone::OF_NO_STEP,
+                declined::DECLINED
             ));
         }
         // The debugger's. A record that can't be read keeps no session from ending.

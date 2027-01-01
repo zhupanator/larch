@@ -334,7 +334,7 @@ pub struct GitLabIssue {
     #[serde(default)]
     pub description: Option<String>,
     pub state: GitLabState,
-    #[serde(default)]
+    /// Required: an answer without its labels is unread, never an issue with none (#10703).
     pub labels: Vec<String>,
     pub web_url: String,
     /// The author, which GitLab always reports on a REST issue.
@@ -407,6 +407,19 @@ impl GitLabState {
             Self::Opened | Self::Reopened => Some(true),
             Self::Closed => Some(false),
             Self::Locked | Self::Merged | Self::Other(_) => None,
+        }
+    }
+}
+
+impl GitLabWorkItemState {
+    /// Whether an item in this state is open. `None` for a state that larch doesn't
+    /// know: it is unread, neither open nor closed (#10703).
+    #[must_use]
+    pub const fn is_open(&self) -> Option<bool> {
+        match self {
+            Self::Open => Some(true),
+            Self::Closed => Some(false),
+            Self::Other(_) => None,
         }
     }
 }

@@ -345,18 +345,22 @@ pub fn now_millis() -> String {
 /// `spend`, from the trusted costs comments: the sum of each session's own
 /// row's `total`, to two places, then what a finished and a started step of
 /// `table` cost on average in those same sessions: `-` where that can't be known. `open`
-/// are the keys of the sessions whose last costs are not on record. With one of them, or
-/// a session whose total isn't known, the line says from which session on it is
-/// incomplete.
+/// are the keys of the sessions whose last costs are not on record, and none under a
+/// protocol that keeps none. With one of them, or a session whose total isn't known, the
+/// line says from which session on it is incomplete (#10696).
 #[must_use]
-pub fn spend_line(comments: &[Comment], table: Option<&StateTable>, open: &[String]) -> String {
+pub fn spend_line(
+    comments: &[Comment],
+    table: Option<&StateTable>,
+    open: Option<&[String]>,
+) -> String {
     let gathered = gather(comments);
     // A session whose total can't be read leaves the sum at least the rest.
     let mut total = Amount::ZERO;
     if gathered.faults.iter().any(|fault| fault.unreadable) {
         total = total.lacking();
     }
-    let mut since = open.iter().min().cloned();
+    let mut since = open.and_then(|open| open.iter().min()).cloned();
     if since.is_some() {
         total = total.lacking();
     }
@@ -372,7 +376,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>, open: &[Stri
             .and_then(|row| Amount::parse(row.get("total")?, parse_dollars4))
             .unwrap_or(Amount::Unknown);
         total = total.plus(cost);
-        if !cost.is_known() {
+        if open.is_some() && !cost.is_known() {
             since = Some(since.map_or_else(|| key.clone(), |it| it.min(key.clone())));
         }
         is_any |= row.is_some();
@@ -392,7 +396,7 @@ pub fn spend_line(comments: &[Comment], table: Option<&StateTable>, open: &[Stri
         return "spend\tnone".to_owned();
     }
     // A row that is missing and names no step may be of any, so nobody can count them.
-    let is_whole = open.is_empty()
+    let is_whole = open.is_none_or(<[String]>::is_empty)
         && sessions.len() == gathered.sessions.len()
         && sessions.iter().all(|one| one.missing.is_empty())
         && !gathered.faults.iter().any(|fault| fault.unreadable);
@@ -888,10 +892,9 @@ pub fn start_session(
         .as_ref()
         .map(|state| tabbed(&blocks::steps_line(&state.table)));
     let given = delivery(dir, state.as_ref(), &body)?;
-    let open = super::open_costs::all(dir)?;
-    let open: Vec<String> = open.into_iter().map(|one| one.key).collect();
+    let open = super::open_costs::keys(dir, start.protocol)?;
     let table = state.as_ref().map(|state| &state.table);
-    let spend = spend_line(start.comments, table, &open);
+    let spend = spend_line(start.comments, table, open.as_deref());
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
     let skill = skill_tabbed(&(start.skill)(start.new_loop)?);
@@ -1549,6 +1552,8 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
     let Some(run) = own.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
         return Ok((asked, false));
     };
+    let seen = super::declined::seen(&run)?;
+    asked.retain(|row| !seen.contains(&row.reference));
     let all = asked.len();
     let open = super::telling::unanswered(dir, &run, asked)?;
     let is_late = open.len() < all;

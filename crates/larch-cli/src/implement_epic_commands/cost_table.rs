@@ -240,6 +240,32 @@ pub(super) async fn spent(
     }))
 }
 
+/// Say of each session before that of `run` what it lacks whose last costs are not on
+/// record (#10696), also of one that published none.
+fn add_open(run: &Run, inputs: &mut Inputs, keys: &mut Vec<String>) -> Result<(), String> {
+    let Some(dir) = loop_dir(run) else {
+        return Ok(());
+    };
+    for one in open_costs::before(run, &dir)? {
+        let known = (inputs.sessions.iter_mut()).find(|it| it.key == one.key);
+        if let Some(known) = known {
+            if known.missing.is_empty() {
+                known.missing.push(LAST.to_owned());
+            }
+        } else if (inputs.since.as_ref()).is_none_or(|first| one.key >= *first) {
+            inputs.sessions.push(Charged {
+                key: one.key.clone(),
+                missing: vec![LAST.to_owned()],
+                ..Charged::default()
+            });
+            keys.push(one.key);
+        }
+    }
+    keys.sort();
+    (inputs.sessions).sort_by(|one, other| one.key.cmp(&other.key));
+    Ok(())
+}
+
 /// What the table of `run` over the sessions of `scope` is made from.
 pub(super) async fn inputs(
     forge: &dyn RunForge,
@@ -262,6 +288,7 @@ pub(super) async fn inputs(
         all,
         own: own.clone(),
         started: started.clone(),
+        by_duty: protocol::names_reviewers(run.protocol()?),
         ..Inputs::default()
     };
     if let Scope::Since { first, counted } = scope {
@@ -326,27 +353,8 @@ pub(super) async fn inputs(
                 .collect(),
         });
     }
-    if let Some(dir) = loop_dir(run).filter(|_| wide) {
-        for one in open_costs::before(run, &dir)? {
-            let of = |it: &&mut Charged| it.key == one.key;
-            match inputs.sessions.iter_mut().find(of) {
-                Some(known) if known.missing.is_empty() => known.missing.push(LAST.to_owned()),
-                Some(_) => {}
-                None if inputs.since.as_ref().is_some_and(|first| one.key < *first) => {}
-                None => {
-                    inputs.sessions.push(Charged {
-                        key: one.key.clone(),
-                        missing: vec![LAST.to_owned()],
-                        ..Charged::default()
-                    });
-                    keys.push(one.key);
-                }
-            }
-        }
-        keys.sort();
-        inputs
-            .sessions
-            .sort_by(|one, other| one.key.cmp(&other.key));
+    if wide {
+        add_open(run, &mut inputs, &mut keys)?;
     }
     inputs.prices_read = dates.into_iter().max();
     if wide {

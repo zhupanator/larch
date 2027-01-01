@@ -1,7 +1,7 @@
 //! A whole epic of protocol 3 (#10617) that meets a red default branch, by the calls
 //! of the installed brief.
 #[cfg(test)]
-mod red_epic_tests {
+pub(in crate::implement_epic_commands) mod red_epic_tests {
     use super::super::{
         check, names,
         recovering::recovering_tests::Says,
@@ -10,8 +10,11 @@ mod red_epic_tests {
     };
     use crate::{
         implement_epic_commands::{binding::Pace, bindings::set_test_var, ledger::LEDGER},
-        red_main_commands::{TEST_ENTER, TEST_GREEN, TEST_OPEN},
+        red_main_commands::{
+            RedMainCommand, TEST_REAL_PROCESSES, TEST_REPAIRS, agree, enter_for_epic, told,
+        },
     };
+    use clap::Parser;
     use larch_core::{
         ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, WorkflowRun,
         implement_epic::{
@@ -20,12 +23,12 @@ mod red_epic_tests {
         },
         red_main::{
             checks::{judge, of_pipeline},
-            claim::{Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
+            claim::{Claim, ClaimWrite, Repair, Seen, StoredClaim},
             enter::{
-                ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry,
-                enter, is_green,
+                ChangeNow, Checked, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
+                Retry,
             },
-            land::{Own, give_up},
+            land::{Checks, LandForge, Look, Merge, Own, give_up},
         },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
@@ -33,7 +36,7 @@ mod red_epic_tests {
         collections::BTreeSet,
         fs,
         pin::pin,
-        rc::Rc,
+        process::{Child, Command, id},
         sync::{Arc, Mutex},
         task::{Context, Poll, Waker},
     };
@@ -56,13 +59,19 @@ mod red_epic_tests {
         claim: Option<StoredClaim>,
         writes: u32,
         issues: Vec<KnownIssue>,
-        /// Who asked, once each.
-        asked: Vec<String>,
+        /// The sessions that owned the claim, by their tokens.
+        owners: BTreeSet<String>,
+        /// How often the claim was read.
+        looks: usize,
+        /// What happens while the claim is read next.
+        meanwhile: Option<Box<dyn FnOnce() + Send>>,
+        /// The head of the repair's open pull request.
+        change: Option<String>,
     }
 
     /// A forge that answers `red-main` about it.
     #[derive(Clone, Default)]
-    struct Branch(Arc<Mutex<Shown>>);
+    pub(in crate::implement_epic_commands) struct DefaultBranch(Arc<Mutex<Shown>>);
 
     fn commit(number: u64) -> String {
         format!("{number:040}")
@@ -72,7 +81,7 @@ mod red_epic_tests {
         Box::pin(std::future::ready(Ok(value)))
     }
 
-    impl Branch {
+    impl DefaultBranch {
         /// The branch of a repository on `kind`.
         fn new(kind: ForgeKind, red: bool) -> Self {
             let branch = Self::default();
@@ -150,8 +159,8 @@ mod red_epic_tests {
             self.merges(false);
         }
 
-        fn asked(&self) -> usize {
-            self.state(|own| own.asked.len())
+        fn owners(&self) -> usize {
+            self.state(|own| own.owners.len())
         }
 
         /// The titles aren't kept, so by number: whether each issue is open.
@@ -162,6 +171,8 @@ mod red_epic_tests {
 
     impl Shown {
         fn stores(&mut self, text: &str) {
+            let owner = Claim::parse(text).and_then(|claim| claim.owner);
+            self.owners.extend(owner.map(|owner| owner.token));
             self.writes += 1;
             self.claim = Some(StoredClaim {
                 commit: format!("record {}", self.writes),
@@ -170,7 +181,7 @@ mod red_epic_tests {
         }
     }
 
-    impl RepairForge for Branch {
+    impl RepairForge for DefaultBranch {
         fn repository(&self) -> &'static str {
             "a/shop"
         }
@@ -215,7 +226,13 @@ mod red_epic_tests {
         }
 
         fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
-            done(self.state(|own| own.claim.clone()))
+            if let Some(meanwhile) = self.state(|own| own.meanwhile.take()) {
+                meanwhile();
+            }
+            done(self.state(|own| {
+                own.looks += 1;
+                own.claim.clone()
+            }))
         }
 
         fn write_claim<'a>(
@@ -277,46 +294,37 @@ mod red_epic_tests {
         }
     }
 
-    /// Have the forge answer about `branch` as `red-main` reads it there.
-    fn answers(branch: &Branch) {
-        let shown = branch.clone();
-        TEST_OPEN.set(Some(Rc::new(move |number| {
-            let is_it = |own: &KnownIssue| own.number == number && own.open;
-            shown.state(|own| own.issues.iter().any(is_it))
-        })));
-        let shown = branch.clone();
-        TEST_GREEN.set(Some(Rc::new(move || {
-            let mut context = Context::from_waker(Waker::noop());
-            match pin!(is_green(&shown)).poll(&mut context) {
-                Poll::Ready(answer) => answer.expect("an answer"),
-                Poll::Pending => panic!("the branch waits"),
-            }
-        })));
-        let branch = branch.clone();
-        let look = move |_: &str, token: &str| {
-            branch.state(|own| {
-                if !own.asked.iter().any(|it| it == token) {
-                    own.asked.push(token.to_owned());
+    /// Every pull request is the one of the repair, and it is good.
+    impl LandForge for DefaultBranch {
+        fn look(&self, _: u64, _: Option<u64>) -> RunFuture<'_, Look> {
+            done(self.state(|own| {
+                let stored = own.claim.as_ref().expect("a claim");
+                let claim = Claim::parse(&stored.text).expect("a record");
+                Look {
+                    now: ChangeNow::Open {
+                        head: own.change.clone().expect("a change"),
+                    },
+                    branch: claim.branch().expect("a branch"),
+                    is_ours: true,
+                    is_draft: false,
+                    is_queued: false,
+                    obstacle: None,
+                    checks: Checks::Passed,
                 }
-            });
-            let me = Me {
-                token,
-                skill: Skill::ImplementEpic,
-                may_merge: true,
-                owner_gone: false,
-                incident: &short_hash(&format!("{} of {token}", branch.state(|own| own.newest))),
-                now: 1_000,
-            };
-            let mut reported = BTreeSet::new();
-            let mut entered = pin!(enter(&branch, &me, &|_| false, &mut reported));
-            let mut context = Context::from_waker(Waker::noop());
-            // The branch answers at once.
-            let Poll::Ready(entered) = entered.as_mut().poll(&mut context) else {
-                panic!("it waits");
-            };
-            entered.expect("an answer")
-        };
-        TEST_ENTER.set(Some(Rc::new(look)));
+            }))
+        }
+
+        fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
+            self.merges(false);
+            done(self.state(|own| Merge::Merged {
+                commit: commit(own.newest),
+            }))
+        }
+    }
+
+    /// Have the forge answer about `branch`, whoever asks by whatever command.
+    fn answers(branch: &DefaultBranch) {
+        TEST_REPAIRS.set(Some(Arc::new(branch.clone())));
     }
 
     /// Give the calls that follow the variables of a real one: those that the host sets
@@ -339,9 +347,12 @@ mod red_epic_tests {
     fn a_red_branch_is_repaired(kind: ForgeKind) {
         let app = names(kind).app;
         let whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
-        let branch = Branch::new(kind, true);
+        let branch = DefaultBranch::new(kind, true);
         answers(&branch);
-        called_by(&whole, FAKE_DAEMON_PID);
+        // The session's process is looked up as in a real run, also while the forge
+        // is asked: each look after the claim does that (#10666).
+        TEST_REAL_PROCESSES.set(true);
+        called_by(&whole, i32::try_from(id()).expect("a process"));
         *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
         let lines = whole.goes();
         assert_eq!(lines[0], "action start @red-main.1", "{lines:?}");
@@ -378,7 +389,114 @@ mod red_epic_tests {
         whole.finishes();
         let acts = whole.acts.borrow();
         assert!(!acts.iter().any(|it| it.contains("red-main")), "{acts:?}");
-        assert_eq!((branch.asked(), branch.open()), (1, vec![false]));
+        assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
+    /// A process of this machine that a session runs in, until it is dropped.
+    struct Process(Child);
+
+    impl Process {
+        fn new() -> Self {
+            let sleep = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the sessions under test are real processes
+                .arg("600")
+                .spawn();
+            Self(sleep.expect("a process"))
+        }
+
+        fn pid(&self) -> String {
+            self.0.id().to_string()
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        command: RedMainCommand,
+    }
+
+    /// The first line that `red-main` prints for `words` in the session of process `pid`.
+    fn red_main(pid: &str, words: &[&str]) -> String {
+        set_test_var(ENV_CLAUDE_PID, pid);
+        set_test_var(ENV_LARCH_CLAUDE_PID, pid);
+        let line = [&["red-main"], words, &["--repo", "a/shop"]].concat();
+        let line = Line::try_parse_from(line).expect("a command");
+        let text = told(&line.command);
+        println!("{text}");
+        text.lines().next().expect("a line").to_owned()
+    }
+
+    const ENTER: [&str; 4] = ["enter", "--skill", "implement", "--may-merge"];
+
+    /// What a repair's agent and other sessions call, each a real process that the
+    /// commands look up while they talk to the forge (#10666).
+    #[test]
+    fn the_commands_of_a_repair_know_who_lives() {
+        let home = tempfile::tempdir().expect("a directory");
+        set_test_var("XDG_STATE_HOME", &home.path().display().to_string());
+        TEST_REAL_PROCESSES.set(true);
+        let branch = DefaultBranch::new(ForgeKind::GitHub, true);
+        answers(&branch);
+        let (first, own) = (Process::new(), id().to_string());
+        for _ in 0..2 {
+            assert_eq!(red_main(&first.pid(), &ENTER), "RED_MAIN=mine");
+        }
+        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=claimed");
+        // Nobody waits an hour for a session that has surely ended.
+        drop(first);
+        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=mine");
+        assert_eq!(red_main(&own, &["give-up"]), "RED_MAIN_CLAIM=given-up");
+        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=mine");
+        let land = [
+            "land",
+            "--change",
+            "5",
+            "--may-merge",
+            "--wait-seconds",
+            "0",
+        ];
+        assert_eq!(red_main(&own, &land), "RED_MAIN_LAND=unreviewed");
+        let head = commit(77);
+        branch.state(|own| own.change = Some(head.clone()));
+        agree("a/shop", 5, &head);
+        for _ in 0..2 {
+            assert_eq!(red_main(&own, &land), "RED_MAIN_LAND=merged");
+        }
+        assert_eq!(branch.open(), [true]);
+        assert_eq!(red_main(&own, &ENTER), "RED_MAIN=green");
+        assert!(branch.state(|own| own.claim.is_none()));
+        assert_eq!(branch.open(), [false]);
+    }
+
+    /// A run ended after its repair was merged, before anybody saw that the branch is
+    /// green. The next run's first call closes the issue and the claim.
+    #[test]
+    fn the_next_run_ends_a_repair_whose_session_is_gone() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let app = names(kind).app;
+            let whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
+            let branch = DefaultBranch::new(kind, true);
+            answers(&branch);
+            TEST_REAL_PROCESSES.set(true);
+            let gone = Process::new();
+            set_test_var(ENV_CLAUDE_PID, &gone.pid());
+            set_test_var(ENV_LARCH_CLAUDE_PID, &gone.pid());
+            let entered = enter_for_epic(app, kind == ForgeKind::GitLab).expect("an answer");
+            assert_eq!(entered.entry, Entry::Mine);
+            drop(gone);
+            branch.repaired();
+            assert!(branch.state(|own| own.claim.is_some()));
+            called_by(&whole, i32::try_from(id()).expect("a process"));
+            assert_eq!(whole.host.next(), "start s1.1");
+            assert!(branch.state(|own| own.claim.is_none()));
+            assert_eq!(branch.open(), [false]);
+        }
     }
 
     /// One session repairs a failure after another, each proven green (#10634). One
@@ -387,7 +505,7 @@ mod red_epic_tests {
     fn every_failure_has_its_own_tries(kind: ForgeKind) {
         let app = names(kind).app;
         let whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
-        let branch = Branch::new(kind, true);
+        let branch = DefaultBranch::new(kind, true);
         answers(&branch);
         called_by(&whole, FAKE_DAEMON_PID);
         *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start @red"));
@@ -422,7 +540,8 @@ mod red_epic_tests {
         assert!(lines[1].contains("after 2 repairs"), "{lines:?}");
         let left = format!("{app}\n");
         whole.host.run.write("red-main-left", &left).expect("left");
-        let token = branch.state(|own| own.asked[0].clone());
+        let token = branch.state(|own| own.owners.first().cloned());
+        let token = token.expect("an owner");
         let own = Own {
             token: &token,
             now: 1_000,
@@ -468,7 +587,7 @@ mod red_epic_tests {
         let app = names(kind).app;
         let steps = [("s1", app, ""), ("s2", app, "s1")];
         let whole = Whole::answered("red_epic", kind, &steps, Plot::default());
-        let branch = Branch::new(kind, false);
+        let branch = DefaultBranch::new(kind, false);
         answers(&branch);
         called_by(&whole, FAKE_DAEMON_PID);
         let (own, plot) = (branch.clone(), whole.plot.clone());
@@ -528,7 +647,7 @@ mod red_epic_tests {
         let app = names(ForgeKind::GitHub).app;
         let mut whole = Whole::new(ForgeKind::GitHub, &[("s1", app, "")], Plot::default());
         called_by(&whole, FAKE_DAEMON_PID);
-        let branch = Branch::new(ForgeKind::GitHub, false);
+        let branch = DefaultBranch::new(ForgeKind::GitHub, false);
         answers(&branch);
         *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
         assert_eq!(whole.goes()[0], "action start s1.1");
@@ -541,12 +660,11 @@ mod red_epic_tests {
         // The loop's own record of it comes only while the first session asks.
         fs::write(&ledger, alone).expect("the ledger");
         branch.merges(true);
-        let enter = TEST_ENTER.take().expect("an answer");
-        let enter = move |project: &str, token: &str| {
-            fs::write(&ledger, &taken).expect("the ledger");
-            enter(project, token)
-        };
-        TEST_ENTER.set(Some(Rc::new(enter)));
+        branch.state(|own| {
+            own.meanwhile = Some(Box::new(move || {
+                fs::write(&ledger, &taken).expect("the ledger");
+            }));
+        });
         let refused = whole.host.call_at(&Pace::fake(Host::now()), &[]);
         let refused = refused.map(drop).expect_err("the first session goes on");
         assert_eq!(refused, "session 1 has ended: nothing was started");
@@ -569,7 +687,7 @@ mod red_epic_tests {
     fn a_branch_that_another_session_repairs_gets_no_second_repair() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let app = names(kind).app;
-            let branch = Branch::new(kind, true);
+            let branch = DefaultBranch::new(kind, true);
             for (pid, starts) in [
                 (FAKE_DAEMON_PID, "action start @red-main.1"),
                 (FAKE_CHILD_PID, "action start s1.1"),
@@ -577,10 +695,12 @@ mod red_epic_tests {
                 let whole = Whole::new(kind, &[("s1", app, "")], Plot::default());
                 answers(&branch);
                 called_by(&whole, pid);
+                let looks = branch.state(|own| own.looks);
                 *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action start "));
                 assert_eq!(whole.goes()[0], starts);
+                assert!(branch.state(|own| own.looks) > looks, "it asked nothing");
             }
-            assert_eq!((branch.asked(), branch.open()), (2, vec![true]));
+            assert_eq!((branch.owners(), branch.open()), (1, vec![true]));
         }
     }
 }

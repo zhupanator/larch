@@ -656,6 +656,33 @@ pub async fn record_landing(
     Ok(lines)
 }
 
+/// Record that the PRs of the agreed step `name` merged, as the forge shows it, where no
+/// landing of this run did it (#10719). The inner error is why only a landing can tell.
+///
+/// # Errors
+/// As [`record_landing`].
+pub(super) async fn record_merge(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    name: &str,
+) -> Result<Result<Vec<String>, String>, String> {
+    let _held = hold_free(pace, run, name).await?;
+    let step = step_of(run, name)?;
+    let output = match reconciled(forge, run, &step, "-").await? {
+        Ok((output, None)) => output,
+        Ok((_, Some(why))) | Err(why) => return Ok(Err(why)),
+    };
+    let identity = format!("the merge that {} found", run_name(run));
+    let effects = landing_effects(forge, run, &step, &output, &identity).await?;
+    let checked = CheckedResult {
+        step: &step,
+        output: &output,
+        accept: &|| Ok(()),
+    };
+    (record_landing_checked(forge, run, checked, effects).await).map(Ok)
+}
+
 /// `reformat-record`: record a reformat's output once it is the result of the
 /// step's current attempt and the forge shows its PR at that head.
 ///

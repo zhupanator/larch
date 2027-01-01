@@ -22,8 +22,10 @@ mod tripwire_v2_tests {
     use larch_core::implement_epic::{
         cost::{CARRIED_PARTIAL_FILE, cli},
         forge::{Comment, FailureKind, ForgeKind},
+        parse_utc,
         settings::Settings,
         table::{StateTable, Step, StepKind},
+        utc_seconds,
     };
     use serde_json::json;
     use std::{
@@ -820,12 +822,17 @@ mod tripwire_v2_tests {
         }
     }
 
-    /// Session `run`'s paid work of 12.00 on `@q1`, begun at `at`.
-    fn work_on_q1(run: &Run, at: &str) {
+    /// `seconds` after `time`.
+    fn after(time: &str, seconds: i64) -> String {
+        utc_seconds(parse_utc(time).expect("a time") + seconds)
+    }
+
+    /// Session `run`'s paid work of 12.00 on `@q1`, from `began` to `ended`.
+    fn work_on_q1(run: &Run, [began, ended]: &[String; 2]) {
         let dir = run.dir.join("steps/@q1");
         fs::create_dir_all(&dir).expect("work dir");
         let row = format!(
-            "@q1\treview\t1\topus\t1\tclaude-opus-5-5\t0\t0\t0\t600000\t0\t9\t{at}:00Z\t{at}:30Z\tok\t0\tmetered\n"
+            "@q1\treview\t1\topus\t1\tclaude-opus-5-5\t0\t0\t0\t600000\t0\t9\t{began}\t{ended}\tok\t0\tmetered\n"
         );
         let usage = format!("{}\n{row}", cli::USAGE_HEADER);
         fs::write(dir.join(cli::USAGE_FILE), usage).expect("usage rows");
@@ -859,18 +866,24 @@ mod tripwire_v2_tests {
                 .lines
             };
             assert_eq!(ask(first.run()), ["waiting q1 added"]);
-            work_on_q1(first.run(), "2027-01-01T00:03");
+            // All times go by the question's, which the real clock gave (#10643).
+            let asked = first.run().waiting().expect("rows")[0].since.clone();
+            let asked_again = after(&asked, 31 * 24 * 60 * 60);
+            let work = |asked: &str| [180, 210].map(|seconds| after(asked, seconds));
+            let worked = work(&asked);
+            work_on_q1(first.run(), &worked);
             let priced = first.checkpoint();
             assert_eq!(priced.code, 0, "{:?}", priced.lines);
             if !timed {
                 let mut state = first.world.forge.state();
                 let epic = state.issues.get_mut(first.epic).expect("epic");
-                let row = "\t2027-01-01T00:03:00Z\t2027-01-01T00:03:30Z\t";
+                let [began, ended] = &worked;
+                let row = format!("\t{began}\t{ended}\t");
                 let costs = epic.comments.iter_mut();
-                let costs = costs.filter(|comment| comment.body.contains(row));
+                let costs = costs.filter(|comment| comment.body.contains(&row));
                 let mut lacking = 0;
                 for comment in costs {
-                    comment.body = comment.body.replace(row, "\t-\t2027-01-01T00:03:30Z\t");
+                    comment.body = comment.body.replace(&row, &format!("\t-\t{ended}\t"));
                     lacking += 1;
                 }
                 drop(state);
@@ -881,7 +894,7 @@ mod tripwire_v2_tests {
             assert_eq!(rows.len(), 1, "the epic lists q1");
             if !continued {
                 // As version 60 numbered it in the second session.
-                rows[0].since = "2027-02-01T00:00:00Z".to_owned();
+                rows[0].since.clone_from(&asked_again);
                 second.save_waiting(&rows).expect("asked again");
                 block_on(carry_costs(
                     first.world.dyn_forge(),
@@ -891,7 +904,7 @@ mod tripwire_v2_tests {
                     None,
                 ));
             }
-            work_on_q1(&second, "2027-02-01T00:03");
+            work_on_q1(&second, &work(&asked_again));
             let priced = price_second(&first, &second, &transcripts);
             let tripped = has(&priced, "tripwire 20.00 tripped @q1 24.00");
             assert_eq!(tripped, continued, "{:?}", priced.lines);

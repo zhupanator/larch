@@ -424,6 +424,16 @@ pub fn says_accept_unread(answer: &str) -> bool {
     says(answer, ACCEPT_UNREAD)
 }
 
+/// The words that end a step under way with no PR (#10700).
+pub const END_STEP: &str = "end step";
+
+/// Whether the operator's `answer` is exactly [`END_STEP`], as [`says_lift`] reads its
+/// word.
+#[must_use]
+pub fn says_end_step(answer: &str) -> bool {
+    says(answer, END_STEP)
+}
+
 fn says(answer: &str, words: &str) -> bool {
     let trimmed = answer.trim();
     let word = trimmed

@@ -270,6 +270,7 @@ mod elsewhere_tests {
                 operation: operation.to_owned(),
                 step: step.to_owned(),
                 argument: None,
+                answer: None,
             })
         }
 

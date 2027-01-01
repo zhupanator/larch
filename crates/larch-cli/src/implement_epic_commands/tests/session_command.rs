@@ -1911,16 +1911,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let rows = text.lines().map(|line| {
             let mut cells: Vec<&str> = line.split('\t').collect();
             if cells[1] == key {
-                cells[4] = "/given/continue.md";
+                cells[4] = "/given/it's $5/continue.md";
             }
             cells.join("\t") + "\n"
         });
         fs::write(&ledger, rows.collect::<String>()).expect("ledger");
         let lines = host.call(&[]);
-        assert!(
-            lines[2].ends_with(" --file /given/continue.md"),
-            "{lines:?}"
-        );
+        let call = lines[2].strip_prefix("command ").expect("a command");
+        let call = super::super::words(call).expect("its words");
+        assert_eq!(call[3..], ["--file", "/given/it's $5/continue.md"]);
     }
 
     /// A refused hand-back is no result: its step gets a successor.

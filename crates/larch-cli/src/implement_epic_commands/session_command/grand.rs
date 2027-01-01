@@ -393,7 +393,7 @@ impl Driver<'_> {
         why: &str,
         uncertain: &[larch_core::review_engine::conversation::Launched],
     ) -> Act {
-        let (run, name, verb) = (self.run_dir(), operation.name(), &operation.verb);
+        let (run, name, verb) = (self.run_argument(), operation.name(), &operation.verb);
         let mut lines = vec![format!("why the review is held: {}", one_line(why))];
         if operation.verb == SNAPSHOT {
             let said = read_optional_file(&job_file(dir, operation, "stdout.log"));

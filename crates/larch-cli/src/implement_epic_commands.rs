@@ -143,6 +143,7 @@ use larch_core::implement_epic::{
     },
     unreviewed,
 };
+use larch_core::shell_quote;
 use std::{
     fs,
     io::Write as _,
@@ -2657,6 +2658,22 @@ pub struct Run {
 /// The run's record that its session winds down: the first drain's time and context,
 /// where one began it.
 const DRAINING: &str = "draining";
+
+/// `path` as one argument of a command that is printed for an agent, or filled into its
+/// brief.
+fn argument(path: &Path) -> String {
+    shell_quote(&path.display().to_string())
+}
+
+/// How a brief of `protocol` has a path: as an [`argument`], and as it is in those of
+/// protocol 2, which have their own quotes.
+fn brief_place(protocol: u8) -> fn(&Path) -> String {
+    if larch_core::implement_epic::protocol::quotes_paths(protocol) {
+        argument
+    } else {
+        |path| path.display().to_string()
+    }
+}
 
 impl Run {
     /// Open an existing run directory.

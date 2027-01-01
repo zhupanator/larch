@@ -7,6 +7,7 @@ use super::{
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     answering::{Answers, answers},
     binding::{Pace, is_gitlab, with_forge},
+    brief_place,
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     fell_short, finding,
@@ -1063,8 +1064,18 @@ pub(super) fn dashed(items: &[String]) -> String {
     }
 }
 
+/// `template` with its `values`, of which `paths` are some.
+fn filled(
+    template: &str,
+    values: &BTreeMap<String, String>,
+    paths: &[&Path],
+) -> Result<String, String> {
+    let text = brief::fill(template, values, &["context", "findings"])?;
+    Ok(brief::tell_plain(text, paths))
+}
+
 /// The values every brief template may use, for `step` as [`at_current_heads`]
-/// gives it, `now`.
+/// gives it, `now`, each path as the run's protocol has it.
 fn builtins(
     run: &Run,
     (step, now): (&Step, &Step),
@@ -1072,7 +1083,8 @@ fn builtins(
     description: &str,
     (round, next): (u32, u32),
     context: Option<&str>,
-) -> [(&'static str, String); 17] {
+) -> Result<[(&'static str, String); 17], String> {
+    let place = brief_place(run.protocol()?);
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
@@ -1081,11 +1093,11 @@ fn builtins(
     } else {
         &step.note
     };
-    [
+    Ok([
         ("step", step.name.clone()),
         ("epic", run.epic()),
-        ("run", run.dir.display().to_string()),
-        ("step_dir", dir.display().to_string()),
+        ("run", place(&run.dir)),
+        ("step_dir", place(dir)),
         (
             "issue",
             step.issue.clone().unwrap_or_else(|| "-".to_owned()),
@@ -1130,7 +1142,7 @@ fn builtins(
             ),
         ),
         ("land_line", land_line(step)),
-    ]
+    ])
 }
 
 pub fn brief(args: &BriefArgs) -> Verb {
@@ -1231,7 +1243,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         &description,
         (round, next),
         context.as_deref(),
-    );
+    )?;
     place_builtins(&template, root, builtins, panel.values, &mut values)?;
     let attempt = fixer_file.as_ref().map(|(_, attempt)| *attempt);
     let at = (dir.as_path(), step.name.as_str());
@@ -1242,7 +1254,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     owner_values(run, (role, step), &template, &mut values)?;
     let agent = (role, number, round, attempt);
     place_handle(run, &args.step, &template, agent, &mut values)?;
-    let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let filled = filled(&template, &values, &[&run.dir, &dir])?;
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
     let filled = filled + &brief::name_part(role, part, root, &run.dir);

@@ -3,7 +3,7 @@
 //! is read as it was before, and the step is held for `record`.
 
 use super::{
-    Run,
+    Run, argument,
     carrying::{is_past, kept_throughout},
     recording::{RECORDED, StateLock, keep_line_in, modified},
     replying::newest_owner,
@@ -941,7 +941,7 @@ fn hold(run: &Run, step: &Step) -> Result<Option<Hold>, String> {
     });
     let verb = if landing {
         let copy = dir_of(run, name).join(HANDBACK_COPY);
-        format!("land-record --step {name} --file {}", copy.display())
+        format!("land-record --step {name} --file {}", argument(&copy))
     } else {
         format!("record --step {name}")
     };

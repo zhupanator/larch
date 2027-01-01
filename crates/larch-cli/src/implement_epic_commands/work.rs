@@ -2,7 +2,9 @@
 //! agents' briefs, the checkpoint each further call or agent waits for, and
 //! the tally of its panel's rounds. `review-cli --work` makes the calls.
 
-use super::{BriefArgs, Outcome, Run, Verb, WorkRoundArgs, locks, read_file, write_atomic};
+use super::{
+    BriefArgs, Outcome, Run, Verb, WorkRoundArgs, argument, locks, read_file, write_atomic,
+};
 use larch_core::implement_epic::{
     brief,
     cost::cli::{USAGE_FILE, UsageRow, parse_usage},
@@ -126,7 +128,7 @@ pub(super) fn priced(run: &Run, dir: &Path) -> Result<(), String> {
         return Err(format!(
             "{} of the work's {rows} usage rows not priced yet: run `checkpoint --run {}` before any further call or agent",
             rows - priced,
-            run.dir.display()
+            argument(&run.dir)
         ));
     }
     Ok(())
@@ -231,7 +233,7 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
         ("role", args.role.clone()),
         ("description", description.clone()),
         ("epic", run.epic()),
-        ("run", run.dir.display().to_string()),
+        ("run", argument(&run.dir)),
         ("work_dir", shown.clone()),
         (
             "handback_file",

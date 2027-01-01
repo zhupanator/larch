@@ -126,6 +126,7 @@ mod own_text_tests {
             let change = state.changes.get_mut(pr).expect("a PR");
             "One".clone_into(&mut change.title);
             description.clone_into(&mut change.description);
+            drop(state);
         }
 
         fn said(&self, pr: &str) -> String {
@@ -138,11 +139,8 @@ mod own_text_tests {
 
         /// How many times a text was written.
         fn writes(&self) -> usize {
-            let state = self.looped.world.forge.state();
-            let writes = state
-                .calls
-                .iter()
-                .filter(|it| it.starts_with("write-text "));
+            let calls = self.looped.world.forge.state().calls.clone();
+            let writes = calls.iter().filter(|it| it.starts_with("write-text "));
             writes.count()
         }
 
@@ -253,6 +251,7 @@ mod own_text_tests {
                         } else {
                             vec![run_account(), other()]
                         };
+                        drop(state);
                     }
                 }
                 let before = epic.said(&epic.pr);
@@ -293,7 +292,6 @@ mod own_text_tests {
             refused(&epic.pr, &format!("One\n\n{OLD}"), "says already");
             let long = format!("One\n\n{NEW}{}", "é".repeat(1_100_000));
             refused(&epic.pr, &long, "its description has more than");
-            // Another repair came between.
             let mut table = epic.run.table().expect("table");
             let step = table.steps.iter_mut().find(|it| it.name == "x9");
             step.expect("the step").state = StepState::Done;
@@ -336,6 +334,7 @@ mod own_text_tests {
                 let mut state = own.state();
                 let change = state.changes.get_mut(&pr).expect("a PR");
                 "A person's.".clone_into(&mut change.description);
+                drop(state);
             };
             let hook = CallHook(Box::new(hook));
             forge

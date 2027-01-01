@@ -2627,8 +2627,10 @@ impl RunForge for FakeRunForge {
     fn is_text_of<'a>(&'a self, change: &'a str, account: &'a Account) -> RunFuture<'a, bool> {
         boxed(self.check("is_text_of").and_then(|()| {
             let state = self.state();
-            let change = state.changes.get(change).ok_or_else(|| not_found(change))?;
-            Ok(change.writers.iter().all(|it| it == account))
+            let writers = state.changes.get(change).map(|it| it.writers.clone());
+            drop(state);
+            let writers = writers.ok_or_else(|| not_found(change))?;
+            Ok(writers.iter().all(|it| it == account))
         }))
     }
 

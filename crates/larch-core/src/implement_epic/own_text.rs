@@ -407,7 +407,7 @@ mod tests {
         let after = State::Replaced(text("One", "new"));
         let mut all = Texts::default();
         assert!(!all.is_over("s"));
-        all.put(entry("s", "a/b#1", after.clone()));
+        all.put(entry("s", "a/b#1", after));
         all.put(entry("s", "a/b!2", State::Shown));
         all.put(entry("t", "a/b#3", State::Shown));
         assert_eq!(all.done("s", false), None);

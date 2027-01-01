@@ -91,6 +91,15 @@ impl NoteKnown {
     }
 }
 
+/// Keep that the owner has all that it was shown in the turn that ended.
+fn turn_ended(dir: &Path) -> Result<(), String> {
+    let Some(mut had) = NoteKnown::of(dir)?.filter(|had| had.known != had.shown) else {
+        return Ok(());
+    };
+    had.known.clone_from(&had.shown);
+    had.keep(dir)
+}
+
 /// Keep that the brief of the owner that starts now has the note of `row`.
 ///
 /// # Errors
@@ -364,7 +373,10 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     // An older one, recorded again after a break, had its own account.
     let answers = |last: &Request| mtime(&dir.join(&last.expects)) >= last.given;
     let last = last.filter(|last| last.given.is_some() && answers(last));
-    last.map_or(Ok(()), |request| accounted(dir, &request))
+    let Some(last) = last else { return Ok(()) };
+    accounted(dir, &last)?;
+    // Its owner may have written the account itself, and stopped.
+    turn_ended(dir)
 }
 
 /// Keep in `dir` what a hand-back of the step's owner says is `left` of the issue,
@@ -474,10 +486,7 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             evidence(&text).map_err(|why| unread(file, &why))?;
             beside::hand_over(&run, &args.step, &dir, &text)?;
             // Before the account, by which the hand-back is recorded.
-            if let Some(mut had) = NoteKnown::of(&dir)? {
-                had.known.clone_from(&had.shown);
-                had.keep(&dir)?;
-            }
+            turn_ended(&dir)?;
             write_atomic(&dir.join(ACCOUNT), &text)?;
             if let Some(open) = open {
                 write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;

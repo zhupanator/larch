@@ -20,10 +20,11 @@ use larch_core::{
         fell_short::{CHECK_WRONG, EVIDENCE, FellShort},
         forge::{ChangeRequest, ChangeState, RunForge},
         going_on::check_place,
-        grand_review::{Reference, named},
+        grand_review::{Finding, Reference, named},
         handback::{Verdict, v2::parse_owner_v2},
         landed::merged_prs,
         repair_children::repaired_by,
+        resolution::Operation,
         table::{Step, StepState},
     },
     review_engine::evidence::unit_name,
@@ -38,29 +39,42 @@ pub(super) enum By<'a> {
     Words(&'a str),
 }
 
-/// What the last check said that found open what `step` repairs, by the review's records
-/// and the resolution's ledger.
-pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String> {
+/// All that `of_found` and `of_operation` give for what `step` repairs: the findings by
+/// the review's records, and the operations by the resolution's ledger.
+pub(super) fn of_repaired<T>(
+    run: &Run,
+    step: &Step,
+    of_found: impl Fn(&Finding) -> Vec<T>,
+    of_operation: impl Fn(&Operation, &str) -> Vec<T>,
+) -> Result<Vec<T>, String> {
     let (remedied, found): (Vec<Reference>, Vec<Reference>) =
         (repaired_by(step).into_iter()).partition(Reference::is_remedied);
-    let mut all: Vec<FellShort> = if found.is_empty() {
+    let mut all: Vec<T> = if found.is_empty() {
         Vec::new()
     } else {
         with_records(run, |records| {
             let read = records.read()?;
-            let told = found
-                .iter()
-                .filter_map(|it| named(&read.findings, it)?.told.as_ref());
-            Ok(told.flat_map(|it| it.fell_short.clone()).collect())
+            let found = found.iter().filter_map(|it| named(&read.findings, it));
+            Ok(found.flat_map(&of_found).collect())
         })?
     };
     if !remedied.is_empty() {
         let state = ledger(run)?.state()?;
         for one in state.series.iter().flatten().flat_map(|it| &it.operations) {
             let own = remedied.iter().filter(|it| it.round == one.number);
-            all.extend(own.flat_map(|it| one.fell_short(&it.project)));
+            all.extend(own.flat_map(|it| of_operation(one, &it.project)));
         }
     }
+    Ok(all)
+}
+
+/// What the last check said that found open what `step` repairs.
+pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String> {
+    let of_found = |it: &Finding| {
+        let told = it.told.as_ref();
+        told.map_or_default(|it| it.fell_short.clone())
+    };
+    let mut all = of_repaired(run, step, of_found, Operation::fell_short)?;
     let last = all.iter().map(|it| it.cycle).max();
     all.retain(|it| Some(it.cycle) == last);
     Ok(all)

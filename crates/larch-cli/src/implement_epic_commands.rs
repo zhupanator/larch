@@ -825,7 +825,7 @@ pub struct OwnTextArgs {
     text: Option<PathBuf>,
     /// An issue of the epic that a finding is about, for its own text or a comment on it.
     /// larch replaces neither.
-    #[arg(long, conflicts_with = "pr")]
+    #[arg(long)]
     left: Option<String>,
 }
 

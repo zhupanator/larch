@@ -7,24 +7,18 @@
 //! finds out by the forge whether it came there.
 
 use super::{
-    Outcome, OwnTextArgs, Run, Verb,
-    binding::with_forge,
-    epic_resolution::ledger,
-    epic_snapshot::{folder, with_records},
-    landed, named_step, read_file,
-    recording::RecordLock,
-    relocating,
-    repair_children::has_private,
-    round_files::write_durable,
+    Outcome, OwnTextArgs, Run, Verb, binding::with_forge, epic_snapshot::folder,
+    fell_short::of_repaired, landed, named_step, read_file, recording::RecordLock, relocating,
+    repair_children::has_private, round_files::write_durable,
 };
 use larch_core::{
     implement_epic::{
         epic_snapshot::file_name,
         forge::{Account, ChangeText, RunForge},
-        grand_review::{Finding, Reference, named},
+        grand_review::Finding,
         own_text::{Entry, State, Texts, Why, check, names, parse, same, whole},
         protocol,
-        repair_children::repaired_by,
+        resolution::Operation,
         table::Step,
     },
     read_optional_text,
@@ -36,6 +30,9 @@ use std::{
 
 /// The epic's record of the texts.
 const RECORD: &str = "own-texts.json";
+/// What the owner does with a text that it was given, and with one that larch replaces not.
+const TEXTS: &str = "how: write each new text to a file in the form of the one given, with larch's own comments unchanged, and run this again with `--pr <PR> --text <file>`. What is `left` stays";
+const ISSUES: &str = "issues: larch replaces no text of an issue and no comment. For a finding about one run this again with `--left <issue>`";
 /// The folder in a step's directory with each text that it may replace.
 const SHOWN: &str = "own-text";
 
@@ -68,28 +65,12 @@ pub(super) fn is_over(run: &Run, step: &str) -> Result<bool, String> {
 
 /// The conditions of the settled findings that `step` repairs, whole.
 fn conditions(run: &Run, step: &Step) -> Result<Vec<String>, String> {
-    let (remedied, found): (Vec<Reference>, Vec<Reference>) =
-        (repaired_by(step).into_iter()).partition(Reference::is_remedied);
     let text = |it: &Finding| it.told.as_ref().map(|it| serde_json::to_string(&it.due));
-    let mut all = Vec::new();
-    if !found.is_empty() {
-        all.extend(with_records(run, |records| {
-            let read = records.read()?;
-            let found = found.iter().filter_map(|it| named(&read.findings, it));
-            Ok(found.filter_map(text).collect::<Vec<_>>())
-        })?);
-    }
-    if !remedied.is_empty() {
-        let state = ledger(run)?.state()?;
-        for one in state.series.iter().flatten().flat_map(|it| &it.operations) {
-            let own = remedied.iter().filter(|it| it.round == one.number);
-            let targets = own.flat_map(|own| {
-                let targets = one.targets.iter();
-                targets.filter(|it| it.project == own.project)
-            });
-            all.extend(targets.filter_map(|it| text(&it.finding)));
-        }
-    }
+    let of_operation = |it: &Operation, project: &str| {
+        let own = it.targets.iter().filter(|it| it.project == project);
+        own.filter_map(|it| text(&it.finding)).collect()
+    };
+    let all = of_repaired(run, step, |it| text(it).into_iter().collect(), of_operation)?;
     let all: Result<Vec<String>, _> = all.into_iter().collect();
     all.map_err(|error| error.to_string())
 }
@@ -292,6 +273,7 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
         return Ok(Outcome::ok(vec![
             "none: no settled finding of this step is about what a landed pull request says"
                 .to_owned(),
+            ISSUES.to_owned(),
         ]));
     }
     let mut lines = with_forge(&run.epic(), async |forge, _| {
@@ -329,6 +311,8 @@ pub fn own_text(args: &OwnTextArgs) -> Verb {
             .done(&step.name, has_private(&run, &step.name)?)
         {
             lines.push(format!("done_by: {done}"));
+        } else {
+            lines.extend([TEXTS, ISSUES].map(str::to_owned));
         }
         Ok(lines)
     })?;

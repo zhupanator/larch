@@ -7445,6 +7445,15 @@ clean_install_test = "clean-install-implement-epic-session"
 
 [[commands]]
 domain = "implement-epic"
+verb = "own-text"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10685
+migration_issue = 10685
+clean_install_test = "clean-install-implement-epic-own-text"
+
+[[commands]]
+domain = "implement-epic"
 verb = "owner-turn"
 machine_stdout = false
 owner = "rust"

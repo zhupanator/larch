@@ -434,10 +434,11 @@ impl Keeper<'_> {
 
     /// Have on `target`, the review's pull request, everything of the review that is
     /// here, with the records of its rounds in `step_dir`: what isn't there goes there
-    /// in one piece, and is read back. What of it goes there by name alone, `shown` says.
+    /// in one piece, and is read back. What of it goes there by name alone, `shown` says:
+    /// `keep` is given all of it before that, for [`Self::bring_back`] on this machine.
     ///
     /// # Errors
-    /// The post isn't confirmed, and the same again is safe: it repeats nothing. Or
+    /// What `keep` can't do. The post isn't confirmed, and the same again is safe: it repeats nothing. Or
     /// another machine went on with the review otherwise.
     pub async fn post_all(
         &self,
@@ -445,8 +446,9 @@ impl Keeper<'_> {
         target: &str,
         step_dir: &Path,
         shown: Shown,
+        keep_whole: &(dyn Fn(&str) -> Result<(), String> + Sync),
     ) -> Result<(), String> {
-        let mut files = self.files(step_dir)?;
+        let whole = self.files(step_dir)?;
         let known = self.answers().join(POSTED);
         let before: BTreeMap<String, String> = (text(&known)?)
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -455,7 +457,7 @@ impl Keeper<'_> {
             let of = Digest::of(&file.text).as_str().to_owned();
             (format!("{target} {}", file.name), of)
         };
-        let now: BTreeMap<String, String> = files.iter().map(named).collect();
+        let now: BTreeMap<String, String> = whole.iter().map(named).collect();
         if now
             .iter()
             .all(|(name, digest)| before.get(name) == Some(digest))
@@ -473,10 +475,16 @@ impl Keeper<'_> {
                     .iter()
                     .any(|name| file.name.ends_with(name))
         };
-        if shown == Shown::NamesAlone {
-            files = named_alone(files, &silent);
+        let files = if shown == Shown::NamesAlone {
+            named_alone(whole.clone(), &silent)
         } else if settings.public_files {
-            files = for_everyone(files, &silent)?;
+            for_everyone(whole.clone(), &silent)?
+        } else {
+            whole.clone()
+        };
+        if files != whole {
+            let all: Vec<_> = whole.iter().map(|it| (&it.name, &it.text)).collect();
+            keep_whole(&serde_json::to_string(&all).map_err(|error| error.to_string())?)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
             let mut left = Vec::new();
@@ -514,34 +522,54 @@ impl Keeper<'_> {
     }
 
     /// Bring the review that `target` holds back to this machine, which has nothing of
-    /// it, with the records of its rounds in `step_dir`. `false` where there is none.
+    /// it, with the records of its rounds in `step_dir`. `false` where there is none. What
+    /// of it is private, `whole` has: the text that [`Self::post_all`] had kept. The inner
+    /// error is something private that isn't in `whole`: then only the machine that ran it
+    /// goes on.
     ///
     /// # Errors
-    /// Something of it is kept private: then only the machine that ran it goes on. Or as
-    /// [`Self::fetch`].
+    /// The comments can't be read, or a file can't be read or written.
     pub async fn bring_back(
         &self,
         forge: &dyn RunForge,
         target: &str,
         step_dir: &Path,
-    ) -> Result<bool, String> {
-        let restored = self.read(forge, target).await?;
+        whole: Option<&str>,
+    ) -> Result<Result<bool, String>, String> {
+        let (mut comments, account) = posts(forge, target).await?;
+        let kept: Vec<(String, String)> = (whole.map(serde_json::from_str).transpose())
+            .map_err(|why| format!("what this machine kept of the review: {why}"))?
+            .unwrap_or_default();
+        let kept: Vec<Posted> = (kept.into_iter())
+            .map(|(name, text)| Posted { name, text })
+            .collect();
+        if !kept.is_empty() {
+            // Read as if it had been posted there.
+            let bodies = bundle_comments(self.unit, &kept)?.into_iter();
+            comments.extend(bodies.map(|body| IdComment {
+                id: "kept here".to_owned(),
+                author: account.clone(),
+                body,
+            }));
+        }
+        let restored = restore(self.subject, self.unit, &comments, &[&account]);
         let inputs = format!("review-1/{INPUTS}");
         if !restored.files.contains_key(&inputs) {
-            return Ok(false);
+            return Ok(Ok(false));
         }
-        if let Some((name, claims)) = restored.withheld.first_key_value() {
+        let is_kept = |name: &str| kept.iter().any(|it| it.name == name);
+        if let Some((name, claims)) = (restored.withheld.iter()).find(|(name, _)| !is_kept(name)) {
             let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
-            return Err(format!(
+            return Ok(Err(format!(
                 "{target} has the review without {name}, which {}: it is kept private, so only the machine that ran the review can go on with it",
                 if claims.is_empty() {
                     "may tell of something private".to_owned()
                 } else {
                     format!("tells of {}", claims.join(", "))
                 }
-            ));
+            )));
         }
-        self.fetch(forge, target).await?;
+        self.take_over(&comments, &account)?;
         for checked in restored.checks.values() {
             keep_checked(step_dir, checked)?;
         }
@@ -572,7 +600,7 @@ impl Keeper<'_> {
             }
             keep(&dir, name, restored.files[path].as_bytes())?;
         }
-        Ok(true)
+        Ok(Ok(true))
     }
 
     async fn read(&self, forge: &dyn RunForge, target: &str) -> Result<Restored, String> {
@@ -580,8 +608,14 @@ impl Keeper<'_> {
         Ok(restore(self.subject, self.unit, &comments, &[&account]))
     }
 
-    /// Bring back from `target` every answer, record and conversation that is
-    /// not here, and say what was brought, what was here, which comments don't
+    #[cfg(test)]
+    pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
+        let (comments, account) = posts(forge, target).await?;
+        self.take_over(&comments, &account)
+    }
+
+    /// Bring back from the `comments` of `account` every answer, record and conversation
+    /// that is not here, and say what was brought, what was here, which comments don't
     /// count, and at the end what no comment holds.
     ///
     /// The work of a call whose answer was never posted is due again, and what
@@ -589,10 +623,9 @@ impl Keeper<'_> {
     /// on from the one here takes its place.
     ///
     /// # Errors
-    /// The comments can't be read, or a file can't be read or written.
-    pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
-        let (comments, account) = posts(forge, target).await?;
-        let of = |unit: &Unit| restore(self.subject, unit, &comments, &[&account]);
+    /// A file can't be read or written.
+    fn take_over(&self, comments: &[IdComment], account: &str) -> Result<Vec<String>, String> {
+        let of = |unit: &Unit| restore(self.subject, unit, comments, &[account]);
         let restored = of(self.unit);
         let mut lines = restored.skipped.clone();
         let records = self.records()?;

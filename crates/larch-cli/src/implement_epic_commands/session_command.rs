@@ -23,6 +23,7 @@ use super::{
     recording::{RecordLock, StateLock},
     recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
+    repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -2392,6 +2393,10 @@ impl Driver<'_> {
                 made
             }
         };
+        if let Some(why) = repair_children::nothing_told(self.run, row)? {
+            deciding_alone::give_up_steps(self.run, std::slice::from_ref(&row.name), "", &why)?;
+            return Ok(true);
+        }
         save(&dir, &request)?;
         for name in unused_briefs(&dir, &request)? {
             larch_adapters::remove_file_if_present(&dir.join(name))?;

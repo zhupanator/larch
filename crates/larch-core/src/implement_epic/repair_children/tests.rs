@@ -3,7 +3,7 @@ mod repair_children_tests {
     use super::super::{
         Beside, Left, Repaired, Searched, Waits, ever_repaired_by, is_entry, keeps_back, kept,
         left, marked, marker, markers, noted, outlived, plan_titles, repaired_before, repaired_by,
-        retired, traced, unmerged, waited,
+        retired, traced, unmerged, waited, withholds,
     };
     use crate::{
         implement_epic::{
@@ -334,6 +334,9 @@ mod repair_children_tests {
         }
         assert!(keeps_back(&open, EPIC, "acme/app", &names(&["C1-R1-F2"])));
         assert!(keeps_back(&open, "acme/app#9", "acme/app", &all));
+        assert!(withholds(&body, &all[0]));
+        assert!(!withholds(&open, &all[0]));
+        assert!(!withholds(&body, &names(&["C1-R1-F2"])[0]));
     }
 
     #[test]

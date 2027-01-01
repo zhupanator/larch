@@ -38,17 +38,17 @@ It answers `started <project>`, or `known <project>`. If it is refused, change n
 
 ## Reports
 
-Each sub-agent's report is a file in `{{step_dir}}/reports/`: first `target: <name>`, then its last message as it came. `<name>` is one token, a repository path or the skill's own name for the target. The file is `<name>.md`, each `/` written `%2F` (`o%2Flib.md`). Write it whole to `<name>.md.tmp`, then rename it. A skill that lets its agents write a file gets that directory. A report may have the lines `fix: yes | no` and `follow-up: <issue> <kind>`, where `<kind>` is one token of lower-case letters, digits and `-`.
+Each sub-agent's report is a file in `{{step_dir}}/reports/`: first `target: <name>`, then its last message as it came. `<name>` is one token, a repository path or the skill's own name for the target. Have each sub-agent end that message with each failed attempt, each workaround, what its checks covered and what not, and what triggers a failure. Add below it what it left out and you saw, else `not told: <which>`. The file is `<name>.md`, each `/` written `%2F` (`o%2Flib.md`). Write it whole to `<name>.md.tmp`, then rename it. A skill that lets its agents write a file gets that directory. A report may have the lines `fix: yes | no` and `follow-up: <issue> <kind>`, where `<kind>` is one token of lower-case letters, digits and `-`.
 
 `reports --step-dir {{step_dir}}` alone gathers them into `reports.md`, which nothing else writes. With one of these it does more:
 
-- `--wait <targets>`, comma-separated or `none`, gathers for up to 150 s. On `waiting <targets>` run it again; `reported` means that each has a report.
+- `--wait <targets>`, comma-separated or `none`, gathers for up to 150 s. On `waiting <targets>` run it again until it says `reported`. After two silent hours larch itself records `no-report <target>`: put `<target>: no report` under `stopped`.
 - `--answered <target>`: before you answer a sub-agent that waits on you, so that the next wait takes only its next report.
 - `--relayed <target> --file <file>` records a report that came by message.
 
 **The first agent** runs the skill to its final step, gathers after each sub-agent ends, and with `--wait` before the hand-back.
 
-**A finish agent** goes on from {{step_dir}} and the skill's run directory. It waits for the missing reports. larch itself logs each `waiting` line in `{{step_dir}}/waits.log`. Once 48 there name a target, about two hours, it records for it, with `--relayed`, a file of the lines `target: <name>` and `state: stopped: no report`, and puts `<name>: no report` under `stopped`.
+**A finish agent** goes on from {{step_dir}} and the skill's run directory. It waits for the missing reports with `--wait` too.
 
 ## Hand-back
 

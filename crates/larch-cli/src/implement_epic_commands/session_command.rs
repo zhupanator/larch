@@ -3106,10 +3106,12 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// What tells the agent of the repair `request` from every other one of its session, also
-/// of another run.
-fn repair_id(request: &Request) -> String {
-    format!("{}-{}", request.number, request.made)
+/// What tells the agent of the repair `request` from every other one, also of another run
+/// that made one in the same second: the run's name is its own.
+pub(super) fn repair_id(request: &Request) -> String {
+    let run = Path::new(&request.run).file_name().unwrap_or_default();
+    let run = run.to_string_lossy().replace(char::is_whitespace, "_");
+    format!("{}-{}-{run}", request.number, request.made)
 }
 
 /// The call that repairs the red default branch of `project` as `id`, after `made`

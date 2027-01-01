@@ -11,9 +11,10 @@ use super::{Outcome, ReportsArgs, Run, Verb, read_file, write_atomic};
 use larch_core::implement_epic::{
     read_optional_file,
     reports::{
-        ANSWERED_DIR, BOOK, RELAYED_DIR, REPORT_COLUMNS, REPORT_LEDGER, REPORTS_DIR, Report,
-        Source, WAITS_LOG, add_ledger_row, append, blocks, file_part, is_target, parse_ledger,
-        report_row, same,
+        ANSWERED_DIR, BOOK, NO_REPORT, NO_REPORT_AFTER_S, RELAYED_DIR, REPORT_COLUMNS,
+        REPORT_LEDGER, REPORTS_DIR, Report, Source, WAITS_LOG, add_ledger_row, answered_line,
+        append, blocks, file_part, is_target, parse_ledger, report_row, same, waiting_line,
+        waits_for,
     },
     settings::Settings,
 };
@@ -86,13 +87,14 @@ fn waiting(step_dir: &Path) -> (Vec<Waiting>, Vec<String>) {
     (found, skipped)
 }
 
-/// Each target's report: its newest file.
+/// Each target's report: its newest file. The record that there is none gives way to any.
 fn newest(found: &[Waiting]) -> BTreeMap<String, Waiting> {
     let mut by_target: BTreeMap<String, Waiting> = BTreeMap::new();
     for item in found {
+        let rank = |one: &Waiting| (!one.report.is_no_report(), one.modified, one.path.clone());
         let newer = by_target
             .get(&item.report.target)
-            .is_none_or(|kept| (item.modified, &item.path) >= (kept.modified, &kept.path));
+            .is_none_or(|kept| rank(item) >= rank(kept));
         if newer {
             by_target.insert(item.report.target.clone(), item.clone());
         }
@@ -192,9 +194,40 @@ fn wait_targets(text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// Add `line` to the step's log of waits.
+fn log_wait(step_dir: &Path, line: &str) -> Result<(), String> {
+    let path = step_dir.join(WAITS_LOG);
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Record that there is no report of those of `missing` whose waits came to
+/// `NO_REPORT_AFTER_S`, in all calls since each was answered last. Returns whether
+/// there are any.
+fn give_up(step_dir: &Path, missing: &[String], settings: &Settings) -> Result<bool, String> {
+    let log = read_optional_file(&step_dir.join(WAITS_LOG))?;
+    let most = NO_REPORT_AFTER_S.div_ceil(settings.await_seconds.max(1));
+    let mut any = false;
+    for target in missing {
+        if waits_for(&log, target) >= most {
+            let report = Report {
+                target: target.clone(),
+                body: NO_REPORT.to_owned(),
+            };
+            write_atomic(&no_report_path(step_dir, target), &report.render())?;
+            any = true;
+        }
+    }
+    Ok(any)
+}
+
 /// Gather until each of `targets` has a report, or for at most
 /// `AWAIT_SECONDS`, polling every `AWAIT_POLL`; `sleep` waits and `now`
-/// reads the clock in seconds.
+/// reads the clock in seconds. Names each target that never reported.
 fn wait(
     step_dir: &Path,
     targets: &[String],
@@ -204,32 +237,54 @@ fn wait(
 ) -> Result<Vec<String>, String> {
     let start = now();
     let mut lines = Vec::new();
-    loop {
+    let look = |lines: &mut Vec<String>| {
         let (gathered, reports) = gather(step_dir)?;
-        push_new(&mut lines, gathered);
-        let missing: Vec<&str> = targets
-            .iter()
-            .filter(|target| !reports.contains_key(*target))
-            .map(String::as_str)
-            .collect();
+        push_new(lines, gathered);
+        let missing = targets.iter().filter(|it| !reports.contains_key(*it));
+        let missing: Vec<String> = missing.cloned().collect();
+        Ok::<_, String>((reports, missing))
+    };
+    let (reports, missing) = loop {
+        let (reports, missing) = look(&mut lines)?;
         if missing.is_empty() {
-            lines.push("reported".to_owned());
-            return Ok(lines);
+            break (reports, missing);
         }
         if now().saturating_sub(start) >= settings.await_seconds {
-            let line = format!("waiting\t{}", missing.join(" "));
-            let path = step_dir.join(WAITS_LOG);
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .and_then(|mut file| writeln!(file, "{line}"))
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            lines.push(line);
-            return Ok(lines);
+            log_wait(step_dir, &waiting_line(&missing))?;
+            if give_up(step_dir, &missing, settings)? {
+                break look(&mut lines)?;
+            }
+            break (reports, missing);
         }
         sleep(settings.await_poll);
+    };
+    for target in targets {
+        if reports
+            .get(target)
+            .is_some_and(|it| it.report.is_no_report())
+        {
+            lines.push(format!("no-report\t{target}"));
+        }
     }
+    lines.push(if missing.is_empty() {
+        "reported".to_owned()
+    } else {
+        waiting_line(&missing)
+    });
+    Ok(lines)
+}
+
+/// Where the relayed report of `target` is.
+fn relayed_path(step_dir: &Path, target: &str) -> PathBuf {
+    let dir = step_dir.join(REPORTS_DIR).join(RELAYED_DIR);
+    dir.join(format!("{}.md", file_part(target)))
+}
+
+/// Where larch records that `target` never reported: a file of its own, so that it
+/// never replaces a report that comes at that moment. No target's name has a `%`.
+fn no_report_path(step_dir: &Path, target: &str) -> PathBuf {
+    let dir = step_dir.join(REPORTS_DIR).join(RELAYED_DIR);
+    dir.join(format!("{}%none.md", file_part(target)))
 }
 
 /// The first free `answered/<target>-<k>.md`.
@@ -263,11 +318,14 @@ fn answer(step_dir: &Path, target: &str) -> Result<Vec<String>, String> {
         fs::rename(&item.path, &to).map_err(|error| format!("{}: {error}", item.path.display()))?;
         last = to.display().to_string();
     }
+    // Its next report gets all its time.
+    log_wait(step_dir, &answered_line(target))?;
     lines.push(format!("answered\t{target}\t{last}"));
     Ok(lines)
 }
 
-/// Record a report relayed by message, unless the step has it already.
+/// Record a report relayed by message, unless the step has it already. That a target
+/// never reported is no report of it.
 fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, String> {
     let text = read_file(file)?;
     let report = if text.starts_with("target: ") {
@@ -289,7 +347,9 @@ fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, Stri
     let (found, _) = waiting(step_dir);
     let known = known_targets(step_dir, &found)?;
     let book = read_optional_file(&step_dir.join(BOOK))?;
-    let waits = found.iter().any(|item| item.report.target == target);
+    let waits = found
+        .iter()
+        .any(|item| item.report.target == target && !item.report.is_no_report());
     let seen = blocks(&book, target, &known)
         .iter()
         .any(|block| same(block, &report.body))
@@ -299,10 +359,7 @@ fn relay(step_dir: &Path, target: &str, file: &Path) -> Result<Vec<String>, Stri
     if waits || seen {
         return Ok(vec![format!("kept\t{target}")]);
     }
-    let path = step_dir
-        .join(REPORTS_DIR)
-        .join(RELAYED_DIR)
-        .join(format!("{}.md", file_part(target)));
+    let path = relayed_path(step_dir, target);
     // One there that can't be read, or couldn't be just now, is not replaced.
     let there = read_optional_file(&path)?;
     if !found.iter().any(|item| item.path == path) && Report::parse(&there).is_ok() {

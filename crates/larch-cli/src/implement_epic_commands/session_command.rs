@@ -21,7 +21,7 @@ use super::{
     one_owner::{self, OWNER},
     outcomes, outside, progress,
     recording::{RecordLock, StateLock},
-    recovering::{self, loop_of, may_act},
+    recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
@@ -786,7 +786,8 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    line.starts_with("unanswered ") || line.starts_with("uncarried ")
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR];
+                    told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }

@@ -628,7 +628,9 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             (own.change, own.is_queued) = (Some(commit(900)), true);
         });
         fs::write(&silent, &past).expect("an hour");
-        whole.goes();
+        let lines = whole.goes();
+        let why = "agent-id-red: the merge it asked for hasn't ended";
+        assert!(lines.iter().any(|line| line.ends_with(why)), "{lines:?}");
         assert_eq!(generation(), before);
         assert_eq!(since(), past);
         branch.state(|own| own.is_queued = false);

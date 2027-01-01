@@ -1,6 +1,6 @@
 //! The landing rules (section 6, The landing's course) on both forges.
 #[cfg(test)]
-mod landing_rules_tests {
+pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
@@ -26,7 +26,7 @@ mod landing_rules_tests {
     const OTHER: &str = "1234567123456712345671234567123456712345";
 
     /// A world with one agreed step on one PR at [`HEAD`], reviewed, green CI.
-    fn agreed(kind: ForgeKind, repo: &str) -> (World, String) {
+    pub(in super::super) fn agreed(kind: ForgeKind, repo: &str) -> (World, String) {
         let names = names(kind);
         let world = World::new(kind, names.epic);
         let project = format!("{}-{repo}", names.lib);
@@ -74,7 +74,7 @@ mod landing_rules_tests {
         super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), head);
     }
 
-    fn landed(world: &World) -> Vec<String> {
+    pub(in super::super) fn landed(world: &World) -> Vec<String> {
         block_on(land(
             world.dyn_forge(),
             &world.pace,

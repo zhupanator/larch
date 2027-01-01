@@ -7,16 +7,24 @@ mod telling_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
-        Verb, binding::Pace, looping::record_answer, telling::due, waitlist::ask_once,
+        Verb,
+        binding::Pace,
+        ledger::{conclude, read_epic},
+        looping::record_answer,
+        origins::read_inbox,
+        telling::due,
+        waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
+        looping::Terminal,
         table::{WaitingKind, WaitingRow},
     };
-    use std::fs;
+    use std::{fs, os::unix::fs::symlink};
 
     const MESSAGE: &str = "send notice:questions";
     const DONE: [&str; 2] = ["--done", "notice:questions"];
+    const CONTINUATION: &str = "#### Where the run stands\nPhase: children cycle 0 round 0\n#### First\nx\n#### Instructions\nnone.\n";
     const ASKED: &str = "question\tq1\tc\tWall (order): May it go on?";
 
     /// `a` is at work, and the operator is asked whether `c` may start.
@@ -253,5 +261,73 @@ mod telling_tests {
         assert_eq!(open(&host), [ASKED]);
         host.run.write("waiting.tsv", "damaged\n").expect("damaged");
         assert!(open_of(&host, "q1").is_err());
+    }
+
+    /// A list that can't be read is named and holds no answer back unseen. The end asks what
+    /// the epic had last, or says that it doesn't know what there is to ask (#10714).
+    #[test]
+    fn a_damaged_list_is_no_empty_one() {
+        for (kind, published, damaged) in [
+            (ForgeKind::GitHub, true, Some("kind\tref\nquestion\tq1\n")),
+            // A directory.
+            (ForgeKind::GitLab, true, None),
+            (ForgeKind::GitHub, false, Some("kind\tref\n")),
+        ] {
+            let host = Host::new(kind, &[("c", "")]).begun();
+            host.ask("c");
+            verb(&["checkpoint", "--run", &host.dir()]).expect("checkpoint");
+            let run = &host.run.dir;
+            if !published {
+                fs::remove_file(run.join("epic.md")).expect("no copy");
+            }
+            let list = run.join("waiting.tsv");
+            if let Some(damaged) = damaged {
+                fs::write(&list, damaged).expect("damaged");
+                // What a link there names stays as it is.
+                fs::write(run.join("other"), "other").expect("other");
+                symlink(run.join("other"), run.join("waiting-damaged.tsv")).expect("link");
+            } else {
+                fs::remove_file(&list).expect("no file");
+                fs::create_dir(&list).expect("a directory");
+            }
+            let (dir, pace) = (host.looped.dir(), Pace::fake(0));
+            let why = record_answer(&dir, "q1", "go ahead", None, &pace).expect_err("damaged");
+            assert!(why.contains("/waiting.tsv: "), "{why}");
+            let why = read_inbox(&host.run, &[], &pace).expect_err("damaged");
+            assert!(why.contains("/waiting.tsv: "), "{why}");
+            let (n, _) = host.run.session();
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            let file = file.display().to_string();
+            (host.looped).hand_back(n, "blocked", run, &file, "none");
+            let end = |cancel| conclude(&dir, &read_epic, &pace, None, cancel, None);
+            let (ended, terminal) = end(false).expect("an end");
+            let asked = ended
+                .iter()
+                .any(|line| line.starts_with("question\tq1\tc\t"));
+            assert_eq!(asked, published, "{ended:?}");
+            assert_eq!(ended[0].starts_with("ask\tblocked"), published, "{ended:?}");
+            assert!(ended[1].starts_with("unread\t"), "{ended:?}");
+            assert!(ended[1].contains("/waiting"), "{ended:?}");
+            // Nobody knows that it has no question.
+            assert!(terminal == Some(Terminal::EarlyReturn), "{ended:?}");
+            if let Some(damaged) = damaged {
+                let kept = ["waiting.tsv", "waiting-damaged.tsv"][usize::from(published)];
+                assert_eq!(host.run.read(kept), damaged);
+                assert_eq!(host.run.read("other"), "other");
+            }
+            if published {
+                record_answer(&dir, "q1", "go ahead", None, &pace).expect("recorded");
+            } else {
+                // Cut short, or refused, between the two writes that mend it.
+                fs::rename(&list, run.join("waiting-damaged.tsv")).expect("moved");
+                let (ended, terminal) = end(false).expect("an end");
+                assert!(ended[1].contains("is not known here"), "{ended:?}");
+                assert!(terminal == Some(Terminal::EarlyReturn), "{ended:?}");
+                let (ended, _) = end(true).expect("an end");
+                assert!(ended[0].starts_with("stop\tcancelled"), "{ended:?}");
+                assert!(host.run.exists("cancelled"), "{ended:?}");
+            }
+        }
     }
 }

@@ -969,17 +969,22 @@ pub struct LiftMerge {
 pub type StillAuthorized<'a> =
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> + Send + Sync + 'a;
 
+/// The caller's last look, right before the merge is sent: `Ok` while it may be, else why
+/// not (#10708). It asks no forge.
+pub type MaySend<'a> = dyn Fn() -> Result<(), String> + Send + Sync + 'a;
+
 /// One call of [`RunForge::merge_lifting_approval`].
 ///
 /// The PR at its agreed head, what authorizes the lift, the check made again
-/// just before the privileged call, the landing's merge choice, and the lift
-/// settings.
+/// just before the privileged call, the one made right before the merge in it, the landing's
+/// merge choice, and the lift settings.
 #[derive(Clone, Copy)]
 pub struct LiftRequest<'a> {
     pub change: &'a str,
     pub head: &'a str,
     pub authorization: &'a Authorization,
     pub still_authorized: &'a StillAuthorized<'a>,
+    pub may_send: &'a MaySend<'a>,
     pub merge: &'a LiftMerge,
     pub settings: &'a super::lift::LiftSettings,
 }
@@ -1686,6 +1691,9 @@ pub trait RunForge: Send + Sync {
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
     fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult>;
+    /// Take the change out of the merge queue (GitHub), or its auto-merge back
+    /// (GitLab). Whether it is out, [`Self::queued`] tells.
+    fn dequeue<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     /// Whether the change is in the merge queue (GitHub) or set to
     /// auto-merge (GitLab).
     fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
@@ -2040,6 +2048,10 @@ macro_rules! impl_run_forge {
 
             fn rebase<'a>(&'a self, change: &'a str, head: &'a str, wait: $crate::implement_epic::forge::RebaseWait,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::RebaseResult> {
                 Box::pin(self.rebase(change, head, wait))
+            }
+
+            fn dequeue<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.dequeue(change))
             }
 
             fn queued<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {

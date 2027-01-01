@@ -10,7 +10,9 @@ use super::{
 use crate::implement_epic_commands::{
     Run,
     carrying::{self, CONTINUED},
-    debugging, deciding_alone, declined, instructions, outcomes, outside, progress,
+    debugging, deciding_alone, declined, instructions,
+    instructions::WHOLE,
+    outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -141,6 +143,15 @@ fn render(parts: [Vec<String>; 3]) -> String {
         }
     }
     text
+}
+
+/// What of a continuation stays in it when its entries don't fit.
+struct Apart {
+    /// Where the run stood, by the continuation that wasn't read.
+    unread: Vec<String>,
+    first: Vec<String>,
+    /// The entry that stands for the instructions.
+    rest: Vec<String>,
 }
 
 impl Driver<'_> {
@@ -361,7 +372,7 @@ impl Driver<'_> {
         } else {
             Vec::new()
         };
-        let stands = |why: &str| -> Result<Vec<String>, String> {
+        let stands = |why: &str, unread: &[String]| -> Result<Vec<String>, String> {
             let mut lines = Vec::new();
             if let Some(progress) = progress::of_run(self.run)? {
                 lines.push(format!("{PHASE}{}", progress.position));
@@ -399,7 +410,7 @@ impl Driver<'_> {
             }
             let entry = format!("- {UNSETTLED}{open}");
             let held = holds(&render([
-                stands(&ending.cause)?,
+                stands(&ending.cause, &unread)?,
                 vec![entry.clone()],
                 Vec::new(),
             ]));
@@ -426,7 +437,7 @@ impl Driver<'_> {
         let mut text = String::new();
         for why in [&ending.why, &short] {
             for open in [&unsettled, &joined] {
-                let mut parts = [stands(why)?, first.clone(), rest.clone()];
+                let mut parts = [stands(why, &unread)?, first.clone(), rest.clone()];
                 parts[1].extend(open.iter().cloned());
                 text = render(parts.clone());
                 if text.lines().count() > CONTINUATION_LINES {
@@ -441,7 +452,47 @@ impl Driver<'_> {
                 }
             }
         }
+        let apart = self.set_apart([unread, first, rest], &joined)?;
+        for why in [&ending.why, &short] {
+            let stands = stands(why, &apart.unread)?;
+            text = render([stands, apart.first.clone(), apart.rest.clone()]);
+            if holds(&text) {
+                break;
+            }
+        }
         Ok(text)
+    }
+
+    /// Keep what a continuation has no room for in [`WHOLE`], under its own headings: the
+    /// lines of where the run stood, the entries of `First` and the instructions. The lines
+    /// name directories that the next session takes files from, so they stay in the
+    /// continuation too, on one line.
+    fn set_apart(&self, parts: [Vec<String>; 3], joined: &[String]) -> Result<Apart, String> {
+        let file = self.run.dir.join(WHOLE);
+        let named = |entries: &[String], heading: &str, then: &str| {
+            (!entries.is_empty()).then(|| {
+                format!(
+                    "- Read `{}`: the {} under `{heading}` there don't fit here and hold as if \
+                     they stood here.{then}",
+                    file.display(),
+                    entries.len()
+                )
+            })
+        };
+        let [stood, first, rest] = &parts;
+        let one = stood.join("; ");
+        let done = " This one is done when all of them are.";
+        let apart = Apart {
+            unread: (!one.is_empty()).then_some(one).into_iter().collect(),
+            first: (named(first, "First", done).into_iter())
+                .chain(joined.iter().cloned())
+                .collect(),
+            rest: named(rest, "Instructions", "").into_iter().collect(),
+        };
+        // An empty line between them keeps each paragraph an entry of its own.
+        let parts = parts.map(|part| part.into_iter().map(|entry| entry + "\n").collect());
+        self.run.write(WHOLE, &render(parts))?;
+        Ok(apart)
     }
 
     /// What the session was asked and didn't settle, one line for each. A result's

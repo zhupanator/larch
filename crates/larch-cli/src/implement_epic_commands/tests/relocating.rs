@@ -136,6 +136,7 @@ mod relocating_tests {
             path: "handback.md".to_owned(),
             verdict: "agreed".to_owned(),
             when: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+            written: None,
         }
     }
 

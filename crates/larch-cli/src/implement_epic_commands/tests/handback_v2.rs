@@ -14,7 +14,11 @@ mod handback_v2_tests {
         ops::ChildStatus,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
-    use std::fmt::Write as _;
+    use std::{
+        fmt::Write as _,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -132,9 +136,20 @@ mod handback_v2_tests {
         full
     }
 
+    /// Write `text` to `file`, whose time is then a second behind the clock: a file
+    /// written after a record can seem written before it (#10710).
+    fn write_behind(file: &Path, text: &str) {
+        std::fs::write(file, text).expect("handback");
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(1)))
+            .expect("mtime");
+    }
+
     fn record(world: &World, step: &str, text: &str) -> Result<Outcome, String> {
         let dir = world.run.step_dir(step).expect("dir");
-        std::fs::write(dir.join("handback.md"), text).expect("handback");
+        write_behind(&dir.join("handback.md"), text);
         super::super::reviewed_for(&dir, text);
         steps::record(&StepOnlyArgs {
             run: world.run.dir.clone(),

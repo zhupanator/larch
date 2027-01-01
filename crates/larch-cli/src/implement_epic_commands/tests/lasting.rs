@@ -180,6 +180,9 @@ mod lasting_tests {
         // All launches here come to less than a cent, of which nothing is shown.
         let sum = format!("\n- in all: ?, {since}\n");
         assert!(summary.contains(&sum), "{summary}");
+        // The costs of the one that ended are on record.
+        let open = open_costs::all(&whole.host.looped.dir()).expect("read");
+        assert!(open.is_empty());
     }
 
     #[test]

@@ -1345,7 +1345,7 @@ pub mod whole_epic_tests {
             let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
         }
         let is_epics = place.starts_with('@');
-        let parts = ["note.md", "settled.md", "own-1.patch", "own-2.patch"];
+        let parts = ["brief.md", "settled.md", "own-1.patch", "own-2.patch"];
         let read = parts.map(|it| format!("# {it}\n{}", file(stage, it)));
         plot.read.insert(place.to_owned(), read.concat());
         let revisions = file(stage, "revisions.md");
@@ -1359,7 +1359,7 @@ pub mod whole_epic_tests {
         for (number, one) in (1..).zip(&found) {
             let _ = write!(
                 text,
-                "## new {number}. {}\nat: {tree}/{}\n{}\nSituation: two orders\nExpected: both are kept\nActual: one is lost\nAssumption: none\nRepair: keep both\n",
+                "## new {number}. {}\nat: {tree}/{}\n{}\nSituation: two orders, case {number}\nExpected: both are kept\nActual: one is lost\nAssumption: none\nRepair: keep both\n",
                 one.title, one.file, one.reach
             );
         }

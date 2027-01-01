@@ -71,13 +71,44 @@ pub enum Reach {
     Smaller,
 }
 
-/// What makes a defect beside the repairs ultra-serious, each with its word.
-pub const GROUNDS: [(&str, &str); 4] = [
-    ("data", "it loses or damages data"),
-    ("private", "it publishes what is private"),
-    ("security", "it opens a security hole"),
-    ("unusable", "it makes the epic's result unusable"),
+/// What makes a defect beside the repairs ultra-serious.
+struct Ground {
+    /// As a checker writes it.
+    word: &'static str,
+    what: &'static str,
+    /// Whether nobody may read of it in public.
+    is_private: bool,
+}
+
+const GROUNDS: [Ground; 4] = [
+    Ground {
+        word: "data",
+        what: "it loses or damages data",
+        is_private: false,
+    },
+    Ground {
+        word: "private",
+        what: "it publishes what is private",
+        is_private: true,
+    },
+    Ground {
+        word: "security",
+        what: "it opens a security hole",
+        is_private: true,
+    },
+    Ground {
+        word: "unusable",
+        what: "it makes the epic's result unusable",
+        is_private: false,
+    },
 ];
+
+/// The ground that `what`, behind `beside:`, names, and what it says of it.
+fn ground(what: &str) -> Option<(Ground, &str)> {
+    let (word, shown) = what.split_once(':')?;
+    let of = GROUNDS.into_iter().find(|it| it.word == word.trim())?;
+    Some((of, shown.trim()))
+}
 
 /// The lines that say where a new claim lies, and the word for a smaller one.
 const CHANGE: &str = "change:";
@@ -86,14 +117,14 @@ const SMALL: &str = "smaller";
 
 /// The words of [`GROUNDS`], as `a, b or c`, each between two `mark`s.
 fn grounds(mark: &str) -> String {
-    let [one, two, three, last] = GROUNDS.map(|(word, _)| format!("{mark}{word}{mark}"));
+    let [one, two, three, last] = GROUNDS.map(|it| format!("{mark}{}{mark}", it.word));
     format!("{one}, {two}, {three} or {last}")
 }
 
 /// What makes a defect beside the repairs ultra-serious, as the end of a sentence.
 #[must_use]
 pub fn ultra_serious() -> String {
-    let [one, two, three, last] = GROUNDS.map(|(_, what)| what);
+    let [one, two, three, last] = GROUNDS.map(|it| it.what);
     format!("{one}, {two}, {three}, or {last}")
 }
 
@@ -109,7 +140,7 @@ A new claim says in its line `{CHANGE}` which change brings it. One that lies be
 
 "
     );
-    for (word, what) in GROUNDS {
+    for Ground { word, what, .. } in GROUNDS {
         let _ = writeln!(text, "- `{word}`: {what}");
     }
     let _ = write!(
@@ -124,11 +155,7 @@ Don't look for anything smaller beside the repairs. What you happen to see gets 
 impl Reach {
     /// Whether the defect concerns what nobody may read in public.
     fn is_private(&self) -> bool {
-        let Self::Beside(what) = self else {
-            return false;
-        };
-        let ground = what.split_once(':').map(|(ground, _)| ground.trim());
-        matches!(ground, Some("private" | "security"))
+        matches!(self, Self::Beside(what) if ground(what).is_some_and(|it| it.0.is_private))
     }
 
     /// What a `line` below a claim's heading says of it, `None` for any other line.
@@ -146,9 +173,7 @@ impl Reach {
         if what == SMALL {
             return Some(Ok(Self::Smaller));
         }
-        let is_shown = what.split_once(':').is_some_and(|(ground, shown)| {
-            GROUNDS.iter().any(|(word, _)| *word == ground.trim()) && !shown.trim().is_empty()
-        });
+        let is_shown = ground(what).is_some_and(|it| !it.1.is_empty());
         Some(if is_shown {
             Ok(Self::Beside(what.to_owned()))
         } else {

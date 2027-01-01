@@ -17,6 +17,7 @@ pub(super) mod broken_epic_tests {
             binding::{Pace, set_test_pace},
             epic_snapshot::{self, of_cycle},
             handles::expand,
+            lasting,
             ledger::LEDGER,
             progress,
         },
@@ -337,6 +338,7 @@ pub(super) mod broken_epic_tests {
     /// Whether a reviewer of the epic began a conversation, and `why` by its record.
     fn is_begun(whole: &Whole, why: &str) -> bool {
         let mut dirs = vec![whole.host.looped.scratch()];
+        dirs.extend(lasting::of(&whole.host.run));
         let mut is_begun = false;
         while let Some(dir) = dirs.pop() {
             for one in fs::read_dir(&dir).expect("a folder") {

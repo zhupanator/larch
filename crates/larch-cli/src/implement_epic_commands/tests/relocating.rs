@@ -16,11 +16,11 @@ mod relocating_tests {
         account::EpicAccount,
         approvals::approvals_restore,
         attempts::land,
-        binding::Pace,
-        bindings::set_test_var,
+        binding::{Pace, epic_host},
+        bindings::{self, set_test_var},
         checkpoint::checkpoint_verb,
         granting::give,
-        installation,
+        installation, lasting,
         ledger::{self, ledger},
         locks, looping, moving,
         programs::set_test_programs,
@@ -41,7 +41,7 @@ mod relocating_tests {
         },
         landing::{SentMerge, lock_line},
         last_line,
-        ledger::ledger_running,
+        ledger::{ledger_running, loop_key, state_name},
         lift::disk,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
@@ -58,6 +58,16 @@ mod relocating_tests {
     const CONTINUATION: &str =
         "#### Where the run stands\nPR a/app#8.\n#### First\nx\n#### Instructions\nx\n";
     const PROSE: &str = "It moved from a/app once.\n";
+
+    fn key(epic: &str) -> String {
+        loop_key(&epic_host(epic).expect("its host"), epic)
+    }
+
+    /// The folder of `epic` in larch's state directory.
+    fn epic_dir(epic: &str) -> PathBuf {
+        let all = bindings::state_dir().expect("the state directory");
+        all.join(state_name(&key(epic)))
+    }
 
     /// A loop whose only session a move stopped, and what it left.
     struct Stopped {
@@ -627,6 +637,10 @@ mod relocating_tests {
                 file.modified().expect("time")
             };
             let before = written();
+            lasting::begin(&stopped.old, &key(old)).expect("a lasting place");
+            let words = lasting::all_words(&stopped.old).expect("the words' place");
+            fs::create_dir_all(words.join("a-run")).expect("words");
+            fs::write(words.join("a-run/as-published.json"), "[]").expect("words");
             set_test_break(Some(writes));
             let broken = stopped.relocate("new/r", false);
             set_test_break(None);
@@ -669,6 +683,14 @@ mod relocating_tests {
             let now = account(&epic);
             now.check(&under("home")).expect_err("another account");
             now.check(&under("work")).expect("its own");
+            let run = Run {
+                dir: stopped.run.clone(),
+            };
+            let place = lasting::of(&run).expect("a place");
+            assert_eq!(place.parent(), Some(&*epic_dir(&epic)), "after {writes}");
+            let words = place.join("words/a-run/as-published.json");
+            assert!(words.exists(), "after {writes}");
+            assert!(!epic_dir(old).join("records").exists(), "after {writes}");
             // Nothing is left under the old name.
             account(old).check(&under("home")).expect("no record");
             if whole {

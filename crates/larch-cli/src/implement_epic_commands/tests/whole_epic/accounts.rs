@@ -7,6 +7,7 @@ mod accounts_tests {
         implement_epic_commands::{
             binding::with_forge,
             cost_table::{Scope, inputs, spent},
+            lasting,
             ledger::{RUN_TSV, read_pairs},
         },
         review_engine_commands::driving::CONVERSATION,
@@ -212,6 +213,7 @@ mod accounts_tests {
         fn answered_calls(&self) -> BTreeSet<CallId> {
             let mut answered = BTreeSet::new();
             let mut dirs = vec![self.host.looped.scratch()];
+            dirs.extend(lasting::of(&self.host.run));
             while let Some(dir) = dirs.pop() {
                 for one in fs::read_dir(&dir).expect("a folder") {
                     let at = one.expect("one").path();

@@ -17,7 +17,7 @@ pub(super) mod epic_check_tests {
                 waits_for_answer,
             },
             epic_resolution,
-            epic_snapshot::{cycle_dir, folder, of_cycle, with_records},
+            epic_snapshot::{self, cycle_dir, folder, of_cycle, with_records},
             fell_short::{By, refusal, tell_owner},
             programs::set_test_programs,
             progress,
@@ -848,13 +848,15 @@ pub(super) mod epic_check_tests {
         snapshot.place.unit = Unit::Epic { cycle: 2 };
         let text = write(&snapshot).expect("text");
         let two = folder(&run).join("cycle-2");
-        fs::create_dir_all(two.join("trees")).expect("folder");
+        let trees = epic_snapshot::trees(&run, &two);
+        fs::create_dir_all(&two).expect("folder");
+        fs::create_dir_all(&trees).expect("folder");
         fs::write(two.join("snapshot.json"), &text).expect("snapshot");
         let id = Digest::of(&text);
         fs::write(two.join("snapshot.id"), format!("{id}\n")).expect("id");
         let questions = serde_json::to_string(&Judged::open(&snapshot, &id)).expect("text");
         fs::write(two.join(TO_JUDGE), questions).expect("questions");
-        let tree = two.join("trees/a~app@main");
+        let tree = trees.join("a~app@main");
         let from = epic.epic.repo(APP).display().to_string();
         git(&two, &["clone", "-q", &from, &tree.display().to_string()]);
         let head = snapshot.revisions[0].head.to_string();

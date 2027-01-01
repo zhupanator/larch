@@ -292,7 +292,8 @@ pub fn marks_in(text: &str) -> BTreeSet<String> {
 }
 
 /// `text` for somebody who is to act on it (#10678): instead of each mark it says that
-/// only `whose` has its words. A mark alone would ask for what nobody there can read.
+/// only `whose` has its words, with what of them larch acts on. A mark alone would ask
+/// for what nobody there can read.
 #[must_use]
 pub fn told(text: &str, whose: &str) -> String {
     let mut told = String::new();
@@ -301,7 +302,15 @@ pub fn told(text: &str, whose: &str) -> String {
         let (before, from) = rest.split_at(at);
         told.push_str(before);
         let length = if let Some((length, _)) = mark_at(from) {
-            told.push_str(&format!("(withheld: only {whose} has these words)"));
+            let inner = &from[1..length - 1];
+            let (what, _) = inner.split_once(" withheld ").unwrap_or_default();
+            // Of free words larch names what it acts on.
+            let acted = inner.split_once(": ").map_or("", |(_, acted)| acted);
+            let stop = if acted.is_empty() { "" } else { ": " };
+            let _ = write!(
+                told,
+                "(withheld: only {whose} has these {what}{stop}{acted})"
+            );
             length
         } else {
             told.push('[');
@@ -844,6 +853,24 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// A mark says nothing to who reads it, so it is told whose the words are.
+    #[test]
+    fn whose_the_words_are_is_told_in_place_of_a_mark() {
+        let note = marks().note("holds: s1 ; secret, commits kept");
+        assert_eq!(
+            told(&note, "a run"),
+            "holds: s1 ; (withheld: only a run has these words: commits kept)"
+        );
+        let note = marks().note("reformat paths: a.rs, b.rs");
+        assert_eq!(
+            told(&note, "a run"),
+            "reformat paths: (withheld: only a run has these 2 paths)"
+        );
+        for text in ["", "[x] of [words withheld it]", "é [ü"] {
+            assert_eq!(told(text, "a run"), text);
+        }
     }
 
     #[test]

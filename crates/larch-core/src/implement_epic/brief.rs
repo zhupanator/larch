@@ -472,18 +472,23 @@ pub fn owner_brief_number(name: &str) -> Option<u32> {
 }
 
 /// Whether a step's `log.md` holds a line other than the operator's
-/// questions and answers (`ask` and `answer`).
+/// questions and answers (`ask` and `answer`) and the questions that were taken back.
 #[must_use]
 pub fn logged_work(log: &str) -> bool {
     log.lines()
         .filter(|line| !line.trim().is_empty())
         .any(|line| {
-            let phase = line
+            let entry = line
                 .strip_prefix("- ")
                 .and_then(|rest| rest.split_once(' '))
-                .and_then(|(_, rest)| rest.split_once(": "))
-                .map(|(phase, _)| phase);
-            !matches!(phase, Some("ask" | "answer"))
+                .and_then(|(_, rest)| rest.split_once(": "));
+            match entry {
+                Some(("ask" | "answer", _)) => false,
+                Some(("note", text)) => !text
+                    .split_once(" withdrawn: ")
+                    .is_some_and(|(asked, _)| super::waiting::question_number(asked).is_some()),
+                _ => true,
+            }
         })
 }
 
@@ -2199,6 +2204,10 @@ mod tests {
         assert!(!logged_work(
             "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
         ));
+        assert!(!logged_work(
+            "- t ask: q1 May I?\n- t note: q1 withdrawn: it is done\n"
+        ));
+        assert!(logged_work("- t note: lift withdrawn: the grant ended\n"));
         assert!(logged_work(
             "- t ask: q1 holds s4: why?\n- t start: s4 own\n"
         ));

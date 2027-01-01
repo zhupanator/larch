@@ -154,7 +154,11 @@ pub(super) fn sweep(now: i64) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let places = epics.flatten().map(|epic| epic.path().join(RECORDS));
+    // A file there is another owner's.
+    let epics = epics.flatten().map(|epic| epic.path());
+    let places = epics
+        .filter(|epic| epic.is_dir())
+        .map(|epic| epic.join(RECORDS));
     places
         .filter_map(|place| {
             let mark = place.join(DONE);

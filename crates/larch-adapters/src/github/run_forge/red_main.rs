@@ -1226,6 +1226,25 @@ mod tests {
         }
     }
 
+    /// #10724: what larch can't judge is told, and is neither green nor red.
+    #[tokio::test]
+    async fn an_unknown_result_of_another_provider_is_told() {
+        let own = commit(&[], &[suite("a", "kite", "COMPLETED", &Value::Null)]);
+        let read = checks("a", (77, "kite"), &[("unit", "ODD")]);
+        let answers = vec![branch(&[], &[own]), read_suites(&[read])];
+        let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+        let unread = checked.expect("an answer").unread.expect("told");
+        assert!(
+            unread.contains("`unit` has the conclusion `odd`"),
+            "{unread}"
+        );
+
+        let own = commit(&[json!({"context": "lint", "state": "ODD"})], &[]);
+        let (checked, _) = ask!(vec![branch(&[], &[own])], |own| own.checks(Reach::Newest));
+        let unread = checked.expect("an answer").unread.expect("told");
+        assert!(unread.contains("`lint` has the state `ODD`"), "{unread}");
+    }
+
     #[tokio::test]
     async fn a_log_that_is_gone_is_not_one_that_cannot_be_read_now() {
         let jobs = ["bad".to_owned()];

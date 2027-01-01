@@ -17,6 +17,29 @@ pub(super) mod gitlab_run_forge_tests {
         .expect("job")
     }
 
+    /// #10724: a job that has ended in an unknown status is told, and nobody waits for it.
+    #[test]
+    fn a_job_that_ended_in_an_unknown_status_is_refused_by_name() {
+        let check = |job: &GitLabJob| job_check(job, false, "", "");
+        let (odd, failed) = (job("odd", None, false), job("failed", None, false));
+        assert_eq!(check(&odd).state, CheckState::Missing);
+        let refused = known_ends(&[check(&odd)]).expect_err("unread");
+        assert_eq!(refused.kind, FailureKind::Contradicted);
+        assert!(
+            refused.detail.contains("`test` has the status `odd`"),
+            "{refused}"
+        );
+        // A failure decides without it, and one that may fail decides nothing.
+        known_ends(&[check(&odd), check(&failed)]).expect("a red");
+        assert_eq!(
+            check(&job("odd", None, true)).state,
+            CheckState::Done(Conclusion::Neutral)
+        );
+        let mut open = odd;
+        open.finished_at = None;
+        assert_eq!(check(&open).state, CheckState::Pending);
+    }
+
     /// #10690
     #[test]
     fn an_epic_in_an_unknown_state_is_no_closed_audit_item() {

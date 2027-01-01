@@ -326,13 +326,13 @@ mod tests {
         red_main::{
             checks::BranchState,
             claim::{Me, Skill, short_hash},
-            enter::{Entry, enter},
+            enter::{Entry, Reported, enter},
         },
     };
     use larch_test_support::{HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest};
     use serde_json::{Value, json};
     use std::{
-        collections::{BTreeMap, BTreeSet},
+        collections::BTreeMap,
         sync::{Arc, Mutex},
     };
 
@@ -544,7 +544,7 @@ mod tests {
                 incident: &incident,
                 now: 1000,
             };
-            let entered = enter(repair, &me, &|_| false, &mut BTreeSet::new()).await;
+            let entered = enter(repair, &me, &|_| false, &mut Reported::new()).await;
             entered.expect("an answer").entry
         };
         let failed = || async move {
@@ -908,7 +908,7 @@ mod tests {
                 incident: &token,
                 now: 1000,
             };
-            let entered = enter(&repair, &me, &|_| false, &mut BTreeSet::new()).await;
+            let entered = enter(&repair, &me, &|_| false, &mut Reported::new()).await;
             assert_eq!(entered.expect("an answer").entry, Entry::Mine);
             let claim = KEPT.lock().expect("record").0.clone().expect("a claim");
             let issues = project.lock().expect("project").issues.clone();

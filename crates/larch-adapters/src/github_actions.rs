@@ -13,7 +13,7 @@ use larch_core::{
     GitHubActionsFuture, GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef,
     GitHubService, ProcessCancellation, PullRequestCiState, PullRequestMergeState,
     WorkflowDispatchRequest, WorkflowJob, WorkflowLogArchive, WorkflowRun, WorkflowRunFilters,
-    implement_epic::ci::Conclusion, settled_status,
+    implement_epic::ci::Conclusion, settled_status, unknown_result,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -178,9 +178,11 @@ impl CommitStatusDto {
     /// What its state is, when larch doesn't know it.
     fn into_core(self) -> Result<CheckRun, String> {
         let Some(bucket) = commit_status_bucket(&self.state) else {
-            let Self { context, state, .. } = self;
-            return Err(format!(
-                "the commit status `{context}` has the state `{state}`, which larch doesn't know"
+            return Err(unknown_result(
+                "commit status",
+                &self.context,
+                "state",
+                &self.state,
             ));
         };
         Ok(CheckRun {
@@ -219,12 +221,8 @@ impl CheckDto {
         )
         .to_owned();
         let Some(bucket) = check_bucket(&status, self.conclusion.as_deref()) else {
-            return Err(format!(
-                "the check `{}` is `{}` with the conclusion `{}`, which larch doesn't know",
-                self.name,
-                self.status,
-                self.conclusion.as_deref().unwrap_or("none")
-            ));
+            let word = self.conclusion.as_deref().unwrap_or_default();
+            return Err(unknown_result("check", &self.name, "conclusion", word));
         };
         let wall_clock_seconds = self
             .started_at
@@ -1533,19 +1531,19 @@ mod tests {
                 "completed",
                 r#""odd""#,
                 "success",
-                Err("`unit` is `completed` with the conclusion `odd`"),
+                Err("`unit` has the conclusion `odd`"),
             ),
             (
                 "completed",
                 "null",
                 "success",
-                Err("`unit` is `completed` with the conclusion `none`"),
+                Err("`unit` has the conclusion `none`"),
             ),
             (
                 "in_progress",
                 r#""odd""#,
                 "success",
-                Err("`unit` is `in_progress` with the conclusion `odd`"),
+                Err("`unit` has the conclusion `odd`"),
             ),
             (
                 "completed",

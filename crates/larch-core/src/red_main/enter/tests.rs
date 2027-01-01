@@ -2,7 +2,7 @@
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
         ChangeNow, Checked, Entered, Entry, FailedJob, FailedJobs, KnownIssue, PushRun, Reach,
-        RepairForge, Retry, enter, is_green,
+        RepairForge, Reported, Retry, enter, is_green,
     };
     use crate::{
         WorkflowRun,
@@ -59,8 +59,6 @@ pub(in crate::red_main) mod enter_tests {
         stuck: BTreeSet<u64>,
         /// Those with such a job beside a failure of the code's own.
         partial: BTreeSet<u64>,
-        /// Those without a log.
-        logless: BTreeSet<u64>,
         /// Whether the checks can't be read.
         no_checks: bool,
         issues: Vec<(String, KnownIssue)>,
@@ -155,10 +153,10 @@ pub(in crate::red_main) mod enter_tests {
         }
 
         pub(in crate::red_main) fn enter(&self, me: &Me<'_>) -> Entered {
-            self.enter_with(me, &mut BTreeSet::new())
+            self.enter_with(me, &mut Reported::new())
         }
 
-        fn enter_with(&self, me: &Me<'_>, reported: &mut BTreeSet<Seen>) -> Entered {
+        fn enter_with(&self, me: &Me<'_>, reported: &mut Reported) -> Entered {
             let gone = short_hash("gone");
             block_on(enter(self, me, &|token| token == gone, reported)).expect("an answer")
         }
@@ -224,9 +222,6 @@ pub(in crate::red_main) mod enter_tests {
         fn log<'a>(&'a self, seen: Seen, jobs: &'a [String]) -> RunFuture<'a, Option<String>> {
             done(self.state(|state| {
                 state.log_reads += 1;
-                if state.logless.contains(&seen.run) {
-                    return None;
-                }
                 state.logged.extend_from_slice(jobs);
                 let failed = state.failed.get(&(seen.run, seen.attempt))?;
                 let mut log = String::new();
@@ -503,7 +498,7 @@ pub(in crate::red_main) mod enter_tests {
             assert_eq!(entered.unread.as_deref(), Some("`job` shows no end"));
             // Alone, or beside a green one, it is neither green nor red.
             fake.run_at(red, 2, 1, "completed", Some("success"));
-            let answer = block_on(enter(&fake, &a.at(0), &|_| false, &mut BTreeSet::new()));
+            let answer = block_on(enter(&fake, &a.at(0), &|_| false, &mut Reported::new()));
             assert_eq!(
                 answer.map_err(|own| own.kind).err(),
                 Some(FailureKind::Contradicted)
@@ -624,7 +619,7 @@ pub(in crate::red_main) mod enter_tests {
         fake.green(3);
         assert_eq!(fake.enter(&a.at(3)).entry, Entry::Verifying);
         fake.green(5);
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         assert_eq!(fake.enter_with(&a.at(4), &mut reported).entry, Entry::Green);
         assert_eq!(fake.claim(), None);
         let issues = fake.issues();
@@ -1012,7 +1007,7 @@ pub(in crate::red_main) mod enter_tests {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
         fake.red(2, "x::bin one");
         fake.green(3);
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         assert_eq!(fake.enter_with(&a.at(0), &mut reported).entry, Entry::Green);
         assert_eq!(fake.claim(), None);
         assert_eq!(fake.issues().len(), 1);
@@ -1178,7 +1173,7 @@ pub(in crate::red_main) mod enter_tests {
     /// by another session or by none.
     fn name_it_at_the_end(is_closed: bool, first: &'static str, is_seen: bool) {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         fake.red(2, first);
         fake.enter(&a.at(0));
         fake.state(|state| state.issues[0].1.open = !is_closed);
@@ -1233,7 +1228,7 @@ pub(in crate::red_main) mod enter_tests {
     /// `looks` has a bit for each moment at which another session enters.
     fn later_failure(order: [Event; 3], looks: u32) {
         let (fake, a, b, c) = (Fake::default(), session("a"), session("b"), session("c"));
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         let mut now = 0;
         fake.red(2, "x::bin one");
         fake.enter(&a.at(now));
@@ -1372,7 +1367,7 @@ pub(in crate::red_main) mod enter_tests {
     #[test]
     fn a_later_attempt_of_a_reported_run_is_another_failure() {
         let (fake, a) = (Fake::default(), session("a"));
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         fake.red(2, "x::bin one");
         fake.green(3);
         fake.enter_with(&a.at(0), &mut reported);
@@ -1439,7 +1434,7 @@ pub(in crate::red_main) mod enter_tests {
     #[test]
     fn an_attempt_is_reported_when_it_has_ended() {
         let (fake, a) = (Fake::default(), session("a"));
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         fake.run(2, 2, "in_progress", None);
         fake.fail(2, 1, &[("tests", false, "x::bin one")]);
         fake.green(3);
@@ -1456,33 +1451,38 @@ pub(in crate::red_main) mod enter_tests {
     /// #10724: one job's failure is reported while another shows no end, which fails later.
     #[test]
     fn a_job_that_fails_after_its_attempt_was_reported_is_reported_too() {
-        for logless in [None, Some(2)] {
-            let (fake, a) = (Fake::default(), session("a"));
-            let mut reported = BTreeSet::new();
-            fake.red(2, "x::bin one");
-            fake.green(3);
-            fake.state(|state| {
-                state.partial.insert(2);
-                state.logless.extend(logless);
-            });
-            // However often it is read, the first failure is reported once.
-            for now in 0..3 {
-                fake.enter_with(&a.at(now), &mut reported);
-                assert_eq!((fake.issues().len(), reported.len()), (1, 0));
-                fake.state(|state| state.logless.clear());
-            }
-            let both = [
-                ("tests", false, "x::bin one"),
-                ("late", false, "x::bin two"),
-            ];
-            fake.fail(2, 1, &both);
-            fake.state(|state| state.partial.clear());
-            for now in 3..5 {
-                fake.enter_with(&a.at(now), &mut reported);
-                let titles: Vec<_> = fake.issues().into_iter().map(|(title, _)| title).collect();
-                assert_eq!((titles.len(), reported.len()), (2, 1), "{titles:?}");
-                assert!(titles[1].ends_with("late: x::bin two"), "{titles:?}");
-            }
+        let (fake, a) = (Fake::default(), session("a"));
+        let mut reported = Reported::new();
+        // Another run's failure of the later job is in the same issue.
+        let both = |test| [("tests", false, "x::bin one"), ("late", false, test)];
+        fake.red(1, "");
+        fake.fail(1, 1, &both(""));
+        fake.red(2, "x::bin one");
+        fake.green(3);
+        fake.state(|state| state.partial.insert(2));
+        fake.enter_with(&a.at(0), &mut reported);
+        let body = |fake: &Fake| fake.issues()[0].1.body.clone();
+        assert_eq!(
+            (fake.issues().len(), issue::runs(&body(&fake)).len()),
+            (1, 2)
+        );
+        // Nothing is read or written again while it stays so, whatever the issues show.
+        let hidden = fake.state(|state| std::mem::take(&mut state.issues));
+        let reads = fake.state(|state| state.log_reads);
+        fake.enter_with(&a.at(1), &mut reported);
+        assert_eq!(fake.issues(), []);
+        assert_eq!(fake.state(|state| state.log_reads), reads);
+        fake.state(|state| {
+            state.issues = hidden;
+            state.partial.clear();
+        });
+        fake.fail(2, 1, &both("x::bin two"));
+        for now in 2..4 {
+            fake.enter_with(&a.at(now), &mut reported);
+            let titles: Vec<_> = fake.issues().into_iter().map(|own| own.0).collect();
+            assert_eq!(titles.len(), 2, "{titles:?}");
+            assert!(titles[1].ends_with("late: x::bin two"), "{titles:?}");
+            assert!(reported.values().all(Option::is_none));
         }
     }
 
@@ -1494,11 +1494,11 @@ pub(in crate::red_main) mod enter_tests {
         }
         fake.green(5);
         fake.state(|state| state.partial.extend([1, 2, 3]));
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         fake.enter_with(&a.at(0), &mut reported);
         assert_eq!(fake.issues().len(), 3);
         fake.enter_with(&a.at(1), &mut reported);
-        assert_eq!((fake.issues().len(), reported.len()), (4, 1));
+        assert_eq!(fake.issues().len(), 4);
     }
 
     #[test]
@@ -1525,7 +1525,7 @@ pub(in crate::red_main) mod enter_tests {
             fake.fail(run, 1, &[("tests", false, test)]);
         }
         fake.green(6);
-        let mut reported = BTreeSet::new();
+        let mut reported = Reported::new();
         fake.enter_with(&a.at(0), &mut reported);
         assert_eq!((fake.issues().len(), reported.len()), (3, 3));
         assert!(fake.issues()[0].0.ends_with("x a"));
@@ -1569,7 +1569,7 @@ pub(in crate::red_main) mod enter_tests {
             text: "{\"version\":2}".to_owned(),
         };
         fake.state(|state| state.claim = Some(stored.clone()));
-        let error = block_on(enter(&fake, &a.at(0), &|_| false, &mut BTreeSet::new()))
+        let error = block_on(enter(&fake, &a.at(0), &|_| false, &mut Reported::new()))
             .expect_err("unknown");
         assert_eq!(error.kind, FailureKind::Other);
         assert_eq!(fake.state(|state| state.claim.clone()), Some(stored));

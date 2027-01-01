@@ -47,6 +47,10 @@ pub struct FailedJobs {
     pub is_partial: bool,
 }
 
+/// The attempts whose failures this machine has reported: `None` for a whole one, and the
+/// jobs dealt with for one of which another job may still fail.
+pub type Reported = BTreeMap<Seen, Option<BTreeSet<String>>>;
+
 /// What GitHub says about a repair's pull request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangeNow {
@@ -312,7 +316,7 @@ pub async fn enter(
     forge: &dyn RepairForge,
     me: &Me<'_>,
     is_gone: IsGone<'_>,
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
 ) -> Result<Entered, Failure> {
     for _ in 0..TRIES {
         // The record comes first, so that it isn't newer than the runs.
@@ -367,7 +371,7 @@ async fn enter_once(
     forge: &dyn RepairForge,
     me: &Me<'_>,
     is_gone: IsGone<'_>,
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
     stored: Option<StoredClaim>,
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
@@ -573,11 +577,11 @@ async fn report(
     forge: &dyn RepairForge,
     read: &Read,
     runs: &[PushRun],
-    reported: &mut BTreeSet<Seen>,
+    reported: &mut Reported,
 ) -> Option<String> {
     // What GitHub doesn't list any more needs no memory.
     let listed: BTreeSet<_> = runs.iter().map(|own| own.run.database_id).collect();
-    reported.retain(|seen| listed.contains(&seen.run));
+    reported.retain(|seen, _| listed.contains(&seen.run));
     let Read::Green(green) = read else {
         return None;
     };

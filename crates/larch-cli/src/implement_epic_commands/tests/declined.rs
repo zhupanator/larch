@@ -6,7 +6,8 @@ mod declined_tests {
         session_command::session_command_tests::{Host, KINDS, agreed, red, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, looping::record_answer, session_requests::requests_of, waitlist::add_row,
+        binding::Pace, declined::of_owner, looping::record_answer, session_requests::requests_of,
+        waitlist::add_row,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -294,6 +295,48 @@ mod declined_tests {
         }
     }
 
+    /// One with no room for a line more goes on all the same. Its entries stay in a file that
+    /// it names, over two sessions that couldn't read it.
+    #[test]
+    fn a_full_continuation_that_was_not_read_goes_on_too() {
+        for kind in KINDS {
+            let mut host = Host::new(kind, &[("a", "")]).begun();
+            let entries: Vec<String> = (1..=54).map(|n| format!("- Do thing {n}.")).collect();
+            let all = entries.join("\n");
+            let [own, first, rest] = larch_core::implement_epic::blocks::CONTINUATION_HEADINGS;
+            let stood = "Ada has the keys.";
+            let given = format!("{own}\n{stood}\n{first}\n{all}\n{rest}\n- Be brief.\n");
+            assert_eq!(given.lines().count(), 59);
+            host.run
+                .write("continuation-epic.md", &given)
+                .expect("given");
+            let host_file = host.run.dir.join("continue-whole.md");
+            for n in 2..=3 {
+                let call = "continuation-read";
+                let declined = ["--declined", "continuation", "--call", call, "--why", WHY];
+                assert_eq!(host.next(), "judge continuation");
+                let end = host.call(&declined);
+                assert_eq!(end[0], "action end declined", "{end:?}");
+                let next = host.run.read("continue.md");
+                assert!(next.lines().count() <= 60, "{next}");
+                assert!(next.contains(stood), "{next}");
+                let file = format!("`{}`", host_file.display());
+                assert!(next.contains(&file), "{next}");
+                hands_back(&host, &end);
+                let ended = host.looped.end();
+                assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+                host.run = Host::session(&host.looped, n, None);
+            }
+            let whole = fs::read_to_string(&host_file).expect("the entries");
+            let held = |text: &str| larch_core::implement_epic::continuation::entries(text);
+            assert_eq!(held(&whole), held(&given), "{whole}");
+            // The instructions outlive the actions.
+            let last = host.run.read("continuation-epic.md");
+            let (_, rules) = last.split_once(rest).expect("a heading");
+            assert!(rules.contains("continue-whole.md"), "{last}");
+        }
+    }
+
     /// The owner keeps its conversation, and nothing public has why.
     #[test]
     fn a_declined_wake_keeps_the_owner() {
@@ -403,6 +446,36 @@ mod declined_tests {
             assert!(text.contains(WHY), "{text}");
             assert!(!public(&host).contains(WHY));
             assert!(!host.looped.end()[0].contains("broken"));
+        }
+    }
+
+    /// A hand-back that is taken again counts its declined call once, and the next counts.
+    #[test]
+    fn a_hand_back_taken_again_counts_a_declined_call_once() {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        escalates(&host, "a");
+        let handback = host.step_dir("a").join("handback.md");
+        let first = fs::read_to_string(&handback).expect("hand-back");
+        assert_eq!(host.next(), TOLD);
+        assert_eq!(host.after(&DONE), "wait -");
+        works_to_its_end(&host, "b");
+        next_session(&mut host, 2);
+        host.read_on();
+        let name = host.next();
+        // The record of its outcome was lost: the same one comes again.
+        let handback = host.step_dir("a").join("handback.md");
+        let said = format!("git-push origin x: {WHY}");
+        let given_up = || {
+            let rows = host.run.waiting().expect("rows");
+            rows.iter().any(|row| row.kind == WaitingKind::Decision)
+        };
+        for (text, counts) in [(&first, false), (&format!("{first}\n"), true)] {
+            fs::write(&handback, text).expect("hand-back");
+            of_owner(&host.run, "a", &said).expect("taken");
+            assert_eq!(given_up(), counts, "{name}");
         }
     }
 

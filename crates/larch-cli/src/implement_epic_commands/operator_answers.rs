@@ -584,7 +584,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
             dir.display()
         )
     })?;
-    let row = questions(Some(&run))
+    let row = questions(&run)?
         .into_iter()
         .find(|row| row.reference == reference)
         .ok_or_else(|| {

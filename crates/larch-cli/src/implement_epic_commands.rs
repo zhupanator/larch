@@ -31,6 +31,7 @@ mod debugging;
 mod deciding;
 mod deciding_alone;
 mod declined;
+mod ending_by_word;
 mod epic_check;
 mod epic_driver;
 mod epic_resolution;
@@ -137,7 +138,7 @@ use crate::red_main_commands::{
 };
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
-    already_done,
+    already_done, ended_by_word,
     ops::RunLists,
     owed_check,
     repair_children::kept as repair_entries,
@@ -1130,6 +1131,10 @@ pub struct StepArgs {
     step: String,
     /// The PR of `already-done`, or the one-line why of `done`.
     argument: Option<String>,
+    /// Protocol 3, for `done` in place of a why: the question whose recorded answer ends
+    /// the step, or `-` to ask it.
+    #[arg(long, conflicts_with = "argument", allow_hyphen_values = true)]
+    answer: Option<String>,
 }
 
 #[derive(Args)]
@@ -2912,7 +2917,8 @@ impl Run {
     /// Give each step the merges accepted without a review (#10275) that its
     /// saved row has, and no other: a note is free text that many commands
     /// write, and only [`Self::save_accepting`] adds one. The CI checks that
-    /// row owes (#9792) stay too: only [`Self::save_accepting`] ends one.
+    /// row owes (#9792) stay too: only [`Self::save_accepting`] ends one. So does the
+    /// operator's word that ended a step (#10700), which only that adds.
     ///
     /// Two writes of `state.tsv` pass it by: `loop-relocate` (`relocating.rs`),
     /// which renames the project in what is saved, and the temporary run of a
@@ -2937,6 +2943,7 @@ impl Run {
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
             step.note = already_done::kept(had, step);
+            step.note = ended_by_word::kept(had, &step.note);
             step.note = repair_entries(had, step);
         }
         Ok(())

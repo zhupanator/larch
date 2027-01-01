@@ -25,10 +25,10 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, RunForge},
     handback::remainder::{self, LEFT_TSV},
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
-    ops::{Op, add, apply, remove, settled_effect},
+    ops::{Op, RunLists, add, apply, remove, settled_effect},
     protocol,
     reviewed::{LastReading, Verdict},
-    table::{Step, StepKind, StepState, WaitingRow, project_of},
+    table::{StateTable, Step, StepKind, StepState, WaitingRow, project_of},
     timeline::is_full_sha,
     unreviewed::{self, Facts, Merge},
     utc_now,
@@ -75,7 +75,8 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
             eprintln!("{line}");
             note_once(run, name, line)?;
         }
-        let row = ask(run, &step, &read.facts, &mut lines).map_err(refused)?;
+        let question = read.facts.question(name);
+        let row = ask(run, &step, &question, unreviewed::asked, &mut lines).map_err(refused)?;
         if !answered(run, name, &row, Some((&step, &read)), pace)? {
             lines.push(format!(
                 "unanswered {}: step {name} stays in review until the operator's answer to it is recorded",
@@ -92,7 +93,7 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
 }
 
 /// Refuse a step that an agent, or a session that broke off, may still change.
-fn free(run: &Run, name: &str) -> Result<(), String> {
+pub(super) fn free(run: &Run, name: &str) -> Result<(), String> {
     recovering::refuse(run, name)?;
     unfinished::refuse(run, name)?;
     advancing::refuse_owner(run, named_step(&run.table()?, name)?)?;
@@ -220,13 +221,13 @@ async fn unread(
     Ok(unread)
 }
 
-/// Ask `facts` of the operator, once, holding the step. The question's row.
-/// A question about the step in other words than these facts give is named: no
-/// answer to it counts.
-fn ask(
+/// Ask `question` of the operator, once, holding the step. Its row. A question that
+/// `asked` finds to be about the step in other words is named: no answer to it counts.
+pub(super) fn ask(
     run: &Run,
     step: &Step,
-    facts: &Facts,
+    question: &str,
+    asked: fn(&WaitingRow) -> Option<&str>,
     lines: &mut Vec<String>,
 ) -> Result<WaitingRow, String> {
     let name = &step.name;
@@ -235,12 +236,7 @@ fn ask(
     if run.table()?.get(name) != Some(step) {
         return Err(format!("step {name} changed meanwhile: run it again"));
     }
-    let added = ask_once_locked(
-        run,
-        &lock,
-        std::slice::from_ref(name),
-        &facts.question(name),
-    )?;
+    let added = ask_once_locked(run, &lock, std::slice::from_ref(name), question)?;
     let row = added.row;
     if !row.holds.contains(name) {
         return Err(format!(
@@ -255,7 +251,8 @@ fn ask(
     };
     lines.push(format!("waiting {} {verb}", row.reference));
     for other in run.waiting()? {
-        if other.reference != row.reference && unreviewed::asked(&other) == Some(name) {
+        let is_about = asked(&other) == Some(name.as_str());
+        if is_about && other.reference != row.reference {
             lines.push(format!(
                 "stale {}: it asks about {name} as it was; take it back with `waiting-settle --withdrawn <why>`",
                 other.reference
@@ -310,7 +307,7 @@ fn answered(
         let lock = StateLock::take(run, name)?;
         let changed = || format!("settle-merged: {name} or {reference} changed meanwhile");
         settle_reads(run)?;
-        let mut rows = run.waiting()?;
+        let rows = run.waiting()?;
         let mut table = run.table()?;
         let mut lists = run.lists()?;
         if !rows.contains(row) {
@@ -340,23 +337,16 @@ fn answered(
             add(&mut lists.finished, name);
             remove(&mut lists.running, name);
         }
-        finish_ask(run, &lock, row)?;
-        let has = |step: &str| table.get(step).is_some();
-        // Logged in the same words each time, so that it is logged once.
         let mut entries = unreviewed::of(named_step(&table, name)?);
         let accepted = entries.all(|entry| !entry.later).then_some(ACCEPT_UNREAD);
-        let (_, logs) = waiting::settle_recorded(&mut rows, reference, accepted, &now, &has)?;
-        // The step first: a settle cut short finds its entry and writes the
-        // rest, the question last.
-        run.save_accepting(&table)?;
-        run.save_lists(&lists)?;
-        log_missing(run, &logs, &row.since)?;
-        for line in unreviewed::lines(named_step(&table, name)?) {
-            note_once(run, name, &line)?;
-        }
-        keep_count(run, reference)?;
-        used()?;
-        run.save_waiting(&rows)?;
+        let settling = Settling {
+            name,
+            row,
+            words: accepted,
+            notes: unreviewed::lines(named_step(&table, name)?),
+            now: &now,
+        };
+        save_settled(run, &lock, &settling, (&table, &lists, rows), used)?;
         if accepted.is_none() {
             drop_marks(run, reference)?;
         }
@@ -364,6 +354,49 @@ fn answered(
     };
     let places = dir.as_deref().map(|dir| (dir, run.dir.as_path()));
     settle_question(pace, places, row, &now, settle)
+}
+
+/// How a question that ends its step is settled.
+pub(super) struct Settling<'a> {
+    pub name: &'a str,
+    pub row: &'a WaitingRow,
+    /// The words that it is logged to be answered with: the same each time, so that it
+    /// is logged once.
+    pub words: Option<&'a str>,
+    /// What the step's log is told.
+    pub notes: Vec<String>,
+    pub now: &'a str,
+}
+
+/// Save the ended step of `table`, and then settle its question in `rows`, whose
+/// answer `used` marks.
+///
+/// # Errors
+/// Names what can't be written.
+pub(super) fn save_settled(
+    run: &Run,
+    lock: &StateLock,
+    settling: &Settling<'_>,
+    (table, lists, mut rows): (&StateTable, &RunLists, Vec<WaitingRow>),
+    used: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let row = settling.row;
+    let (name, reference) = (settling.name, &row.reference);
+    finish_ask(run, lock, row)?;
+    let has = |step: &str| table.get(step).is_some();
+    let (_, logs) =
+        waiting::settle_recorded(&mut rows, reference, settling.words, settling.now, &has)?;
+    // The step first: a settle cut short finds its entry and writes the
+    // rest, the question last.
+    run.save_accepting(table)?;
+    run.save_lists(lists)?;
+    log_missing(run, &logs, &row.since)?;
+    for line in &settling.notes {
+        note_once(run, name, line)?;
+    }
+    keep_count(run, reference)?;
+    used()?;
+    run.save_waiting(&rows)
 }
 
 /// Refuse a settled `step` whose issue is not the one the operator was told of:

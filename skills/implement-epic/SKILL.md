@@ -109,6 +109,7 @@ Put each question to the operator, one at a time, with AskUserQuestion: its ref 
 - A question whose ref is a step, not a `q<n>`, is a person row: it asks whether that person's work is done. Offer "done" and "not yet".
 - A question whose text holds `(lift <PR> at <head>)` is a bound lift question: offer "lift" and "hold".
 - A question that starts with `settle-merged <step>:` accepts what no reviewer read: show `q3: <text>` alone, with no line of yours in it, and offer "accept unread" and "hold". `loop-answer` refuses an acceptance given to any other text.
+- One that starts with `end-step <step>:` is shown alone too: offer "end step" and "hold".
 - A question that names `carry: <file>` (a lift not carried across a conflict round): show that file's first line and the range-diff's pairs below it that are not `=`.
 
 Record each answer verbatim and whole; `loop-answer` takes only words this host's transcript holds as the operator's:

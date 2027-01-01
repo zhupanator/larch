@@ -126,6 +126,10 @@ pub const FORMS: &[(&[Role], &str)] = &[
     ),
     (
         &[Session],
+        "step --run <run> done <step> --answer <question>",
+    ),
+    (
+        &[Session],
         "shared-note --run <run> --name <name> --file <file> [--steps <steps>]",
     ),
     (

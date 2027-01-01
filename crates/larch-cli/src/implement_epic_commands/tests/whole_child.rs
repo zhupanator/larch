@@ -35,7 +35,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     };
     use larch_core::implement_epic::{
         advance::HEADINGS,
-        ci::{CheckState, Conclusion},
+        ci::{Check, CheckState, Conclusion},
         forge::ForgeKind,
         requests::How,
         table::StepState,
@@ -522,6 +522,181 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                 ["start s1.1", "wake s1.2", "wake s1.3", "wake s1.4"]
             );
         }
+    }
+
+    impl Whole {
+        /// A child whose repair the review agreed to while CI ran, which then ended red.
+        /// Its owner has repaired that too, and CI runs at its push: the step's note
+        /// names already what the round before left. This CI ends as `last`, a red one
+        /// at once.
+        fn repaired_after_an_agreement(kind: ForgeKind, last: Conclusion) -> Self {
+            let whole = Self::new(kind);
+            let of = &whole.child;
+            of.found();
+            of.says("codex", &format!("## {ITEM}. repair blocking\n{REPAIR}"));
+            let pr = whole.opened();
+            whole.owner_answers(&whole.on(), &pr);
+            let ends = |end, polls: usize| {
+                let app = names(kind).app;
+                let runs = Check {
+                    state: CheckState::Running,
+                    ..check("test", Conclusion::Success)
+                };
+                let mut polls = vec![vec![runs]; polls];
+                polls.push(vec![check("test", end)]);
+                whole.ci(&pr, end);
+                let forge = &of.looped.world.forge;
+                forge.script_checks(app, &of.head(), polls);
+            };
+            let next = whole.on();
+            let (id, description) = whole.owner.get();
+            whole.host.woken(&next[5..], id, description);
+            let turn = whole.turn();
+            let head = of.pushes(&pr, "fn login() { keep_both() }\n");
+            ends(Conclusion::Failure, 4);
+            let request = said(&turn, "review request ");
+            of.answers(request, &repaired(ITEM, &head)).expect("taken");
+            of.says(
+                "codex",
+                &format!("heads: {head}\n## {ITEM}. done: it is\nnew: 0"),
+            );
+            whole.confirms();
+            whole.hands_back(&pr, "round 1 check");
+
+            let next = whole.on();
+            whole.host.woken(&next[5..], id, description);
+            let turn = whole.turn();
+            let evidence = fs::read_to_string(said(&turn, "review evidence "));
+            let evidence = evidence.expect("the request");
+            let job = evidence.lines().find_map(|it| it.strip_prefix("## job "));
+            let job = job.and_then(|it| it.split(". ").next()).expect("the job");
+            let row = whole.host.run.table().expect("table").steps.remove(0);
+            assert!(row.note.contains("review left review-remainder-2.md:"));
+            let head = of.pushes(&pr, "fn login() { keep_both(); }\n");
+            ends(last, if last == Conclusion::Success { 4 } else { 0 });
+            let request = said(&turn, "review request ");
+            let answer = repaired(&format!("job {job}"), &head);
+            of.answers(request, &answer).expect("taken");
+            let done = format!("heads: {head}\n## job {job}. done: it is\nnew: 0");
+            of.says("codex", &done);
+            whole.confirms();
+            whole.hands_back(&pr, "round 2 check");
+            whole
+        }
+    }
+
+    /// Acceptance 1 of #10632: what larch itself writes into the step's note of what a
+    /// round left wakes nobody, though the note named an earlier round at the push.
+    fn lands_without_another_turn(kind: ForgeKind) {
+        let whole = Whole::repaired_after_an_agreement(kind, Conclusion::Success);
+        let turns = whole.turns();
+        assert_eq!(whole.on(), "judge s1");
+        assert_eq!(whole.state(), StepState::Merged);
+        assert_eq!(whole.turns(), turns);
+    }
+
+    #[test]
+    fn an_agreed_repair_lands_without_another_turn_on_github() {
+        lands_without_another_turn(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_agreed_repair_lands_without_another_turn_on_gitlab() {
+        lands_without_another_turn(ForgeKind::GitLab);
+    }
+
+    /// Acceptance 2 and 3 of #10632: a finding that another step's owner has put into
+    /// the note meanwhile reaches the owner before the landing, by its words.
+    #[test]
+    fn a_finding_in_the_note_reaches_the_owner_first() {
+        let whole = Whole::repaired_after_an_agreement(ForgeKind::GitHub, Conclusion::Success);
+        let found = "s2's owner found: review left the logout open";
+        whole.host.row("s1", |row| {
+            row.note = format!("{} ; {found}", row.note);
+        });
+        let next = whole.on();
+        assert!(next.starts_with("wake s1."), "{next}");
+        let (id, description) = whole.owner.get();
+        whole.host.woken(&next[5..], id, description);
+        let due = format!(
+            "due more first review: the step's note changed since the owner's push: new: {found}"
+        );
+        assert!(whole.turn().contains(&due));
+        assert_eq!(whole.state(), StepState::Review);
+    }
+
+    /// #10640: text that comes into the note while the owner works is told to it with
+    /// its next request, once, and none that a request showed is told again.
+    #[test]
+    fn a_finding_that_comes_in_a_turn_is_told_in_the_next_one() {
+        let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.child.found();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        whole.child.says("codex", &item);
+        let pr = whole.opened();
+        let (id, description) = whole.owner.get();
+        let adds = |whole: &Whole, found: &str| {
+            whole.host.row("s1", |row| {
+                row.note = format!("{} ; {found}", row.note);
+            });
+        };
+        let tells = |turn: &[String], found: &str| turn.iter().any(|line| line.contains(found));
+
+        let (early, late) = ("s2's owner found one", "s3's owner found another");
+        let next = whole.on();
+        adds(&whole, early);
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(turn.contains(&format!("step-note changed: new: {early}")));
+        adds(&whole, late);
+        let asks = Request {
+            id: said(&turn, "review request ").to_owned(),
+            evidence: said(&turn, "review evidence ").into(),
+        };
+        let text = ours(&asks, &item);
+        whole.child.answers(&asks.id, &text).expect("taken");
+        whole.hands_back(&pr, "round 1 check");
+        // What it was shown is kept over the end of a session.
+        assert!(whole.host.next().starts_with("wait"));
+        whole.breaks(2);
+
+        let next = whole.on();
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(tells(&turn, late) && !tells(&turn, early), "{turn:?}");
+        assert_eq!(turn, whole.turn(), "asked again in the same turn");
+        whole.hands_back(&pr, "round 1 check");
+        let next = whole.on();
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(!tells(&turn, late) && !tells(&turn, early), "{turn:?}");
+    }
+
+    /// Such a finding is told beside a red that came at the same time.
+    #[test]
+    fn a_finding_in_the_note_is_told_beside_a_red() {
+        let whole = Whole::repaired_after_an_agreement(ForgeKind::GitHub, Conclusion::Failure);
+        let run = whole.host.run.dir.clone();
+        let found = "s2's owner found: the logout is open";
+        let adds = move || {
+            let run = Run::open(&run).expect("run");
+            let mut table = run.table().expect("table");
+            let row = &mut table.steps[0];
+            if !row.note.contains(found) {
+                row.note = format!("{} ; {found}", row.note);
+                run.save_table(&table).expect("saved");
+            }
+        };
+        let forge = &whole.child.looped.world.forge;
+        let hook = CallHook(Box::new(adds));
+        (forge.state().before).insert("post_comment".to_owned(), hook);
+        let next = whole.on();
+        let (id, description) = whole.owner.get();
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(turn.iter().any(|line| line.starts_with("due red at ")));
+        let told = |line: &String| line.starts_with("due more ") && line.ends_with(found);
+        assert!(turn.iter().any(told));
     }
 
     /// Acceptance 2: where the session breaks off in a round or in the landing, the

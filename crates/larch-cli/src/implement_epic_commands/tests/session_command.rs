@@ -29,7 +29,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
         phases::Phase,
-        requests::{How, owner_of},
+        requests::{Cause, How, owner_of},
         settings::Settings,
         split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -393,8 +393,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             self.started(name, id, description)
         }
 
-        /// Make the call of the start `name` and acknowledge it.
+        /// Make the call of the start `name` and acknowledge it. No agent is asked for
+        /// more without a word on what (#10632).
         pub fn started(&self, name: &str, id: &str, description: &str) -> String {
+            if let Some((step, _)) = name.rsplit_once('.') {
+                let requests = requests_of(&self.step_dir(step)).expect("requests");
+                let due = requests.iter().flat_map(|request| &request.due);
+                let mut more = due.filter(|due| due.cause == Cause::More);
+                assert!(more.all(|due| !due.evidence.is_empty()), "{name}");
+            }
             self.agent(id, description, Says::Working);
             self.after(&["--started", name, "--agent", id])
         }

@@ -1634,9 +1634,12 @@ holds what waits for it until the operator's answer is recorded.
 
 An owner's `transfer.json` and its evidence are claims too. They authorize
 nothing and pass no gate: `advance` compares each PR's state, head and target
-with the forge before and after CI, ends at an owner when the step's note
-changed since the push, runs the ordinary first review, and its
-hand-back goes through `record` and `land` as an owner's does. `advance` starts
+with the forge before and after CI, ends at an owner when the words of the
+step's note changed since the push, runs the ordinary first review, and its
+hand-back goes through `record` and `land` as an owner's does. Words are all of the
+note but larch's own records, each known by its whole form, and a `left:` entry
+only by the step's `left.tsv`. So a person's rule that begins like a record still
+ends it, and the reason names the new text. `advance` starts
 only once the harness's records show that no agent of the step may still act,
 and one lock lets one call work on a step. A drain, a tripped tripwire or a
 `handback.md` changed after its record stops it after each wait, before it

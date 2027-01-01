@@ -91,7 +91,8 @@ pub struct Position {
     /// In exchange 2, the evidence that changed this negotiator's mind.
     pub changed: Option<Evidence>,
     /// Whether each claim that is to be filed, and was marked as perhaps the
-    /// same, is this defect.
+    /// same, is this defect. It may say so of another item too that was marked
+    /// so, by its first claim: that is kept and decides nothing.
     pub same: Vec<Same>,
     /// The defect of an earlier round of an epic's review that this one is.
     pub known: Option<ItemId>,

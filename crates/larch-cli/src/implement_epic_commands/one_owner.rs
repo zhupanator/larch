@@ -9,7 +9,7 @@
 
 use super::{
     Outcome, OwnerTurnArgs, Run, Verb,
-    advancing::beside,
+    advancing::{beside, note_words},
     all_file_names,
     binding::Pace,
     handles::{self, Holder},
@@ -28,19 +28,21 @@ use larch_adapters::remove_file_if_present;
 use larch_core::{
     implement_epic::{
         advance::{TRANSFER_FILE, Transfer, evidence},
-        brief::{NextPhase, Phase, Role, RoundWork},
+        brief::{NEXT_PHASE, NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
         grand_driver::cycle_of,
         handback::remainder::{Left, NOTHING, REST},
+        note_entries::changed,
         one_owner::{Mode, Owner, owed_file, owed_of, owner, still_counts},
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
         settings::Settings,
-        table::{Step, one_line},
+        table::{StateTable, Step, one_line},
         utc_now,
     },
     read_optional_text,
 };
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 pub(super) use larch_core::implement_epic::one_owner::join;
@@ -60,6 +62,65 @@ const WAIT_OF: &str = "owner's wait";
 const HELD: &str = "held.md";
 /// The number of the request whose turn its owner has ended.
 const TURN_OVER: &str = "turn-over";
+
+/// What its owner knows of the step's note.
+const NOTE_KNOWN: &str = "note-known.json";
+
+/// The words of a step's note that its owner has: a text that no request showed it
+/// is never taken for known.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NoteKnown {
+    /// Those that it had when its last turn ended, or by its brief.
+    known: String,
+    /// Those that `owner-turn` showed it last.
+    shown: String,
+}
+
+impl NoteKnown {
+    fn of(dir: &Path) -> Result<Option<Self>, String> {
+        let path = dir.join(NOTE_KNOWN);
+        read_optional_text(&path)?
+            .map(|text| serde_json::from_str(&text).map_err(|error| unread(&path, &error)))
+            .transpose()
+    }
+
+    fn keep(&self, dir: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
+        write_atomic(&dir.join(NOTE_KNOWN), &format!("{text}\n"))
+    }
+}
+
+/// Keep that the owner has all that it was shown in the turn that ended.
+fn turn_ended(dir: &Path) -> Result<(), String> {
+    let Some(mut had) = NoteKnown::of(dir)?.filter(|had| had.known != had.shown) else {
+        return Ok(());
+    };
+    had.known.clone_from(&had.shown);
+    had.keep(dir)
+}
+
+/// Keep that the brief of the owner that starts now has the note of `row`.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn briefed(dir: &Path, table: &StateTable, row: &Step) -> Result<(), String> {
+    let words = note_words(dir, table, row)?;
+    NoteKnown {
+        known: words.clone(),
+        shown: words,
+    }
+    .keep(dir)
+}
+
+/// The words of the note of `row` that its owner was shown, at the end of its turn.
+/// Those that came since are new to it.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn shown_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
+    NoteKnown::of(dir)?.map_or_else(|| note_words(dir, table, row), |had| Ok(had.shown))
+}
 
 fn unread(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
@@ -218,6 +279,17 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
         .then(|| Due::new(Cause::Unblocked, vec![own.display().to_string()])))
 }
 
+/// The phase that the last hand-back `more` in the step directory `dir` named.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn next_phase(dir: &Path) -> Result<Option<NextPhase>, String> {
+    let next = read_optional_file(&dir.join(NEXT_PHASE))?;
+    (!next.is_empty())
+        .then(|| NextPhase::parse_file(&next))
+        .transpose()
+}
+
 /// What the step's records say is due where nothing else does: the round its
 /// owner left, by its findings. A red or a conflict of a head that the step's
 /// PRs, at `heads`, have left is none.
@@ -225,10 +297,7 @@ pub(super) fn unblocked(dir: &Path, number: u32) -> Result<Option<Due>, String> 
 /// # Errors
 /// Names a record that can't be read.
 pub(super) fn left_due(dir: &Path, heads: &[String]) -> Result<Option<Due>, String> {
-    let next = read_optional_file(&dir.join("next-phase"))?;
-    let next = (!next.is_empty())
-        .then(|| NextPhase::parse_file(&next))
-        .transpose()?;
+    let next = next_phase(dir)?;
     let (round, work) = match next.as_ref().map(|next| &next.phase) {
         // What the review asks for was owed, and is asked anew at each turn.
         Some(Phase::Round(..)) if next.as_ref().is_some_and(is_of_review) => return Ok(None),
@@ -304,7 +373,10 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     // An older one, recorded again after a break, had its own account.
     let answers = |last: &Request| mtime(&dir.join(&last.expects)) >= last.given;
     let last = last.filter(|last| last.given.is_some() && answers(last));
-    last.map_or(Ok(()), |request| accounted(dir, &request))
+    let Some(last) = last else { return Ok(()) };
+    accounted(dir, &last)?;
+    // Its owner may have written the account itself, and stopped.
+    turn_ended(dir)
 }
 
 /// Keep in `dir` what a hand-back of the step's owner says is `left` of the issue,
@@ -413,6 +485,8 @@ pub(super) fn owner_turn_at(args: &OwnerTurnArgs, pace: &Pace, settings: &Settin
             let text = read_file(file)?;
             evidence(&text).map_err(|why| unread(file, &why))?;
             beside::hand_over(&run, &args.step, &dir, &text)?;
+            // Before the account, by which the hand-back is recorded.
+            turn_ended(&dir)?;
             write_atomic(&dir.join(ACCOUNT), &text)?;
             if let Some(open) = open {
                 write_atomic(&dir.join(TURN_OVER), &format!("{}\n", open.number))?;
@@ -604,8 +678,19 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     lines.extend(due.iter().map(Due::line));
     // What the operator decided stands in the note, which its brief had before.
     let decided = |one: &Due| matches!(one.cause, Cause::Unblocked | Cause::Answered);
+    let words = note_words(dir, &table, row)?;
+    let mut had = NoteKnown::of(dir)?.unwrap_or_else(|| NoteKnown {
+        known: words.clone(),
+        ..NoteKnown::default()
+    });
     if due.iter().any(decided) {
         lines.push(format!("step-note {}", one_line(&row.note)));
+    } else if let Some(what) = changed(&had.known, &words) {
+        // Why `advance` ended may have told it.
+        let told = |one: &Due| one.evidence.iter().any(|it| it.ends_with(&what));
+        if !due.iter().any(told) {
+            lines.push(format!("step-note changed: {what}"));
+        }
     }
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
@@ -653,5 +738,8 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
         lines.extend(beside::asks(run, step, &prs, &EFFECTS)?);
     }
     lines.push(format!("expects {}", dir.join(&open.expects).display()));
+    // Last: a call that failed before showed its owner nothing.
+    had.shown = words;
+    had.keep(dir)?;
     Ok(Outcome::ok(lines))
 }

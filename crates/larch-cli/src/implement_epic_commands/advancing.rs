@@ -35,15 +35,17 @@ use larch_core::implement_epic::{
         ADVANCE_FILE, Advance, End, Ending, Filed, Phase as Part, Standing, TRANSFER_FILE,
         Transfer, handback, standing,
     },
-    brief::{NextPhase, Phase, Role, owner_brief_number},
+    brief::{NEXT_PHASE, NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
     forge::ChangeState,
     handback::{
         Verdict,
         recording::{RecordLine, digest, last_record},
+        remainder::LEFT_TSV,
         short,
     },
+    note_entries::words_of,
     protocol, read_optional,
     requests::{Cause, Due},
     rounds::round_of_any,
@@ -80,7 +82,6 @@ pub(super) const SLOW_FILE: &str = "advance-slow.md";
 /// When `watch` last told of an operation, in the run's directory: apart from
 /// the late owners' `last-wake`, so that neither notice puts off the other.
 const LAST_IDLE: &str = "last-idle";
-const NEXT_PHASE: &str = "next-phase";
 
 /// The record `name` of the step, `None` without one. An empty one is damaged.
 fn kept<T>(
@@ -473,7 +474,7 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         (&name, step, &owner),
         prs,
         args.add.clone(),
-        &row.note,
+        &note_words(dir, &table, row)?,
         &text,
     )?;
     if !protocol::replaces_by_context(run.protocol()?) {
@@ -789,6 +790,16 @@ enum Halt {
     Ends(Ending),
 }
 
+/// How the reason begins where words of the step's note changed.
+const NOTE_CHANGED: &str = "the step's note changed since the owner's push";
+
+/// What others than larch wrote in the note of `row` of `table`, whose directory is
+/// `dir`.
+pub(super) fn note_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
+    let left = read_optional_file(&dir.join(LEFT_TSV))?;
+    Ok(words_of(table, row, &left))
+}
+
 /// An owner that starts at the first review, told why.
 fn again(why: &str) -> Ending {
     Ending::More(format!("first review: {}", one_line(why)))
@@ -838,14 +849,15 @@ impl Operation<'_> {
         }))
     }
 
-    /// The ending when the step's note, which the session puts a new rule in,
-    /// is no longer what it was at the push: what that asks for is an owner's
-    /// to judge.
+    /// The ending when the words of the step's note, which the session puts a new
+    /// rule in, are no longer what they were at the push: what that asks for is an
+    /// owner's to judge. Larch's own records there are nobody's to answer.
     fn ruled(&self) -> Result<Option<Ending>, String> {
         let made = &self.kept.transfer;
         let table = self.run.table()?;
-        let same = made.has_note(&named_step(&table, &made.step)?.note);
-        Ok((!same).then(|| again("the step's note changed since the owner's push")))
+        let now = note_words(self.dir, &table, named_step(&table, &made.step)?)?;
+        let told = |what| again(&format!("{NOTE_CHANGED}: {what}"));
+        Ok(made.changed(&now).map(told))
     }
 
     /// What stops the operation after a wait, before anything is written.

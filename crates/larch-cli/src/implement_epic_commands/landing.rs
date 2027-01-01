@@ -45,6 +45,7 @@ use larch_core::implement_epic::{
     },
     last_line,
     lift::{self, left, lift_settings},
+    note_entries::OWNER_ASKED,
     ops::{Effect, Op, apply, write_heads},
     owed_check, protocol,
     requests::{Cause, Due},
@@ -3096,7 +3097,7 @@ pub(super) fn unchanged_since_asked(why: &str) -> String {
 }
 
 fn asked_note(digest: &str) -> String {
-    format!("owner asked: CI {digest}")
+    format!("{OWNER_ASKED}{digest}")
 }
 
 /// A lift that bypassed the review rules says so in the step's note (#9199),

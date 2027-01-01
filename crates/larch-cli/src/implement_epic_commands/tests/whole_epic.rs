@@ -730,6 +730,16 @@ pub mod whole_epic_tests {
                 let (question, file) = ask.split_once(' ').expect("a file");
                 let request = fs::read_to_string(file).expect("the question");
                 println!("{request}");
+                // The code of a check is not that of the cycle, and is there.
+                let code = format!("code {question} ");
+                let code = turn.iter().find_map(|it| it.strip_prefix(&code));
+                let is_checks = ["@repairs-", "@closing."];
+                let is_checks = is_checks.iter().any(|it| question.starts_with(it));
+                assert_eq!(code.is_some(), is_checks, "{question}: {turn:?}");
+                if let Some(code) = code {
+                    let trees = fs::read_dir(code).expect("the code");
+                    assert_ne!(trees.count(), 0, "{code}");
+                }
                 let answer = self.judged(cycle, question, &request);
                 let file = self.at().join("driver-answer");
                 fs::write(&file, &answer).expect("answer");
@@ -1240,20 +1250,13 @@ pub mod whole_epic_tests {
         if let Some((_, rest)) = at.split_once("/steps/") {
             return rest.split('/').next().unwrap_or_default().to_owned();
         }
-        let trees = stage.ancestors().find(|it| it.ends_with("trees"));
-        let own = trees.and_then(Path::parent).expect("a cycle's folder");
-        // A check keeps its trees one folder further down.
-        let own = if own.ends_with("frozen") {
-            own.parent().expect("a check's folder")
-        } else {
-            own
-        };
-        let name = own.file_name().expect("a name").to_string_lossy();
-        let Some(cycle) = name.strip_prefix("cycle-") else {
-            return name.split('.').next().expect("a name").to_owned();
-        };
-        let round = (1..9).rfind(|it| own.join(format!("round-{it}")).is_dir());
-        format!("{cycle}-{}", round.unwrap_or(1))
+        let (_, of) = at.split_once("/epic-trees/").expect("a cycle's trees");
+        let name = of.split('/').next().expect("a name");
+        name.strip_prefix("cycle-").map_or_else(
+            || name.split('.').next().expect("a name").to_owned(),
+            // A cycle has one round.
+            |cycle| format!("{cycle}-1"),
+        )
     }
 
     /// The names of the items that `text` asks about, each once.

@@ -1144,7 +1144,7 @@ fn builtins(
             "note_line",
             format!(
                 "**The step's note**: {}{context_line}",
-                brief::note_text(note)
+                brief::note_text(&withheld_words::told_note(note))
             ),
         ),
         ("context_line", context_line),
@@ -2872,7 +2872,7 @@ fn settle_after(
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted) {
-            let text = format!("{reference} withdrawn: {}", one_line(why));
+            let text = waiting::withdrawn(reference, &one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {
                 step,

@@ -854,11 +854,15 @@ be read, so it tells nobody which of the two it is.
 A withheld text of the state or the continuation leaves a mark with an id. The
 id is a digest keyed by the run's `words.key`, a random key with mode `0600`
 that never leaves the run directory, so the id can't be used to test a guess at
-the text. The words stay in the run's own files alone. One of them,
+the text. The words stay in files of this machine's user alone. One of them,
 `as-published.json` (mode `0600`), holds the state and the continuation without
 marks as the run last published them, and those of a write under way. It is
-written durably before the epic is, is replaced by the next checkpoint, goes
-with the run directory, and is in no archive, brief or transfer. A session puts
+written durably before the epic is, is replaced by the next checkpoint, and is in
+no archive, brief or transfer. Under protocol 2 it is in the run directory and
+goes with it. Under protocol 3 it is in
+[the epic's lasting folder](../implement-epic.md#what-outlasts-the-loops-folder)
+(mode `0700`), so that a new loop has the words, and goes with the records of the
+final review. A session puts
 words back only when the epic holds exactly what that file says was published,
 so a mark moved elsewhere gives nothing. The owner is
 `crates/larch-core/src/implement_epic/withheld_words.rs`; who can read what is
@@ -897,9 +901,12 @@ clone is judged and saved is in [Clones](../implement-epic.md#clones).
 ## The snapshot of an epic
 
 `epic-snapshot` and the driver's map keep what a review of a whole epic reads in the
-folder `epic-review` of the loop, under the run's scratch root (#9562): clones of
-each project, patches, and the texts of the epic, its children and the issues that
-they name. A private project's code and text are there beside those of a project
+folder `epic-review` of
+[the epic's lasting folder](../implement-epic.md#what-outlasts-the-loops-folder),
+in larch's state directory (#9562, #10677): patches, and the texts of the epic, its
+children and the issues that they name. Beside them are the reviewers'
+conversations, the findings, also the private ones, and the checks of the repairs.
+The clones of each project are in the loop's folder, under the run's scratch root. A private project's code and text are there beside those of a project
 that others can read.
 
 - **Where it may go.** To the reviewers of this epic, on this machine, and nowhere
@@ -911,10 +918,15 @@ that others can read.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.
-- **How long it stays.** Like the rest of the loop's folder, until the scratch root
-  is cleared.
+- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. As with all
+  session-private state, another process of the same user can read it.
+- **How long it stays.** The clones go when the scratch root is cleared. The rest
+  stays for 30 days after the epic is done, and then the next `loop-end` of any epic
+  on the machine removes it. That of an epic which stays open stays until
+  the user deletes it.
 
-The owner is `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs`. The
+The owners are `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs` and,
+for the place, `lasting.rs` beside it. The
 contract is in
 [The epic's snapshot and map](../implement-epic.md#the-epics-snapshot-and-map).
 

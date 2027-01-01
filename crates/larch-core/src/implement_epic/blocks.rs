@@ -403,6 +403,14 @@ pub fn later_session(
         .max_by(|left, right| left.1.cmp(&right.1))
 }
 
+/// The session among `keys` that was at work at `time`: the last that had started.
+#[must_use]
+pub fn session_at<'a>(keys: &'a [String], time: &str) -> Option<&'a str> {
+    let started = keys.iter().filter_map(|key| Some((key_started(key)?, key)));
+    let before = started.filter(|(started, _)| started.as_str() <= time);
+    before.max().map(|(_, key)| key.as_str())
+}
+
 /// The protocol a `state` block's records were written under: its first line
 /// past any hidden marker line, `Protocol: <n>`, or 1 without one.
 ///

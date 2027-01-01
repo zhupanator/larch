@@ -1,7 +1,7 @@
 //! The driver of an epic's final review (#9563), started, asked and recorded by
 //! the `session` command, with the review's calls played by the test.
 #[cfg(test)]
-mod grand_driver_tests {
+pub(super) mod grand_driver_tests {
     use super::super::{
         left_jobs::left_jobs_tests::processes,
         recovering::recovering_tests::Says,
@@ -15,7 +15,7 @@ mod grand_driver_tests {
             bindings::set_test_processes,
             checkpoint::step_logs,
             epic_driver::{dir, handed_back, keep, position, review_at, standing, turn_at},
-            epic_snapshot::folder,
+            epic_snapshot::{folder, trees},
             handles::{Holder, expand, make},
             looping::record_answer,
             one_owner::keep_mode,
@@ -46,7 +46,12 @@ mod grand_driver_tests {
             subject::{Assignment, Digest, Party},
         },
     };
-    use std::{ffi::OsString, fs, path::Path, sync::Mutex};
+    use std::{
+        ffi::OsString,
+        fs,
+        path::{Path, PathBuf},
+        sync::Mutex,
+    };
 
     const KEY: &str = "@cycle-1";
     const FIRST: &str = "@cycle-1:grand-review-1";
@@ -82,10 +87,28 @@ mod grand_driver_tests {
         (host, snapshot, id)
     }
 
-    fn freeze(host: &Host) -> (Snapshot, Digest) {
+    /// The frozen first cycle of `host`, its tree where the loop has those.
+    fn froze(host: &Host) -> (Snapshot, Digest) {
         let all = folder(&host.run);
-        let (snapshot, id) = frozen(&all);
-        let cycle = all.join("cycle-1");
+        let made = frozen(&all);
+        let trees = trees_of(host);
+        fs::create_dir_all(trees.parent().expect("a folder")).expect("folder");
+        fs::rename(all.join("cycle-1/trees"), &trees).expect("trees");
+        for pinned in &made.0.revisions {
+            let git = trees.join(pinned.tree()).join(".git");
+            fs::create_dir_all(&git).expect("a repository");
+            fs::write(git.join("HEAD"), format!("{}\n", pinned.head)).expect("its head");
+        }
+        made
+    }
+
+    fn trees_of(host: &Host) -> PathBuf {
+        trees(&host.run, &folder(&host.run).join("cycle-1"))
+    }
+
+    pub fn freeze(host: &Host) -> (Snapshot, Digest) {
+        let (snapshot, id) = froze(host);
+        let cycle = folder(&host.run).join("cycle-1");
         fs::write(cycle.join("snapshot.json"), write(&snapshot).expect("text")).expect("snapshot");
         fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
         (snapshot, id)
@@ -521,7 +544,7 @@ mod grand_driver_tests {
         host.run.save_table(&old).expect("table");
         let all = folder(&host.run);
         fs::remove_dir_all(all.join("repairs")).expect("gone");
-        renamed_from(&all, "old/app");
+        renamed_from(&host, "old/app");
         let issues = || {
             let state = host.looped.world.forge.state();
             state.issues.len()
@@ -545,7 +568,7 @@ mod grand_driver_tests {
     }
 
     /// The record that `from` is `a/app` now, for the loop of the review in `all`.
-    fn renamed_from(all: &Path, from: &str) {
+    fn renamed_from(host: &Host, from: &str) {
         let one = Relocation {
             dir: "x".to_owned(),
             from: from.to_owned(),
@@ -553,8 +576,7 @@ mod grand_driver_tests {
             id: 7,
             done: true,
         };
-        let shared = all.parent().expect("the loop");
-        fs::write(shared.join(RELOCATIONS), one.line()).expect("record");
+        fs::write(host.looped.dir().join(RELOCATIONS), one.line()).expect("record");
     }
 
     /// A question whose ground has changed is asked anew, and its new answer counts.
@@ -666,22 +688,22 @@ mod grand_driver_tests {
     fn a_renamed_epic_goes_on_with_its_round() {
         let host = at(ForgeKind::GitHub, Phase::GrandReview, 1);
         let all = folder(&host.run);
-        let (now, _) = frozen(&all);
+        let (now, _) = froze(&host);
         let back = [("a/app".to_owned(), "old/app".to_owned())];
         let then: Snapshot = renamed(&now, &back).expect("older");
         let id = Digest::of(&write(&then).expect("text"));
         let cycle = all.join("cycle-1");
         fs::write(cycle.join("snapshot.json"), write(&then).expect("text")).expect("snapshot");
         fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
-        let trees = [tree_name("a/app", ""), tree_name("old/app", "")];
+        let names = [tree_name("a/app", ""), tree_name("old/app", "")];
         let to_judge = cycle.join("to-judge.json");
         let older = |text: String| {
-            let text = text.replace(&trees[0], &trees[1]);
+            let text = text.replace(&names[0], &names[1]);
             text.replace("a/app", "old/app")
         };
         let open = serde_json::to_string(&Judged::open(&then, &id)).expect("questions");
         fs::write(&to_judge, open).expect("questions");
-        for tree in fs::read_dir(cycle.join("trees")).expect("trees") {
+        for tree in fs::read_dir(trees_of(&host)).expect("trees") {
             let tree = tree.expect("tree").path();
             let name = older(
                 tree.file_name()
@@ -691,7 +713,7 @@ mod grand_driver_tests {
             );
             fs::rename(&tree, tree.with_file_name(name)).expect("renamed");
         }
-        renamed_from(&all, "old/app");
+        renamed_from(&host, "old/app");
 
         assert_eq!(host.next(), "wait -");
         assert_eq!(reviews(&host), ["asked map"]);

@@ -598,6 +598,22 @@ pub fn for_everyone(
     shown.collect()
 }
 
+/// `files` of a review that is kept private: each is only named, but for those for which
+/// `silent` holds, as with [`for_everyone`].
+#[must_use]
+pub fn named_alone(files: Vec<Posted>, silent: &dyn Fn(&Posted) -> bool) -> Vec<Posted> {
+    let shown = files.into_iter().map(|file| {
+        if silent(&file) {
+            return file;
+        }
+        Posted {
+            name: format!("{WITHHELD}{}", file.name),
+            text: "[]\n".to_owned(),
+        }
+    });
+    shown.collect()
+}
+
 /// Every text in `value`, but for the names of reviews and commits.
 fn said_in(value: &Value, said: &mut Vec<String>) {
     match value {

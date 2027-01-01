@@ -14,12 +14,13 @@ use super::{
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
-    epic_snapshot::{self, TREES, clones, left_by, mapped, tree},
+    epic_snapshot::{self, TREES, clones, left_by, mapped, named_by, tree},
     fell_short,
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
     programs::programs,
-    progress, read_optional_file, relocating, repair_children,
+    progress, read_optional_file, relocating,
+    repair_children::{self, is_kept_private},
     review_cli::ReviewClone,
     review_first::child_inputs::description,
     write_atomic,
@@ -39,7 +40,7 @@ use larch_core::{
     implement_epic::{
         epic_check::{Owed, Subject},
         epic_snapshot::{
-            Carried, Change, Pinned, Snapshot, TreePath, carried_by,
+            Carried, Change, Pinned, Snapshot, TreePath, kept_private,
             map::{Interface, Map},
             renamed,
         },
@@ -356,17 +357,23 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
         }
         disagreements.extend(one.disagreements()?);
     }
-    let open = known.review().harms().into_iter().map(|harm| Open {
-        item: harm.defect,
-        severity: harm.severity,
-        why: harm.why,
+    let open = known.review().harms().into_iter().map(|harm| {
+        Ok(Open {
+            item: if harm.private {
+                kept_private(&harm.defect)?
+            } else {
+                harm.defect
+            },
+            severity: harm.severity,
+            why: harm.why,
+        })
     });
     Ok(Left {
         place: place.ok_or_else(|| format!("cycle {cycle} has no round"))?,
         revisions: snapshot.revisions.iter().map(Pinned::revision).collect(),
         repairs: Vec::new(),
         disagreements,
-        open: open.collect(),
+        open: open.collect::<Result<_, String>>()?,
         gaps: Vec::new(),
     })
 }
@@ -555,6 +562,7 @@ impl Known {
             prs: late.to_vec(),
             left: Vec::new(),
             described: BTreeMap::new(),
+            kept: false,
             place,
         };
         let landed = landings(run)?;
@@ -568,6 +576,7 @@ impl Known {
                 works.push((step.as_str(), pr.as_str()));
             }
             subject.left = left(run, &self.table, &landed, &works)?;
+            subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
             subject.described = described(run, &subject.prs)?;
             return Ok(subject);
         };
@@ -595,10 +604,14 @@ impl Known {
                     step: step.name.clone(),
                 }
             }));
+            let private = with_forge(&run.epic(), async |forge, _| {
+                is_kept_private(forge, (&run.epic(), Some(run)), (&self.table, step)).await
+            })?;
             subject.repairs.push(Repaired {
                 step: step.name.clone(),
                 prs,
                 boundaries: changed,
+                private,
             });
         }
         let works = subject.repairs.iter();
@@ -616,6 +629,22 @@ impl Known {
     }
 }
 
+/// Whether the review of one of `steps` is kept on this machine.
+pub(super) fn is_any_kept<'a>(
+    run: &Run,
+    steps: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, String> {
+    let (table, epic) = (run.table()?, run.epic());
+    with_forge(&epic, async |forge, _| {
+        for step in steps.into_iter().filter_map(|it| table.get(it)) {
+            if is_kept_private(forge, (&epic, Some(run)), (&table, step)).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 /// What the reviews left of the steps in `works`, each with its PRs.
 pub(super) fn left(
     run: &Run,
@@ -623,18 +652,19 @@ pub(super) fn left(
     landed: &Landed,
     works: &[(&str, &str)],
 ) -> Result<Vec<Carried>, String> {
-    let mut all = Vec::new();
-    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
-        all.extend(carried_by(landing)?);
-    }
     let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
-    all.extend(with_forge(&run.epic(), async |forge, _| {
+    let rest = with_forge(&run.epic(), async |forge, _| {
         let mut rest = Vec::new();
         for step in steps.into_iter().filter_map(|it| table.get(it)) {
             rest.extend(left_by(forge, run, step).await?);
         }
         Ok(rest)
-    })?);
+    })?;
+    let mut all = Vec::new();
+    for landing in works.iter().filter_map(|(_, pr)| landed.get(pr)) {
+        all.extend(named_by(run, landing)?);
+    }
+    all.extend(rest);
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));

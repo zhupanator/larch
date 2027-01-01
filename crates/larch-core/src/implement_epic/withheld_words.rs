@@ -13,7 +13,7 @@ use super::{
     capped, closing,
     cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
     elsewhere, is_token,
-    landed::Landed,
+    landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
     records::parse_anomalies,
     reports::SkillSteps,
@@ -58,6 +58,8 @@ pub struct Hidden {
     shown: BTreeSet<String>,
     /// The projects, issues and PRs that they can't all read.
     closed: BTreeSet<String>,
+    /// The steps whose landings are told as those in a closed project are.
+    private: BTreeSet<String>,
 }
 
 impl Hidden {
@@ -84,6 +86,14 @@ impl Hidden {
             }
         }
         hidden
+    }
+
+    /// The same where each of `steps` repairs a finding that is kept private.
+    #[must_use]
+    pub fn with_private(mut self, steps: BTreeSet<String>) -> Self {
+        self.any |= !steps.is_empty();
+        self.private = steps;
+        self
     }
 
     /// Whether any words are withheld, and so the whole session's.
@@ -304,14 +314,20 @@ pub fn published(state: &DurableState, hidden: &Hidden, marks: &Marks) -> Durabl
     shown
 }
 
-/// What `landed` says of a closed project, without the names of its branches
-/// and the digests of its texts. One branch has one name in all of the tables.
+/// What `landed` says of a closed project or of a private step, without the names of
+/// the branches and the digests of the texts. One branch has one name in all of the tables.
 fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
+    let private = |it: &&Landing| hidden.private.contains(&it.step);
+    let private = landed.landings.iter().filter(private);
+    let private: BTreeSet<(String, String)> = private
+        .map(|it| (it.project().to_owned(), it.branch.clone()))
+        .collect();
     let withhold = |project: &str, branch: &mut String| {
+        let of = (project.to_owned(), branch.clone());
         let plain = PLAIN_BRANCHES.contains(&branch.as_str())
             || matches!(branch.as_str(), "" | "-")
             || is_branch(branch);
-        if hidden.closed.contains(project) && !plain {
+        if (hidden.closed.contains(project) || private.contains(&of)) && !plain {
             *branch = format!("{BRANCH}{}", marks.id(branch));
         }
     };
@@ -321,7 +337,7 @@ fn withhold_landed(landed: &mut Landed, hidden: &Hidden, marks: &Marks) {
     for landing in &mut landed.landings {
         let project = landing.project().to_owned();
         withhold(&project, &mut landing.branch);
-        if hidden.closed.contains(&project) {
+        if hidden.closed.contains(&project) || hidden.private.contains(&landing.step) {
             landing.text = None;
             landing.paths.names = None;
             "-".clone_into(&mut landing.paths.digest);
@@ -648,7 +664,7 @@ mod tests {
     use super::*;
     use crate::implement_epic::{
         blocks::render_state_for,
-        landed::{How, Landing, Paths, Sure, Target},
+        landed::{How, Paths, Sure, Target},
         reports::HANDBACK_COLUMNS,
         shared_notes::define,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -704,6 +720,36 @@ mod tests {
             }],
             later: Vec::new(),
         }
+    }
+
+    /// In a project that all can read, what a private step landed is told as in a closed
+    /// one, and another step's landing whole.
+    #[test]
+    fn the_landing_of_a_private_step_names_no_path() {
+        let mut whole = landed();
+        let mut other = whole.landings[0].clone();
+        (other.pr, other.step) = ("o/lib!5".to_owned(), "s2".to_owned());
+        other.branch = "main".to_owned();
+        whole.landings.push(other);
+        for landing in &mut whole.landings {
+            landing.paths.names = Some(vec!["src/door.rs".to_owned()]);
+        }
+        let state = DurableState {
+            landed: Some(whole.clone()),
+            ..DurableState::default()
+        };
+        let steps = [("s1", Some(false)), ("s2", Some(true))];
+        let hidden = Hidden::of(steps, BTreeSet::new());
+        let hidden = hidden.with_private(["s1".to_owned()].into());
+        let shown = published(&state, &hidden, &marks()).landed.expect("landed");
+        let [one, two] = shown.landings.as_slice() else {
+            panic!("{:?}", shown.landings);
+        };
+        assert_eq!((&one.paths.names, &one.text), (&None, &None));
+        assert!(one.paths.digest == "-" && is_branch(&one.branch), "{one:?}");
+        assert_eq!(shown.targets[0].branch, one.branch);
+        assert_eq!(two, &whole.landings[1]);
+        assert_eq!(shown.targets[1..], whole.targets[1..]);
     }
 
     /// `note` with each mark as `*`.

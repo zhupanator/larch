@@ -12,11 +12,12 @@ use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
     implement_epic::{
         epic_check::{Confirmed, confirmed},
-        epic_snapshot::renamed,
+        epic_snapshot::{kept_private, renamed},
         fell_short,
         going_on::Verified,
         grand_review::{
-            Finding, Findings, FindingsId, back, earlier, findings, keep_open, named, projects,
+            Finding, Findings, FindingsId, back, earlier, findings, keep_open, named, private_item,
+            projects,
         },
     },
     review_engine::{
@@ -183,6 +184,8 @@ pub struct Past {
     pub settlement: Settlement,
     pub claims: Inventory,
     given: Vec<Given>,
+    /// The earlier defects that its discussion was shown.
+    pub shown: Vec<Earlier>,
     pub verified: Option<Verified>,
     /// The earlier defects that it raised again.
     pub back: BTreeMap<ItemId, bool>,
@@ -192,7 +195,8 @@ pub struct Past {
 }
 
 impl Past {
-    /// Its standing disagreements, their texts in full.
+    /// Its standing disagreements, their texts in full. The name of one that is private
+    /// says so.
     ///
     /// # Errors
     /// A text that is gone.
@@ -202,7 +206,23 @@ impl Past {
             inventory: &self.claims,
             positions: &positions,
         };
-        disagreements(&self.settlement, &sources)
+        let mut all = disagreements(&self.settlement, &sources)?;
+        for one in &mut all {
+            let mut items = self.settlement.items.iter();
+            let Some(item) = items.find(|it| it.id == one.item) else {
+                continue;
+            };
+            let found = self.findings.iter().flat_map(|it| &it.findings);
+            // Another item of the round can be the same defect, and have the finding.
+            let first = item.known.as_ref().unwrap_or(&item.id);
+            let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
+            if found.any(|it| it.private)
+                || private_item(item, (&self.settlement, &sources), &self.shown)?
+            {
+                one.item = kept_private(&one.item)?;
+            }
+        }
+        Ok(all)
     }
 }
 
@@ -260,6 +280,7 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
             settlement,
             claims,
             given,
+            shown: renamed(&held.discussion.earlier, moves)?,
             verified,
             back,
             findings: own,

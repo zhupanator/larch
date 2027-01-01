@@ -34,6 +34,10 @@ const MARK: &str = "<!-- implement-epic:repairs ";
 const WAITS: &str = "<!-- implement-epic:repair-waits ";
 const COUNT: &str = "Findings to repair: ";
 const WHERE: &str = "## Where";
+/// What an issue says in place of its places, where one of its findings is private.
+const PLACES_KEPT: &str = "Kept private.";
+/// What an issue says in place of a private finding's text.
+const TEXT_KEPT: &str = "This finding is private. The run gives its text to the owner of this child alone. Say nothing of it in a public place.";
 /// The bytes of findings that an issue has room for beside its other text.
 const ROOM: usize = 50_000;
 /// The least room in which a finding can still be told.
@@ -52,6 +56,29 @@ fn names<'a>(findings: impl IntoIterator<Item = &'a Reference>) -> String {
 #[must_use]
 pub fn noted(note: &str, findings: &[Reference]) -> String {
     with_note(note, &format!("{ENTRY}{}", names(findings)))
+}
+
+/// The note of `step`, whose saved row is `saved`, with each entry of [`noted`] in that one.
+///
+/// A note is free text, and what a step repairs stays true. An entry tells of the
+/// findings of its issue's project, so it ends where the step's issue is in another.
+#[must_use]
+pub fn kept(saved: Option<&Step>, step: &Step) -> String {
+    let project = |it: &Step| it.issue.as_deref().and_then(project_of).map(str::to_owned);
+    let saved = saved.filter(|it| project(it) == project(step));
+    let entries = saved.into_iter().flat_map(|it| note_parts(&it.note));
+    (entries.filter(|it| is_entry(it)))
+        .fold(step.note.clone(), |text, entry| with_note(&text, entry))
+}
+
+/// How the name of a file begins that keeps something of a private finding on this
+/// machine, for the owner of the step in whose directory it is.
+pub const PRIVATE_FILE: &str = "private-";
+
+/// The name of the private file about `what`.
+#[must_use]
+pub fn private_file(what: &str) -> String {
+    format!("{PRIVATE_FILE}{what}.md")
 }
 
 /// Whether `part` of a note is one of [`noted`], and nothing else.
@@ -481,7 +508,7 @@ impl Repaired<'_> {
             text.push_str("\nThe findings are cut to fit, where `…` stands at their end. The epic's review has them whole.\n");
         }
         if private {
-            let _ = writeln!(text, "\n{WHERE}\n\nKept private.");
+            let _ = writeln!(text, "\n{WHERE}\n\n{PLACES_KEPT}");
         } else if !self.group.changes.is_empty() {
             let _ = write!(text, "\n{WHERE}\n\n");
             for lines in &self.group.changes {
@@ -503,13 +530,21 @@ fn redacted(text: &str) -> Result<String, String> {
     redact_issue_text_outbound(text).map_err(|error| error.to_string())
 }
 
+/// Whether the issue with the text `body` keeps back what it is about. One that doesn't
+/// show all of `findings`, those of `epic` that its step repairs, says too little to tell
+/// that it doesn't.
+#[must_use]
+pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference]) -> bool {
+    let shown = marked(body, epic, project);
+    (body.lines()).any(|line| [PLACES_KEPT, TEXT_KEPT].contains(&line.trim_end()))
+        || !findings.iter().all(|it| shown.contains(it))
+}
+
 /// One finding, without its text when it is `withheld`.
 fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
     let heading = format!("### {}, {}", reference.name(), severity(finding.severity));
     let Some(told) = finding.told.as_ref().filter(|_| !withheld) else {
-        return format!(
-            "{heading}\n\nThis finding is private. The run gives its text to the owner of this child alone. Say nothing of it in a public place.\n"
-        );
+        return format!("{heading}\n\n{TEXT_KEPT}\n");
     };
     let due = &told.due;
     let title = told.title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -555,7 +590,7 @@ fn private_text(reference: &Reference, finding: &Finding) -> Option<(String, Str
         block(reference, finding, false),
         cited(&told.due.proof)
     );
-    Some((format!("private-{}.md", reference.name()), text))
+    Some((private_file(&reference.name()), text))
 }
 
 /// The step with its issue, PRs and state.

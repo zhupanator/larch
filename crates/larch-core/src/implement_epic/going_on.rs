@@ -69,6 +69,9 @@ pub struct Repaired {
     /// changed, or why nobody can tell: see [`boundaries`]. A checker's words are
     /// among them, so they stay on this machine.
     pub boundaries: Vec<String>,
+    /// A finding that it repairs is kept private, so what a check says of it is too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Whether a finding's own condition holds.
@@ -577,6 +580,11 @@ impl Review<'_> {
                 verdicts.insert((finding.known_as(), &one.finding.project), one);
             }
         }
+        let repairs = self.verified.iter().flat_map(|it| &it.repairs);
+        let private_steps: BTreeSet<&str> = repairs
+            .filter(|it| it.private)
+            .map(|it| it.step.as_str())
+            .collect();
         // What the resolution did about a harm is in its own record.
         let of_a_cycle = |it: &&Findings| !matches!(it.place.unit, Unit::Resolution { .. });
         let mut records: Vec<&Findings> = self.findings.iter().filter(of_a_cycle).collect();
@@ -607,7 +615,9 @@ impl Review<'_> {
                 None => "nobody has repaired it".to_owned(),
             };
             // A checker's reason was never told as a finding's text is.
-            let private = finding.private || is_private(&why, []);
+            let private = finding.private
+                || verdict.is_some_and(|it| private_steps.contains(it.step.as_str()))
+                || is_private(&why, []);
             if let Some(known) = harms.iter_mut().find(|it| it.defect == *defect) {
                 known.severity = known.severity.max(finding.severity);
                 known.private |= private;

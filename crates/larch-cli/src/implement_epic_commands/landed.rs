@@ -20,7 +20,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     blocks::DurableState,
-    epic_snapshot::{Change, Gathered, carried_by},
+    epic_snapshot::{Change, Gathered},
     forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
     identity::{ObjectSource, Target, head_ref},
     landed::{self, Landed, Landing, Merged, Sure},
@@ -340,7 +340,7 @@ pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
         let (_, failed) = add(&mut landed, &mut places, &works);
         run.write(LANDED, &landed.render())?;
         let lines: Vec<String> = failed.iter().map(|(pr, why)| owes(pr, why)).collect();
-        Ok((lines, brought(&landed, &table, &mut places, &works)))
+        Ok((lines, brought(run, (&landed, &table), &mut places, &works)))
     })?;
     let (owing, brought) = recorded;
     lines.extend(owing);
@@ -362,8 +362,8 @@ pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
 /// # Errors
 /// One that can't be read.
 fn brought(
-    landed: &Landed,
-    table: &StateTable,
+    run: &Run,
+    (landed, table): (&Landed, &StateTable),
     places: &mut Places,
     works: &[&Work],
 ) -> Result<Gathered, String> {
@@ -383,7 +383,7 @@ fn brought(
         };
         all.changes
             .push(change.map_err(|why| format!("{}: {why}", landing.pr))?);
-        all.carried.extend(carried_by(landing)?);
+        all.carried.extend(epic_snapshot::named_by(run, landing)?);
     }
     Ok(all)
 }

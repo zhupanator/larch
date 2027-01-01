@@ -11,6 +11,7 @@ use super::{
     named_step, one_owner, posting, read_file, read_optional_file,
     recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
+    repair_children::is_kept_private,
     replying::{modified, newest_owner, newest_owner_of, open_fixers},
     review_cli::sorting::UNCERTAIN_EXIT,
     review_first::{
@@ -970,6 +971,13 @@ impl Operation<'_> {
     /// Post the findings of `round`, then the fix is an owner's.
     fn post(&self, round: u32, file: &str) -> Ending {
         let made = &self.kept.transfer;
+        // The file of a step that repairs a private finding stays here, and its owner
+        // reads it here.
+        match self.stays_here() {
+            Ok(true) => return Ending::More(format!("round {round} fix")),
+            Ok(false) => {}
+            Err(why) => return asked(&why).unwrap_or_else(|| unposted(round, file, &why)),
+        }
         let posted = round_files::round_post(&RoundPostArgs {
             run: self.run.dir.clone(),
             step: made.step.clone(),
@@ -989,6 +997,14 @@ impl Operation<'_> {
             }
             Err(why) => asked(&why).unwrap_or_else(|| unposted(round, file, &why)),
         }
+    }
+
+    fn stays_here(&self) -> Result<bool, String> {
+        let (table, epic) = (self.run.table()?, self.run.epic());
+        let step = named_step(&table, &self.kept.transfer.step)?;
+        with_forge(&epic, async |forge, _| {
+            is_kept_private(forge, (&epic, Some(self.run)), (&table, step)).await
+        })
     }
 
     /// The first review, by the same command an owner runs.

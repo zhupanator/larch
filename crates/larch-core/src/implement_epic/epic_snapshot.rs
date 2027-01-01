@@ -1210,7 +1210,14 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
             let as_read = |key: &str| {
                 matches!(
                     key,
-                    "title" | "body" | "url" | "why" | "text" | "branch" | "description"
+                    "title"
+                        | "body"
+                        | "url"
+                        | "why"
+                        | "text"
+                        | "branch"
+                        | "description"
+                        | "messages"
                 ) || matches!(key, "requirement" | "reason" | "none")
                     || is_interface && key == "name"
             };
@@ -1254,6 +1261,17 @@ pub fn place(epic: &str, cycle: u8) -> Place {
     }
 }
 
+/// What the authors of a landed PR say of it, as it stood at the freeze.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Told {
+    pub pr: String,
+    /// Its title and description.
+    pub description: String,
+    /// The messages of its commits as they landed, or why nobody knows them.
+    pub messages: String,
+}
+
 /// What one cycle of the review of an epic reads. See the module.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1272,6 +1290,10 @@ pub struct Snapshot {
     /// The inventory that [`criteria`] gives of the sources.
     pub criteria: Vec<Criterion>,
     pub later: Vec<LaterEdit>,
+    /// What each landed PR says of itself, also one that an earlier cycle read: it can
+    /// have been edited since. None in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<Told>,
     /// In a later cycle, the interfaces that the last one's map has and that
     /// the changes since touch.
     pub touches: Vec<Interface>,

@@ -41,6 +41,7 @@ pub mod review_engine_grand_tests {
     };
     use larch_test_support::{RunFolder, git};
     use std::{
+        collections::BTreeMap,
         fs,
         path::{Path, PathBuf},
         sync::{Condvar, Mutex},
@@ -392,6 +393,7 @@ pub mod review_engine_grand_tests {
             earlier: Vec::new(),
             left_out: Vec::new(),
             later: Vec::new(),
+            told: Vec::new(),
             touches: Vec::new(),
             missing: Vec::new(),
         }
@@ -1006,7 +1008,7 @@ pub mod review_engine_grand_tests {
             step: Some("s1".to_owned()),
             what: Handed::Named("unread:q3".to_owned()),
         }];
-        let files = material(&snapshot, &map).expect("files");
+        let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
         // #10638: Claude Code can read the texts by these names.

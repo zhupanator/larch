@@ -84,6 +84,10 @@ pub struct Claim {
     /// by this claim. No judge decides it again: it goes to the discussion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub carried: BTreeSet<ItemId>,
+    /// What nobody could examine, where the claim says only that. No judge can
+    /// decide it: it goes to the discussion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<Obligation>,
 }
 
 /// How far the judge's work on an inventory is.
@@ -165,6 +169,8 @@ pub struct Proposal<'a> {
     pub older: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
+    /// As in [`Claim::unseen`].
+    pub unseen: Option<Obligation>,
 }
 
 /// The lines of a finding's text that come behind its failure.
@@ -193,7 +199,7 @@ impl Claim {
     /// Whether a judge decides it.
     #[must_use]
     pub fn is_new(&self) -> bool {
-        self.carried.is_empty()
+        self.carried.is_empty() && self.unseen.is_none()
     }
 
     fn order(&self) -> (&str, u64, &str, String) {
@@ -482,6 +488,7 @@ impl Inventory {
                 from: vec![one.from],
                 older,
                 carried: one.carried,
+                unseen: one.unseen,
             });
         }
         claims.sort_by(|one, other| one.order().cmp(&other.order()));
@@ -742,6 +749,7 @@ mod carried_tests {
                 text: "Actual: the tail is lost",
                 older: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
+                unseen: None,
             });
         Inventory::collect(
             (&place(round), &[revision]),

@@ -536,6 +536,7 @@ pub fn collect_with(
                     .filter(|it| it.call == answer.call && it.finding == at)
                     .map(|it| it.item.clone())
                     .collect(),
+                unseen: None,
             });
         }
     }

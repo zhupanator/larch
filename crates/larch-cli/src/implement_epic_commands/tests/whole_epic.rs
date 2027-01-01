@@ -1085,6 +1085,10 @@ pub mod whole_epic_tests {
         pub unsorted: Vec<&'static str>,
         /// The programs whose every call fails.
         pub away: Vec<&'static str>,
+        /// What no reviewer of the epic can examine, by a word of its line.
+        pub unseen: Option<&'static str>,
+        /// What was handed on is about what a landed PR says of itself: these words.
+        pub told: &'static [&'static str],
         /// The last repair of a child may stay unchecked: its rounds were used up.
         pub unchecked: bool,
         /// What was done so far, and where: the reviewers' calls, the owners' answers
@@ -1173,6 +1177,13 @@ pub mod whole_epic_tests {
             let title = request.lines().find(|it| it.contains(&format!("{item}. ")));
             let is_vital = title.is_some_and(|it| it.contains("Every order"));
             let severity = if is_vital { "critical" } else { "blocking" };
+            if title.is_some_and(|it| it.contains("Nobody could examine")) {
+                let _ = writeln!(
+                    text,
+                    "## {item}. not needed: nobody could examine it\nevidence: code lib/shop.ex:1: nothing here shows it"
+                );
+                continue;
+            }
             // In a child's review the owner alone decides how.
             let way = if item.starts_with('R') {
                 String::new()
@@ -1380,6 +1391,14 @@ pub mod whole_epic_tests {
             body += "## Examined\n";
             for line in owed.lines() {
                 if let Some(number) = line.split_once(": ").and_then(|it| it.0.parse::<u8>().ok()) {
+                    if plot.unseen.is_some_and(|it| line.contains(it)) {
+                        let _ = writeln!(body, "{number}: unseen\nno file shows it");
+                        continue;
+                    }
+                    if line.contains("The item `") && !plot.told.is_empty() {
+                        body += &says_of_itself(stage, number, plot.told);
+                        continue;
+                    }
                     let _ = write!(
                         body,
                         "{number}: holds\ncode {tree}lib/shop.ex:1: it is\ntest {tree}lib/shop.ex:2: it is\n"
@@ -1391,6 +1410,20 @@ pub mod whole_epic_tests {
             "{body}read: lib/shop.ex\nfindings: {}",
             found.len()
         ))
+    }
+
+    /// The answer on the item `number`, which asks whether a landed PR says `words`.
+    fn says_of_itself(stage: &Path, number: u8, words: &[&str]) -> String {
+        let dir = stage.join("epic/changes");
+        let files = fs::read_dir(&dir).into_iter().flatten();
+        for one in files.map(|it| it.expect("a file").file_name()) {
+            let name = one.to_string_lossy().into_owned();
+            let text = file(&dir, &name);
+            if name.ends_with(".md") && words.iter().all(|it| text.contains(it)) {
+                return format!("{number}: holds\ncontract epic/changes/{name}:1: it says so\n");
+            }
+        }
+        format!("{number}: unseen\nno file has what the PR says\n")
     }
 
     impl Whole {

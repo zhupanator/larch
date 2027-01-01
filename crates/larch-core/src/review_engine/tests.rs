@@ -91,6 +91,7 @@ mod review_engine_tests {
             from,
             older: None,
             carried: std::collections::BTreeSet::new(),
+            unseen: None,
         }
     }
 

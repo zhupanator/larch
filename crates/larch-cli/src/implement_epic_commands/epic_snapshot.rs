@@ -31,24 +31,24 @@ use larch_core::{
     implement_epic::{
         blocks::without_blocks,
         epic_snapshot::{
-            Carried, Change, Child, Collected, Criterion, Gathered, Grown, LaterEdit, LeftOut,
-            Missing, Pinned, Role, Snapshot, Source, carried_by, carried_from, criteria,
-            found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
+            Carried, Change, Child, Collected, Criterion, Gathered, Grown, Handed, LaterEdit,
+            LeftOut, Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from,
+            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
             map::{Interface, Judged, Map, inventory},
-            named_in, place, renamed, unknown_rest,
+            named_in, place, renamed, tree_name, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
         going_on::Harm,
-        landed::{Landed, LandedGit as _},
+        landed::{Landed, LandedGit as _, Landing},
         lift_carry::CarryGit as _,
         split::bare_title,
         table::{StateTable, Step, StepKind, StepState, project_of},
     },
     is_controlling_epic_title, read_optional_text,
     review_engine::{
-        left::Left,
+        left::{Gap, Left},
         record::{self, Record},
-        subject::{Commit, Digest, Place, Unit},
+        subject::{Commit, Digest, Obligation, Place, Unit},
     },
 };
 use std::{
@@ -381,6 +381,19 @@ pub(super) fn snapshot_verb(args: &EpicSnapshotArgs) -> Verb {
         epic: &epic,
     };
     let checked = records.verified(args.cycle.saturating_sub(1))?;
+    // An item that nobody could examine goes on as it was, with its facts.
+    for item in &mut left {
+        if let Handed::Gap(Gap {
+            what: Some(Obligation::Carried(id)),
+            ..
+        }) = &item.what
+            && let Some(known) = earlier
+                .last()
+                .and_then(|it| it.gathered.carried.iter().find(|it| it.id == *id))
+        {
+            *item = known.clone();
+        }
+    }
     // The commits that were read stay those of the cycle.
     let known = known.map(|(snapshot, _)| renamed(&snapshot.revisions, &moves));
     let freeze = Freeze {
@@ -597,6 +610,23 @@ fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
         let _ = writeln!(items, "{}\t{}", item.id, item.text);
     }
     write_atomic(&dir.join("items.tsv"), &items)
+}
+
+/// The messages of the commits that `landing` brought, as the tree `bare` has them.
+fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
+    let all = match (&landing.within, landing.range(), bare) {
+        (Some(outer), ..) => return format!("\n\n# Its commits came with {outer}\n"),
+        (None, Some((before, last)), Some(bare)) => {
+            BareGit::open(bare).and_then(|git| git.messages(before, last))
+        }
+        _ => Err("nobody knows them".to_owned()),
+    };
+    match all {
+        Ok(all) => (all.iter())
+            .map(|(id, text)| format!("\n\n# Commit {id}\n\n{text}\n"))
+            .collect(),
+        Err(why) => format!("\n\n# Its commits can't be read: {why}\n"),
+    }
 }
 
 pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
@@ -900,7 +930,7 @@ impl Freeze<'_> {
     }
 
     /// Whether a landing is one that no earlier cycle read.
-    fn is_new(&self, landing: &larch_core::implement_epic::landed::Landing) -> bool {
+    fn is_new(&self, landing: &Landing) -> bool {
         let mut read = self.earlier.iter().flat_map(|it| &it.gathered.changes);
         // One that was unknown then can be known now.
         !read.any(|it| it.pr == landing.pr && (it.last.is_some() || landing.range().is_none()))
@@ -921,7 +951,7 @@ impl Freeze<'_> {
             sources: std::mem::take(&mut read.sources),
             ..Gathered::default()
         };
-        self.changes(&mut read, &trees, &mut all)?;
+        let told = self.changes(&mut read, &trees, &mut all)?;
         let landed = |step: &Option<String>| {
             let mut changes = all.changes.iter();
             changes.any(|it| Some(&it.step) == step.as_ref())
@@ -954,6 +984,7 @@ impl Freeze<'_> {
             },
             left_out: read.left_out,
             later,
+            told,
             touches: Vec::new(),
             missing: Vec::new(),
         };
@@ -989,14 +1020,37 @@ impl Freeze<'_> {
     }
 
     /// Add to `all` each landing that no earlier cycle read, as the `trees` show
-    /// it.
-    fn changes(&self, read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<(), String> {
+    /// it. Gives what every landed PR says of itself, those of earlier cycles too.
+    fn changes(
+        &self,
+        read: &mut Read,
+        trees: &Trees,
+        all: &mut Gathered,
+    ) -> Result<Vec<Told>, String> {
         let landed = &read.look.landed;
         let late = self.late(landed, &read.revisions, trees)?;
-        for landing in landed.landings.iter().filter(|it| self.is_new(it)) {
+        let mut said = Vec::new();
+        for landing in &landed.landings {
+            let is_new = self.is_new(landing);
             if late.contains(&landing.pr) {
-                let line = format!("later {}: it landed after the freeze", landing.pr);
-                read.lines.push(line);
+                if is_new {
+                    let line = format!("later {}: it landed after the freeze", landing.pr);
+                    read.lines.push(line);
+                }
+                continue;
+            }
+            let tree = tree_name(landing.project(), &landing.branch);
+            said.push(Told {
+                pr: landing.pr.clone(),
+                description: read
+                    .look
+                    .texts
+                    .get(&landing.pr)
+                    .cloned()
+                    .unwrap_or_default(),
+                messages: messages(landing, trees.get(&tree)),
+            });
+            if !is_new {
                 continue;
             }
             let child = child_of(&self.table, &landing.step);
@@ -1024,7 +1078,7 @@ impl Freeze<'_> {
                 ..Gathered::default()
             });
         }
-        Ok(())
+        Ok(said)
     }
 
     /// The commits of others on what the epic landed, that no earlier cycle read.

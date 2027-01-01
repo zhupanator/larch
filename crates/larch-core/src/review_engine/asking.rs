@@ -962,6 +962,13 @@ fn claims(text: &mut String, item: &Kept<'_>) {
                 claim.id
             );
         }
+        if claim.unseen.is_some() {
+            let _ = writeln!(
+                text,
+                "Claim {} says only that nobody could examine this, so it counts as not shown to be met. Look yourself, and take one of three views. `no defect`, with evidence that it is met. A repair, with evidence of a defect that you saw: that nobody could look is none. Or `not needed: nobody could examine it`, with where you looked: then it stays open by its name, and nobody repairs anything for it.\n",
+                claim.id
+            );
+        }
         proposals(text, &format!("Claim {}", claim.id), claim);
     }
     for other in &item.kin {

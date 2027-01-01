@@ -86,6 +86,7 @@ mod told_tests {
                 from: vec![finding("epic-data", at)],
                 older: None,
                 carried: std::collections::BTreeSet::new(),
+                unseen: None,
             });
             let inventory = Inventory {
                 place: at.clone(),

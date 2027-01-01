@@ -850,7 +850,7 @@ impl Job<'_> {
             landed: &asking.inputs.landed,
             criteria: &criteria,
         };
-        let mut material = material(&self.snapshot, &self.map)?;
+        let mut material = material(&self.snapshot, &self.map, &BTreeMap::new())?;
         let frozen = &asking.frozen;
         add_architecture(
             &mut material,

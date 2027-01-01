@@ -182,6 +182,7 @@ pub mod review_engine_child_rounds_tests {
             }],
             older: None,
             carried: std::collections::BTreeSet::new(),
+            unseen: None,
         };
         let group = Group {
             claims: vec![id],

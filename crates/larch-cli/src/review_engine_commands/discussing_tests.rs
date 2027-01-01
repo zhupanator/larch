@@ -102,6 +102,7 @@ mod review_engine_discussing_tests {
                     }],
                     older: None,
                     carried: std::collections::BTreeSet::new(),
+                    unseen: None,
                 })
                 .collect(),
             known: Vec::new(),

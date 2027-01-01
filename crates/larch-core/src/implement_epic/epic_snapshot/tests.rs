@@ -180,6 +180,7 @@ mod epic_snapshot_tests {
             earlier: Vec::new(),
             left_out: Vec::new(),
             later: Vec::new(),
+            told: Vec::new(),
             touches: Vec::new(),
             missing: Vec::new(),
         }

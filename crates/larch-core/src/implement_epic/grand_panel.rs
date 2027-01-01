@@ -18,7 +18,6 @@ use crate::review_engine::{
     claims::{Coverage, Examined, Inventory},
     conversation::{ATTEMPTS, attempt_of},
     examined::Looked,
-    left::Gap,
     localizing::of_an_epic,
     panel::{Level, Panel, ROLES, Role, Specialty},
     record::Record,
@@ -437,25 +436,6 @@ impl Assignments {
         }
         Ok(wave)
     }
-
-    /// What stays unexamined for good, with where it was last looked for.
-    #[must_use]
-    pub fn gaps(&self, answers: &[Answered<'_>]) -> Vec<Gap> {
-        let mut gaps = Vec::new();
-        for reviewer in self.reviewers() {
-            for (what, why, _) in self.left(reviewer, answers) {
-                let mut own = self.waves.iter().rev().flatten();
-                let last = own.find(|it| it.reviewer == *reviewer && it.part.owes.contains(what));
-                gaps.extend(last.map(|it| Gap {
-                    reviewer: reviewer.clone(),
-                    assignment: it.assignment.clone(),
-                    what: Some(what.clone()),
-                    why,
-                }));
-            }
-        }
-        gaps
-    }
 }
 
 /// What each of `answers` says of what it was assigned.
@@ -759,6 +739,7 @@ mod tests {
                     from: Vec::new(),
                     older: None,
                     carried: BTreeSet::new(),
+                    unseen: None,
                 }],
                 known: Vec::new(),
                 sorting: Sorting::Ended {

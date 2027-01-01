@@ -70,6 +70,7 @@ pub mod filing_tests {
             }],
             older: Some("the base has it".to_owned()),
             carried: std::collections::BTreeSet::new(),
+            unseen: None,
         };
         let group = |(number, (.., decision)): (u32, &(&str, &str, Decision))| Group {
             claims: vec![id(number)],

@@ -12,7 +12,7 @@ use super::driving::{
     save, text,
 };
 use super::{
-    grand::{DESCRIPTIONS, make},
+    grand::make,
     keeping::{restored, untaken},
     sorting::Begin,
 };
@@ -23,6 +23,7 @@ use larch_core::review_engine::{
     claims::Inventory,
     conversation::{ATTEMPTS, Launched, Ran, RunsOn},
     discussion::{Discussion, Given, Table},
+    examined::DESCRIPTIONS,
     position::{EXCHANGES, Positions, PositionsId, StandsFor},
     record::{RecordRef, write},
     searching::staged,

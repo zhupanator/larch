@@ -25,12 +25,12 @@ use larch_core::{
         call::CallId,
         claims::Examined,
         evidence::Findings,
-        examined::{Looked, NONE},
+        examined::{DESCRIPTIONS, Looked, NONE},
         left::Gap,
         material::PrChange,
         record::write,
         searching::{Material, StillFails, collect_with, is_architecture, staged},
-        subject::{Digest, EvidenceKind, ItemId, Obligation, Party, Revision},
+        subject::{Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Revision},
     },
 };
 use std::{
@@ -69,11 +69,12 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             }
             Err(held) => return Ok(Discovered::Held(held)),
         }
-        let seen = looked(given.trees, &answers);
+        let seen = looked(given, &answers);
         let own = by_assignment(&plan, &answers, &seen)?;
         let next = plan.next(&own)?;
         if next.is_empty() {
-            missing.extend(plan.gaps(&own));
+            // What an answer couldn't tell holds nobody up: the caller looks at who else
+            // examined it. Only an assignment without an answer does.
             if !missing.is_empty() {
                 return Ok(Discovered::Held(Held::Incomplete(missing)));
             }
@@ -428,16 +429,24 @@ pub fn add_architecture(
 
 /// What each answer says of what it was assigned, where its evidence is in the
 /// frozen trees.
-fn looked(trees: &Path, answers: &[Findings]) -> Vec<Vec<Looked>> {
+fn looked(given: &Discovering<'_>, answers: &[Findings]) -> Vec<Vec<Looked>> {
     let one = |looked: &Looked| {
         let mut looked = looked.clone();
         if let Examined::Yes { evidence } = &looked.result {
-            let mut code = evidence.iter().filter(|it| {
-                matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test) && it.reference != NONE
+            let told = |it: &Evidence| {
+                let (file, _) = it.reference.split_once(':').unwrap_or((&it.reference, ""));
+                given.material.iter().any(|(name, _)| name == file)
+            };
+            let mut wrong = evidence.iter().filter(|it| match it.kind {
+                EvidenceKind::Code | EvidenceKind::Test => {
+                    it.reference != NONE && !is_there(given.trees, &it.reference)
+                }
+                EvidenceKind::Contract => it.reference.starts_with(DESCRIPTIONS) && !told(it),
+                EvidenceKind::Run => false,
             });
-            if let Some(bad) = code.find(|it| !is_there(trees, &it.reference)) {
+            if let Some(bad) = wrong.next() {
                 looked.result = Examined::No {
-                    why: format!("its evidence `{}` is not in the trees", bad.reference),
+                    why: format!("its evidence `{}` is not there", bad.reference),
                 };
             }
         }

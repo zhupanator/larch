@@ -10,9 +10,7 @@ use super::{
     discovering::add_architecture,
     discussing::Held as Discussed,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{
-        Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, description_file, make, material,
-    },
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material},
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
@@ -250,9 +248,7 @@ impl Merged<'_> {
             subject: &of.place.subject,
             unit: &of.place.unit,
         };
-        let mut material = material(self.snapshot, self.map)?;
-        let told = self.described.iter();
-        material.extend(told.map(|(pr, text)| (description_file(pr), text.clone())));
+        let mut material = material(self.snapshot, self.map, self.described)?;
         add_architecture(&mut material, (self.snapshot, self.trees), self.changes)?;
         let checked = match self.checked(of, &keeper, (&material, &known), calls)? {
             Ok(checked) => checked,

@@ -180,7 +180,8 @@ mod review_engine_discovering_tests {
                     Ok(says(call, launch, stage))
                 },
             };
-            let material = material(&self.epic.snapshot, &self.map).expect("material");
+            let material =
+                material(&self.epic.snapshot, &self.map, &BTreeMap::new()).expect("material");
             discover(&Discovering {
                 place: &place,
                 dir: &dir,
@@ -432,11 +433,11 @@ mod review_engine_discovering_tests {
         assert_eq!(of, [("area-1", false), ("gap-1", true)]);
     }
 
-    /// Acceptance 3 and 4: omitted again and again it stays a gap by name, after
-    /// two attempts of the reviewer and two of its stand-in. The specialist that
-    /// examined it fills nothing, and a restart launches nobody.
+    /// Left out again and again it is on record as unseen by name, after two attempts of
+    /// the reviewer and two of its stand-in. The specialist that examined it fills
+    /// nothing, and the search goes on. So does a restart, which launches nobody.
     #[test]
-    fn an_interface_that_is_never_examined_stays_a_gap() {
+    fn an_interface_that_is_never_examined_is_on_record_as_unseen() {
         let panel = Panel::new(200, Vec::new());
         let says = |call: &CallId, _: &Launch, stage: &Path| {
             let generic = call.reviewer.as_str().starts_with("epic-generic");
@@ -447,11 +448,18 @@ mod review_engine_discovering_tests {
             }
             said
         };
-        let gaps = incomplete(panel.goes(&says));
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].what, Some(interface()));
-        assert_eq!(gaps[0].reviewer, party("epic-generic"));
-        assert!(gaps[0].why.contains("not in the trees"), "{}", gaps[0].why);
+        let found = searched(panel.goes(&says));
+        let generic = [party("epic-generic"), party("epic-generic-substitute")];
+        let own = found.coverage.iter().filter(|it| it.what == interface());
+        let own: Vec<_> = own.filter(|it| generic.contains(&it.reviewer)).collect();
+        assert_eq!(own.len(), 4, "{own:?}");
+        let unseen =
+            |it: &&_| matches!(it, Examined::No { why } if why.contains("not in the trees"));
+        assert_eq!(own.iter().map(|it| &it.result).filter(unseen).count(), 3);
+        assert!(
+            !own.iter()
+                .any(|it| matches!(it.result, Examined::Yes { .. }))
+        );
         let mut again = panel.launched();
         again.retain(|it| it.contains(" gap-"));
         let again: Vec<&str> = again
@@ -466,7 +474,7 @@ mod review_engine_discovering_tests {
                 "epic-generic-substitute gap-3"
             ]
         );
-        assert_eq!(incomplete(panel.goes(&nobody)), gaps);
+        assert_eq!(searched(panel.goes(&nobody)), found);
     }
 
     /// An answer whose evidence is nowhere examined nothing.
@@ -481,8 +489,13 @@ mod review_engine_discovering_tests {
                 }
                 said
             };
-            let gaps = incomplete(panel.goes(&says));
-            assert!(gaps[0].why.contains(bad), "{gaps:?}");
+            let found = searched(panel.goes(&says));
+            let own = found.coverage.iter();
+            let own = own.filter(|it| it.reviewer == party("epic-data"));
+            for one in own {
+                let is_no = matches!(&one.result, Examined::No { why } if why.contains(bad));
+                assert!(is_no, "{one:?}");
+            }
             // Two answers, and a specialist has no stand-in.
             let mut own = panel.launched();
             own.retain(|it| it.starts_with("epic-data "));

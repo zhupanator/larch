@@ -3491,11 +3491,17 @@ fn parse_issue_ref(
     Ok(DependencyRef {
         issue_number: required_u64(object, "number", number_context)?,
         issue_id: required_u64(object, "id", id_context)?,
-        open: optional_str(object, "state", limits, state_context)?.and_then(|state| {
-            let open = state.eq_ignore_ascii_case("open");
-            (open || state.eq_ignore_ascii_case("closed")).then_some(open)
-        }),
+        open: optional_str(object, "state", limits, state_context)?
+            .as_deref()
+            .and_then(issue_is_open),
     })
+}
+
+/// Whether a GitHub issue whose answer gives `state` is open. `None` for a state that
+/// larch doesn't know: it is unread, neither open nor closed (#10690).
+pub(super) fn issue_is_open(state: &str) -> Option<bool> {
+    let open = state.eq_ignore_ascii_case("open");
+    (open || state.eq_ignore_ascii_case("closed")).then_some(open)
 }
 
 fn parse_state(raw: &str) -> Result<PullRequestState, GitHubOperationError> {

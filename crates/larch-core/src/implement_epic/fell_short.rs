@@ -6,9 +6,10 @@
 
 use super::{
     epic_snapshot::is_harm,
-    going_on::Verified,
+    going_on::{Repaired, Verified},
     grand_review::{Findings, named},
     sorting::record::is_private,
+    table::project_of,
 };
 use crate::review_engine::{
     claims::Inventory,
@@ -34,13 +35,37 @@ pub struct FellShort {
     pub why: String,
 }
 
+/// What whoever judges next is told of the owner of `step`, which changed nothing.
+#[must_use]
+pub fn disputed(step: &str, evidence: &str) -> String {
+    format!(
+        "The owner of {step} changed nothing, since it holds that the check before was wrong. Decide between the two by the code. Its evidence: {}",
+        evidence.trim()
+    )
+}
+
+/// The repair of `check` whose child's review had left `harm`: the harm's name begins
+/// with the step's.
+fn left_by<'a>(check: &'a Verified, harm: &ItemId) -> Option<&'a Repaired> {
+    let own = |it: &&Repaired| {
+        let rest = harm.as_str().strip_prefix(&it.step);
+        rest.is_some_and(|rest| rest.starts_with('.'))
+    };
+    check
+        .repairs
+        .iter()
+        .filter(own)
+        .max_by_key(|it| it.step.len())
+}
+
 /// Tell each finding of `own`, the records of one round or check, what `checks` said of it.
 ///
 /// The `checks` are those up to it. They speak of its own condition, or of what a child's
 /// review had left and one of its claims, in `settlement` and `claims`, is about.
 ///
-/// The words of a check were never judged as a finding's are. Where they may be about
-/// security, tell of a repair that has a private finding, or name another project, the
+/// Each project gets only the words on its own repairs. They were never judged as a
+/// finding's are. Where they may be about security, tell of a repair that has a private
+/// finding, name another project, or are of a repair whose project nobody knows, the
 /// defect is private in every project.
 pub fn tell(
     own: &mut [Findings],
@@ -81,10 +106,15 @@ pub fn tell(
                 });
                 let failed = failed.map(|it| (&it.why, secret.contains(&it.step.as_str())));
                 let left = check.left.iter().filter(|it| is_about(&it.defect));
-                let left = left.map(|it| {
-                    // Its name begins with its step's.
-                    let of = |step: &&str| it.defect.as_str().starts_with(&format!("{step}."));
-                    (&it.why, it.private || secret.iter().any(of))
+                let left = left.filter_map(|it| {
+                    let by = left_by(check, &it.defect);
+                    let mut of = by.iter().flat_map(|it| &it.prs).peekable();
+                    let is_known = of.peek().is_some();
+                    if is_known && !of.any(|pr| project_of(pr) == Some(&record.project)) {
+                        return None;
+                    }
+                    let is_secret = by.is_none_or(|it| secret.contains(&it.step.as_str()));
+                    Some((&it.why, it.private || !is_known || is_secret))
                 });
                 let all: Vec<(&String, bool)> = failed.chain(left).collect();
                 for (why, is_secret) in all {

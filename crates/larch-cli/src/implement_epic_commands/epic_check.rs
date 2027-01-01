@@ -181,7 +181,18 @@ pub(super) async fn had_landed(
     let pinned: Vec<&Pinned> = kept.targets.iter().map(|it| &it.pinned).collect();
     let clones = clones(forge, pinned.iter().map(|it| it.project.as_str()), since).await;
     let project = project_of(&change.reference);
-    let commit = landed::commit_of(change).unwrap_or(&change.head);
+    // One that came in with another PR is there by that one's commit.
+    let landed = landings(run)?;
+    let commit = if landed
+        .get(&change.reference)
+        .is_some_and(|it| it.within.is_some())
+    {
+        let outer = landed.outermost(&change.reference);
+        let last = outer.and_then(|it| it.last.as_ref());
+        last.ok_or_else(|| format!("nobody knows the commits that brought {}", change.reference))?
+    } else {
+        landed::commit_of(change).unwrap_or(&change.head)
+    };
     in_git(|| {
         let mut found = None;
         for pinned in pinned {
@@ -661,11 +672,8 @@ pub(super) fn touched(
 ) -> Result<BTreeSet<TreePath>, String> {
     let mut all = BTreeSet::new();
     for pr in prs {
-        let mut landing = landed.get(pr);
         // One that came in with another PR is known by that one's change.
-        while let Some(outer) = landing.and_then(|it| it.within.as_ref()) {
-            landing = landed.get(outer);
-        }
+        let landing = landed.outermost(pr);
         let landing = landing.ok_or_else(|| format!("{pr} has no record of its landing"))?;
         if landing.range().is_none() {
             return Err(format!("nobody knows the commits of {}", landing.pr));

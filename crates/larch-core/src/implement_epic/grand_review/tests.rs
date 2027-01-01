@@ -5,7 +5,7 @@ mod told_tests {
     use super::super::*;
     use crate::implement_epic::epic_snapshot::{Role, Source};
     use crate::implement_epic::fell_short::tell;
-    use crate::implement_epic::going_on::{self, Harm, Verified};
+    use crate::implement_epic::going_on::{self, Harm, Repaired, Verified};
     use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
@@ -821,7 +821,11 @@ mod told_tests {
         let verified = Verified {
             place: check.clone(),
             revisions: one.inventory.revisions.clone(),
-            repairs: Vec::new(),
+            repairs: vec![Repaired {
+                step: "b1".to_owned(),
+                prs: vec![format!("{APP}#12")],
+                boundaries: Vec::new(),
+            }],
             conditions: vec![
                 condition(1, "b1", false, "an empty page is lost"),
                 condition(2, "b2", true, "it holds"),
@@ -873,6 +877,20 @@ mod told_tests {
             let mut secret = known.clone();
             secret[0].findings[0].private = true;
             assert!(told(&fresh, &two, &secret, &verified)[0].private);
+            // Another project isn't told them, and where nobody knows whose they are,
+            // they stay private.
+            let mut other = fresh.clone();
+            other[0].project = WEB.to_owned();
+            let own = told(&other, &two, &known, &verified);
+            assert_eq!(why(&own[0]), [""; 0]);
+            assert!(!own[0].private);
+            let mut unknown = verified.clone();
+            unknown.repairs.clear();
+            for of in [&fresh, &other] {
+                let own = told(of, &two, &known, &unknown);
+                assert_eq!(why(&own[0]).len(), 1);
+                assert!(own[0].private);
+            }
         }
         // So may those of another finding of that step, or about an attack or a project.
         for text in [

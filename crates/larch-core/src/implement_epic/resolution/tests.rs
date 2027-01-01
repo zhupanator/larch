@@ -931,6 +931,7 @@ mod resolution_tests {
             criteria: Vec::new(),
             left: vec![left],
             beside: vec!["acme/app#102".to_owned()],
+            disputed: Vec::new(),
         };
         assert!(owing.note().contains("acme/app#102"));
         let due = owing.repairs().expect("repairs").due;

@@ -9,6 +9,7 @@ use super::{
     Run,
     binding::with_forge,
     epic_check::{FROZEN, had_landed},
+    epic_resolution::ledger,
     epic_snapshot::{folder, with_records},
     read_optional_file,
     recovering::earlier_dirs,
@@ -16,10 +17,10 @@ use super::{
 use larch_core::{
     implement_epic::{
         already_done,
-        fell_short::{CHECK_WRONG, EVIDENCE},
+        fell_short::{CHECK_WRONG, EVIDENCE, FellShort},
         forge::{ChangeRequest, ChangeState, RunForge},
         going_on::check_place,
-        grand_review::named,
+        grand_review::{Reference, named},
         handback::{Verdict, v2::parse_owner_v2},
         landed::merged_prs,
         repair_children::repaired_by,
@@ -38,19 +39,29 @@ pub(super) enum By<'a> {
 }
 
 /// The cycle whose check was the last to find open what `step` repairs, by the review's
-/// records.
-fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
-    let all = repaired_by(step);
-    if all.is_empty() {
-        return Ok(None);
+/// records and the resolution's ledger.
+pub(super) fn last_check(run: &Run, step: &Step) -> Result<Option<u8>, String> {
+    let (remedied, found): (Vec<Reference>, Vec<Reference>) =
+        (repaired_by(step).into_iter()).partition(Reference::is_remedied);
+    let mut all: Vec<FellShort> = if found.is_empty() {
+        Vec::new()
+    } else {
+        with_records(run, |records| {
+            let read = records.read()?;
+            let told = found
+                .iter()
+                .filter_map(|it| named(&read.findings, it)?.told.as_ref());
+            Ok(told.flat_map(|it| it.fell_short.clone()).collect())
+        })?
+    };
+    if !remedied.is_empty() {
+        let state = ledger(run)?.state()?;
+        for one in state.series.iter().flatten().flat_map(|it| &it.operations) {
+            let own = remedied.iter().filter(|it| it.round == one.number);
+            all.extend(own.flat_map(|it| one.fell_short(&it.project)));
+        }
     }
-    with_records(run, |records| {
-        let read = records.read()?;
-        let told = all
-            .iter()
-            .filter_map(|it| named(&read.findings, it)?.told.as_ref());
-        Ok(told.flat_map(|it| &it.fell_short).map(|it| it.cycle).max())
-    })
+    Ok(all.iter().map(|it| it.cycle).max())
 }
 
 /// Why `step` isn't done `by` that, in words for its owner. `None` where it may be.

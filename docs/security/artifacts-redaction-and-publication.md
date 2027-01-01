@@ -990,7 +990,8 @@ the text is on another machine, a line says so.
 What a check said of a repair that wasn't enough (#10649) goes into the next
 child's issue, or only into the private file. Nobody judged those words, so the
 finding becomes private when they may be about security, name another project of
-the epic, or are of a step that also repaired a private finding
+the epic, or are of a step that also repaired a private finding or whose
+project nobody knows. A project gets only the words on its own repairs
 (`crates/larch-core/src/implement_epic/fell_short.rs`). The posted findings never
 have them. An owner's evidence against a check stays in `check-wrong.md` in the
 step's directory and in the check's own record. The issue says only that the owner

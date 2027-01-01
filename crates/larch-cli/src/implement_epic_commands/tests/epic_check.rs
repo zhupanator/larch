@@ -42,6 +42,7 @@ pub(super) mod epic_check_tests {
             going_on::{Action, check_place},
             grand_driver::asked_in,
             grand_review::Finding,
+            landed::Landed as Landings,
             ops::Op,
             phases::{Phase, Position},
             requests::{Cause, Request},
@@ -706,6 +707,23 @@ pub(super) mod epic_check_tests {
         };
         let old = epic.epic.pr(APP, 12);
         refused(&old, "a/app#12 had landed before that check");
+        // One that came in with the old one, which was squashed.
+        let app = epic.epic.app();
+        epic.epic
+            .open(app, 20, "main", &[&[("src/b.rs", "inner\n")]]);
+        let inner = epic.epic.pr(app, 20);
+        let head = epic.epic.looped.world.forge.state().changes[&inner]
+            .head
+            .clone();
+        epic.epic.merged(app, 20, &head);
+        let text = run.read_kept("landed").expect("the landings");
+        let mut landed = Landings::parse(&text).expect("landings");
+        let mut one = landed.get(&old).expect("the old one").clone();
+        (one.pr, one.within) = (inner.clone(), Some(old.clone()));
+        one.last = Some(head);
+        landed.landings.push(one);
+        run.write("landed", &landed.render()).expect("landings");
+        refused(&inner, "a/app#20 had landed before that check");
         refused("nothing to change", "no PR is named");
         refused("check wrong", "has no evidence");
         for op in [Op::AlreadyDone(old), Op::Done("nothing".to_owned())] {
@@ -730,7 +748,10 @@ pub(super) mod epic_check_tests {
         epic.holds = true;
         epic.to_the_end(2, || epic.checked());
         let told = epic.briefs.lock().expect("briefs").join("\n");
-        assert!(told.contains("holds that this check was wrong"), "{told}");
+        assert!(
+            told.contains("holds that the check before was wrong"),
+            "{told}"
+        );
         assert!(told.contains("Its evidence: The cut is refused."), "{told}");
     }
 

@@ -9,7 +9,7 @@
 
 use super::{
     epic_snapshot::{Carried, Handed},
-    fell_short::FellShort,
+    fell_short::{FellShort, disputed},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
     sorting::record::is_private,
@@ -310,11 +310,7 @@ impl Subject {
                 );
             }
             if let Some(evidence) = &owed.disputed {
-                let _ = write!(
-                    what,
-                    "\nThe owner of {step} changed nothing, since it holds that this check was wrong. Decide between the two by the code. Its evidence: {}",
-                    evidence.trim()
-                );
+                let _ = write!(what, "\n{}", disputed(step, evidence));
             }
             answers.push(self.landed(step, one.all_cases().len(), &what)?);
             due.push(one);

@@ -1525,13 +1525,18 @@ pub mod whole_epic_tests {
         };
         let steps = [("s1", n.app, ""), ("s2", n.lib, "s1")];
         let (whole, calls) = at_its_end(kind, &steps, plot);
-        // The next child is told why the last repair wasn't enough (#10649).
+        // The next child is told why the last repair wasn't enough (#10649), and so is
+        // that of a repair which the resolution chose.
         let state = whole.host.looped.world.forge.state();
-        let told = state.issues.values().filter(|it| {
-            let why = it.body.split_once("by the check of the repairs of cycle 2");
-            why.is_some_and(|(_, why)| why.contains("line 1 of repair-"))
-        });
-        assert_eq!(told.count(), 1, "{:#?}", state.issues);
+        for cycle in [2, 3] {
+            let by = format!("by the check of the repairs of cycle {cycle}");
+            let mut all = state
+                .issues
+                .values()
+                .filter_map(|it| it.body.split_once(&by));
+            let is_told = all.any(|(_, why)| why.contains("line 1 of repair-"));
+            assert!(is_told, "{cycle}: {:#?}", state.issues);
+        }
         drop(state);
         // The second round searches while the defect of the first is repaired.
         let at = |what: &str| calls.iter().position(|it| it.starts_with(what));

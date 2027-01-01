@@ -376,6 +376,45 @@ mod one_owner_tests {
         assert!(host.step_dir("a").join("recorded.tsv").exists());
     }
 
+    /// #10640: a call that fails shows nothing, and one that stops before the account
+    /// is there has what was shown on record already.
+    #[test]
+    fn what_a_call_that_stops_leaves_of_the_note() {
+        let host = begun(ForgeKind::GitHub, "wakes");
+        let dir = host.step_dir("a");
+        let known = |host: &Host| {
+            let text =
+                fs::read_to_string(host.step_dir("a").join("note-known.json")).expect("the record");
+            let read: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            ["known", "shown"].map(|key| read[key].as_str().expect("words").to_owned())
+        };
+        told(&host);
+        host.row("a", |row| row.note = "a new rule".to_owned());
+        let in_the_way = dir.join("rest.md");
+        fs::create_dir(&in_the_way).expect("directory");
+        turn(&host, None).expect_err("no request");
+        assert_eq!(known(&host), ["", ""]);
+        fs::remove_dir(&in_the_way).expect("gone");
+        assert!(has(&told(&host), "step-note changed: new: a new rule"));
+        assert_eq!(known(&host), ["", "a new rule"]);
+
+        host.hand_back("a", "more", "round 1 triage", None);
+        let account = dir.join("account.md");
+        let mine = host.run.dir.join("mine.md");
+        fs::rename(&account, &mine).expect("moved");
+        fs::create_dir(&account).expect("directory");
+        turn(&host, Some(mine)).expect_err("no account");
+        assert_eq!(known(&host), ["a new rule"; 2]);
+
+        // An owner that wrote its account itself and stopped before its call.
+        let host = begun(ForgeKind::GitHub, "wakes");
+        host.row("a", |row| row.note = "a new rule".to_owned());
+        told(&host);
+        host.hand_back("a", "more", "round 1 triage", None);
+        host.record("a");
+        assert_eq!(known(&host), ["a new rule"; 2]);
+    }
+
     /// A long check waits for its turn on the machine, so it goes on when the
     /// owner's turn ends, until its commit is left or the step ends (#9558).
     #[test]

@@ -625,6 +625,53 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         assert_eq!(whole.state(), StepState::Review);
     }
 
+    /// #10640: text that comes into the note while the owner works is told to it with
+    /// its next request, once, and none that a request showed is told again.
+    #[test]
+    fn a_finding_that_comes_in_a_turn_is_told_in_the_next_one() {
+        let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.child.found();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        whole.child.says("codex", &item);
+        let pr = whole.opened();
+        let (id, description) = whole.owner.get();
+        let adds = |whole: &Whole, found: &str| {
+            whole.host.row("s1", |row| {
+                row.note = format!("{} ; {found}", row.note);
+            });
+        };
+        let tells = |turn: &[String], found: &str| turn.iter().any(|line| line.contains(found));
+
+        let (early, late) = ("s2's owner found one", "s3's owner found another");
+        let next = whole.on();
+        adds(&whole, early);
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(turn.contains(&format!("step-note changed: new: {early}")));
+        adds(&whole, late);
+        let asks = Request {
+            id: said(&turn, "review request ").to_owned(),
+            evidence: said(&turn, "review evidence ").into(),
+        };
+        let text = ours(&asks, &item);
+        whole.child.answers(&asks.id, &text).expect("taken");
+        whole.hands_back(&pr, "round 1 check");
+        // What it was shown is kept over the end of a session.
+        assert!(whole.host.next().starts_with("wait"));
+        whole.breaks(2);
+
+        let next = whole.on();
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(tells(&turn, late) && !tells(&turn, early), "{turn:?}");
+        assert_eq!(turn, whole.turn(), "asked again in the same turn");
+        whole.hands_back(&pr, "round 1 check");
+        let next = whole.on();
+        whole.host.woken(&next[5..], id, description);
+        let turn = whole.turn();
+        assert!(!tells(&turn, late) && !tells(&turn, early), "{turn:?}");
+    }
+
     /// Such a finding is told beside a red that came at the same time.
     #[test]
     fn a_finding_in_the_note_is_told_beside_a_red() {

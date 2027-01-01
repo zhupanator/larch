@@ -38,6 +38,7 @@ use larch_core::{
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
         settings::Settings,
+        split,
         table::{StateTable, Step, one_line},
         utc_now,
     },
@@ -690,7 +691,10 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
         ..NoteKnown::default()
     });
     if due.iter().any(decided) {
-        lines.push(format!("step-note {}", one_line(&row.note)));
+        lines.push(format!(
+            "step-note {}",
+            one_line(&split::told(&table, row, &row.note))
+        ));
     } else if let Some(what) = changed(&had.known, &words) {
         // Why `advance` ended may have told it.
         let told = |one: &Due| one.evidence.iter().any(|it| it.ends_with(&what));

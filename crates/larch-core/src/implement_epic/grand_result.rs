@@ -3,6 +3,7 @@
 
 use super::{
     epic_snapshot::{Snapshot, map::Map},
+    grand_panel::facts_of,
     grand_review::{Findings, New, Reference, new_defects},
 };
 use crate::review_engine::{
@@ -205,9 +206,7 @@ pub fn with_unseen(
                     format!("the producers and consumers of `{name}` have to agree"),
                 ),
                 Obligation::Carried(id) => {
-                    let mut all = snapshot.gathered.carried.iter();
-                    let facts = all.find(|it| it.id == *id).map(|it| it.what.facts());
-                    let facts = facts.unwrap_or_default().join("; ");
+                    let facts = facts_of(snapshot, id).join("; ");
                     (format!("item {id}"), format!("an earlier review handed on: {facts}"))
                 }
             };

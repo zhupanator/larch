@@ -393,6 +393,28 @@ mod review_engine_discovering_tests {
         assert_eq!(searched(panel.goes(&nobody)), inventory);
     }
 
+    /// Nobody is asked to review a patch that the brief lacks, and what was answered
+    /// without a gap stays.
+    #[test]
+    fn a_patch_that_is_gone_holds_the_round_by_name() {
+        let panel = Panel::new(10, Vec::new());
+        let change = panel.epic.snapshot.gathered.changes[0].patch();
+        let patch = (panel.epic.folder.path().join("cycle-1/changes")).join(&change);
+        let was = fs::read_to_string(&patch).expect("the patch");
+        fs::remove_file(&patch).expect("gone");
+        let Discovered::Held(Held::Refused(why)) = panel.goes(&all_well) else {
+            panic!("the round is not held");
+        };
+        assert!(why.contains(&change), "{why}");
+        assert!(panel.launched().is_empty());
+        fs::write(&patch, was).expect("the patch");
+        searched(panel.goes(&all_well));
+        assert!(!panel.launched().is_empty());
+        fs::remove_file(&patch).expect("gone");
+        searched(panel.goes(&all_well));
+        assert!(panel.launched().is_empty());
+    }
+
     /// Acceptance 3: an interface that the answer skips is asked again of the same
     /// reviewer, in the same round, though a specialist examined it.
     #[test]

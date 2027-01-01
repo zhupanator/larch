@@ -614,6 +614,13 @@ impl Change {
         format!("{}.patch", file_name(&self.pr))
     }
 
+    /// The commits that its patch lies between, for one that has a patch.
+    #[must_use]
+    pub fn patched(&self) -> Option<(&Commit, &Commit)> {
+        let between = self.before.as_ref().zip(self.last.as_ref());
+        between.filter(|_| !self.paths.is_empty())
+    }
+
     /// `landing` of `child` as `git` shows it at the commit `at`, with the
     /// `text` of its PR.
     ///

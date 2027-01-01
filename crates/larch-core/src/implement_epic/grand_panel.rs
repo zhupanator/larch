@@ -546,9 +546,7 @@ impl Assigned {
                     writeln!(text, "{number}: The interface `{name}`: {paths}")
                 }
                 Obligation::Carried(id) => {
-                    let mut all = snapshot.gathered.carried.iter();
-                    let facts = all.find(|it| it.id == *id).map(|it| it.what.facts());
-                    let facts = facts.unwrap_or_default().join("\n   ");
+                    let facts = facts_of(snapshot, id).join("\n   ");
                     writeln!(
                         text,
                         "{number}: The item `{id}` of `epic/carried.json`:\n   {facts}"
@@ -561,6 +559,13 @@ impl Assigned {
         }
         text
     }
+}
+
+/// What `snapshot` says of the item `id` that an earlier review handed on.
+pub(super) fn facts_of(snapshot: &Snapshot, id: &ItemId) -> Vec<String> {
+    let mut all = snapshot.gathered.carried.iter();
+    let item = all.find(|it| it.id == *id);
+    item.map(|it| it.what.facts()).unwrap_or_default()
 }
 
 /// The file `epic/earlier.md` for the round `place`: the claims of the review's

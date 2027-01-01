@@ -723,9 +723,8 @@ mod broken_epic_tests {
 
     /// An earlier build froze no texts of the PRs, and held the round for good once
     /// everybody had answered. The next session goes on from that record.
-    #[test]
-    fn a_round_that_an_earlier_build_held_goes_on() {
-        let mut whole = handed_on(ForgeKind::GitHub, unseen());
+    fn goes_on_from_an_earlier_build(kind: ForgeKind) {
+        let mut whole = handed_on(kind, unseen());
         whole.stops_at("after @cycle-1:epic-snapshot-1");
         let cycle = epic_snapshot::cycle_dir(&whole.host.run, 1);
         let read = |name: &str| fs::read_to_string(cycle.join(name)).expect(name);
@@ -765,6 +764,16 @@ mod broken_epic_tests {
         fs::write(cycle.join("driver/stand-round-1.json"), held).expect("written");
         whole.takes_over();
         stays_open(&whole);
+    }
+
+    #[test]
+    fn a_round_that_an_earlier_build_held_goes_on_on_github() {
+        goes_on_from_an_earlier_build(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_round_that_an_earlier_build_held_goes_on_on_gitlab() {
+        goes_on_from_an_earlier_build(ForgeKind::GitLab);
     }
 
     /// The folder of the discussion of the epic's first round.

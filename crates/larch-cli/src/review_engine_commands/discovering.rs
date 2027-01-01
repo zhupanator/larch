@@ -182,14 +182,29 @@ fn searched(
             due.push(call);
         }
     }
+    let lacks: BTreeSet<&str> = (briefs.iter())
+        .flat_map(|it| it.lacks.iter().map(String::as_str))
+        .collect();
+    let lacks = (!lacks.is_empty()).then(|| {
+        let names: Vec<&str> = lacks.into_iter().collect();
+        format!(
+            "these patches are not in the cycle's `changes/`: {}; `epic-snapshot` for the same cycle writes them again",
+            names.join(", ")
+        )
+    });
+    // Nobody is asked to review what the brief would leave out without a word.
+    let begin = |calls: &[CallId]| match &lacks {
+        Some(why) => Ok(Some(why.clone())),
+        None => (given.calls.begin)(calls),
+    };
     if !due.is_empty()
-        && let Some(why) = (given.calls.begin)(&due)?
+        && let Some(why) = begin(&due)?
     {
         return Ok(Err(Held::Refused(why)));
     }
     let refused = Mutex::new(None);
     let begin = |calls: &[CallId]| {
-        let why = (given.calls.begin)(calls)?;
+        let why = begin(calls)?;
         if why.is_some() {
             (refused.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&why);
         }
@@ -265,6 +280,8 @@ struct Brief {
     scope: String,
     files: Vec<(String, String)>,
     rules: Vec<(String, String)>,
+    /// The patches that the snapshot names and its folder lacks.
+    lacks: Vec<String>,
 }
 
 impl Brief {
@@ -285,20 +302,24 @@ impl Brief {
             whole || paths.any(|one| about.contains(&one.path))
         };
         let changes = given.snapshot.gathered.changes.iter();
-        let changes = changes.filter(|it| own(&it.paths)).map(Change::patch);
+        // One whose commits nobody knows has no patch.
+        let changes = changes.filter(|it| own(&it.paths) && it.patched().is_some());
+        let changes = changes.map(Change::patch);
         // What others changed there since, as context.
         let since = given.snapshot.later.iter();
         let since = since.filter(|it| own(&it.paths)).map(LaterEdit::patch);
+        let mut lacks = Vec::new();
         for name in changes.chain(since) {
-            // One whose commits nobody knows has no patch.
-            if let Some(patch) = text(&given.changes.join(&name))? {
-                files.push((format!("epic/changes/{name}"), patch));
+            match text(&given.changes.join(&name))? {
+                Some(patch) => files.push((format!("epic/changes/{name}"), patch)),
+                None => lacks.push(name),
             }
         }
         Ok(Self {
             scope: it.scope(given.scope, later)?,
             files,
             rules: rules(given, it)?,
+            lacks,
         })
     }
 

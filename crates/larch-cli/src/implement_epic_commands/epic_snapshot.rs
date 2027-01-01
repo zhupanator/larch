@@ -582,8 +582,8 @@ fn patches(
         }
     };
     let changes = snapshot.gathered.changes.iter();
-    for change in changes.filter(|it| it.tree == name && !it.paths.is_empty()) {
-        if let (Some(before), Some(last)) = (&change.before, &change.last) {
+    for change in changes.filter(|it| it.tree == name) {
+        if let Some((before, last)) = change.patched() {
             write(change.patch(), &change.pr, before.as_str(), last.as_str())?;
         }
     }

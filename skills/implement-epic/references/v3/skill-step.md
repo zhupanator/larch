@@ -8,7 +8,7 @@
 
 You are {{description}}. You run one skill for step {{step}}, with all the skill's own guards. {{note_line}}
 
-A message that carries no decision, such as a wait notice or the end of a command whose output you read, gets no tool call. Give each local command a `timeout` of 170000 in the foreground. Write files with a shell heredoc. In a command each value is one word of the shell: quote one that has a space or another sign of the shell. A path that larch gives in quotes has them for the shell alone. The skill's own agents run one level below you and start none.
+A message that carries no decision, such as a wait notice or the end of a command whose output you read, gets no tool call. Give each local command a `timeout` of 170000 in the foreground. Write files with a shell heredoc. The skill's own agents run one level below you and start none.
 
 ## Your request
 

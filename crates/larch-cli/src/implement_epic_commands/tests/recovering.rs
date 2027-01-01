@@ -1052,7 +1052,10 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             }));
         }
         let records = fs::read_to_string(run.dir.join("steps/s1/recorded.tsv")).expect("lines");
-        assert_eq!(records.lines().count(), 2);
+        assert_eq!(
+            larch_core::implement_epic::handback::recording::records(&records).len(),
+            2
+        );
         assert_eq!(recovered(&run, None)[0], "recovered session 1");
         assert_free(&run);
     }

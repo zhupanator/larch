@@ -71,6 +71,8 @@ mod grand_resolution_tests {
         Merged,
         /// What it asks for was there already, by another's PR.
         There,
+        /// It was about what a landed PR says, and that is replaced.
+        Reworded,
         Dropped,
         /// It is ready but for an approval.
         Unapproved,
@@ -576,6 +578,17 @@ mod grand_resolution_tests {
                         step.note = already_done::noted(&step.note, &pr);
                         run.save_table(&table).expect("table");
                     }
+                    Lands::Reworded => {
+                        self.set(&step.name, StepState::Done, std::slice::from_ref(&pr));
+                        self.set(&step.name, StepState::Done, &[]);
+                        let text = r#"{"title":"a","description":"b"}"#;
+                        let one = format!(
+                            r#"{{"entries":[{{"step":"{}","pr":"{pr}","before":{text},"state":{{"replaced":{text}}}}}]}}"#,
+                            step.name
+                        );
+                        let folder = epic_snapshot::folder(&self.epic.world.run);
+                        fs::write(folder.with_file_name("own-texts.json"), one).expect("texts");
+                    }
                     Lands::Dropped => self.set(&step.name, StepState::Dropped, &[]),
                     Lands::Unapproved => {
                         self.epic.world.forge.add_change(&pr, "fix", "5ea1ed0");
@@ -1002,6 +1015,42 @@ mod grand_resolution_tests {
             (Choice::Off, "done"),
         ];
         assert_eq!(play.went("h1"), went);
+    }
+
+    /// One that replaced what a landed PR says has no PR of its own, and is checked all the
+    /// same (#10685).
+    #[test]
+    fn a_remedy_of_a_landed_prs_words_is_checked() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.lands = Box::new(|_| Lands::Reworded);
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        }
+    }
+
+    /// A note for the docs isn't written by other words of a landed PR (#10685).
+    #[test]
+    fn a_note_isnt_written_by_a_landed_prs_words() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            script.lands = Box::new(|_| Lands::Reworded);
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            first_child(&play);
+            assert!(play.land());
+            play.job().expect("grand-resolve");
+            let told = play.told("h1");
+            assert!(
+                told.iter()
+                    .all(|it| it.means != Means::Docs || it.there.is_err())
+            );
+        }
     }
 
     /// A remedy that merged before it could be taken back counts.

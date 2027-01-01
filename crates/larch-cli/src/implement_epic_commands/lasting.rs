@@ -8,7 +8,7 @@
 
 use super::{
     Run, bindings::state_dir, epic_snapshot, lifting::loop_dir, recording::RecordLock,
-    relocating::relocations, write_atomic,
+    relocating::relocations, removing::Entry, write_atomic,
 };
 use larch_core::{
     implement_epic::{
@@ -21,7 +21,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -49,11 +49,13 @@ pub(super) fn of_loop(dir: &Path) -> Option<PathBuf> {
     Some(if is_place(&place) { place } else { file })
 }
 
-/// Whether `path` is where an epic's records are, and no link to another folder.
+/// Whether `path` is where an epic's records are in larch's state directory, and no link
+/// to another folder.
 fn is_place(path: &Path) -> bool {
-    path.is_absolute()
-        && path.file_name().is_some_and(|name| name == RECORDS)
-        && path.parent().and_then(Path::file_name).is_some_and(is_epic)
+    let epic = path.parent();
+    path.file_name().is_some_and(|name| name == RECORDS)
+        && epic.and_then(Path::file_name).is_some_and(is_epic)
+        && state_dir().is_ok_and(|state| epic.and_then(Path::parent) == Some(state.as_path()))
         && !path.is_symlink()
 }
 
@@ -125,7 +127,11 @@ fn own_folder(path: &Path) -> Result<(), String> {
         let made = (fs::DirBuilder::new().recursive(true).mode(0o700)).create(path);
         made.map_err(|error| failed(path, &error))?;
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    // The folder that was opened gets them, whatever stands at its name by then.
+    let flags = nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW;
+    (fs::OpenOptions::new().read(true).custom_flags(flags))
+        .open(path)
+        .and_then(|folder| folder.set_permissions(fs::Permissions::from_mode(0o700)))
         .map_err(|error| failed(path, &error))
 }
 
@@ -239,11 +245,17 @@ pub(super) fn closed(key: &str, now: i64) -> Result<(), String> {
 
 /// Say in `place`, if it is there, that the epic is done. The first time counts.
 fn mark(place: &Path, now: i64) -> Result<(), String> {
-    let mark = place.join(DONE);
-    if !place.is_dir() || mark.exists() {
+    if !is_folder(place.parent().unwrap_or(place))? || !is_folder(place)? {
         return Ok(());
     }
-    write_atomic(&mark, &format!("{now}\n"))
+    let mark = place.join(DONE);
+    match mark.symlink_metadata() {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            write_atomic(&mark, &format!("{now}\n"))
+        }
+        Err(error) => Err(failed(&mark, &error)),
+    }
 }
 
 /// Remove the records of each epic that was done [`KEPT_S`] before `now`. What can't be
@@ -293,7 +305,10 @@ fn clear(epic: &Path, now: i64) -> Result<(), String> {
         return Ok(());
     }
     let _lock = lock(epic)?;
-    let remove = || fs::remove_dir_all(&aside).map_err(|error| failed(&aside, &error));
+    let remove = || {
+        let found = Entry::find(epic.parent().unwrap_or(epic), &aside)?.open()?;
+        found.remove(None).map_err(|error| failed(&aside, &error))
+    };
     if is_folder(&aside)? {
         remove()?;
     }

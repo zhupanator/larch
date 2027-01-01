@@ -328,13 +328,14 @@ pub(super) fn is_detached_at(dir: &Path, head: &str) -> bool {
     at.is_ok_and(|at| at.trim_end() == head)
 }
 
-/// Whether the clone at `dir` has `head` checked out on no branch, whole and unchanged.
+/// Whether the clone at `dir` has `head` checked out, whole and unchanged.
 fn is_as_made(dir: &Path, head: &str) -> bool {
     let Ok(repository) = GixRepository::open(dir) else {
         return false;
     };
+    let at = repository.resolve_revision(&Revision::new("HEAD"));
     let status = || repository.local_status(&StatusOptions::default());
-    is_detached_at(dir, head)
+    at.is_ok_and(|at| at.to_hex() == head)
         && status().is_ok_and(|status| {
             status.tree_to_index.entries().is_empty()
                 && status.index_to_worktree.entries().is_empty()

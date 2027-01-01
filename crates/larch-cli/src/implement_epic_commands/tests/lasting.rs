@@ -202,6 +202,14 @@ mod lasting_tests {
             let asker = format!("words-lost session {key} asked it");
             assert!(lines.contains(&asker), "{asker}: {lines}");
         }
+        // It may be a wall still, so the session decides nothing about it.
+        let run = whole.host.dir();
+        let alone = ["settle-alone", "--run", &run, "--question", "q1"];
+        for how in [&["--decision", "yes"][..], &["--give-up"]] {
+            let refused = verb(&[&alone[..], how, &["--why", "why"]].concat());
+            let why = refused.expect_err("a wall");
+            assert!(why.contains("waits for the operator"), "{why}");
+        }
         let dir = whole.host.looped.dir();
         let refused = record_answer(&dir, "q1", "answer q1: yes", None, &Pace::fake(0));
         assert!(refused.expect_err("nobody read it").contains("asks no q1"));
@@ -212,11 +220,11 @@ mod lasting_tests {
         whole
     }
 
+    /// As the lines of the question say.
     fn withdraws(whole: &Whole) {
-        whole.by_the_text(
-            "waiting-settle --handle <handle> --reference <q> --withdrawn <why>",
-            &[("<q>", "q1"), ("<why>", "gone")],
-        );
+        let run = whole.host.dir();
+        let settle = ["waiting-settle", "--run", &run, "--reference", "q1"];
+        verb(&[&settle[..], &["--withdrawn", "gone"]].concat()).expect("taken back");
     }
 
     fn it_was_about_nothing(kind: ForgeKind) {
@@ -328,6 +336,60 @@ mod lasting_tests {
         assert!(apart.join("records/done").is_file() && other.join("records/done").is_file());
     }
 
+    /// An epic that somebody closed by hand, whose loop is gone: the next start marks its
+    /// records, unless a newer larch wrote them.
+    #[test]
+    fn the_start_of_a_closed_epic_marks_its_records() {
+        let whole = asked(ForgeKind::GitHub);
+        let done = lasting::of(&whole.host.run).expect("a place").join("done");
+        whole.ends();
+        let looped = &whole.host.looped;
+        fs::remove_dir_all(looped.scratch()).expect("the scratch");
+        fs::create_dir_all(looped.scratch()).expect("a new one");
+        let set = |from: &str, to: &str| {
+            let mut state = looped.world.forge.state();
+            let epic = state.issues.get_mut(looped.epic).expect("the epic");
+            epic.open = false;
+            assert!(epic.body.contains(from), "{}", epic.body);
+            epic.body = epic.body.replace(from, to);
+            drop(state);
+        };
+        let starts = || looped.start_limited(&looped.scratch(), None, &[], None, None);
+        set("Protocol: 3", "Protocol: 99");
+        starts().expect_err("a newer larch's");
+        assert!(!done.exists());
+        set("Protocol: 99", "Protocol: 3");
+        let why = starts().expect_err("it is closed");
+        assert!(why.contains("is closed"), "{why}");
+        assert!(done.is_file());
+    }
+
+    /// What an earlier larch asked at the end of a loop with a mark for its words.
+    #[test]
+    fn a_saved_question_without_words_takes_no_answer() {
+        let whole = asked(ForgeKind::GitHub);
+        whole.ends();
+        let public = whole.public();
+        let at = public.find("[words withheld ").expect("a mark");
+        let mark = &public[at..=at + public[at..].find(']').expect("its end")];
+        let dir = whole.host.looped.dir();
+        let file = dir.join("asked.tsv");
+        let saved = fs::read_to_string(&file).expect("the saved rows");
+        let saved = saved.replace(WORDS, mark);
+        assert!(
+            saved.contains(mark) && saved.contains("\tquestion\n"),
+            "{saved}"
+        );
+        let answers = || record_answer(&dir, "q1", "answer q1: yes", None, &Pace::fake(0));
+        fs::write(&file, &saved).expect("without words");
+        let why = answers().expect_err("nobody read it");
+        assert!(why.contains("aren't on this machine"), "{why}");
+        // A person's task can have such a name, and is done with an answer.
+        fs::write(&file, saved.replace("\tquestion\n", "\tperson\n")).expect("a task");
+        let refused = answers().err().unwrap_or_default();
+        assert!(!refused.contains("aren't on this machine"), "{refused}");
+    }
+
     /// The loop's file names the epic's own place, and nothing else is taken for it.
     #[test]
     fn a_damaged_name_of_the_place_is_refused() {
@@ -375,8 +437,10 @@ mod lasting_tests {
         ] {
             fs::remove_dir_all(link).expect("the real one");
             symlink(&to, link).expect("a link");
-            let why = lasting::begin(&dir, &key).expect_err("a link");
-            assert!(why.contains("is no folder"), "{why}");
+            for refused in [lasting::begin(&dir, &key), lasting::closed(&key, 1)] {
+                let why = refused.expect_err("a link");
+                assert!(why.contains("is no folder"), "{why}");
+            }
             fs::remove_file(link).expect("the link");
             fs::create_dir(link).expect("a real one");
         }

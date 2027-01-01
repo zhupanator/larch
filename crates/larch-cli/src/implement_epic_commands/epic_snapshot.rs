@@ -43,6 +43,7 @@ use larch_core::{
         going_on::Harm,
         landed::{Landed, LandedGit as _, Landing},
         lift_carry::CarryGit as _,
+        repair_children::Searched,
         split::bare_title,
         table::{StateTable, Step, StepKind, StepState, project_of},
     },
@@ -183,6 +184,15 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     let at = place(&run.epic(), cycle);
     let found = saved(&cycle_dir(run, cycle), &at, &relocating::moves(run)?)?;
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
+}
+
+/// The PRs in the code that the cycles of `snapshots` searched.
+pub(super) fn searched_prs<'a>(snapshots: impl IntoIterator<Item = &'a Snapshot>) -> Searched {
+    let all = snapshots.into_iter().flat_map(|one| {
+        let changes = one.gathered.changes.iter();
+        changes.map(|it| (one.cycle(), it.pr.clone()))
+    });
+    all.collect()
 }
 
 /// The cycle whose snapshot the work of `cycle` reads. One after the last search
@@ -576,6 +586,10 @@ pub(super) fn tree(trees: &Path, pinned: &Pinned, clones: &Clones) -> Result<Bar
         None => (Err("its settings were not read"), pinned.project.as_str()),
     };
     let to = trees.join(pinned.tree());
+    // One that broke off on its branch is made again: see `is_frozen`.
+    if to.exists() && !is_detached_at(&to, pinned.head.as_str()) {
+        fs::remove_dir_all(&to).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
     Bare::checked_out((url, project), &to, pinned.head.as_str())
 }
 

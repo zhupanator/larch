@@ -627,6 +627,10 @@ impl Change {
     }
 }
 
+fn key_of(epic: &str) -> Result<String, String> {
+    Ok(loop_key(&epic_host(epic)?, epic))
+}
+
 /// `loop-relocate --loop <dir> [--from <owner/repo>] --to <owner/repo>`.
 ///
 /// # Errors
@@ -674,6 +678,7 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
         .any(|one| one.from == from && one.to == to);
     if open.is_none() && (project == Some(to) || (step.is_some() && done)) {
         // A stop may have come between the two records of it.
+        lasting::to_move(&dir, (&key_of(&epic)?, &key_of(&now)?))?;
         lasting::note_moves(&dir, !args.dry_run)?;
         return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
     }
@@ -698,9 +703,7 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
         };
         let begun = open.is_some();
         // Another loop may have recorded more since: they agree before anything changes.
-        if !begun {
-            lasting::note_moves(&dir, !args.dry_run)?;
-        }
+        lasting::note_moves(&dir, false)?;
         let (mut roots, unended) = at_rest(&dir, &epic, step.is_some())?;
         if begun && step.is_none() {
             roots.extend(at_rest(&dir, &now, false)?.0);
@@ -748,19 +751,14 @@ impl Change {
         if epic != now && accounts.0.moves_to(&accounts.1, self.begun)? {
             self.lines.push(format!("account\t{now}"));
         }
-        let records = lasting::to_move(
-            dir,
-            (
-                &loop_key(&epic_host(epic)?, epic),
-                &loop_key(&epic_host(now)?, now),
-            ),
-        )?;
+        let records = lasting::to_move(dir, (&key_of(epic)?, &key_of(now)?))?;
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }
         self.lines.push(format!("loop\t{}", self.dir.display()));
         let mut place = dir.to_path_buf();
         if self.write {
+            lasting::note_moves(dir, true)?;
             self.record(dir)?;
             if *dir != self.dir {
                 fs::rename(dir, &self.dir)

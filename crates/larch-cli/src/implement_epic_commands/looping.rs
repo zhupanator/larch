@@ -314,11 +314,20 @@ pub fn loop_process(
     loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
 }
 
-/// Mark the lasting records of the epic with `key`, unless it is `open`: its loop's folder
-/// may be gone, and they are there.
-fn mark_closed(key: &str, open: bool) {
+/// Mark the lasting records of the epic with `key` once it is closed, as `view` has it: its
+/// loop's folder may be gone, and they are there. Those of a protocol that this larch
+/// doesn't know stay as they are.
+fn mark_closed(
+    key: &str,
+    view: &larch_core::implement_epic::forge::EpicView,
+    runs: &protocol::Runs,
+) {
+    let known = blocks::check_protocol(&view.body, runs).is_ok();
     let now = jiff::Timestamp::now().as_second();
-    if !open && let Err(why) = super::lasting::closed(key, now) {
+    if !view.open
+        && known
+        && let Err(why) = super::lasting::closed(key, now)
+    {
         eprintln!("{why}: the epic's records stay on this machine");
     }
 }
@@ -364,7 +373,7 @@ pub fn start_loop(
     };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
-    mark_closed(&loop_key(&host, site.epic), open);
+    mark_closed(&loop_key(&host, site.epic), &view, &runs);
     if !open && let Some(lines) = super::closing::ended(site.epic, &view, &two_dir)? {
         // What the epic came to is told, whatever becomes of its loop.
         if let Err(why) = end_broken_off(site.epic, &two_dir, lookup, pace, stops) {
@@ -936,10 +945,14 @@ pub fn record_answer(
 }
 
 pub fn answer(args: &LoopAnswerArgs) -> Verb {
+    let (Some(reference), Some(answer)) = (&args.reference, &args.answer) else {
+        let of = args.open.as_deref().unwrap_or_default();
+        return super::telling::open_lines(&args.dir, of, &Pace::real()).map(Outcome::ok);
+    };
     Ok(Outcome::ok(record_answer_from(
         &args.dir,
-        &args.reference,
-        &args.answer,
+        reference,
+        answer,
         args.grant.as_deref(),
         &super::origins::host_inputs()?,
         &Pace::real(),

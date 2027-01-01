@@ -335,6 +335,60 @@ mod relocating_tests {
             relocate(&args, &Pace::fake(0)).map(|outcome| lines(Ok(outcome)))
         }
 
+        /// Before the repository of a step is another's: the histories of its changes of
+        /// name are compared first, and no refusal changes one. Where they are, and what
+        /// the longer one says.
+        fn histories_come_first(
+            &self,
+            (path, open, ledger): (&Path, &str, &str),
+        ) -> ([PathBuf; 2], String) {
+            // Another loop recorded more since: both agree before anything changes.
+            lasting::begin(&self.old, &key(self.looped.epic)).expect("a lasting place");
+            let words = lasting::all_words(&self.old).expect("the words' place");
+            let histories = [self.old.as_path(), words.parent().expect("the place")];
+            let [own, lasts] =
+                histories.map(|dir| dir.join(larch_core::implement_epic::relocation::RELOCATIONS));
+            let line = |to: &str| format!("/a\ta/old\t{to}\t7\tdone\n");
+            fs::write(&own, line("a/else")).expect("own");
+            fs::write(&lasts, line("a/new")).expect("lasting");
+            let was = self.looped.world.forge.state().issues[self.looped.epic]
+                .body
+                .clone();
+            let why = self
+                .relocate_step("b/lib", "c/lib")
+                .expect_err("other changes");
+            assert!(why.contains("other changes of name"), "{why}");
+            let round = fs::read_to_string(self.run.join("steps/1/round-1"));
+            assert_eq!(round.expect("round"), "x\tb/lib!8\n");
+            assert_eq!(
+                self.looped.world.forge.state().issues[self.looped.epic].body,
+                was
+            );
+            // No refusal changes either of them: here a session that isn't concluded, and a
+            // loop that names the place of another epic.
+            fs::remove_file(&own).expect("one that knows less");
+            fs::write(path, open).expect("ledger");
+            let why = self.relocate_step("b/lib", "c/lib").expect_err("open");
+            assert!(why.contains("is not concluded"), "{why}");
+            assert!(!own.exists());
+            fs::write(path, ledger).expect("ledger");
+            let state = histories[1]
+                .parent()
+                .and_then(Path::parent)
+                .expect("the state");
+            let other = state.join("0".repeat(32)).join("records");
+            fs::create_dir_all(&other).expect("another epic's");
+            let named = fs::read_to_string(self.old.join("lasting")).expect("the name");
+            fs::write(self.old.join("lasting"), other.display().to_string()).expect("damaged");
+            fs::write(&own, line("a/new")).expect("own");
+            let why = self.relocate_step("b/lib", "c/lib").expect_err("another's");
+            assert!(why.contains("doesn't name the records"), "{why}");
+            assert_eq!(fs::read_dir(&other).expect("another's").count(), 0);
+            fs::write(self.old.join("lasting"), named).expect("put right");
+            fs::remove_file(&own).expect("one that knows less");
+            ([own, lasts], line("a/new"))
+        }
+
         fn body(&self) -> String {
             self.looped.world.forge.state().issues[&format!("new/r#{}", self.number)]
                 .body
@@ -1066,10 +1120,10 @@ mod relocating_tests {
         let ledger = fs::read_to_string(&path).expect("ledger");
         let open = ledger.replace("\tblocked\ta reason", "\t-\t-");
         assert_ne!(open, ledger);
-        fs::write(&path, open).expect("ledger");
+        fs::write(&path, &open).expect("ledger");
         let why = stopped.relocate_step("b/lib", "c/lib").expect_err("open");
         assert!(why.contains("is not concluded"), "{why}");
-        fs::write(&path, ledger).expect("ledger");
+        fs::write(&path, &ledger).expect("ledger");
         // `a/app` still answers, so what is open there is settled first.
         for (name, words) in [
             ("merge-sent.tsv", "the merge sent for a/app#8, of step 1,"),
@@ -1085,32 +1139,11 @@ mod relocating_tests {
         }
         let account = EpicAccount::of_epic(stopped.looped.epic).expect("record");
         account.bind(&under("work")).expect("bound");
-        // Another loop recorded more since: both agree before anything changes.
-        lasting::begin(&stopped.old, &key(stopped.looped.epic)).expect("a lasting place");
-        let words = lasting::all_words(&stopped.old).expect("the words' place");
-        let histories = [stopped.old.as_path(), words.parent().expect("the place")];
-        let [own, lasts] =
-            histories.map(|dir| dir.join(larch_core::implement_epic::relocation::RELOCATIONS));
-        let line = |to: &str| format!("/a\ta/old\t{to}\t7\tdone\n");
-        fs::write(&own, line("a/else")).expect("own");
-        fs::write(&lasts, line("a/new")).expect("lasting");
-        let was = stopped.looped.world.forge.state().issues[stopped.looped.epic]
-            .body
-            .clone();
-        let why = stopped
-            .relocate_step("b/lib", "c/lib")
-            .expect_err("other changes");
-        assert!(why.contains("other changes of name"), "{why}");
-        assert_eq!(read("steps/1/round-1"), "x\tb/lib!8\n");
-        assert_eq!(
-            stopped.looped.world.forge.state().issues[stopped.looped.epic].body,
-            was
-        );
-        fs::remove_file(&own).expect("one that knows less");
+        let (histories, had) = stopped.histories_come_first((&path, &open, &ledger));
         let told = stopped.relocate_step("b/lib", "c/lib").expect("relocated");
-        for path in [&own, &lasts] {
+        for path in &histories {
             let history = fs::read_to_string(path).expect("a history");
-            assert!(history.starts_with(&line("a/new")), "{history}");
+            assert!(history.starts_with(&had), "{history}");
             assert_eq!(history.lines().count(), 2);
         }
         account.check(&under("home")).expect_err("it stays");

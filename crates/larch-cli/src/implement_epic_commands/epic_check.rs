@@ -52,7 +52,7 @@ use larch_core::{
         landed::{Landed, merged_prs, owed as unrecorded},
         lift_carry::CarryGit as _,
         phases::{Phase, Position},
-        repair_children::{repaired_by, traced},
+        repair_children::{Searched, repaired_by, traced},
         settings::Settings,
         table::{StateTable, project_of},
     },
@@ -291,6 +291,7 @@ struct Known {
     stands: u8,
     table: StateTable,
     moved: BTreeSet<Reference>,
+    searched: Searched,
     late: Vec<Late>,
     ended: Option<Position>,
 }
@@ -470,8 +471,7 @@ impl Known {
     /// `gone` are the findings whose children were moved out of the epic.
     fn with(run: &Run, gone: BTreeSet<Reference>) -> Result<Self, String> {
         let moves = relocating::moves(run)?;
-        let mut seen = BTreeSet::new();
-        let mut last = None;
+        let mut snapshots = Vec::new();
         for cycle in 1..=LIMIT {
             if epic_snapshot::searched(run, cycle) != cycle {
                 break;
@@ -479,10 +479,10 @@ impl Known {
             let Some((snapshot, _)) = epic_snapshot::of_cycle(run, cycle)? else {
                 break;
             };
-            let snapshot = renamed(&snapshot, &moves)?;
-            seen.extend(snapshot.gathered.changes.iter().map(|it| it.pr.clone()));
-            last = Some(snapshot);
+            snapshots.push(renamed(&snapshot, &moves)?);
         }
+        let searched = epic_snapshot::searched_prs(&snapshots);
+        let last = snapshots.pop();
         let (table, landed) = (run.table()?, landings(run)?);
         let owed = unrecorded(&table, &landed).into_iter();
         let all = landed.landings.iter();
@@ -499,8 +499,7 @@ impl Known {
             let step = table.get(step);
             step.is_some_and(|it| repaired_by(it).iter().any(is_read))
         };
-        let late =
-            all.filter(|(step, pr)| last.is_some() && !seen.contains(pr) && !is_remedy(step));
+        let late = all.filter(|(step, pr)| last.is_some() && !searched.has(pr) && !is_remedy(step));
         let late = late.map(|(step, pr)| Late { pr, step }).collect();
         let at = progress::of_run(run)?.map(|it| it.position);
         epic_snapshot::with_records(run, |records| {
@@ -509,6 +508,7 @@ impl Known {
                 last,
                 stands: at.map_or(0, |at| at.cycle),
                 moved: gone,
+                searched,
                 late,
                 ended: at.filter(|at| matches!(at.phase, Phase::Resolution | Phase::Closing)),
                 table,
@@ -549,6 +549,7 @@ impl Known {
             verified: &self.read.verified,
             table: &self.table,
             moved: &self.moved,
+            searched: &self.searched,
             late: &self.late,
             late_checked: &self.read.late_checked,
             ended: self.ended,

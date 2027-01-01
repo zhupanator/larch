@@ -18,7 +18,7 @@ use super::{
     epic_snapshot, fell_short,
     finding::marked_issue,
     landed::{self, in_git},
-    lifting, one_owner, progress, relocating,
+    lifting, one_owner, own_text, progress, relocating,
     repair_children::{Reviewed, file_groups, still_late},
     steps::{settle_two, step_op},
     write_atomic,
@@ -49,7 +49,7 @@ use larch_core::{
         ops::Op,
         phases::{Phase, Position},
         relocation::rename_project,
-        repair_children::repaired_by,
+        repair_children::{Searched, repaired_by},
         resolution::{
             Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
             State, Write, built_on,
@@ -1217,6 +1217,8 @@ impl Job<'_> {
             place: &handed.grouping.place,
             all: &handed.findings,
             projects: &self.projects(),
+            // An operation counts on no repair of a cycle.
+            searched: &Searched::default(),
         };
         if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));
@@ -1256,6 +1258,10 @@ impl Job<'_> {
             return Ok(());
         }
         let mut prs = self.prs_of(&steps)?;
+        for step in &steps {
+            // What a landed one says was repaired there, with no PR (#10685).
+            prs.extend(own_text::replaced(self.run, &step.name)?);
+        }
         prs.extend(merged);
         let mut seen = BTreeSet::new();
         prs.retain(|it| seen.insert(it.clone()));

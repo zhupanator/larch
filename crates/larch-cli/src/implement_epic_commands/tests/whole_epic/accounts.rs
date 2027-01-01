@@ -156,7 +156,10 @@ mod accounts_tests {
                     // A child's: see `reviews_come_before_landings`.
                     continue;
                 };
-                *rounds.entry((cycle, round)).or_default() += 1;
+                // One that an earlier round had is no new one.
+                let before = |it: &&Find| it.at < one.at && it.title == one.title;
+                let is_new = !finds.iter().any(|it| before(&it));
+                *rounds.entry((cycle, round)).or_default() += usize::from(is_new);
                 let id = format!(" C{cycle}-R{round}-F");
                 let is_it = |it: &&str| {
                     let is_named = it.contains(&format!("\"{}\"", one.title));

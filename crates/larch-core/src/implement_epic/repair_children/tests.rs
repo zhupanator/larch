@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod repair_children_tests {
     use super::super::{
-        Beside, Left, Repaired, Waits, keeps_back, kept, left, marked, marker, markers, noted,
-        plan_titles, repaired_by, traced, unmerged, waited,
+        Beside, Left, Repaired, Searched, Waits, keeps_back, kept, left, marked, marker, markers,
+        noted, outlived, plan_titles, repaired_by, traced, unmerged, waited,
     };
     use crate::{
         implement_epic::{
@@ -10,7 +10,7 @@ mod repair_children_tests {
             going_on::{Condition, Verified},
             grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
             resolution::Resolution,
-            table::{StateTable, Step, StepKind},
+            table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
             grouping::{Group, Lines},
@@ -19,6 +19,7 @@ mod repair_children_tests {
             subject::{ItemId, Place, Severity, Unit},
         },
     };
+    use std::collections::BTreeMap;
 
     const APP: &str = "acme/app";
     const EPIC: &str = "acme/app#7";
@@ -141,6 +142,7 @@ mod repair_children_tests {
         let repaired = |group, it, own| Repaired {
             epic: EPIC,
             waits: Waits::default(),
+            outlived: BTreeMap::new(),
             group,
             findings: vec![(it, own)],
         };
@@ -190,6 +192,7 @@ mod repair_children_tests {
         let of = |group, finding| Repaired {
             epic: EPIC,
             waits: Waits::default(),
+            outlived: BTreeMap::new(),
             group,
             findings: vec![(names(&["C1-R1-F1"]).remove(0), finding)],
         };
@@ -256,6 +259,7 @@ mod repair_children_tests {
         let repaired = Repaired {
             epic: EPIC,
             waits: Waits::default(),
+            outlived: BTreeMap::new(),
             group: &own,
             findings: vec![(own.findings[0].clone(), &long)],
         };
@@ -291,13 +295,13 @@ mod repair_children_tests {
         ];
         let none = std::collections::BTreeSet::new();
         let table = StateTable::new(vec![step("b3", &noted("", &names(&["C1-R1-F1"])))]);
-        assert_eq!(left(&all, &one, &table, &none), []);
+        assert_eq!(left(&all, &one, &table, &none, &Searched::default()), []);
         let name = |it: &str| names(&[it]).remove(0);
         let gone = names(&["C1-R1-F1"]).into_iter().collect();
         let empty = StateTable::new(Vec::new());
-        let moved = left(&all, &two, &empty, &gone);
+        let moved = left(&all, &two, &empty, &gone, &Searched::default());
         assert_eq!(moved[0], Left::Moved(name("C1-R2-F1")), "the same defect");
-        let second = left(&all, &two, &table, &none);
+        let second = left(&all, &two, &table, &none, &Searched::default());
         assert_eq!(
             second,
             [
@@ -343,7 +347,7 @@ mod repair_children_tests {
         let second = traced(&all[1..2], &table, &[], &Resolution::new(EPIC)).expect("traced");
         assert!(second[0].ends_with(": no repair"), "{second:?}");
         // A new cycle reads what the repair made of the code.
-        let third = left(&all, &other, &table, &none);
+        let third = left(&all, &other, &table, &none, &Searched::default());
         assert_eq!(third, [Left::Group(name("C2-R1-F1"), &all[2].findings[0])]);
         // Unless it is what the check left, which the new cycle repairs already.
         let mut check = one;
@@ -353,11 +357,133 @@ mod repair_children_tests {
         };
         let mut all = all.to_vec();
         all.push(findings(&check, vec![all[0].findings[0].clone()]));
-        let failed = left(&all, &check, &table, &none);
+        let failed = left(&all, &check, &table, &none, &Searched::default());
         assert_eq!(failed, [Left::Group(name("C1-V-F1"), &all[3].findings[0])]);
         let table = StateTable::new(vec![step("b5", &noted("", &names(&["C1-V-F1"])))]);
         let again = Left::Again(name("C2-R1-F1"), &all[2].findings[0], "b5".to_owned());
-        assert_eq!(left(&all, &other, &table, &none), [again]);
+        assert_eq!(
+            left(&all, &other, &table, &none, &Searched::default()),
+            [again]
+        );
+    }
+
+    /// What the check of cycle 1 left, and the same defect in the second cycle's round.
+    fn found_again() -> [Findings; 2] {
+        let (one, two) = (place(1, 1), place(2, 1));
+        let was = finding(&one, 1);
+        let mut check = one;
+        check.unit = Unit::Repairs {
+            cycle: 1,
+            check: "repairs".to_owned(),
+        };
+        let mut again = finding(&two, 1);
+        again.first = Some(was.defect.clone());
+        [findings(&check, vec![was]), findings(&two, vec![again])]
+    }
+
+    /// #10687: only a repair that the code of the round lacks is still coming.
+    #[test]
+    fn a_repair_in_the_code_that_was_read_did_not_hold() {
+        use StepState::{Doing, Done, Dropped, Merged, Review, Todo};
+        let all = found_again();
+        let at = all[1].place.clone();
+        let searched: Searched = [(1, "acme/app!1".to_owned()), (2, "acme/app!9".to_owned())]
+            .into_iter()
+            .collect();
+        let moved = std::collections::BTreeSet::new();
+        // The step of the repair, in this state with these PRs, and other steps beside it.
+        let is_coming = |state, prs: &[&str], note: &str, others: Vec<Step>| {
+            let note = format!("{}{note}", noted("", &names(&["C1-V-F1"])));
+            let mut own = step("b5", &note);
+            own.state = state;
+            own.mr = prs.iter().map(|it| (*it).to_owned()).collect();
+            let table = StateTable::new([vec![own], others].concat());
+            match &left(&all, &at, &table, &moved, &searched)[..] {
+                [Left::Again(_, _, step)] if step == "b5" => true,
+                [Left::Group(_, _)] => false,
+                other => panic!("{other:?}"),
+            }
+        };
+        let with = |name: &str, state, pr: &str| {
+            let mut it = step(name, "");
+            (it.state, it.mr) = (state, vec![pr.to_owned()]);
+            it
+        };
+        for state in [Todo, Doing, Review] {
+            assert!(is_coming(state, &[], "", Vec::new()), "{state:?}");
+        }
+        assert!(is_coming(Review, &["acme/app!9"], "", Vec::new()));
+        for state in [Merged, Done] {
+            for (prs, coming) in [
+                (&["acme/app!9"][..], false),
+                (&["acme/app!1"], false),
+                (&["acme/app!12"], true),
+                (&["acme/app!9", "acme/app!12"], true),
+            ] {
+                assert_eq!(is_coming(state, prs, "", Vec::new()), coming, "{prs:?}");
+            }
+        }
+        assert!(!is_coming(Dropped, &["acme/app!12"], "", Vec::new()));
+        assert!(!is_coming(Done, &[], "", Vec::new()), "nothing was changed");
+        // The work of another step counts by its PR, and a PR from elsewhere doesn't.
+        let by = " ; already done by acme/app!";
+        for (pr, coming) in [("9", false), ("12", true), ("77", false)] {
+            let others =
+                ["9", "12"].map(|it| with(&format!("b{it}"), Done, &format!("acme/app!{it}")));
+            let note = format!("{by}{pr}");
+            assert_eq!(is_coming(Done, &[], &note, others.to_vec()), coming, "{pr}");
+        }
+        // The rest of the issue is a step of its own.
+        let mut rest = step("b5", "");
+        "b5-rest".clone_into(&mut rest.name);
+        assert!(is_coming(Done, &["acme/app!9"], "", vec![rest]));
+    }
+
+    #[test]
+    fn a_child_names_the_repair_that_did_not_hold() {
+        let all = found_again();
+        let note = noted("", &names(&["C1-V-F1"]));
+        let mut old = step("b5", &note);
+        (old.state, old.mr) = (
+            StepState::Done,
+            vec!["acme/app!9".to_owned(), "acme/hidden!3".to_owned()],
+        );
+        let mut by = step("b6", &format!("{note} ; already done by acme/app!7"));
+        by.state = StepState::Done;
+        let mut dropped = step("b7", &note);
+        dropped.state = StepState::Dropped;
+        let table = StateTable::new(vec![dropped, by, old]);
+        let name = names(&["C2-R1-F1"]).remove(0);
+        let told = outlived(&all, &name, &table);
+        assert_eq!(
+            told,
+            ["acme/app#5, by acme/app!9", "acme/app#6, by acme/app!7"]
+        );
+        let first = names(&["C1-V-F1"]).remove(0);
+        assert!(
+            outlived(&all, &first, &table).is_empty(),
+            "none came before"
+        );
+        let own = group(vec![name.clone()]);
+        for private in [false, true] {
+            let mut finding = all[1].findings[0].clone();
+            finding.private = private;
+            let repaired = Repaired {
+                epic: EPIC,
+                group: &own,
+                findings: vec![(name.clone(), &finding)],
+                outlived: [(name.clone(), told.clone())].into(),
+                waits: Waits::default(),
+            };
+            let (title, body) = repaired.issue(&Beside::default()).expect("issue");
+            let public = format!("{title}\n{body}\n{}", repaired.comment().expect("comment"));
+            let kept = repaired.kept_back();
+            let kept: String = kept.into_iter().map(|it| it.1).collect();
+            for one in &told {
+                assert_eq!(public.contains(one), !private, "{public}");
+                assert_eq!(kept.contains(one), private, "{kept}");
+            }
+        }
     }
 
     #[test]
@@ -367,8 +493,11 @@ mod repair_children_tests {
         let all = [of(1), of(2)];
         let table = StateTable::new(vec![step("b3", &noted("", &names(&["X1-F1"])))]);
         let none = std::collections::BTreeSet::new();
-        assert_eq!(left(&all, &all[0].place, &table, &none), []);
-        let second = left(&all, &all[1].place, &table, &none);
+        assert_eq!(
+            left(&all, &all[0].place, &table, &none, &Searched::default()),
+            []
+        );
+        let second = left(&all, &all[1].place, &table, &none, &Searched::default());
         let name = names(&["X2-F1"]).remove(0);
         assert_eq!(second, [Left::Group(name, &all[1].findings[0])]);
     }
@@ -382,6 +511,7 @@ mod repair_children_tests {
             epic: EPIC,
             group: &own,
             findings: vec![(own.findings[0].clone(), &one)],
+            outlived: BTreeMap::new(),
             waits: Waits {
                 blocked_by: vec!["acme/hidden#4".to_owned()],
                 merge_after: vec!["acme/app#5".to_owned()],

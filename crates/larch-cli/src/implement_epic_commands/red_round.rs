@@ -29,7 +29,7 @@ use std::{
 /// How long one call asks again for what a forge doesn't give.
 const READ_SECONDS: i64 = 300;
 /// The exit of a call on a round that waits for jobs.
-const OPEN: u8 = 3;
+pub(super) const OPEN: u8 = 3;
 
 /// The red run that a round is of.
 #[derive(Args)]
@@ -452,6 +452,19 @@ pub(super) fn round_of(
     };
     let found = all(dir)?.into_iter().rev().find(is);
     Ok(found.map(|red| red.round))
+}
+
+/// The round in which the repair in `dir` reads the red run `red`: the newest one of its
+/// head, or the next.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn round_for(dir: &Path, red: &Red<'_>) -> Result<u32, String> {
+    let (subject, known) = (red.subject(), all(dir)?);
+    let own = known.iter().rev();
+    let own = { own }.find(|it| it.is_of(&subject, red.head).is_ok());
+    let next = known.last().map_or(1, |last| last.round + 1);
+    Ok(own.map_or(next, |own| own.round))
 }
 
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it

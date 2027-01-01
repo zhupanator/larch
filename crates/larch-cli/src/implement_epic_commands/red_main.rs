@@ -4,7 +4,7 @@
 use super::{
     Outcome, Run, Verb,
     binding::is_gitlab,
-    deciding_alone, read_optional_file,
+    read_optional_file,
     recovering::{loop_of, run_name},
     steps::log_anomaly,
     waitlist::add_row,
@@ -391,7 +391,13 @@ pub fn note_given_up(dir: &Path, repair: &str, why: &str) -> Result<(), String> 
     let file = loop_file(&run, GAVE_UP);
     let known = read_optional_file(&file)?;
     let why = sanitize_diagnostic_line(why);
-    let all = format!("{known}{} {why}\n", name_of(&run, number));
+    let name = name_of(&run, number);
+    // One line for each, also after a try that was cut off.
+    let others = known
+        .lines()
+        .filter(|line| line.split(' ').next() != Some(&*name));
+    let own = format!("{name} {why}\n");
+    let all = others.chain([own.as_str()]).collect::<Vec<_>>().join("\n");
     let place = file.parent().ok_or("the record has no directory")?;
     private_atomic_write(&file, &all, place).map_err(|error| error.to_string())
 }
@@ -623,7 +629,6 @@ fn ask_approval(run: &Run, project: &str, own: &Entered) -> Result<(), String> {
     let separator = if is_gitlab(&run.epic()) { '!' } else { '#' };
     let reference = format!("{project}{separator}{}", change.number);
     let why = "the repair of the red default branch is ready, and owes a person's approval";
-    deciding_alone::tell_of_none(run, &format!("waits for a person {reference}: {why}"))?;
     add_row(run, WaitingKind::Approval, &reference, &[], why).map(drop)
 }
 

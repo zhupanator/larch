@@ -150,7 +150,7 @@ impl Hold {
             Kind::Handback(_) => "unrecorded",
             Kind::Files => "files",
         };
-        let steps = self.all_steps().join(",");
+        let steps = super::steps::dashed(&self.all_steps());
         format!(
             "recovering {steps} session {} {kind} {}: {}",
             self.session, self.who, self.what

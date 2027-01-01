@@ -201,7 +201,11 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
     });
     lines.extend(before.chain(own.lines()).map(str::to_owned));
     let failed = run.read_kept(UNSETTLED)?;
-    lines.extend(untold(run, &run.waiting()?)?.iter().map(|step| {
+    let waiting = run.waiting()?;
+    // An approval that no step waits for, so nothing else tells of it.
+    let asked = waiting.iter().filter(|row| !row.is_open_work());
+    lines.extend(asked.map(|row| format!("waits for a person {}: {}", row.reference, row.why)));
+    lines.extend(untold(run, &waiting)?.iter().map(|step| {
         let why = unsettled(&failed, step).map_or("it wasn't tried yet", |fails| fails.why);
         format!("{step}: nobody read its merge, and its issue doesn't say so yet: {why}")
     }));

@@ -22,8 +22,27 @@ pub struct Look {
     /// The merge queue has it.
     pub is_queued: bool,
     /// Why it has to change before it can be merged, as after a conflict.
-    pub obstacle: Option<String>,
+    pub obstacle: Option<Obstacle>,
     pub checks: Checks,
+}
+
+/// Each says why in a sentence's words.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Obstacle {
+    Conflict(String),
+    /// It lacks the newest commits, which matters only once it is merged.
+    Behind(String),
+}
+
+impl Look {
+    /// Whether an agent has to change it before anybody can approve or merge it.
+    #[must_use]
+    pub const fn needs_work(&self) -> bool {
+        matches!(self.obstacle, Some(Obstacle::Conflict(_)))
+            || self.is_draft
+            || !matches!(self.now, ChangeNow::Open { .. })
+            || matches!(self.checks, Checks::Failed(_))
+    }
 }
 
 /// The checks at a pull request's head.
@@ -308,7 +327,7 @@ pub async fn land(
         }
         return wait(forge, own, &claim, "for the merge queue").await;
     }
-    if let Some(why) = look.obstacle {
+    if let Some(Obstacle::Conflict(why) | Obstacle::Behind(why)) = look.obstacle {
         return Ok(Landing::Unfit(why));
     }
     if let Checks::Failed(names) = look.checks {

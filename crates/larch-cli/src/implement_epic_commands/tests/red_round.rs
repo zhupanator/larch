@@ -464,7 +464,7 @@ mod red_round_tests {
             let run = &red.world.run.dir;
             let call = |dir: PathBuf| {
                 let words = words.iter().map(ToString::to_string);
-                let all = ["checks", "red", "--round", "1", "--dir"].map(str::to_owned);
+                let all = ["checks", "red", "--dir"].map(str::to_owned);
                 let dir = dir.display().to_string();
                 checks::checks(
                     &ChecksCli::parse_from(all.into_iter().chain([dir]).chain(words)).args,
@@ -480,6 +480,23 @@ mod red_round_tests {
             assert_eq!(lines[0], "wrote findings-1.md", "{lines:?}");
             let text = fs::read_to_string(dir.join("red-1.md")).expect("all of it");
             assert!(text.contains("main::broken"), "{text}");
+            // The command finds the round by the head.
+            let lines = call(dir.clone()).expect("read again").lines;
+            assert_eq!(lines[0], "kept findings-1.md", "{lines:?}");
+            let target = |head| {
+                let words = ["red", "--project", &red.project, "--branch", "main"];
+                let named = Named::parse_from(words.into_iter().chain(["--head", head]));
+                let own = named.target.red().expect("a commit").expect("a run");
+                red_round::round_for(&dir, &own).expect("a round")
+            };
+            assert_eq!((target(RED), target(NEXT)), (1, 2));
+            // Nothing is written anywhere else.
+            let strange = run.join("red-main");
+            std::os::unix::fs::symlink(&dir, strange.join("2")).expect("a link");
+            for other in ["..", "2", "3", "one"] {
+                let why = call(strange.join(other)).map(drop).expect_err(other);
+                assert!(why.contains("is no directory of a repair"), "{why}");
+            }
         }
     }
 

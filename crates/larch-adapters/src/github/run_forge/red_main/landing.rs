@@ -16,7 +16,7 @@ use larch_core::{
     },
     red_main::{
         enter::ChangeNow,
-        land::{Checks, LandForge, Look, Merge},
+        land::{Checks, LandForge, Look, Merge, Obstacle},
     },
 };
 use serde_json::Value;
@@ -234,9 +234,13 @@ pub fn look_of(
     let source = change.source_project.as_deref().unwrap_or_default();
     let is_ours = source.eq_ignore_ascii_case(project) && change.base == default_branch;
     let obstacle = if change.mergeable == Mergeability::Conflict {
-        Some(format!("it conflicts with {default_branch}"))
+        Some(Obstacle::Conflict(format!(
+            "it conflicts with {default_branch}"
+        )))
     } else if change.behind || change.mergeable == Mergeability::Behind {
-        Some(format!("it needs the newest {default_branch}"))
+        Some(Obstacle::Behind(format!(
+            "it needs the newest {default_branch}"
+        )))
     } else {
         None
     };

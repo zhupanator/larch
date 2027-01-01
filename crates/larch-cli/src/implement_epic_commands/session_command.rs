@@ -3125,7 +3125,7 @@ fn red_launch(root: &str, project: &str, (id, logs): (&str, &Path), made: usize)
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, --may-merge on enter and land, and --why \"<the reason>\" on give-up, which only the person sees. For the logs of step 2, run \"{root}/scripts/larch.sh\" implement-epic checks red --dir {logs} --round <1, or the next number for each further commit> --project {project} --branch <the default branch> --head <a red commit>, again while it exits 3, and read the file that it names: it lists each failure of each failed job. Read a log yourself where it says that it isn't read in full. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, --may-merge on enter and land, and --why \"<the reason>\" on give-up, which only the person sees. For the logs of step 2, run \"{root}/scripts/larch.sh\" implement-epic checks red --dir \"{logs}\" --project {project} --branch <the default branch> --head <a red commit>, again where it begins with `open:`, and read the file that it names: it lists each failure of each failed job. Read a log yourself where it says that it isn't read in full. Return what it says to tell the person."
         ),
         ..Launch::default()
     }
@@ -3149,7 +3149,9 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
         .iter()
         .filter_map(|line| line.strip_prefix("red-main "));
     let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
-        [own, "mine" | "claimed" | "retrying", issues] if own.eq_ignore_ascii_case(project) => {
+        [own, "mine" | "waiting" | "claimed" | "retrying", issues]
+            if own.eq_ignore_ascii_case(project) =>
+        {
             Some(issues)
         }
         _ => None,

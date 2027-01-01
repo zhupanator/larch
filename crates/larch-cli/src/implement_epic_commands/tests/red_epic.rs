@@ -12,7 +12,10 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         implement_epic_commands::{
             binding::Pace,
             bindings::{larch_state_dir, set_test_var},
+            deciding_alone,
             ledger::LEDGER,
+            recovering,
+            red_main::note_given_up,
             session_command::repair_id,
             session_requests::{red_dir, requests_of},
         },
@@ -38,7 +41,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 ChangeNow, Checked, Entry, FailedJob, FailedJobs, KnownIssue, PushRun, Reach,
                 RepairForge, Retry,
             },
-            land::{Checks, LandForge, Look, Merge, Own, give_up},
+            land::{Checks, LandForge, Look, Merge, Obstacle, Own, give_up},
         },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
@@ -81,7 +84,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         change: Option<String>,
         /// The merge queue has it.
         is_queued: bool,
-        /// It owes a person's approval.
+        obstacle: Option<Obstacle>,
         /// How many approvals it owes.
         owed: usize,
     }
@@ -330,7 +333,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                     is_ours: true,
                     is_draft: false,
                     is_queued: own.is_queued,
-                    obstacle: None,
+                    obstacle: own.obstacle.clone(),
                     checks: Checks::Passed,
                 }
             }))
@@ -831,14 +834,25 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!(asked(), std::slice::from_ref(&row));
         assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
         assert_eq!(whole.host.next(), "wait -");
-        assert_eq!(asked(), [row]);
+        assert_eq!(asked(), std::slice::from_ref(&row));
         assert_eq!(
             requests_of(&red_dir(&whole.host.run)).expect("them").len(),
             1
         );
+        // The hand-back asks for it only as long as it is owed.
+        let told = || {
+            let lines = deciding_alone::told(&whole.host.run).expect("the lines");
+            let of = format!("waits for a person {}: ", row.1);
+            lines.iter().filter(|line| line.starts_with(&of)).count()
+        };
+        assert_eq!(told(), 1);
 
         branch.state(|own| own.owed = 0);
         let lines = whole.host.call(&[]);
+        let mut rows = whole.host.run.waiting().expect("the rows");
+        rows.retain(|own| own.reference != row.1);
+        whole.host.run.save_waiting(&rows).expect("settled");
+        assert_eq!(told(), 0);
         let begins = |it: &String| it.starts_with("action start @red-main.2");
         assert!(lines.iter().any(begins), "{lines:?}");
     }
@@ -851,6 +865,27 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     #[test]
     fn a_repair_waits_for_an_approval_on_gitlab() {
         a_repair_waits_for_an_approval(ForgeKind::GitLab);
+    }
+
+    /// A change that owes an approval and can't be merged as it is needs an agent first.
+    #[test]
+    fn a_repair_in_conflict_waits_for_no_approval() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let app = names(kind).app;
+            let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+            whole.host.agent("id-red", &described, Says::Working);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            let head = commit(900);
+            branch.state(|own| (own.change, own.owed) = (Some(head.clone()), 1));
+            agree(app, 5, &head);
+            let ready = of_repair(app, &LAND, &named(&whole, 0));
+            assert_eq!(ready, "RED_MAIN_LAND=ready");
+            let conflict = Obstacle::Conflict("a conflict".to_owned());
+            branch.state(|own| own.obstacle = Some(conflict));
+            whole.host.agent("id-red", &described, Says::Ended);
+            assert_eq!(whole.host.next(), "start @red-main.2");
+            assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
+        }
     }
 
     /// Two repairs failed: the next one begins after a pause, and the steps of the project
@@ -891,13 +926,27 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
     /// wait no longer, and why it did so stays on this machine.
     fn a_given_up_repair_pauses(kind: ForgeKind) {
         let app = names(kind).app;
-        let (whole, _, described) = repairing(kind, &[("s1", app, "")]);
+        let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
         whole.host.agent("id-red", &described, Says::Working);
         assert_eq!(whole.host.after(&GIVEN), "wait -");
         let why = "alert 7 is a false alarm";
         let give_up = ["give-up", "--why", why];
         let first = named(&whole, 0);
+        // The reason is there before the claim is free, so that a stop loses nothing.
+        let file = whole.host.looped.dir().join("red-main-gave-up");
+        let is_kept = Arc::new(Mutex::new(false));
+        let seen = (file.clone(), Arc::clone(&is_kept));
+        branch.state(|own| {
+            own.meanwhile = Some(Box::new(move || {
+                *seen.1.lock().expect("a lock") = seen.0.exists();
+            }));
+        });
         assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=given-up");
+        assert!(*is_kept.lock().expect("a lock"));
+        // A try that was cut off is made again, and leaves one line.
+        note_given_up(&whole.host.run.dir, &first, why).expect("again");
+        let text = fs::read_to_string(&file).expect("why");
+        assert_eq!(text.lines().count(), 1, "{text}");
         whole.host.agent("id-red", &described, Says::Ended);
 
         let lines = whole.host.call(&[]);
@@ -951,6 +1000,9 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             let lines = whole.host.call(&[]);
             let waits = |it: &String| it.starts_with(&format!("outstanding red-main:{app} "));
             assert!(lines.iter().any(waits), "{lines:?}");
+            let (steps, held) = recovering::held(&whole.host.run).expect("the holds");
+            assert!(steps.is_empty(), "{steps:?}");
+            assert!(held[0].starts_with("recovering - session 1 "), "{held:?}");
         }
     }
 

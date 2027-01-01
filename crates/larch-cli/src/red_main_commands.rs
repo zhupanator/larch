@@ -174,12 +174,12 @@ pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String>
     let change = entered.change().map(|change| change.number);
     if let Some(number) = change.filter(|_| entered.entry == Entry::Mine) {
         let now = jiff::Timestamp::now().as_second();
-        let is_queued = place.ask(now, async |forge| {
-            Ok(forge.look(number, Some(0)).await?.is_queued)
-        })?;
-        if is_queued {
+        let look = place.ask(now, async |forge| forge.look(number, Some(0)).await)?;
+        if look.is_queued {
             entered.entry = Entry::Verifying;
-        } else if place.ask(now, async |forge| forge.owes_approval(number).await)? {
+        } else if !look.needs_work()
+            && place.ask(now, async |forge| forge.owes_approval(number).await)?
+        {
             entered.entry = Entry::Waiting;
         }
     }

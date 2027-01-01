@@ -16,10 +16,10 @@ use super::{
     phases::mark_of,
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
-    table::{StateTable, Step, StepState, project_of},
+    table::{MovedRow, StateTable, Step, StepKind, StepState, project_of},
 };
 use crate::{
-    redact_issue_text_outbound,
+    redact_issue_text_outbound, redact_sensitive_paths,
     review_engine::{
         asking::{cited, severity, shown},
         grouping::{Child, Group, Lines},
@@ -27,9 +27,11 @@ use crate::{
         subject::{Digest, ItemId, Place, Unit},
     },
 };
+use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    sync::LazyLock,
 };
 
 const ENTRY: &str = "repairs ";
@@ -97,6 +99,23 @@ pub fn retired(note: &str, review: u32) -> String {
         let names = &it[ENTRY.len()..];
         with_note(&note, &format!("{RETIRED}{review} {names}"))
     })
+}
+
+/// The entries of `note` that name what its step repairs, and nothing else of it. `None`
+/// where there are none.
+#[must_use]
+pub fn entries(note: &str) -> Option<String> {
+    let all: Vec<&str> = note_parts(note).filter(|it| is_entry(it)).collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// The step that the child of `row` had when it was moved out of the epic, as far as it
+/// says what it repaired.
+#[must_use]
+pub fn step_moved(row: &MovedRow) -> Step {
+    let mut step = Step::new("-", StepKind::Issue, Some(&row.issue));
+    step.note = row.repairs.clone().unwrap_or_default();
+    step
 }
 
 /// How the name of a file begins that keeps something of a private finding on this
@@ -205,6 +224,13 @@ pub fn marked_ever(body: &str, epic: &str, project: &str) -> Vec<(u32, Reference
         Some(read.into_iter().map(move |it| (review, it)))
     });
     all.flatten().collect()
+}
+
+/// `body` without its marker lines.
+#[must_use]
+pub fn unmarked(body: &str) -> String {
+    let is_own = |line: &&str| !line.starts_with(MARK) && !line.starts_with(WAITS);
+    body.lines().filter(is_own).collect::<Vec<_>>().join("\n")
 }
 
 /// The findings of each marker line of `body` by itself.
@@ -674,8 +700,22 @@ impl Repaired<'_> {
     }
 }
 
+/// A path of this machine to a folder of a loop or a run, whatever lies above it.
+static RUN_PATHS: LazyLock<Regex> = LazyLock::new(|| {
+    let (start, part) = (r"(^|[^A-Za-z0-9_./-])", r#"[^/\s"\\]+/"#);
+    let of_temp = r"(?:private/)?(?:tmp|var/folders/[^/\s]+/[^/\s]+/T)/";
+    let name = r"[A-Za-z0-9_.-]";
+    let of_run = format!(r"(?:loop-{name}+|{name}*\d{{8}}T\d{{6}}Z{name}*)");
+    Regex::new(&format!(
+        r"(?m){start}/(?:{of_temp}(?:{part})*?implement-epic/{name}+|(?:{part})*?implement-epic/{of_run})"
+    ))
+    .expect("static path regex must compile")
+});
+
+/// `text` for an issue: without secrets and the paths of this machine.
 fn redacted(text: &str) -> Result<String, String> {
-    redact_issue_text_outbound(text).map_err(|error| error.to_string())
+    let text = RUN_PATHS.replace_all(text, "$1<TMPDIR>");
+    redact_issue_text_outbound(&redact_sensitive_paths(&text)).map_err(|error| error.to_string())
 }
 
 /// Whether the issue with the text `body` keeps back what it is about. One that doesn't

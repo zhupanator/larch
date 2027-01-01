@@ -510,6 +510,7 @@ mod skill_reports_tests {
         let moved = [MovedRow {
             issue: format!("{}#9", names(kind).app),
             to: None,
+            repairs: None,
         }];
         run.save_moved(&moved).expect("moved");
         let text = handback(&app, "none", "");

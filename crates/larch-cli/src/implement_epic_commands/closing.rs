@@ -227,11 +227,7 @@ pub(super) async fn finish(
     let progress = progress::of_run(run)?.ok_or("the run keeps no phase")?;
     // Work that nobody checked may be found here.
     let unrecorded = landed::record_owed(forge, run).await?;
-    // Here a forge is at hand, and a second one can't be opened beside it.
-    let review = match repair_children::moved_out(forge, run).await {
-        Ok(gone) => review(gone),
-        Err(why) => Err(why),
-    };
+    let review = repair_children::moved_out(run).and_then(review);
     let mut open = open(forge, run, (&view, &children), (&table, &progress), &review).await?;
     open.extend(unrecorded);
     let end = end_of(&table, &run.waiting()?, &progress);

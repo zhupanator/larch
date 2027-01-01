@@ -36,10 +36,11 @@ use larch_core::{
         relocation::rename_project,
         repair_children::{
             Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
-            keeps_back, kept_alone, left, marked, marked_ever, marker as repair_marker, markers,
-            noted, outlived, private_file, repaired_by, unmerged, waited, withholds,
+            keeps_back, kept_alone, left, marked, marker as repair_marker, markers, noted,
+            outlived, private_file, repaired_before, repaired_by, step_moved, unmarked, unmerged,
+            waited, withholds,
         },
-        table::{StateTable, Step, StepState, project_of},
+        table::{MovedRow, StateTable, Step, StepState, project_of},
     },
     review_engine::{
         asking::Request,
@@ -114,7 +115,7 @@ pub async fn answered(
 ) -> Result<(), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     if work.is_pending()? {
         return Err(
             "nobody knows yet whether an issue of the kept groups was made: ask what is next first"
@@ -139,7 +140,7 @@ pub(super) async fn file_groups(
 ) -> Result<(bool, Vec<String>), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     // As they were first filed, by the names that the projects have now.
     let known = kept::<Grouping>(&work.dir.join(GROUPS), reviewed.place, &work.moves)?;
     let known = known.map(|it| renamed(&it, &work.moves)).transpose()?;
@@ -154,11 +155,16 @@ pub(super) async fn file_groups(
     Ok((filed, work.lines))
 }
 
-/// The text of an issue with the comments that the run's account made there.
+/// The text of an issue with the comments that the run's account made there. A line that
+/// says what the issue repairs is in it only where that account wrote it.
 async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
     let failed = |why: Failure| format!("{reference}: {why}");
     let mut issue = forge.read_issue(reference).await.map_err(failed)?;
     let account = forge.current_user().await.map_err(failed)?;
+    let by = issue.author.as_ref();
+    if by.is_none_or(|by| by.login != account.login) {
+        issue.body = unmarked(&issue.body);
+    }
     for comment in forge.comments(reference).await.map_err(failed)? {
         if comment.author == account.login {
             issue.body = format!("{}\n{}", issue.body, comment.body);
@@ -167,44 +173,28 @@ async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
     Ok(issue)
 }
 
-/// The findings of the children that the operator moved out of the epic.
+/// The findings of the children that the operator moved out of the epic, by larch's own
+/// record of each move.
 ///
 /// # Errors
-/// An issue that can't be read.
-pub(super) async fn moved_out(
-    forge: &dyn RunForge,
-    run: &Run,
-) -> Result<BTreeSet<Reference>, String> {
-    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
-    let epic = progress::epic_in_review(run)?;
-    for row in run.moved()? {
-        if let Some(project) = project_of(&row.issue) {
-            let text = whole(forge, &row.issue).await?.body;
-            all.extend(marked(&by_now(&text, &moves), &epic, project));
-        }
-    }
-    Ok(all)
+/// The record can't be read.
+pub(super) fn moved_out(run: &Run) -> Result<BTreeSet<Reference>, String> {
+    let moved = run.moved()?;
+    let each = moved.iter().flat_map(|row| repaired_by(&step_moved(row)));
+    Ok(each.collect())
 }
 
 /// The findings of lost reviews whose children the operator moved out of the epic, each
 /// with its review.
 ///
 /// # Errors
-/// An issue that can't be read.
-pub(super) async fn moved_out_before(
-    forge: &dyn RunForge,
-    run: &Run,
-) -> Result<BTreeSet<(u32, Reference)>, String> {
-    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
-    let (epic, review) = (run.epic(), progress::review(run)?);
-    if review == 1 {
-        return Ok(all);
-    }
-    for row in run.moved()? {
-        if let Some(project) = project_of(&row.issue) {
-            let text = by_now(&whole(forge, &row.issue).await?.body, &moves);
-            let marked = marked_ever(&text, &epic, project).into_iter();
-            all.extend(marked.filter(|(of, _)| *of < review));
+/// The record can't be read.
+pub(super) fn moved_out_before(run: &Run) -> Result<BTreeSet<(u32, Reference)>, String> {
+    let (moved, mut all) = (run.moved()?, BTreeSet::new());
+    for review in 1..progress::review(run)? {
+        for row in &moved {
+            let before = repaired_before(&step_moved(row), review);
+            all.extend(before.into_iter().map(|it| (review, it)));
         }
     }
     Ok(all)
@@ -468,7 +458,7 @@ pub async fn asked_anew(
 ) -> Result<Option<PathBuf>, String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     work.request().await
 }
 
@@ -619,7 +609,7 @@ impl<'a> Work<'a> {
     }
 
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
-        self.moved = moved_out(self.forge, self.run).await?;
+        self.moved = moved_out(self.run)?;
         let file = self.dir.join(GROUPS);
         let grouping = kept::<Grouping>(&file, self.reviewed.place, &self.moves)?;
         let grouping = grouping.map(|it| renamed(&it, &self.moves)).transpose()?;
@@ -852,11 +842,22 @@ impl<'a> Work<'a> {
 
     /// File each group that has no step yet. `false` when nobody knows whether an
     /// issue was made.
+    ///
+    /// # Errors
+    /// The first one that was met, once each group that doesn't wait for its own is filed.
     async fn file(&mut self, grouping: &Grouping) -> Result<bool, String> {
         let mut names = BTreeMap::new();
+        // What isn't filed yet holds those that wait for it, and no other.
+        let mut held: BTreeSet<u32> = BTreeSet::new();
+        let (mut broken, mut waits) = (None, false);
         let ordered = self.ordered(grouping).await?;
         for (at, one) in ordered.iter().enumerate() {
             let group = one.group;
+            let mut needed = one.blocked_by.iter().chain(&one.merge_after);
+            if needed.any(|it| matches!(it, On::Group(number) if held.contains(number))) {
+                held.insert(group.number);
+                continue;
+            }
             if group.findings.iter().any(|it| self.moved.contains(it)) {
                 continue;
             }
@@ -880,15 +881,22 @@ impl<'a> Work<'a> {
                     return Ok(true);
                 }
             }
-            if self.stays_out(group).await? {
-                continue;
-            }
-            let Some(name) = self.file_one(one, &names).await? else {
-                return Ok(false);
+            let filed = match self.stays_out(group).await {
+                Ok(true) => continue,
+                Ok(false) => self.file_one(one, &names).await,
+                Err(why) => Err(why),
             };
-            names.insert(group.number, name);
+            match filed {
+                Ok(Some(name)) => {
+                    names.insert(group.number, name);
+                    continue;
+                }
+                Ok(None) => waits = true,
+                Err(why) => broken = broken.or(Some(why)),
+            }
+            held.insert(group.number);
         }
-        Ok(true)
+        broken.map_or(Ok(!waits), Err)
     }
 
     /// Whether the driver names for `group` an issue that a lost review made for the same
@@ -899,17 +907,25 @@ impl<'a> Work<'a> {
             return Ok(false);
         };
         let issue = format!("{}#{}", group.project, same.number);
-        if !self.run.moved()?.iter().any(|it| it.issue == issue) {
+        let of_repair = |it: &MovedRow| it.issue == issue && it.repairs.is_some();
+        if !self.run.moved()?.iter().any(of_repair) {
             return Ok(false);
         }
-        let text = self.now(&whole(self.forge, &issue).await?.body);
-        if marked_ever(&text, &self.run.epic(), &group.project).is_empty() {
-            return Ok(false);
+        let repaired = self.repaired(&self.epic, group, Waits::default())?;
+        let marker = self.as_written(&issue, &repaired.marker()).await?;
+        let there = marked_by_run(self.forge, &issue, &marker).await;
+        if !there.map_err(|why| why.to_string())? {
+            self.may_file()?;
+            let posted = self.forge.post_comment(&issue, &repaired.comment()?).await;
+            posted.map_err(|why| format!("{issue}: {why}"))?;
         }
-        let comment = (self.repaired(&self.epic, group, Waits::default())?).comment()?;
-        self.may_file()?;
-        let posted = self.forge.post_comment(&issue, &comment).await;
-        posted.map_err(|why| format!("{issue}: {why}"))?;
+        let _lock = StateLock::take(self.run, "repairs")?;
+        let mut moved = self.run.moved()?;
+        if let Some(row) = moved.iter_mut().find(|it| of_repair(it)) {
+            let note = row.repairs.take().unwrap_or_default();
+            row.repairs = Some(noted(&note, &group.findings));
+        }
+        self.run.save_moved(&moved)?;
         self.moved.extend(group.findings.iter().cloned());
         Ok(true)
     }
@@ -1275,18 +1291,7 @@ impl<'a> Work<'a> {
             {
                 continue;
             }
-            // A finished step's issue is told too: it shows each finding that its step
-            // notes, or else nobody could tell that none of them is private.
-            let table = self.run.table()?;
-            if let Some(issue) = table.get(&step).and_then(|it| it.issue.as_deref()) {
-                let marker = self.as_written(issue, &repaired.marker()).await?;
-                let there = marked_by_run(self.forge, issue, &marker).await;
-                if !there.map_err(|why| why.to_string())? {
-                    self.may_file()?;
-                    let posted = self.forge.post_comment(issue, &repaired.comment()?).await;
-                    posted.map_err(|why| format!("{issue}: {why}"))?;
-                }
-            }
+            // The room is there before the forge is told, as in `join`.
             let _lock = StateLock::take(self.run, "repairs")?;
             let mut table = self.run.table()?;
             let changed = table.get_mut(&step)?;
@@ -1296,6 +1301,17 @@ impl<'a> Work<'a> {
             }
             changed.note = noted(&changed.note, &group.findings);
             room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
+            // A finished step's issue is told too: it shows each finding that its step
+            // notes, or else nobody could tell that none of them is private.
+            if let Some(issue) = table.get(&step).and_then(|it| it.issue.as_deref()) {
+                let marker = self.as_written(issue, &repaired.marker()).await?;
+                let there = marked_by_run(self.forge, issue, &marker).await;
+                if !there.map_err(|why| why.to_string())? {
+                    self.may_file()?;
+                    let posted = self.forge.post_comment(issue, &repaired.comment()?).await;
+                    posted.map_err(|why| format!("{issue}: {why}"))?;
+                }
+            }
             self.keep_back(&step, &repaired.kept_back())?;
             self.run.save_table(&table)?;
             self.lines
@@ -1327,7 +1343,7 @@ impl<'a> Work<'a> {
             let (Some(first), Some(issue)) = (first, &step.issue) else {
                 continue;
             };
-            let text = self.issue(issue).await?.body;
+            let text = whole(self.forge, issue).await?.body;
             for names in markers(&self.now(&text), &epic, &first.project) {
                 if names.iter().any(|it| unheld.contains(it)) && names.iter().all(known) {
                     added.push((step.name.clone(), issue.clone(), Waits::read(&text), names));

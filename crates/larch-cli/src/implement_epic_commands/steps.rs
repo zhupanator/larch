@@ -33,7 +33,9 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread, says_end_step},
     ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
+    protocol,
+    repair_children::entries,
+    reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
     split::{self, marked, split_issue_marker},
     step_panel,
     sync::NotChild,
@@ -2622,6 +2624,7 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         moved.push(MovedRow {
             issue: issue.clone(),
             to: args.to.clone(),
+            repairs: (table.get(&args.step)).and_then(|it| entries(&it.note)),
         });
         run.save_moved(&moved)?;
         table.steps.retain(|step| step.name != args.step);

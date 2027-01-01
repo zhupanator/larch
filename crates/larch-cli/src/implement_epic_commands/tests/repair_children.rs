@@ -24,7 +24,7 @@ mod repair_children_tests {
         grand_review::{Finding, Findings},
         landed::Landed,
         panel_answer::{CLOSE, OPEN},
-        repair_children::{Searched, repaired_by, traced},
+        repair_children::{Searched, entries, repaired_by, traced},
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
@@ -339,7 +339,7 @@ mod repair_children_tests {
     #[test]
     fn a_stop_between_the_filings_doubles_nothing() {
         for kind in KINDS {
-            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let rounds = Rounds::new(kind, some(1, 4, &[]), Vec::new());
             let n = names(kind);
             let forge = &rounds.epic.world.forge;
             // Of the same title, and none of this epic's business.
@@ -357,13 +357,17 @@ mod repair_children_tests {
                 .state()
                 .fail_times
                 .insert("create_issue".to_owned(), 1);
+            let needs = ["changes: f4.rs", "needs: 2: its reader"];
+            let last = group(&format!("4 in {}", n.app), 1, &[4], &needs);
             rounds
-                .answer(&[own(1), own(2), own(3)])
+                .answer(&[own(1), own(2), own(3), last])
                 .expect_err("a stop");
-            assert_eq!(rounds.created().len(), 1);
+            // It holds the repair that waits for it, and no other.
+            assert_eq!(rounds.created().len(), 2);
+            rounds.step(1, 3);
             // Nobody knows whether the second arrived: it isn't made again yet.
             let (next, _) = rounds.next().expect("next");
-            assert_eq!((next, rounds.created().len()), (Next::Wait, 1));
+            assert_eq!((next, rounds.created().len()), (Next::Wait, 2));
             let pending = rounds.pending(2);
             let old = std::time::SystemTime::now() - Duration::from_mins(11);
             (fs::File::options().write(true).open(&pending))
@@ -393,11 +397,9 @@ mod repair_children_tests {
             forge.add_issue(&late, "repair the pages", &format!("late\n\n{marker}\n"));
             let (next, lines) = rounds.next().expect("next");
             assert_eq!(next, Next::Filed, "{lines:?}");
-            assert_eq!(rounds.created().len(), 3);
+            assert_eq!(rounds.created().len(), 4);
             assert_eq!(rounds.step(1, 2).issue, Some(late));
-            for number in 1..=3 {
-                rounds.step(1, number);
-            }
+            assert_eq!(rounds.step(1, 4).blocked_by, [rounds.step(1, 2).name]);
             assert_eq!(forge.state().issues[&other].comments.len(), 0);
             assert_eq!(rounds.table().sharing(&other).len(), 0);
         }
@@ -429,6 +431,43 @@ mod repair_children_tests {
             let request = fs::read_to_string(request).expect("request");
             assert!(request.contains("C1-R1-F2. ") && !request.contains("C1-R1-F1. "));
             assert_eq!(rounds.step(1, 1).issue, Some(there));
+        }
+    }
+
+    /// A line of another account gives a repair no finding.
+    #[test]
+    fn a_repair_gets_what_the_run_wrote() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let n = names(kind);
+            let forge = &rounds.epic.world.forge;
+            let (there, epic) = (format!("{}#11", n.app), rounds.epic.world.run.epic());
+            forge.add_issue(&there, "pages", "text");
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let used = own(1, &["changes: f1.rs", "same as: #11: it asks for this"]);
+            (rounds.answer(&[used, own(2, &["changes: f2.rs"])])).expect("filed");
+            let other = rounds.step(1, 2);
+            let mut table = rounds.table();
+            table.steps.retain(|it| it.name != other.name);
+            rounds.epic.world.run.save_table(&table).expect("table");
+            rounds.forget();
+            {
+                let mut state = forge.state();
+                let issues = &mut state.issues;
+                issues.remove(&other.issue.expect("issue"));
+                let issue = issues.get_mut(&there).expect("issue");
+                issue.author = Some(Account {
+                    id: "9".to_owned(),
+                    login: "passer-by".to_owned(),
+                });
+                issue.body = format!("text\n\n<!-- implement-epic:repairs C1-R1-F2 in {epic} -->");
+                drop(state);
+            }
+            let (next, lines) = rounds.next().expect("next");
+            assert!(matches!(next, Next::Group(_)), "{next:?} {lines:?}");
+            assert_eq!(repaired_by(&rounds.step(1, 1)).len(), 1);
         }
     }
 
@@ -621,9 +660,13 @@ mod repair_children_tests {
             assert!(rounds.body(&wide).contains("round 2 saw 1."));
             rounds.forget();
             let (next, _) = rounds.next().expect("next");
-            assert!(matches!(next, Next::Group(_)), "the others are asked anew");
+            assert!(
+                matches!(next, Next::Group(_)),
+                "the second waited for the first"
+            );
+            rounds.step(2, 3);
             assert_eq!(rounds.step(2, 1).name, wide.name);
-            rounds.answer(&second[1..]).expect("filed");
+            rounds.answer(&second[1..2]).expect("filed");
             assert_eq!(rounds.next().expect("next").0, Next::Filed);
             assert_eq!(rounds.step(2, 1).name, wide.name);
             let body = rounds.body(&wide);
@@ -782,6 +825,26 @@ mod repair_children_tests {
             assert_eq!(rounds.created().len(), 0);
             let groups = folder(&rounds.epic.world.run).join("repairs/C1-R1/groups.json");
             assert!(!groups.exists());
+
+            // Nor is a repair told of what its step has no room for.
+            let text = |body: &str| {
+                let mut state = rounds.epic.world.forge.state();
+                body.clone_into(&mut state.issues.get_mut(&epic).expect("epic").body);
+            };
+            text("");
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let step = rounds.step(1, 1);
+            rounds.set(&step.name, StepState::Doing);
+            text(&"x".repeat(limit));
+            let mut rounds = rounds;
+            let mut again = some(2, 1, &[]);
+            again[0].first = Some(rounds.all[0].findings[0].defect.clone());
+            rounds.again(2, again);
+            rounds.next().expect_err("no room");
+            let issue = step.issue.expect("issue");
+            let state = rounds.epic.world.forge.state();
+            assert_eq!(state.issues[&issue].comments.len(), 0);
         }
     }
 
@@ -1040,6 +1103,36 @@ mod repair_children_tests {
         );
     }
 
+    /// The record of the move names the findings, whatever the issue has.
+    #[test]
+    fn only_the_record_of_a_move_tells_what_left() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
+            let world = &rounds.epic.world;
+            let issue = format!("{}#7", names(kind).app);
+            let marker = format!(
+                "<!-- implement-epic:repairs C1-R1-F2 in {} -->",
+                world.run.epic()
+            );
+            (world.forge).add_issue(&issue, "pages", &format!("text\n\n{marker}\n"));
+            let row = MovedRow {
+                issue,
+                to: None,
+                repairs: Some("repairs C1-R1-F1".to_owned()),
+            };
+            world.run.save_moved(&[row]).expect("moved");
+            let (next, lines) = rounds.next().expect("next");
+            let Next::Group(file) = next else {
+                panic!("{next:?}");
+            };
+            let asked = fs::read_to_string(file).expect("request");
+            assert!(asked.contains("round 1 saw 2."), "{asked}");
+            let moved: Vec<&String> = lines.iter().filter(|it| it.starts_with("moved")).collect();
+            assert_eq!(moved.len(), 1, "{lines:?}");
+            assert!(moved[0].ends_with("C1-R1-F1"), "{lines:?}");
+        }
+    }
+
     /// What the operator moved out of the epic stays out.
     #[test]
     fn a_moved_child_is_not_taken_back() {
@@ -1049,12 +1142,14 @@ mod repair_children_tests {
             let before = rounds.table();
             let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
             rounds.answer(&[one]).expect("filed");
-            let issue = rounds.step(1, 1).issue.expect("issue");
+            let step = rounds.step(1, 1);
+            let issue = step.issue.expect("issue");
             let run = &rounds.epic.world.run;
             run.save_table(&before).expect("table");
             let row = MovedRow {
                 issue: issue.clone(),
                 to: None,
+                repairs: entries(&step.note),
             };
             run.save_moved(&[row]).expect("moved");
             for machine in ["this", "another"] {
@@ -1089,6 +1184,7 @@ mod repair_children_tests {
             let row = MovedRow {
                 issue: issue.clone(),
                 to: None,
+                repairs: Some("repaired in review 1 C1-R1-F1".to_owned()),
             };
             run.save_moved(&[row]).expect("moved");
             in_review(run, 2);

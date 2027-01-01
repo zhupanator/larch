@@ -7,6 +7,7 @@ use super::{
     bindings::record_agents,
     carrying, closing, instructions,
     issuing::UNCOUNTED,
+    lasting,
     late_costs::{Recorded, carry_ended, record_ended, unread_line},
     ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
@@ -165,8 +166,7 @@ fn start_run_with(
         // The run's paths are real, so larch's symlinked-ancestor guards
         // pass every path the run prints or fills into a brief.
         let parent = args.scratch.join("implement-epic");
-        std::fs::create_dir_all(&parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        lasting::own_folder(&parent)?;
         let parent = super::real_dir(&parent)?;
         let (key, dir) = if let Some(id) = &args.session_id {
             if !ledger::is_session_id(id) {
@@ -186,6 +186,7 @@ fn start_run_with(
             std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             (key, dir)
         };
+        lasting::own_folder(&dir)?;
         std::fs::create_dir_all(dir.join("steps"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
         let run = Run { dir: dir.clone() };

@@ -984,7 +984,7 @@ impl Freeze<'_> {
         if !matches!(self.at.unit, Unit::Epic { cycle: 1 }) {
             return Ok(());
         }
-        let moved = repair_children::moved_out_before(forge, self.run).await?;
+        let moved = repair_children::moved_out_before(self.run)?;
         match grand_findings::before(forge, self.run).await {
             Ok(shown) => {
                 let shown = shown_before(&shown, &self.table, &moved)?;

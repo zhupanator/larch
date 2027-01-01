@@ -4,16 +4,19 @@
 
 use super::{Act, Driver, Kind, View};
 use crate::implement_epic_commands::{
-    Outcome, Run,
+    Outcome, Run, deciding_alone,
     outcomes::{self, OUTCOME},
     replying::modified,
     revision::SUPERSEDED,
     rule_change,
     session_requests::SKILL,
 };
-use larch_core::implement_epic::{
-    handback::short,
-    table::{Step, StepKind, one_line},
+use larch_core::{
+    implement_epic::{
+        handback::short,
+        table::{Step, StepKind, one_line},
+    },
+    shell_quote,
 };
 use std::path::Path;
 
@@ -102,11 +105,15 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// `lines` without those of a rule in the step's way, each of which is filed
-    /// or asked here. One that can't be is left, with why.
+    /// `lines` without those of a rule in the step's way and of what passes by itself,
+    /// each of which is filed or put on the waiting list here. One that can't be is left, with why.
     fn without_rules(&self, at: (&str, &Path), lines: Vec<String>) -> Vec<String> {
-        let settled =
-            |line: &String| rule_change::settle(self.run, at, line, &|words| self.verb(words));
+        let settled = |line: &String| {
+            Ok::<_, String>(
+                deciding_alone::takes(self.run, at.0, line)?
+                    || rule_change::settle(self.run, at, line, &|words| self.verb(words))?,
+            )
+        };
         (lines.into_iter())
             .filter_map(|line| match settled(&line) {
                 Ok(true) => None,
@@ -181,7 +188,18 @@ impl Driver<'_> {
             "why its result is recorded, and asks for a judgment"
         };
         let mut lines = vec![why.to_owned()];
-        lines.extend(kept.lines.iter().map(|line| format!("line {line}")));
+        for line in &kept.lines {
+            lines.push(format!("line {line}"));
+            let asked = line.strip_prefix("escalate question ");
+            let Some(asked) = asked else { continue };
+            lines.extend(self.before(std::slice::from_ref(&step.name), asked)?);
+            lines.push(format!(
+                "decide settle-alone --run {} --step {} --asked {} --decision <what> --why <why>",
+                shell_quote(&self.run_dir()),
+                step.name,
+                shell_quote(asked)
+            ));
+        }
         lines.push(format!(
             "then session --run {} --done {name}",
             self.run_argument()

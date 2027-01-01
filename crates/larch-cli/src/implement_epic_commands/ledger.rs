@@ -9,6 +9,7 @@ use super::{
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
     brief_place, check_pin, check_run_of,
+    deciding_alone::is_wall,
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
@@ -41,10 +42,10 @@ use larch_core::implement_epic::{
         render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    parse_utc, read_optional,
+    parse_utc, protocol, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars},
-    table::{WaitingRow, one_line, parse_waiting_for},
+    table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
 use std::{
@@ -1452,7 +1453,7 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
 /// mid-session, and each a settle cut short must finish with, into
 /// `answers.md`. The rows kept.
 fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, String> {
-    let asked = questions(run);
+    let mut asked = questions(run);
     if let (Some(run), false) = (run, asked.is_empty()) {
         let mut kept = asked_rows(&asked, &run.display().to_string());
         let mut occurrences = Vec::new();
@@ -1469,6 +1470,10 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<Vec<WaitingRow>, Str
             write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
         }
     }
+    // The next session decides by itself what is no wall (#10679).
+    let own = run.and_then(|run| Run::open(run).ok());
+    let alone = own.is_some_and(|run| run.protocol().is_ok_and(protocol::decides_alone));
+    asked.retain(|row| !alone || row.kind != WaitingKind::Question || is_wall(row));
     Ok(asked)
 }
 

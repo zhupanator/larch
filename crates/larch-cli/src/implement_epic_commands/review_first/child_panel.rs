@@ -72,6 +72,9 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+/// How the line begins that names a reviewer whose account isn't signed in.
+pub(in crate::implement_epic_commands) const SIGNED_OUT: &str = "signed out ";
+
 /// Exit status when not every reviewer answered or is accounted for.
 const UNANSWERED_EXIT: u8 = 2;
 /// Exit status of a refusal that called nobody.
@@ -894,7 +897,7 @@ impl<'a> Round<'a> {
             }
             Stand::Stopped => UNANSWERED_EXIT,
             Stand::SignedOut(who) => {
-                said.push(format!("signed out {who}"));
+                said.push(format!("{SIGNED_OUT}{who}"));
                 UNANSWERED_EXIT
             }
         };

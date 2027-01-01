@@ -99,6 +99,7 @@ pub mod conflict_round;
 pub mod continuation;
 pub mod cost;
 pub mod cost_table;
+pub mod deciding;
 pub mod draft;
 pub mod elsewhere;
 pub mod epic_check;

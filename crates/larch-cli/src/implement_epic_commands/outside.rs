@@ -161,6 +161,12 @@ fn public<'a>(epic: &str, table: &StateTable, reference: &'a str) -> &'a str {
     if is_known { reference } else { ELSEWHERE }
 }
 
+/// The step of an `outside` line whose links couldn't be read: they are read again.
+pub(super) fn unread(line: &str) -> Option<&str> {
+    let (step, rest) = line.strip_prefix(OUTSIDE)?.split_once(' ')?;
+    rest.starts_with(&format!("{UNREAD} ")).then_some(step)
+}
+
 /// What the epic's readers are told of an `outside` line.
 pub(super) fn told(line: &str) -> Option<String> {
     let mut words = line.strip_prefix(OUTSIDE)?.split(' ');

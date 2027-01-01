@@ -422,6 +422,7 @@ pub(super) mod lift_carry_tests {
                 .expect("table");
             assert_eq!(
                 lines(waiting_add(&WaitingAddArgs {
+                    wall: None,
                     run: run.clone(),
                     kind: "question".to_owned(),
                     reference: "-".to_owned(),

@@ -85,6 +85,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
         "start-run --scratch <dir> --epic <epic> --session <n> --protocol <n> [--session-id <id> --loop <dir>] [--transcript <file>] [--limit <n>/<since>]",
     ),
     (&[Session], "session --run <run>"),
+    (&[Session], "session --run <run> --rest"),
     (&[Session], "grand-review --run <run> [--lost <launch>]..."),
     (
         &[Session],
@@ -176,6 +177,26 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (
         &[Session],
         "waiting-add --run <run> --kind question --why <why> [--holds <steps>] [--reference <question>] [--lift <PR>]",
+    ),
+    (
+        &[Session],
+        "waiting-add --run <run> --kind question --wall <wall> --why <why> [--holds <steps>]",
+    ),
+    (
+        &[Session],
+        "settle-alone --run <run> --question <q> --decision <what> --why <why>",
+    ),
+    (
+        &[Session],
+        "settle-alone --run <run> --question <q> --give-up --why <why>",
+    ),
+    (
+        &[Session],
+        "settle-alone --run <run> --step <step> --asked <what> --decision <what> --why <why>",
+    ),
+    (
+        &[Session],
+        "settle-alone --run <run> --step <step> --asked <what> --give-up --why <why>",
     ),
     (
         &[Session],

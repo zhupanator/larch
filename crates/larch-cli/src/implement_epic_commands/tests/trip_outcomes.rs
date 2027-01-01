@@ -281,6 +281,7 @@ mod trip_outcomes_tests {
             .and_then(|run| run.save_table(&StateTable::new(vec![step])))
             .expect("table");
         lines(waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.to_path_buf(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),

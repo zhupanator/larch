@@ -87,6 +87,7 @@ mod lifts_tests {
         lift: Option<&str>,
     ) -> Result<Outcome, String> {
         waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.to_path_buf(),
             kind: "question".to_owned(),
             reference: reference.to_owned(),
@@ -144,6 +145,7 @@ mod lifts_tests {
             );
             assert!(
                 waiting_add(&WaitingAddArgs {
+                    wall: None,
                     run: run.clone(),
                     kind: "approval".to_owned(),
                     reference: five.clone(),
@@ -664,6 +666,7 @@ mod lifts_tests {
             opened.save_table(&table).expect("person");
             let ask = || {
                 waiting_add(&WaitingAddArgs {
+                    wall: None,
                     run: run.clone(),
                     kind: "person".to_owned(),
                     reference: "p".to_owned(),

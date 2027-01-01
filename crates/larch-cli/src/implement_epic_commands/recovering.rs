@@ -1247,6 +1247,8 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
 pub(super) struct Earlier {
     /// The steps, as [`held`] gives them.
     pub steps: BTreeSet<String>,
+    /// Those of them that an agent or a job may still work on.
+    pub at_work: BTreeSet<String>,
     /// The projects, or [`ANY_PROJECT`], whose red default branch an agent may still
     /// repair, each with whether it is surely at work.
     pub repairs: BTreeMap<String, bool>,
@@ -1262,8 +1264,14 @@ pub(super) fn of_earlier(run: &Run) -> Result<Earlier, String> {
             *repairs.entry(project.clone()).or_default() |= hold.kind == Kind::Running;
         }
     }
+    let at_work = holds.iter().filter(|hold| !hold.kind.left_behind());
+    let at_work = at_work.flat_map(|hold| hold.steps.clone()).collect();
     let steps = holds.into_iter().flat_map(|hold| hold.steps).collect();
-    Ok(Earlier { steps, repairs })
+    Ok(Earlier {
+        steps,
+        at_work,
+        repairs,
+    })
 }
 
 /// The `recovering` lines `start-run` prints, or why they can't be read.

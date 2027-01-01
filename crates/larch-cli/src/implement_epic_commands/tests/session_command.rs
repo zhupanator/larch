@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands) mod session_command_tests {
     use super::super::{
-        left_jobs::left_jobs_tests::{Left, leave},
+        left_jobs::left_jobs_tests::{Left, leave, processes},
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         recovering::recovering_tests::{Says, agent, first},
@@ -12,10 +12,15 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
-        binding::Pace,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        approvals::set_test_lift,
+        binding::{Pace, set_test_forge},
+        bindings::{
+            TEST_NEWEST_PROTOCOL, bgjob_registry_root, set_test_env, set_test_var, test_env,
+        },
         checkpoint::start_run,
-        dispatch, epic_driver, outcomes, progress,
+        dispatch, epic_driver,
+        locks::set_test_locks,
+        outcomes, progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -39,6 +44,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     use larch_test_support::FAKE_DAEMON_PID;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         fmt::Write as _,
         fs,
         path::{Path, PathBuf},
@@ -119,8 +125,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         pub plays: Option<Plays>,
         /// The actions given, as `<kind> <name>`.
         given: RefCell<Vec<String>>,
+        /// The thread's settings when it was made.
+        pub env: BTreeMap<String, String>,
         /// The lines that `next` has first, as of a red default branch.
-        first: RefCell<Vec<String>>,
+        pub first: RefCell<Vec<String>>,
         /// What the next move of a step, and the next start of a job, fail with.
         no_move: RefCell<Option<&'static str>>,
         no_job: RefCell<Option<&'static str>>,
@@ -192,6 +200,19 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             // As Claude Code does for each command. No default branch has a run.
             set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
             TEST_REPAIRS.set(Some(Arc::new(DefaultBranch::default())));
+            // That process is among the thread's own.
+            processes();
+        }
+
+        /// The thread's next calls are this host's, whose session runs in `pid`, where a
+        /// test has several hosts.
+        pub fn here(&self, pid: i32) {
+            let world = &self.looped.world;
+            set_test_forge(Some(world.forge.clone()));
+            set_test_lift(Some((world.forge.clone(), "forge.test".to_owned())));
+            set_test_locks(Some(world.scratch().join("locks")));
+            set_test_env(Some(self.env.clone()));
+            set_test_var(ENV_CLAUDE_PID, &pid.to_string());
         }
 
         /// The host of `run`, a session of `looped`.
@@ -208,6 +229,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 },
                 root: root(),
                 given: RefCell::default(),
+                env: test_env().expect("the settings"),
                 first: RefCell::default(),
                 no_move: RefCell::default(),
                 no_job: RefCell::default(),
@@ -312,7 +334,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 if let Some(why) = self.no_job.take() {
                     return Err(why.to_owned());
                 }
-                let registry = self.looped.scratch().join("registry");
+                let registry = bgjob_registry_root();
                 let own = epic_driver::dirs(&self.run).into_iter();
                 let own = own.filter(|(_, own)| own == dir).map(|(key, _)| key).next();
                 let step = || dir.file_name().expect("step").display().to_string();

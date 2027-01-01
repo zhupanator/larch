@@ -129,6 +129,7 @@ mod issue_create_commands;
 mod issue_dependency_commands;
 mod issue_input_commands;
 mod issue_mutation_support;
+mod issue_places;
 mod issue_wire_commands;
 mod kill_background;
 mod later;

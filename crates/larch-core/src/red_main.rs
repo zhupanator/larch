@@ -11,49 +11,14 @@ pub mod issue;
 pub mod land;
 
 use crate::{
-    MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun, implement_epic::ci::github_reported_needs,
-    logging_util::sanitize_diagnostic_line, redaction::redact,
+    WorkflowRun, implement_epic::ci::github_reported_needs, logging_util::sanitize_diagnostic_line,
+    redaction::redact,
 };
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
-
-/// A workflow whose push runs say whether the default branch is good.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Workflow {
-    pub name: &'static str,
-    /// By which GitHub lists its runs.
-    pub file: &'static str,
-}
-
-/// Each is judged by its own newest run with a result, and the default branch
-/// is red while one of them is. One that is missing, or has no result yet,
-/// counts for nothing unless it is the first.
-pub const WORKFLOWS: [Workflow; 2] = [
-    Workflow {
-        name: MAIN_HEALTH_DEFAULT_WORKFLOW,
-        file: "ci.yaml",
-    },
-    // The same tests, built without a cache.
-    Workflow {
-        name: "Main from nothing",
-        file: "main-from-nothing.yaml",
-    },
-];
-
-/// Scans the default branch for weak code.
-///
-/// Its red is of another kind: the code works, the alert may be a false alarm that only a person can dismiss, and each
-/// run is red until then. So nobody claims it and no merge waits: it gets one
-/// ordinary issue.
-pub const SCAN: Workflow = Workflow {
-    name: "CodeQL",
-    file: "codeql.yaml",
-};
-/// The job of [`SCAN`] that fails while a new alert is open.
-pub const SCAN_JOB: &str = "findings";
 
 /// The test of a [`FailureKey`] whose job names none, and the job of one that
 /// stands for more failures than are kept.
@@ -81,10 +46,6 @@ static FAILED: LazyLock<Regex> = LazyLock::new(|| {
         r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+\s*$",
     ))
     .expect("failed test pattern")
-});
-/// How [`SCAN_JOB`] names an alert.
-static ALERT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^##\[error\](?P<alert>new alert [1-9]\d{0,8}): ").expect("alert pattern")
 });
 /// What follows the name of a job in that of one of its matrix.
 static MATRIX: LazyLock<Regex> =
@@ -115,7 +76,8 @@ impl FailureKey {
 }
 
 /// Untrusted `name` in one bounded line without secrets.
-fn shown(name: &str) -> String {
+#[must_use]
+pub fn shown(name: &str) -> String {
     let safe = redact(&sanitize_diagnostic_line(name))
         .text()
         .replace('`', "'");
@@ -230,25 +192,10 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     keys
 }
 
-/// The alerts that [`SCAN_JOB`] names in a `log` such as [`failure_keys`] reads.
-/// Nothing else that failed is one.
-#[must_use]
-pub fn alert_keys(log: &str) -> BTreeSet<FailureKey> {
-    let alert = |row: &str| {
-        let line = LINE_NOISE.replace_all(row.splitn(3, '\t').nth(2)?, "");
-        Some(FailureKey {
-            job: SCAN_JOB.to_owned(),
-            test: ALERT.captures(&line)?["alert"].to_owned(),
-            is_unique: false,
-        })
-    };
-    log.lines().filter_map(alert).collect()
-}
-
-/// What the push runs of one workflow say about the default branch.
+/// What the runs of one workflow say about the default branch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MainState {
-    /// The repository has no push run of the workflow.
+    /// No merge has started the workflow.
     NoRuns,
     /// The newest run with a result succeeded. When that took more than one
     /// attempt, the jobs of the earlier ones tell whether main is good.
@@ -302,7 +249,8 @@ fn final_result(run: &WorkflowRun) -> Option<bool> {
 /// A run that is under way, cancelled or skipped, or that has a conclusion
 /// GitHub adds later, says nothing. But if it was tried again, it counts as
 /// failed; the jobs of its earlier attempt tell whether it was.
-fn result(run: &WorkflowRun) -> Option<bool> {
+#[must_use]
+pub fn result(run: &WorkflowRun) -> Option<bool> {
     if run.head_sha.is_empty() {
         return None;
     }

@@ -19,12 +19,13 @@ use larch_core::{
         forge::{DefaultCi, Failure, FailureKind},
         settings::limits,
     },
-    red_main::checks::SCAN_APP,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 const WORKFLOWS: &str = ".github/workflows";
+/// The app by which GitHub's code scanning reports.
+const SCAN_APP: &str = "github-advanced-security";
 /// How many earlier heads are looked at.
 const EARLIER_HEADS: usize = 5;
 /// How many of the newest commits of the target are.

@@ -10,6 +10,7 @@ mod real_paths_tests {
         BriefArgs, Run, StartRunArgs,
         binding::Pace,
         checkpoint::start_run,
+        ledger::StartedBy,
         looping::{LoopPlace, Stops, start_loop},
         steps,
     };
@@ -109,6 +110,7 @@ mod real_paths_tests {
                     workdir: &scratch,
                     limit: None,
                     asap: false,
+                    started_by: StartedBy::Loop,
                     debugged: false,
                 },
                 None,

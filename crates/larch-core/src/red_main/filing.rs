@@ -2,12 +2,10 @@
 //! reports what turned green without a repair.
 
 use super::{
-    MAX_FAILURE_KEYS, MainState, SCAN_JOB, alert_keys,
     checks::CHECKS,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
     enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
-    main_state,
 };
 use crate::{WorkflowRun, implement_epic::forge::Failure};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -136,11 +134,30 @@ async fn name_issues(
             });
             continue;
         };
-        let more = missing_lines(&own, incident);
+        let mut more = missing_lines(&own, incident);
+        if issue::is_given_up(&own.body) {
+            more.push_str(issue::TAKEN_AGAIN);
+        }
         // What has no room in the body would be a new comment each time.
         let has_room = own.body.len() + more.len() <= issue::MAX_BODY;
         if own.open && has_room && !more.is_empty() {
             forge.add_to_issue(own.number, None, &more).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Let the issues of `claim` say that nobody repairs any more. A second call
+/// adds nothing.
+pub(super) async fn give_up(forge: &dyn RepairForge, claim: &Claim) -> Result<(), Failure> {
+    for incident in &claim.incidents {
+        let Some(number) = incident.issue else {
+            continue;
+        };
+        let own = forge.issue(number).await?;
+        let own = own.filter(|own| own.open && is_of(own, incident));
+        if own.is_some_and(|own| !issue::is_given_up(&own.body)) {
+            forge.add_to_issue(number, None, issue::GIVEN_UP).await?;
         }
     }
     Ok(())
@@ -211,8 +228,8 @@ async fn end(
         format!("Repaired by {}", incident.merge_commits.join(", "))
     };
     let repository = forge.repository();
-    let green = if incident.workflows.contains_key(CHECKS.name) {
-        CHECKS.name.to_owned()
+    let green = if incident.workflows.contains_key(CHECKS) {
+        CHECKS.to_owned()
     } else {
         format!("https://github.com/{repository}/actions/runs/{green}")
     };
@@ -266,45 +283,6 @@ pub(super) async fn report(
             reported.insert(seen);
         }
     }
-    Ok(())
-}
-
-/// File one ordinary issue for the alerts of the newest of the `scans` that no
-/// issue names. One that was closed lately counts too: each scan names an alert
-/// again until somebody dismisses it. One that is still open long after is worth
-/// a new issue.
-pub(super) async fn report_alerts(
-    forge: &dyn RepairForge,
-    scans: &[WorkflowRun],
-    reported: &mut BTreeSet<Seen>,
-) -> Result<(), Failure> {
-    let MainState::Red(red) = main_state(scans) else {
-        return Ok(());
-    };
-    let seen = Seen::from(&red);
-    if !red.is_final() || reported.contains(&seen) {
-        return Ok(());
-    }
-    let mut jobs = forge.failed_jobs(seen).await?;
-    jobs.retain(|job| job.name == SCAN_JOB && !job.is_infra);
-    if !jobs.is_empty() {
-        let log = forge.log(seen, &[SCAN_JOB.to_owned()]).await?;
-        let keys = alert_keys(&log.unwrap_or_default());
-        let mut failures: Vec<_> = keys.iter().map(Broken::from).collect();
-        if !failures.is_empty() {
-            for own in without_twins(forge, forge.issues().await?).await? {
-                let named = issue::failures(&own.body);
-                failures.retain(|failure| !named.iter().any(|named| named.names(failure)));
-            }
-        }
-        // The next red scan names the others again.
-        failures.truncate(MAX_FAILURE_KEYS);
-        if !failures.is_empty() {
-            let incident = incident(&red.first_red, seen, failures, "alerts");
-            file(forge, Kind::Alerts, &incident).await?;
-        }
-    }
-    reported.insert(seen);
     Ok(())
 }
 

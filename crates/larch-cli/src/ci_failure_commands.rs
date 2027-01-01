@@ -30,8 +30,7 @@ use larch_core::{
     MainHealthWaitStep, ProcessCancellation, WorkflowRun, WorkflowRunFilters, bounded_detail,
     classify_failed_jobs, classify_main_health, distill_digest, main_health_awaits_run,
     main_health_beside, main_health_flap_status, main_health_wait_step, main_health_without_run,
-    private_atomic_write, red_main::WORKFLOWS, render_failed_job_log, sanitize_diagnostic_line,
-    sanitize_job_list,
+    private_atomic_write, render_failed_job_log, sanitize_diagnostic_line, sanitize_job_list,
 };
 use std::{
     env,
@@ -633,6 +632,10 @@ fn live_main_health(query: &MainHealthQuery, wait: Option<(u64, u64)>) -> MainHe
     .unwrap_or_else(|(_failure, detail)| MainHealthStatus::error(&detail))
 }
 
+/// Larch's own workflows, by name and file, that `main-health` reads beside the
+/// default one. #10623 takes them away.
+const MAIN_HEALTH_BESIDE: [(&str, &str); 1] = [("Main from nothing", "main-from-nothing.yaml")];
+
 /// The health that all workflows of main give, or the one that was asked for.
 /// `can_appear` says that a missing run of the commit is waited for.
 async fn read_main_health(
@@ -646,15 +649,14 @@ async fn read_main_health(
     if !is_good || query.workflow != MAIN_HEALTH_DEFAULT_WORKFLOW {
         return status;
     }
-    for workflow in &WORKFLOWS[1..] {
+    for (name, file) in MAIN_HEALTH_BESIDE {
         let filters = WorkflowRunFilters {
             branch: Some(query.base_branch.clone()),
-            workflow: Some(workflow.file.to_owned()),
+            workflow: Some(file.to_owned()),
             event: Some("push".to_owned()),
             status: None,
             commit: None,
-            // As many as `red-main` reads: the last result can lie behind runs
-            // that are under way.
+            // The last result can lie behind runs that are under way.
             limit: query.limit.max(100),
         };
         let runs = service
@@ -662,7 +664,7 @@ async fn read_main_health(
             .await;
         match runs {
             Ok(mut runs) => {
-                runs.retain(|run| run.workflow_name == workflow.name);
+                runs.retain(|run| run.workflow_name == name);
                 if let Some(red) = main_health_beside(&runs) {
                     return red;
                 }

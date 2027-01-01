@@ -74,6 +74,7 @@ mod merge_in;
 mod merge_target;
 mod migration;
 mod move_out;
+mod no_own_ci_names;
 mod old_epics;
 mod one_owner;
 mod operator_rules;

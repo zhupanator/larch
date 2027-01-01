@@ -76,6 +76,9 @@ pub enum FailureKind {
     /// repository now, and its own repository has not moved with it. Nothing
     /// was read or written, and asking again never helps (#10130).
     Elsewhere,
+    /// The forge's own answers about a job contradict each other, and went on to when
+    /// they were asked again: the job has no result that can be known (#10716).
+    Contradicted,
     Other,
 }
 
@@ -168,6 +171,7 @@ impl fmt::Display for Failure {
             FailureKind::StillRunning => "still running",
             FailureKind::Moved => "moved",
             FailureKind::Elsewhere => "elsewhere",
+            FailureKind::Contradicted => "contradicted",
             FailureKind::Other => "failed",
         };
         write!(

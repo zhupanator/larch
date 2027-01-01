@@ -1142,8 +1142,11 @@ mod tests {
                 "started_at": "2026-12-01T10:00:00Z", "completed_at": "2026-12-01T10:01:00Z",
                 "steps": [{"name": "Run", "number": 2, "status": "completed", "conclusion": conclusion}]})
         };
+        // GitHub can say so of a job for good after it has ended (#10716).
+        let mut bad = job(2, "bad", "failure");
+        bad["status"] = "in_progress".into();
         let jobs = json!({"total_count": 4, "jobs": [
-            job(1, "good", "success"), job(2, "bad", "failure"),
+            job(1, "good", "success"), bad,
             job(3, "late", "timed_out"), job(4, "stopped", "cancelled"),
         ]});
         let answers = vec![

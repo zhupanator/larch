@@ -1,7 +1,12 @@
 //! The lists GitHub CI is judged by, whole and readable or refused (#9769).
 
 use super::{PAGES, text};
-use larch_core::{forge::LIST_PAGE_SIZES, implement_epic::ci::Conclusion};
+use larch_core::{
+    COMPLETED,
+    forge::LIST_PAGE_SIZES,
+    implement_epic::{ci::Conclusion, parse_utc},
+    settled_status,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -26,12 +31,26 @@ fn numbered(entry: &Value, field: &'static str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The entry as what GitHub says of it comes to ([`settled_status`]).
+fn settled(entry: &Value) -> Value {
+    let [end, created, started] = ["completed_at", "created_at", "started_at"]
+        .map(|key| parse_utc(entry.get(key)?.as_str()?));
+    let (given, conclusion) = (text(entry, "status"), text(entry, "conclusion"));
+    let began = [created.as_ref(), started.as_ref()];
+    let status = settled_status(&given, Some(&conclusion), end.as_ref(), began);
+    let mut entry = entry.clone();
+    if status != given {
+        entry["status"] = status.into();
+    }
+    entry
+}
+
 /// A run's or job's state: a status GitHub gives, and once completed a
 /// conclusion that can be judged, one of a check or in `more`.
 fn stated(entry: &Value, more: &[&str]) -> Result<(), &'static str> {
     match text(entry, "status").as_str() {
         "queued" | "pending" | "requested" | "waiting" | "in_progress" => Ok(()),
-        "completed" => {
+        COMPLETED => {
             let conclusion = text(entry, "conclusion");
             let known =
                 Conclusion::parse(&conclusion).is_some() || more.contains(&conclusion.as_str());
@@ -215,6 +234,7 @@ impl CiList {
     pub fn take(&mut self, page: &Value, size: usize) -> Result<bool, String> {
         let key = self.key;
         let (listed, total) = entries(page, key, self.usable)?;
+        let listed: Vec<Value> = listed.iter().map(settled).collect();
         let first = *self.total.get_or_insert(total);
         if first != total {
             return Err(format!(
@@ -228,10 +248,11 @@ impl CiList {
                 LIST_PAGE_SIZES[0]
             ));
         }
-        add(&mut self.seen, key, listed)?;
-        self.rows.extend(listed.iter().cloned());
+        add(&mut self.seen, key, &listed)?;
+        let count = listed.len();
+        self.rows.extend(listed);
         let read = self.rows.len();
-        if read > whole || (read < whole && listed.len() < size) {
+        if read > whole || (read < whole && count < size) {
             return Err(ended(key, read, total));
         }
         Ok(read == whole)

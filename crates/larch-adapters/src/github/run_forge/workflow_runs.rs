@@ -2,7 +2,10 @@
 //! newer push of the default branch superseded (#9768).
 
 use super::{default_branch_run, job_check, text};
-use larch_core::implement_epic::ci::{Check, CheckState, Conclusion, Producer};
+use larch_core::{
+    COMPLETED,
+    implement_epic::ci::{Check, CheckState, Conclusion, Producer},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,7 +113,7 @@ pub fn newest_runs(runs: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
 pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     let status = text(run, "status");
     let conclusion = text(run, "conclusion");
-    if let ("", _) | ("completed", "") = (status.as_str(), conclusion.as_str()) {
+    if let ("", _) | (COMPLETED, "") = (status.as_str(), conclusion.as_str()) {
         return None;
     }
     // Such as `startup_failure`, which no job has.
@@ -144,7 +147,27 @@ pub fn run_id(run: &Value) -> Option<String> {
 }
 
 fn completed(run: &Value) -> bool {
-    text(run, "status") == "completed"
+    text(run, "status") == COMPLETED
+}
+
+/// What contradicts what, when `run` has ended and a `job` of the same attempt has not.
+#[must_use]
+pub fn contradiction(run: &Value, job: &Value) -> Option<String> {
+    let attempt = |it: &Value| it.get("run_attempt").and_then(Value::as_u64).unwrap_or(1);
+    if !completed(run) || completed(job) || attempt(job) > attempt(run) {
+        return None;
+    }
+    let or_none = |it: String| if it.is_empty() { "none".to_owned() } else { it };
+    Some(format!(
+        "the job `{}` ({}) is `{}`, its conclusion {}, its end {}, though its run {} is `{COMPLETED}` with `{}`",
+        text(job, "name"),
+        job.get("id").and_then(Value::as_u64).unwrap_or(0),
+        text(job, "status"),
+        or_none(text(job, "conclusion")),
+        or_none(text(job, "completed_at")),
+        run_id(run).unwrap_or_default(),
+        text(run, "conclusion"),
+    ))
 }
 
 /// Whether `newer` is a later push of `run`'s workflow to the default branch

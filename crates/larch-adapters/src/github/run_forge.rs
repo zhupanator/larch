@@ -12,8 +12,8 @@ use super::{
 use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github_actions::encode_path_segment;
 use larch_core::{
-    CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
-    GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
+    COMPLETED, CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind,
+    GitHubCloseReason, GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
     IssueMutationError, IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
     forge::{EpicChildRef, Forge, LIST_PAGE_SIZES, smaller_page_size},
@@ -72,7 +72,7 @@ pub mod red_main;
 pub mod repair_claim;
 mod workflow_runs;
 use workflow_runs::{
-    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,
+    RunChecks, contradiction, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,
     unlisted_heads, unlisted_work,
 };
 
@@ -85,6 +85,14 @@ macro_rules! edit_fields {
 
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+
+/// Before each new look at a job that goes on though its run has ended: GitHub can be a
+/// moment late.
+const JOB_PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
 
 /// Most pages of 100 of a project's open issues and PRs, which must be read
 /// whole: GitLab's own bound, 5,000 rows.
@@ -1040,7 +1048,7 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_str)
         .and_then(Conclusion::parse);
     let state = match (text(job, "status").as_str(), conclusion) {
-        ("completed", Some(conclusion)) => CheckState::Done(conclusion),
+        (COMPLETED, Some(conclusion)) => CheckState::Done(conclusion),
         ("waiting", _) => CheckState::WaitingApproval,
         ("queued" | "pending" | "requested", _) => CheckState::Pending,
         _ => CheckState::Running,
@@ -2122,7 +2130,7 @@ impl<'a> GitHubRunForge<'a> {
                 for check in group.checks.iter_mut().filter(|own| own.failed()) {
                     if passed {
                         check.optional = Optional::Ordinary;
-                    } else if text(&group.run, "status") != "completed" {
+                    } else if text(&group.run, "status") != COMPLETED {
                         read.undecided.insert(check.job.clone());
                     }
                 }
@@ -2261,7 +2269,9 @@ impl<'a> GitHubRunForge<'a> {
         Ok((checks, cancelled))
     }
 
-    /// The jobs of the latest attempt of a workflow `run`.
+    /// The jobs of the latest attempt of a workflow `run`. A run that has ended has no job
+    /// that goes on in the same attempt: one that GitHub shows so is read again a few times,
+    /// and then the jobs can't be read (#10716).
     async fn run_jobs(
         &self,
         repository: &GitHubRepositoryRef,
@@ -2269,7 +2279,17 @@ impl<'a> GitHubRunForge<'a> {
     ) -> Result<Vec<Value>, Failure> {
         let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
         let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
-        self.ci_rows(&jobs, "jobs", job_entry).await
+        let mut pauses = JOB_PAUSES.iter();
+        loop {
+            let rows = self.ci_rows(&jobs, "jobs", job_entry).await?;
+            let Some(why) = rows.iter().find_map(|job| contradiction(run, job)) else {
+                return Ok(rows);
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(failure(FailureKind::Contradicted, why));
+            };
+            tokio::time::sleep(*pause).await;
+        }
     }
 
     /// Name the pull request of the runs that list none, where telling them

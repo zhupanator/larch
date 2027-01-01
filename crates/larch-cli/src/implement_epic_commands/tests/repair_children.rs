@@ -6,6 +6,7 @@ mod repair_children_tests {
         block_on,
         grand_findings::grand_findings_tests::{Epic, finding},
         names,
+        phases::phases_tests::in_review,
     };
     use crate::implement_epic_commands::{
         BriefArgs, Run, StepOnlyArgs,
@@ -434,9 +435,10 @@ mod repair_children_tests {
     /// Acceptance 5 and 8 of #9566.
     #[test]
     fn only_an_open_issue_that_is_free_is_used() {
-        for kind in KINDS {
+        for (kind, review) in KINDS.into_iter().flat_map(|it| [(it, 1), (it, 2)]) {
             let rounds = Rounds::new(kind, some(1, 5, &[]), Vec::new());
             let n = names(kind);
+            in_review(&rounds.epic.world.run, review);
             let forge = &rounds.epic.world.forge;
             let at = |number: u32| format!("{}#{number}", n.app);
             for number in 11..=15 {
@@ -444,6 +446,8 @@ mod repair_children_tests {
             }
             {
                 let mut state = forge.state();
+                let own = Some(rounds.epic.world.run.epic());
+                state.issues.get_mut(&at(11)).expect("issue").parent = own;
                 state.issues.get_mut(&at(12)).expect("issue").open = false;
                 let parent = Some(format!("{}#99", n.lib));
                 state.issues.get_mut(&at(13)).expect("issue").parent = parent;
@@ -1068,6 +1072,47 @@ mod repair_children_tests {
             rounds.again(2, again);
             assert_eq!(rounds.next().expect("next").0, Next::Filed);
             assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
+    /// So does a defect that a lost review had found, once the driver knows it again.
+    #[test]
+    fn a_child_moved_out_in_a_lost_review_stays_out() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let (n, run) = (names(kind), &rounds.epic.world.run);
+            let before = rounds.table();
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let issue = rounds.step(1, 1).issue.expect("issue");
+            run.save_table(&before).expect("table");
+            let row = MovedRow {
+                issue: issue.clone(),
+                to: None,
+            };
+            run.save_moved(&[row]).expect("moved");
+            in_review(run, 2);
+            rounds.forget();
+            let number = issue.split_once('#').expect("number").1;
+            let same = format!("same as: #{number}: it asks for this");
+            let more = ["changes: a.rs", &same];
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &more);
+            // The comment lands, and its answer is lost.
+            let forge = &rounds.epic.world.forge;
+            (forge.state().lost_answers).insert("post_comment".to_owned());
+            rounds.answer(&[one]).expect_err("nobody knows");
+            forge.state().lost_answers.clear();
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            for _ in 0..2 {
+                assert_eq!(rounds.table(), before);
+                assert_eq!(rounds.created().len(), 1);
+                let comments = rounds.epic.world.forge.state().issues[&issue]
+                    .comments
+                    .len();
+                assert_eq!(comments, 1);
+                rounds.forget();
+                assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            }
         }
     }
 

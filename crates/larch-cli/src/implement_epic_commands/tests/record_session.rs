@@ -397,6 +397,7 @@ mod record_session_tests {
         fn describe(&self, state: Option<u8>) {
             let content = state.map(|protocol| {
                 let progress = Progress {
+                    review: 1,
                     position: Position::START,
                     outstanding: Vec::new(),
                     responsible: Responsible {

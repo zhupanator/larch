@@ -14,6 +14,7 @@ use crate::implement_epic_commands::{
     instructions::WHOLE,
     outcomes, outside, progress,
     recovering::loop_of,
+    review_anew,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
     write_atomic,
@@ -540,6 +541,7 @@ impl Driver<'_> {
         let mut report = vec![steps_line(&self.run.table()?)];
         // First, since only the operator can go on from there.
         report.extend(declined::told(self.run)?);
+        report.extend(review_anew::told(self.run)?);
         report.extend(super::super::assignments::differences(self.run)?);
         report.extend(outside::links_left(self.run)?);
         report.extend(super::super::open_costs::told(self.run)?);

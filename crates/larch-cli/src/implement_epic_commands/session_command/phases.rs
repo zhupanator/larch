@@ -11,7 +11,7 @@ use crate::implement_epic_commands::{
     epic_check::{self, CHECKS},
     epic_driver, epic_resolution, epic_snapshot,
     finding::judged::of_epic,
-    progress,
+    progress, review_anew,
     session_requests::operation_of,
 };
 use larch_core::implement_epic::{
@@ -36,6 +36,8 @@ pub(super) const SNAPSHOT: &str = "epic-snapshot";
 /// What the epic does next beside its steps.
 #[derive(Debug, Eq, PartialEq)]
 pub(in crate::implement_epic_commands) enum Next {
+    /// The records of the review are gone: it begins anew.
+    Again,
     /// The evidence of the present phase is there.
     Move(Position),
     /// The job of this verb runs in the folder of the cycle, and does the work.
@@ -51,6 +53,7 @@ pub(in crate::implement_epic_commands) enum Next {
 impl fmt::Display for Next {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Again => f.write_str("lost its records and begins its review anew"),
             Self::Move(to) => write!(f, "goes on to {to}"),
             Self::Job(_, (verb, _)) => write!(f, "runs {verb}"),
             Self::Steps => f.write_str("waits for the steps"),
@@ -74,6 +77,9 @@ pub(in crate::implement_epic_commands) fn next(
         // A limited run, or one that waits for a person, ends as before.
         let first = at.next().into_iter().next().filter(|_| settled);
         return Ok(first.map_or(Next::Steps, Next::Move));
+    }
+    if review_anew::is_lost(run, at)? {
+        return Ok(Next::Again);
     }
     let job = |cycle, verb, of: &str| {
         // Each work of a cycle reads a snapshot, so that is made first.
@@ -162,7 +168,8 @@ impl Driver<'_> {
         let Some(at) = progress::of_run(self.run)?.map(|it| it.position) else {
             return Ok(());
         };
-        if at.phase != Phase::Children {
+        // Nothing is asked about records that are gone, and none are made in their place.
+        if at.phase != Phase::Children && !review_anew::is_lost(self.run, at).unwrap_or(true) {
             self.works_told(at.cycle, view)?;
             self.driver_asked(at.cycle, pass, view)?;
             self.older_filed(view);
@@ -172,7 +179,7 @@ impl Driver<'_> {
         }
         let settled = pass.verdict == "done" && pass.owed.is_empty();
         let held = match next(self.run, at, settled) {
-            Ok(next) => self.goes_on(&next, settled, pass, view)?,
+            Ok(next) => self.goes_on(at, &next, settled, pass, view)?,
             Err(why) => {
                 view.acts.push(Act::judge(at.phase.as_str(), &why));
                 Some(why)
@@ -190,6 +197,7 @@ impl Driver<'_> {
     /// Do what is `next`. The verdict in the place of `done`, if the epic isn't.
     fn goes_on(
         &self,
+        at: Position,
         next: &Next,
         settled: bool,
         pass: &mut Pass,
@@ -207,7 +215,7 @@ impl Driver<'_> {
             },
             Next::Job(_, (verb, _)) => *verb == SNAPSHOT,
             Next::Close => true,
-            Next::Steps | Next::File => false,
+            Next::Steps | Next::File | Next::Again => false,
         };
         // A snapshot under way was compared for when it began.
         let due = match next {
@@ -231,8 +239,17 @@ impl Driver<'_> {
         }
         match next {
             Next::Close => Ok(None),
-            Next::Move(_) if self.stopping() => goes,
+            Next::Move(_) | Next::Again if self.stopping() => goes,
+            Next::Again => {
+                self.run.write(UNTOLD, "\n")?;
+                review_anew::again(self.run, at)?;
+                view.taken = self.tell_move(view);
+                goes
+            }
             Next::Move(to) => {
+                if at.phase == Phase::Children {
+                    review_anew::begins(self.run)?;
+                }
                 self.run.write(UNTOLD, "\n")?;
                 progress::advance(self.run, *to)?;
                 // What is due is asked again then.

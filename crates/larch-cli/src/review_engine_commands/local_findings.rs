@@ -105,6 +105,7 @@ impl Held<'_> {
             let name = format!("findings-{}.json", as_name(&one.project));
             let id = FindingsId {
                 place: one.place.clone(),
+                review: None,
                 project: one.project.clone(),
             };
             match load::<Findings>(self.dir, &name, &id)? {

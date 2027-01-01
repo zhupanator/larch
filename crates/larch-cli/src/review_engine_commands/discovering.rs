@@ -17,7 +17,7 @@ use larch_core::{
     implement_epic::{
         epic_snapshot::{
             Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath,
-            is_kept_private,
+            is_kept_private, is_shown_before,
         },
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
@@ -109,14 +109,15 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
 }
 
 /// The items that an earlier review settled and handed on. That one of them still
-/// fails is no new claim. What nobody reviewed gives new ones.
+/// fails is no new claim. What nobody reviewed gives new ones, and so does what is left of
+/// a review whose records are lost.
 fn settled(snapshot: &Snapshot) -> BTreeSet<&ItemId> {
     let settled = |it: &&Carried| {
         let what = &it.what;
         matches!(
             what,
             Handed::Repair(_) | Handed::Disagreement(_) | Handed::Open(_)
-        )
+        ) && !is_shown_before(it)
     };
     let all = snapshot.gathered.carried.iter().filter(settled);
     all.map(|it| &it.id).collect()

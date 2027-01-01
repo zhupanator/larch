@@ -18,9 +18,12 @@ mod tests;
 use super::{
     forge::ForgeKind,
     going_on::Harm,
+    grand_review::{Findings, Reference},
     landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
     relocation::rename_project,
+    repair_children::repaired_before,
     staging::issues_named,
+    table::StateTable,
 };
 use crate::{
     gitlab::GitLabHost,
@@ -1076,6 +1079,75 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         add("gap", &name, Handed::Gap(gap.clone()))?;
     }
     Ok(items)
+}
+
+/// How the name of an item of [`shown_before`] begins.
+const BEFORE: &str = "review-";
+
+/// Whether `item` is one of [`shown_before`]: nothing that a lost review agreed on counts.
+#[must_use]
+pub fn is_shown_before(item: &Carried) -> bool {
+    let review = item.id.as_str().strip_prefix(BEFORE);
+    let review = review.and_then(|it| it.split_once('.'));
+    item.step.is_none() && review.is_some_and(|(number, _)| number.parse::<u32>().is_ok())
+}
+
+/// What the posted `records` of lost reviews say that no landed step of `table` repaired.
+///
+/// What the operator `moved` out of the epic isn't among it, and what a later round found
+/// again counts as it was found last.
+/// Nothing tells whether it still holds, so the new review is handed it. What is private
+/// was posted without its text, and nobody has that.
+///
+/// # Errors
+/// As [`ItemId::new`].
+pub fn shown_before(
+    records: &[Findings],
+    table: &StateTable,
+    moved: &BTreeSet<(u32, Reference)>,
+) -> Result<Vec<Carried>, String> {
+    let mut all: Vec<Carried> = Vec::new();
+    let of = |it: &Findings| it.review.unwrap_or(1);
+    let same = |one: &Findings, two: &Findings| (of(one), &one.project) == (of(two), &two.project);
+    for record in records {
+        let review = record.review.unwrap_or(1);
+        let landed = table.steps.iter().filter(|it| it.state.is_landed());
+        let repaired: BTreeSet<Reference> =
+            landed.flat_map(|it| repaired_before(it, review)).collect();
+        for finding in &record.findings {
+            let reference = record.reference(finding.number);
+            let Some(told) = finding.told.as_ref().filter(|_| !finding.private) else {
+                continue;
+            };
+            // The same defect, each time that a round found it. One without its text says
+            // nothing in the place of this.
+            let each = records.iter().filter(|it| same(it, record)).flat_map(|it| {
+                let own = it.findings.iter();
+                let own = own.filter(|it| it.known_as() == finding.known_as() && !it.private);
+                own.map(|one| it.reference(one.number))
+            });
+            let mut is_over = repaired.contains(&reference);
+            for other in each {
+                is_over |= other.order() > reference.order();
+                is_over |= moved.contains(&(review, other));
+            }
+            if is_over {
+                continue;
+            }
+            let id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
+            all.push(Carried {
+                id,
+                step: None,
+                what: Handed::Open(Open {
+                    item: finding.known_as().clone(),
+                    severity: finding.severity,
+                    why: format!("{}\n\n{}", told.due.failure, told.due.required),
+                }),
+                demands: None,
+            });
+        }
+    }
+    Ok(all)
 }
 
 /// Let `carried` say what a check found wrong there, by the names in its `harms`. An item

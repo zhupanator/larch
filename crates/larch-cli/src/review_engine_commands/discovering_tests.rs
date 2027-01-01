@@ -116,6 +116,12 @@ mod review_engine_discovering_tests {
                 entry.code_evidence = Answer::Found(vec![format!("{}:1", path(area))]);
                 entry.test_evidence = entry.code_evidence.clone();
             }
+            // Nobody but the judge can tell what an item of no step is about.
+            let carried = epic.snapshot.gathered.carried.iter();
+            for item in carried.filter(|it| it.step.is_none()) {
+                let none = Answer::None(String::new());
+                judged.about.insert(item.id.to_string(), none);
+            }
             for about in judged.about.values_mut() {
                 *about = Answer::None("it is about nothing here".to_owned());
             }
@@ -696,16 +702,20 @@ mod review_engine_discovering_tests {
         for (what, is_new, name) in [
             (open.clone(), false, "s1.F1"),
             (gap.clone(), true, "s1.F1"),
-            (open, false, "kept-private.s1.F1"),
+            (open.clone(), false, "kept-private.s1.F1"),
             (gap, true, "kept-private.s1.F1"),
+            (open.clone(), false, "cycle-1.open.C1-R1-B001"),
+            // Nothing that a lost review agreed on counts.
+            (open, true, "review-1.acme-app-C1-R1-F1"),
         ] {
             let id = ItemId::new(name).expect("id");
             let named = format!("`{name}`");
+            let of_step = name.contains("s1.");
             let panel = Panel::new(
                 200,
                 vec![Carried {
                     id: id.clone(),
-                    step: Some("s1".to_owned()),
+                    step: of_step.then(|| "s1".to_owned()),
                     demands: None,
                     what,
                 }],
@@ -730,7 +740,7 @@ mod review_engine_discovering_tests {
             let found = searched(panel.goes(&says));
             assert_eq!(found.claims.len(), 1);
             assert_eq!(found.claims[0].is_new(), is_new);
-            assert_eq!(found.claims[0].kept, name != "s1.F1", "{name}");
+            assert_eq!(found.claims[0].kept, name.starts_with("kept-"), "{name}");
             assert_eq!(found.sorting == Sorting::Pending, is_new);
             if !is_new {
                 assert_eq!(found.claims[0].carried.first(), Some(&id));

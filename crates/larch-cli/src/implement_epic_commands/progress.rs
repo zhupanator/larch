@@ -8,7 +8,7 @@ use crate::implement_commands::write_atomic;
 use larch_core::implement_epic::{
     blocks::DurableState,
     closing, continuation, is_token,
-    phases::{Position, Progress, Responsible},
+    phases::{Position, Progress, Responsible, in_review},
     protocol, utc_now,
     waiting::log_line,
 };
@@ -89,6 +89,7 @@ pub(super) fn begin(run: &Run, key: &str, state: Option<&DurableState>) -> Resul
     } else {
         run.write(FIRST_CHECKPOINT, "\n")?;
         Progress {
+            review: 1,
             position: Position::START,
             outstanding: Vec::new(),
             responsible: Responsible {
@@ -111,6 +112,44 @@ pub(super) fn of_run(run: &Run) -> Result<Option<Progress>, String> {
     Progress::parse(&run.read_kept(PROGRESS)?)
         .map(Some)
         .map_err(|why| format!("{}: {why}", run.dir.join(PROGRESS).display()))
+}
+
+/// Which final review the epic of `run` is in, from 1.
+///
+/// # Errors
+/// As [`of_run`].
+pub(super) fn review(run: &Run) -> Result<u32, String> {
+    Ok(of_run(run)?.map_or(1, |it| it.review))
+}
+
+/// The name of the epic of `run` in the marks of its present review.
+///
+/// # Errors
+/// As [`of_run`].
+pub(super) fn epic_in_review(run: &Run) -> Result<String, String> {
+    Ok(in_review(&run.epic(), review(run)?))
+}
+
+/// The epic of `run` begins its next review: first what is open of its steps lands.
+///
+/// # Errors
+/// Fails on a file error.
+pub(super) fn again(run: &Run) -> Result<(), String> {
+    let Some(progress) = of_run(run)? else {
+        return Err(format!("{} keeps no phase", run.dir.display()));
+    };
+    let position = Position::START;
+    run.log(
+        "-",
+        &log_line(&utc_now(), "note", &closing::moved(position)),
+    )?;
+    let review = progress.review + 1;
+    let progress = Progress {
+        review,
+        position,
+        ..progress
+    };
+    run.write(PROGRESS, &progress.render())
 }
 
 /// Move the epic of `run` to `to`. The next checkpoint tells the epic. The log

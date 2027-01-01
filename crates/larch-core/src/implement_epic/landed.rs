@@ -10,6 +10,7 @@
 
 use super::{
     blocks::fence_for,
+    deciding, elsewhere,
     handback::recording::is_count_unknown,
     lift_carry::CarryGit,
     reformat::fenced_blocks,
@@ -1487,7 +1488,8 @@ pub fn check_start(
 
 /// What `step` carries on to the review of the whole epic, by its row.
 ///
-/// It is a merge that the operator accepted unread (`unread:<question>`), and how many
+/// It is a merge that nobody read, which the operator accepted or this review still
+/// reads (`unread:<question>`), and how many
 /// findings stayed open past the cap (`capped:<n>`), were settled by the owner
 /// alone (`alone:<n>`) or were disputed to the end (`disputed:review`). A count
 /// that a hand-back couldn't tell adds `capped:unknown` or `alone:unknown`.
@@ -1497,11 +1499,12 @@ pub fn check_start(
 pub fn left(step: &Step) -> Vec<String> {
     let mut left: Vec<String> = unreviewed::of(step)
         .map(|entry| format!("unread:{}", entry.question))
+        .chain(elsewhere::unread(&step.note).map(|question| format!("unread:{question}")))
         .collect();
     if step.review == Review::Disputed {
         left.push("disputed:review".to_owned());
     }
-    let alone = step.decided_alone.unwrap_or_default();
+    let alone = deciding::alone(step);
     for (kind, name, count) in [
         ("capped", "capped", step.capped),
         ("alone", "decided_alone", alone),
@@ -1527,7 +1530,33 @@ fn exactly<const N: usize>(row: Vec<String>) -> Result<[String; N], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implement_epic::table::StepState;
+    use crate::implement_epic::{
+        elsewhere::{Elsewhere, later},
+        lift::with_note,
+        table::{StepKind, StepState},
+    };
+
+    /// What nobody read, and what the run decided by itself, is open for the epic's final
+    /// review (#10679).
+    #[test]
+    fn what_a_run_left_or_decided_alone_is_for_the_final_review() {
+        let mut step = Step::new("s1", StepKind::Issue, Some("a/app#2"));
+        let merged = format!("a/app#7 merged at {SHA}, not at {}", SHA.replace('0', "a"));
+        let merge = Elsewhere::blocked(&merged, "").expect("another head");
+        assert_eq!(left(&step), Vec::<String>::new());
+        let settled = Elsewhere {
+            standing: later("q3"),
+            ..merge
+        };
+        step.note = settled.noted(&step.note);
+        for n in 0..5 {
+            let said = ("Which?", "the first", "the plan");
+            let had = deciding::entries(&step.note);
+            let entry = deciding::entry(had, &format!("(q{n})"), said);
+            step.note = with_note(&step.note, &entry.expect("a new one"));
+        }
+        assert_eq!(left(&step), ["unread:q3", "alone:5"]);
+    }
 
     const SHA: &str = "0123456789012345678901234567890123456789";
 

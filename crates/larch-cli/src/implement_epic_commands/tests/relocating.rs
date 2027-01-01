@@ -518,6 +518,7 @@ mod relocating_tests {
             let stopped = stopped_as(false);
             let file = stopped.run.join("continue.md").display().to_string();
             waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: stopped.run.clone(),
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
@@ -1084,7 +1085,34 @@ mod relocating_tests {
         }
         let account = EpicAccount::of_epic(stopped.looped.epic).expect("record");
         account.bind(&under("work")).expect("bound");
+        // Another loop recorded more since: both agree before anything changes.
+        lasting::begin(&stopped.old, &key(stopped.looped.epic)).expect("a lasting place");
+        let words = lasting::all_words(&stopped.old).expect("the words' place");
+        let histories = [stopped.old.as_path(), words.parent().expect("the place")];
+        let [own, lasts] =
+            histories.map(|dir| dir.join(larch_core::implement_epic::relocation::RELOCATIONS));
+        let line = |to: &str| format!("/a\ta/old\t{to}\t7\tdone\n");
+        fs::write(&own, line("a/else")).expect("own");
+        fs::write(&lasts, line("a/new")).expect("lasting");
+        let was = stopped.looped.world.forge.state().issues[stopped.looped.epic]
+            .body
+            .clone();
+        let why = stopped
+            .relocate_step("b/lib", "c/lib")
+            .expect_err("other changes");
+        assert!(why.contains("other changes of name"), "{why}");
+        assert_eq!(read("steps/1/round-1"), "x\tb/lib!8\n");
+        assert_eq!(
+            stopped.looped.world.forge.state().issues[stopped.looped.epic].body,
+            was
+        );
+        fs::remove_file(&own).expect("one that knows less");
         let told = stopped.relocate_step("b/lib", "c/lib").expect("relocated");
+        for path in [&own, &lasts] {
+            let history = fs::read_to_string(path).expect("a history");
+            assert!(history.starts_with(&line("a/new")), "{history}");
+            assert_eq!(history.lines().count(), 2);
+        }
         account.check(&under("home")).expect_err("it stays");
         assert_eq!(told[0], "relocate\tb/lib\tc/lib");
         assert!(stopped.old.exists());

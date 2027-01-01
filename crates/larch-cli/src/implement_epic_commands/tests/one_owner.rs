@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod one_owner_tests {
     use super::super::{
+        deciding_alone::deciding_alone_tests::an_hour_later,
         left_jobs::left_jobs_tests::leave,
         names,
         recovering::recovering_tests::{Says, first},
@@ -12,7 +13,6 @@ mod one_owner_tests {
         OwnerTurnArgs, Verb,
         binding::Pace,
         bindings::set_test_var,
-        looping::record_answer,
         one_owner::{current, owe, owner_turn_at},
         session_requests::{requests_of, save},
     };
@@ -776,7 +776,7 @@ mod one_owner_tests {
         ];
         assert_eq!(last.due, due);
         let text = fs::read_to_string(held).expect("held");
-        assert_eq!(text, "question q1: May it go on?\nperson p\n");
+        assert_eq!(text, "question q1: Wall (order): May it go on?\nperson p\n");
         // The next one has no such cause.
         assert_eq!(host.started("a.2", "id-a", "a own"), "wait -");
         answer(&host, "wakes", "implement the rest");
@@ -787,28 +787,25 @@ mod one_owner_tests {
         assert_eq!(last.due[0].cause, Cause::More);
     }
 
-    /// Acceptance 5: no record ever says that a killed owner ended. The
-    /// operator's word does, and silence does not.
+    /// Acceptance 5: no record ever says that a killed owner ended. An hour of
+    /// silence does (#10679).
     #[test]
-    fn an_owner_that_the_operator_stopped_gets_a_successor() {
+    fn an_owner_that_was_stopped_gets_a_successor() {
         let mut host = begun(ForgeKind::GitHub, "wakes");
         host.broken_off_quietly(2);
         host.read_on();
         host.agent("id-a", "a own", Says::Quiet);
         assert!(!host.next().starts_with("start"));
         assert_eq!(host.how("a"), []);
-        // The command asked the operator about it.
-        assert_eq!(host.run.waiting().expect("rows")[0].reference, "q1");
-        let pace = Pace::fake(0);
-        record_answer(&host.looped.dir(), "q1", "it has stopped", None, &pace).expect("answer");
-        let run = host.dir();
-        verb(&["recover", "--run", &run, "--confirmed", "q1"]).expect("confirmed");
+        // Nobody is asked about it.
+        assert_eq!(host.run.waiting().expect("rows").len(), 0);
+        an_hour_later(&host);
         assert_eq!(host.next(), "start a.2");
         let last = requests_of(&host.step_dir("a"))
             .expect("requests")
             .remove(1);
         assert_eq!(last.due[0].cause, Cause::Stale);
-        assert!(last.due[0].evidence[0].contains("the operator said"));
+        assert!(last.due[0].evidence[0].contains("counts as ended"));
     }
 
     /// Acceptance 4 and 6: a conversation that can't go on gets one successor,

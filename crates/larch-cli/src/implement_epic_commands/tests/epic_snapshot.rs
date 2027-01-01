@@ -385,6 +385,14 @@ pub(super) mod epic_snapshot_tests {
         let patch = fs::read_to_string(dir.join("changes").join(file)).expect("a patch");
         assert!(patch.contains("\n+e2"), "{patch}");
 
+        // One that broke off on its branch, at that very commit, is made again.
+        let broken = review.trees(1).join(&trees[0]).join(".git");
+        fs::write(broken.join("refs/heads/main"), format!("{at_app}\n")).expect("a branch");
+        fs::write(broken.join("HEAD"), "ref: refs/heads/main\n").expect("on it");
+        assert!(!epic_snapshot::is_frozen(&epic.run, 1).expect("read"));
+        review.freeze(1, "");
+        assert!(epic_snapshot::is_frozen(&epic.run, 1).expect("read"));
+
         // What can't be made again is named, and the id is the same.
         fs::remove_dir_all(review.trees(1).join(&trees[1])).expect("tree");
         review.break_off(lib);

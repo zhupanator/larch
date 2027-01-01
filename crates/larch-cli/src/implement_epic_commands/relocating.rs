@@ -387,6 +387,9 @@ impl Change {
             return Ok(());
         }
         let Ok(text) = String::from_utf8(fs::read(path).map_err(failed)?) else {
+            if path.ends_with(readers::PUBLISHED) {
+                eprintln!("{} keeps the old name: it is no text", path.display());
+            }
             return Ok(());
         };
         let now = change(self, &text);
@@ -671,7 +674,7 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
         .any(|one| one.from == from && one.to == to);
     if open.is_none() && (project == Some(to) || (step.is_some() && done)) {
         // A stop may have come between the two records of it.
-        lasting::note_moves(&dir)?;
+        lasting::note_moves(&dir, !args.dry_run)?;
         return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
     }
     let target = dir.with_file_name(loop_name(&loop_key(&epic_host(&now)?, &now)));
@@ -694,6 +697,10 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
             },
         };
         let begun = open.is_some();
+        // Another loop may have recorded more since: they agree before anything changes.
+        if !begun {
+            lasting::note_moves(&dir, !args.dry_run)?;
+        }
         let (mut roots, unended) = at_rest(&dir, &epic, step.is_some())?;
         if begun && step.is_none() {
             roots.extend(at_rest(&dir, &now, false)?.0);
@@ -741,7 +748,13 @@ impl Change {
         if epic != now && accounts.0.moves_to(&accounts.1, self.begun)? {
             self.lines.push(format!("account\t{now}"));
         }
-        let records = lasting::to_move(dir, &loop_key(&epic_host(now)?, now))?;
+        let records = lasting::to_move(
+            dir,
+            (
+                &loop_key(&epic_host(epic)?, epic),
+                &loop_key(&epic_host(now)?, now),
+            ),
+        )?;
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }
@@ -764,10 +777,15 @@ impl Change {
             self.run(root, roots)?;
         }
         self.files_in(&place)?;
-        if let Some(words) = lasting::all_words(&place).filter(|words| words.exists()) {
+        if let Some(words) = lasting::all_words(&place) {
             let named = |error: std::io::Error| format!("{}: {error}", words.display());
-            for run in fs::read_dir(&words).map_err(named)? {
-                self.files_in(&run.map_err(named)?.path())?;
+            match fs::read_dir(&words) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                runs => {
+                    for run in runs.map_err(named)? {
+                        self.files_in(&run.map_err(named)?.path())?;
+                    }
+                }
             }
         }
         if !self.write {
@@ -790,7 +808,7 @@ impl Change {
         self.file(&place.join("epic"), Self::renamed)?;
         self.one.done = true;
         self.record(&place)?;
-        lasting::note_moves(&place)?;
+        lasting::note_moves(&place, true)?;
         let resume = read_optional(&place.join("resume"))?.unwrap_or_default();
         let resume = resume.trim();
         self.lines.push(if resume.is_empty() {

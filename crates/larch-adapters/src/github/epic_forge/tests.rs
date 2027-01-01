@@ -7,7 +7,7 @@ mod github_epic_forge_tests {
     use crate::github::{GitHubOperationError, LiveMutationRequest, OctocrabGitHubService};
     use larch_core::{
         IssueMutationError, SafeText,
-        epic_forge::{EpicForge, EpicForgeError, EpicForgeErrorKind, ItemCloser},
+        epic_forge::{EpicForge, EpicForgeError, EpicForgeErrorKind, ItemCloser, ItemState},
         forge::{EpicChildRef, EpicRef},
     };
     use larch_test_support::{
@@ -48,6 +48,8 @@ mod github_epic_forge_tests {
     #[derive(Default)]
     struct Model {
         issues: BTreeMap<u64, Issue>,
+        /// Lists answer a state that larch doesn't know, the issues their own.
+        odd_references: bool,
     }
 
     const fn id_of(number: u64) -> u64 {
@@ -74,7 +76,11 @@ mod github_epic_forge_tests {
             "number": number,
             "id": id_of(number),
             // A number the model lacks stands for an issue in another repository.
-            "state": if model.issues.get(&number).is_none_or(|issue| issue.open) { "open" } else { "closed" },
+            "state": match model.issues.get(&number) {
+                Some(_) if model.odd_references => "odd",
+                Some(issue) if !issue.open => "closed",
+                _ => "open",
+            },
         })
     }
 
@@ -344,6 +350,24 @@ mod github_epic_forge_tests {
             kind(forge.read_epic(&missing, cancel).await),
             EpicForgeErrorKind::NotFound
         );
+        stub.finish().expect("stub");
+    }
+
+    /// #10690: the state is the one of the issue itself, which is read anyway.
+    #[tokio::test]
+    async fn a_blocker_is_not_closed_because_the_list_says_an_unknown_state() {
+        let world = EpicScenarioWorld::github();
+        let mut seeded = Model::seeded(&world);
+        seeded.odd_references = true;
+        seeded.issues.get_mut(&2).expect("leaf").blocked_by = vec![3, 4];
+        let (_model, stub, service) = start(seeded);
+        let forge = GitHubEpicForge::new(&service, operator());
+        let children = forge.list_children(&world.epic, &NeverCancelled).await;
+        let children = children.expect("children");
+        let states: Vec<_> = (children.leaves.iter())
+            .flat_map(|child| child.blockers.iter().map(|blocker| blocker.state))
+            .collect();
+        assert_eq!(states, [ItemState::Open, ItemState::Closed]);
         stub.finish().expect("stub");
     }
 

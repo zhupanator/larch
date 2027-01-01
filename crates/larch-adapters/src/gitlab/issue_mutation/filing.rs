@@ -200,7 +200,11 @@ impl GitLabIssueMutationOwner<'_> {
             .issue(project, iid, cancellation)
             .await
             .map_err(|error| gitlab_error("read-failed", &error))?;
-        if issue.state == GitLabState::Closed {
+        // A state that larch doesn't know is unread: nothing is written for it (#10690).
+        let Some(open) = issue.state.is_open_issue() else {
+            return Err(IssueMutationError::new("read-failed"));
+        };
+        if !open {
             return Ok(());
         }
         self.client

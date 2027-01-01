@@ -8,7 +8,7 @@ use super::{
     results::{NOTE, asked},
 };
 use crate::implement_epic_commands::{
-    Run, debugging, instructions, outcomes, progress,
+    Run, debugging, deciding_alone, instructions, outcomes, outside, progress,
     recovering::loop_of,
     revision::SUPERSEDED,
     steps::{check_continuation_file, left_running, owed_names},
@@ -49,7 +49,7 @@ impl Ending {
     /// What the loop driver does next, by the cause.
     fn verdict(&self) -> SessionVerdict {
         match self.cause.as_str() {
-            "wind-down" => SessionVerdict::Next,
+            "wind-down" | "host" => SessionVerdict::Next,
             "limit" => SessionVerdict::Limit,
             "tripwire" => SessionVerdict::Tripwire,
             "phase-done" => SessionVerdict::Done,
@@ -390,13 +390,16 @@ impl Driver<'_> {
         );
         let mut report = vec![steps_line(&self.run.table()?)];
         report.extend(super::super::assignments::differences(self.run)?);
+        report.extend(outside::links_left(self.run)?);
+        report.extend(deciding_alone::told(self.run)?);
         report.extend(unanswered.iter().chain(&ending.left).cloned());
         let most = HANDBACK_LINES - KEY_LINES - NOTICE_LINES;
         if report.len() > most {
             let more = report.len() - most + 1;
             report.truncate(most - 1);
             report.push(format!(
-                "and {more} more in the epic's waiting list and state"
+                "and {more} more in the epic's waiting list and state, and in the files `alone` of the run and `{}` of its loop",
+                deciding_alone::OF_NO_STEP
             ));
         }
         // The debugger's. A record that can't be read keeps no session from ending.

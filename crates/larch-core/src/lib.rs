@@ -41,6 +41,7 @@ mod held_file;
 pub mod implement;
 pub mod implement_epic;
 mod issue;
+pub mod issue_places;
 pub use issue::epic_lift_removal;
 pub use issue::epic_parts;
 pub use issue::epic_reasons;

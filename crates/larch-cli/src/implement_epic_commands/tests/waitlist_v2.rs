@@ -61,6 +61,7 @@ mod waitlist_v2_tests {
         why: &str,
     ) -> Result<crate::implement_epic_commands::Outcome, String> {
         steps::waiting_add(&WaitingAddArgs {
+            wall: None,
             run: world.run.dir.clone(),
             kind: kind.to_owned(),
             reference: reference.to_owned(),

@@ -308,7 +308,8 @@ fn published(run: &Run) -> Result<Published, String> {
 
 /// What `text`, the record in the directory of `words`, says was published.
 fn parsed(words: &Run, text: &str) -> Result<Published, String> {
-    if text.is_empty() {
+    // One that was cut to nothing is damaged.
+    if text.is_empty() && !words.exists(PUBLISHED) {
         return Ok(Published::new());
     }
     serde_json::from_str(text)

@@ -323,7 +323,12 @@ impl Driver<'_> {
             let result = read_optional_file(&job_file(dir, &operation, "result.env"))?;
             let ended = result.lines().any(|line| line == "BGJOB_RC=0");
             if let Some((why, ask)) = held.zip(stand.ask.as_ref()) {
-                if epic_driver::waits_for_answer(self.run, ask)? {
+                if epic_driver::pauses(self.run, ask, self.pace.now())? {
+                    view.pause(
+                        &operation.name(),
+                        &format!("{key}:{of}"),
+                        "its answers were refused: asked again soon",
+                    );
                     return Ok(Some(why.clone()));
                 }
             } else if held.is_some() || !ended {
@@ -363,9 +368,9 @@ impl Driver<'_> {
         Ok(None)
     }
 
-    /// Whether `operation`, a job of the cycle `key`, ended with a question that the operator
-    /// has not answered. It is asked here if it wasn't yet.
-    pub(super) fn waits_for_operator(
+    /// Whether `operation`, a job of the cycle `key`, ended with answers that were refused
+    /// for good, and isn't made again yet.
+    pub(super) fn waits_for_answers(
         &self,
         key: &str,
         dir: &Path,
@@ -378,7 +383,7 @@ impl Driver<'_> {
             let stand = standing(self.run, dir, &of)?.unwrap_or_default();
             let own = mtime(&dir.join(epic_driver::stand_file(&of))) >= Some(operation.started);
             if let Some(ask) = stand.ask.as_ref().filter(|_| own)
-                && epic_driver::waits_for_answer(self.run, ask)?
+                && epic_driver::pauses(self.run, ask, self.pace.now())?
             {
                 return Ok(true);
             }

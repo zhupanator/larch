@@ -447,12 +447,12 @@ impl GitHubRunForge<'_> {
             let contexts = data
                 .pointer("/repository/object/statusCheckRollup/contexts")
                 .ok_or_else(|| failure(FailureKind::Other, "the commit names no checks"))?;
-            for row in contexts
+            let unread = |why: &str| failure(FailureKind::Other, why);
+            let rows = contexts
                 .get("nodes")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+                .ok_or_else(|| unread("the commit's checks are no list"))?;
+            for row in rows {
                 let job = row.get("databaseId").and_then(Value::as_u64).map_or_else(
                     || format!("status-{}", text(row, "context")),
                     |id| format!("check-{id}"),
@@ -461,7 +461,11 @@ impl GitHubRunForge<'_> {
                     answers.insert(job, required);
                 }
             }
-            if contexts.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+            let more = contexts
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| unread("the commit's checks don't say whether they are whole"))?;
+            if !more {
                 break;
             }
             cursor = contexts["pageInfo"]["endCursor"].clone();

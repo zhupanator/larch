@@ -17,6 +17,26 @@ pub(super) mod gitlab_run_forge_tests {
         .expect("job")
     }
 
+    /// #10690
+    #[test]
+    fn an_epic_in_an_unknown_state_is_no_closed_audit_item() {
+        let group = GitLabNamespacePath::parse("g").expect("group");
+        let item = |state: Value| {
+            let row =
+                serde_json::json!({"iid": "9", "reference": "g&9", "title": "T", "state": state});
+            audit_item(&group, &row).map(|item| item.expect("an item").open)
+        };
+        assert_eq!(item("OPEN".into()), Ok(true));
+        assert_eq!(item("CLOSED".into()), Ok(false));
+        for odd in [Value::from("LOCKED"), Value::Null] {
+            let why = item(odd).expect_err("unread");
+            assert!(
+                why.detail.starts_with("g&9 is in the unknown state"),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn default_branch_jobs_and_bridges_follow_the_stricter_rule() {
         let section = |kind: &str, name: &str| format!("section_{kind}:1700000000:{name}\r\x1b[0K");
@@ -312,7 +332,7 @@ pub(super) mod gitlab_run_forge_tests {
             "merge_commit_sha": "def5678", "web_url": "https://gl/g/p/-/merge_requests/4"
         }))
         .expect("merge request");
-        let view = change_view("g/p!4", &request);
+        let view = change_view("g/p!4", &request).expect("a known state");
         assert_eq!((view.squash, view.squash_on_merge), (None, None));
         assert!(!view.checking);
         assert_eq!(view.state, ChangeState::Merged);
@@ -328,7 +348,7 @@ pub(super) mod gitlab_run_forge_tests {
             head_sha: Some("old5678".to_owned()),
             start_sha: None,
         });
-        let view = change_view("g/p!4", &described);
+        let view = change_view("g/p!4", &described).expect("a known state");
         assert_eq!(view.description, "Why.");
         assert_eq!(
             view.merge_base_head.as_deref(),
@@ -343,10 +363,15 @@ pub(super) mod gitlab_run_forge_tests {
         ] {
             let mut other = request.clone();
             other.state = state.clone();
-            let view = change_view("g/p!4", &other);
+            let view = change_view("g/p!4", &other).expect("a known state");
             assert_eq!(view.state, read, "{state:?}");
             assert_eq!(view.checking, state == GitLabState::Locked, "{state:?}");
         }
+        // One that larch doesn't know is unread, never open (#10690).
+        let mut odd = request;
+        odd.state = GitLabState::Other("odd".to_owned());
+        let why = change_view("g/p!4", &odd).expect_err("an unknown state");
+        assert!(why.detail.contains("g/p!4") && why.detail.contains("odd"));
         // Just marked ready: the flag is off, the status not yet recomputed.
         let stale: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
             "id": 1, "iid": 4, "project_id": 2, "title": "t", "state": "opened", "draft": false,
@@ -354,7 +379,7 @@ pub(super) mod gitlab_run_forge_tests {
             "detailed_merge_status": "draft_status", "web_url": "https://gl/g/p/-/merge_requests/4"
         }))
         .expect("merge request");
-        let view = change_view("g/p!4", &stale);
+        let view = change_view("g/p!4", &stale).expect("a known state");
         assert!(!view.draft, "the flag is already off");
         assert!(view.not_ready, "the status still says draft");
         assert!(issue_parts("g/p#3").is_ok());
@@ -592,7 +617,8 @@ pub(super) mod gitlab_run_forge_tests {
                     .into_iter()
                     .map(|iid| {
                         json!({"id": iid, "iid": iid, "project_id": 4, "title": "The verb",
-                            "state": "opened", "description": "B", "web_url": "u"})
+                            "state": if request.path.contains("odd") { "odd" } else { "opened" },
+                            "description": "B", "web_url": "u"})
                     })
                     .collect();
                 let builder = if long || page == 1 {
@@ -642,6 +668,7 @@ pub(super) mod gitlab_run_forge_tests {
             .collect();
         assert_eq!(references, ["g/p#1", "g/p#2", "g/p#3"]);
         assert!(issues[0].open && issues[0].body == "B");
+        forge.open_issues("g/odd").await.expect_err("a state");
         let cut = forge.open_issues("g/long").await.expect_err("cut");
         assert!(
             cut.detail.contains("more open issues than the 5000 read"),

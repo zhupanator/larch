@@ -12,7 +12,7 @@ use super::{
     epic_check,
     evidence_gate::with_words,
     landed, lasting,
-    lift_carry::{Bare, BareGit},
+    lift_carry::{Bare, BareGit, is_detached_at},
     lifting::loop_dir,
     programs::programs,
     recording::{RecordLock, StateLock},
@@ -197,17 +197,13 @@ pub(super) fn searched(run: &Run, cycle: u8) -> u8 {
 }
 
 /// Whether the snapshot that the work of `cycle` reads is there, whole, with its trees.
-/// git names the commit in a tree's `HEAD` once it has checked out all of it.
 ///
 /// # Errors
 /// As [`of_cycle`].
 pub(super) fn is_frozen(run: &Run, cycle: u8) -> Result<bool, String> {
     let cycle = searched(run, cycle);
     let trees = trees(run, &cycle_dir(run, cycle));
-    let has = |it: &Pinned| {
-        let head = fs::read_to_string(trees.join(it.tree()).join(".git/HEAD"));
-        head.is_ok_and(|head| head.trim_end() == it.head.as_str())
-    };
+    let has = |it: &Pinned| is_detached_at(&trees.join(it.tree()), it.head.as_str());
     Ok(of_cycle(run, cycle)?.is_some_and(|(snapshot, _)| snapshot.revisions.iter().all(has)))
 }
 

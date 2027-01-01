@@ -915,11 +915,11 @@ that others can read.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.
-- **Who may read it.** The lasting folder has mode `0700`. As with all
+- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. As with all
   session-private state, another process of the same user can read it.
 - **How long it stays.** The clones go when the scratch root is cleared. The rest
   stays for 30 days after the epic is done, and then the next `loop-end` of any epic
-  on the machine removes it. That of an epic which was never finished stays until
+  on the machine removes it. That of an epic which stays open stays until
   the user deletes it.
 
 The owners are `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs` and,

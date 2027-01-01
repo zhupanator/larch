@@ -9,10 +9,11 @@
 //! The published copy of a state, a log and each comment are all made here.
 
 use super::{
+    authority,
     blocks::DurableState,
     capped, closing,
     cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
-    elsewhere, is_token,
+    deciding, elsewhere, is_token,
     landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
     records::parse_anomalies,
@@ -177,6 +178,9 @@ impl Marks {
         if part == "-" || note_entries::is_entry(part) {
             return part.to_owned();
         }
+        if let Some(head) = deciding::entry_head(part) {
+            return format!("{}{}", &part[..head], self.words(&part[head..]));
+        }
         for head in [
             "approvals bypassed ",
             "reformat failed:",
@@ -221,6 +225,19 @@ impl Marks {
         parts.collect::<Vec<_>>().join("; ")
     }
 
+    /// A note that is shown, without the words of a question that was also of a hidden
+    /// step (#10679).
+    fn shared(&self, note: &str, hidden: &Hidden) -> String {
+        let parts = note.split("; ").map(|part| {
+            if deciding::steps_of(part.trim()).any(|step| hidden.is(step)) {
+                self.note(part)
+            } else {
+                part.to_owned()
+            }
+        });
+        parts.collect::<Vec<_>>().join("; ")
+    }
+
     /// Why a waiting row waits. A question that larch words from references
     /// alone stays, so a session finds that it was asked.
     #[must_use]
@@ -228,10 +245,14 @@ impl Marks {
         if why == "-" || elsewhere::is_question(why) || sync::is_any_closed_early_question(why) {
             return why.to_owned();
         }
+        // A read that is made again by itself stays one, whatever its words say.
+        if authority::passes(why) {
+            return deciding::passing(&self.words(why));
+        }
         let head = if unreviewed::asks_of(why).is_some() || why.starts_with(LIFT_WITHDRAWN) {
             why.find(": ").map_or(0, |at| at + 2)
         } else {
-            broken_session(why).map_or(0, str::len)
+            broken_session(why).map_or_else(|| deciding::head(why), str::len)
         };
         format!("{}{}", &why[..head], self.words(&why[head..]))
     }
@@ -331,13 +352,14 @@ pub fn told_note(note: &str) -> String {
 }
 
 /// Why `row` waits, as [`told`] says it. What a person has to do is in the issue of their
-/// step, which the row is named after.
+/// step, which the row is named after, and for a step without one in the epic's own text.
 #[must_use]
 pub fn told_why(row: &WaitingRow) -> String {
     let whose = format!("the machine of the run that asked at {}", row.since);
     let why = told(&row.why, &whose);
     if row.kind == WaitingKind::Person && !marks_in(&row.why).is_empty() {
-        return format!("do what the issue of step {} asks for {why}", row.reference);
+        let step = &row.reference;
+        return format!("do what step {step} is for, as its issue says, or else the epic {why}");
     }
     why
 }
@@ -360,8 +382,15 @@ pub fn published(state: &DurableState, hidden: &Hidden, marks: &Marks) -> Durabl
         |step| hidden.is(step),
         |text| marks.note(text),
     );
+    shown.table = shared_notes::reworded(
+        &shown.table,
+        |step| !hidden.is(step),
+        |text| marks.shared(text, hidden),
+    );
     for row in &mut shown.waiting {
-        if hidden.asks(&row.reference, &row.holds) {
+        if hidden.asks(&row.reference, &row.holds)
+            || deciding::steps_of(&row.why).any(|step| hidden.is(step))
+        {
             row.why = marks.why(&row.why);
         }
     }
@@ -462,13 +491,16 @@ pub fn shown_log(own: &str, hidden: &Hidden, held: &BTreeSet<String>) -> String 
                 }
                 is_hidden
             }
+            "note" if deciding::entry_head(said).is_some() => {
+                deciding::steps_of(said).any(|step| hidden.is(step))
+            }
             "note" => {
                 let reference = super::waiting::withdrawn_in(said)?;
                 asked.contains(reference) || held.contains(reference)
             }
             "escalate" => {
-                let (reference, _) = said.strip_prefix("held for ")?.split_once(": ")?;
-                held.contains(reference)
+                let (reference, why) = said.strip_prefix("held for ")?.split_once(": ")?;
+                held.contains(reference) || deciding::steps_of(why).any(|step| hidden.is(step))
             }
             _ => false,
         })
@@ -779,6 +811,74 @@ mod tests {
         }
     }
 
+    /// What was decided on a question of several steps stands with each of them, and none
+    /// shows it where one of them is hidden (#10679). What becomes of a row is shown.
+    #[test]
+    fn a_decision_on_a_hidden_step_is_withheld_with_every_step() {
+        let of = |steps: &[&str]| {
+            let holds: Vec<String> = steps.iter().map(|&step| step.to_owned()).collect();
+            deciding::of_question("q4", &holds)
+        };
+        let entry = |of: &str| {
+            let said = ("secret?", "secret", "secret");
+            deciding::entry(std::iter::empty(), of, said).expect("an entry")
+        };
+        let (both, own) = (entry(&of(&["s1", "s3"])), entry(&of(&["s3"])));
+        let row = |step: &str, kind, why: String| WaitingRow {
+            reference: step.to_owned(),
+            kind,
+            holds: vec![step.to_owned()],
+            since: "2026-12-14T10:00:00Z".to_owned(),
+            why,
+        };
+        let mut steps: Vec<Step> = ["s1", "s3"]
+            .map(|name| Step::new(name, StepKind::Issue, None))
+            .into();
+        steps[0].note = entry(&of(&["s1"]));
+        steps[1].note = format!("open; {both}; {own}");
+        let given_up = deciding::given_up_for(&format!("{} secret", of(&["s1", "s3"])));
+        let wall = deciding::at_wall("login", "secret").expect("a wall");
+        let question = WaitingKind::Question;
+        let lacking = ["secret: access to o/secret could not be read (x)".to_owned()];
+        let unread = authority::question("o/app#2", &["o/secret".to_owned()], &lacking);
+        let state = DurableState {
+            table: StateTable {
+                steps,
+                ..StateTable::default()
+            },
+            waiting: vec![
+                row("s3", WaitingKind::Decision, given_up.clone()),
+                row("s1", question, wall),
+                row("s1", question, deciding::passing("secret")),
+                row("s1", question, unread),
+            ],
+            ..DurableState::default()
+        };
+        let shown = published(&state, &hidden(), &marks());
+        let notes = [0, 1].map(|at| shown.table.steps[at].note.clone());
+        assert!(!notes[0].contains("secret"), "{}", notes[0]);
+        assert!(deciding::entries(&notes[0]).count() == 1, "{}", notes[0]);
+        // Its own decision stays, and the words of the shared one don't.
+        assert!(notes[1].starts_with("open; decided alone 1 (q4 of s1,s3): ["));
+        assert!(notes[1].ends_with(&format!("; {own}")), "{}", notes[1]);
+        let whys: Vec<&str> = shown.waiting.iter().map(|row| row.why.as_str()).collect();
+        assert!(whys.iter().all(|why| !why.contains("secret")), "{whys:?}");
+        assert!(whys[0].starts_with("given up: "), "{whys:?}");
+        assert!(deciding::is_at_wall(whys[1]), "{whys:?}");
+        assert!(deciding::is_passing(whys[2]), "{whys:?}");
+        assert!(deciding::is_passing(whys[3]), "{whys:?}");
+        let log = format!(
+            "- 2026-12-14T10:00:00Z note: {both}\n- 2026-12-14T10:00:00Z note: {own}\n- 2026-12-14T10:00:00Z escalate: held for s3: {given_up}\n"
+        );
+        let log = shown_log(&log, &hidden(), &BTreeSet::new());
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(
+            !lines[0].contains("secret") && !lines[2].contains("secret"),
+            "{log}"
+        );
+        assert!(lines[1].ends_with(&own), "{log}");
+    }
+
     /// In a project that all can read, what a private step landed is told as in a closed
     /// one, and another step's landing whole.
     #[test]
@@ -850,6 +950,7 @@ mod tests {
             ("left: one; and two, in step s2", "left: *; *, in step s2"),
             ("skill: tidy all", "skill: *"),
             ("reformat paths: a.rs, b c.rs ; x", "reformat paths: * ; *"),
+            ("decided alone 1 a client: x", "*"),
             ("reformat failed: it broke", "reformat failed: *"),
             ("approvals bypassed the owners", "approvals bypassed *"),
             ("repairs the parser", "*"),

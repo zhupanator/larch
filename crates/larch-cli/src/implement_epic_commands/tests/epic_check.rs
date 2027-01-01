@@ -4,7 +4,6 @@
 pub(super) mod epic_check_tests {
     use super::super::{
         block_on, epic_snapshot::epic_snapshot_tests::Review as Landed, landed::landed_tests::Epic,
-        session_command::session_command_tests::operator_answers,
     };
     use crate::{
         implement_epic_commands::{
@@ -13,8 +12,8 @@ pub(super) mod epic_check_tests {
             closing::reviewed,
             epic_check::{Work, check_at, course, freeze, handed_on, works},
             epic_driver::{
-                asked, dir, keep, name_of, open, position, review_at, stand_file, standing, take,
-                waits_for_answer,
+                asked, dir, keep, name_of, open, pauses, position, review_at, stand_file, standing,
+                take,
             },
             epic_resolution,
             epic_snapshot::{self, cycle_dir, folder, of_cycle, with_records},
@@ -39,6 +38,7 @@ pub(super) mod epic_check_tests {
     use larch_core::{
         implement_epic::{
             advance::HEADINGS,
+            deciding,
             epic_snapshot::{
                 Missing, Pinned, Snapshot, is_kept_private,
                 map::{Answer, Judged},
@@ -374,17 +374,20 @@ pub(super) mod epic_check_tests {
             ] {
                 assert!(ask.contains(said), "{ask}");
             }
-            // Nobody is asked again before the operator has answered.
+            // It is asked again after a pause, which is longer each time, and no question
+            // is asked.
             go();
             assert_eq!(self.launched(), Vec::<String>::new());
-            for _ in 0..2 {
-                let waits = waits_for_answer(run, &ask);
-                assert_eq!(waits, Ok(true));
-                assert_eq!(run.waiting().expect("rows").len(), 1);
-            }
-            operator_answers(run, &self.epic.looped);
-            let waits = waits_for_answer(run, &ask);
-            assert_eq!(waits, Ok(false));
+            let before = run
+                .read_kept("refused-again")
+                .expect("kept")
+                .lines()
+                .count();
+            let pause = deciding::pause(before);
+            assert_eq!(pauses(run, &ask, 1_000), Ok(true));
+            assert_eq!(pauses(run, &ask, 999 + pause), Ok(true));
+            assert_eq!(run.waiting(), Ok(Vec::new()));
+            assert_eq!(pauses(run, &ask, 1_000 + pause), Ok(false));
             let told = run.read_kept("anomalies.md").expect("anomalies");
             assert!(!told.contains("reviewers out since "), "{told}");
         }

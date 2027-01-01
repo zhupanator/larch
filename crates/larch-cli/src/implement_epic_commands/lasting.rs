@@ -87,33 +87,62 @@ pub(super) fn all_words(dir: &Path) -> Option<PathBuf> {
 /// What can't be read or written.
 pub(super) fn begin(dir: &Path, key: &str) -> Result<(), String> {
     let epic = state_dir()?.join(state_name(key));
-    let place = match of_loop(dir) {
-        Some(place) if place != epic.join(RECORDS) => {
-            let file = dir.join(LASTING).display().to_string();
-            return Err(format!("{file} doesn't name the records of this epic"));
-        }
+    let place = epic.join(RECORDS);
+    match of_loop(dir) {
+        Some(named) if named != place => return Err(misnamed(dir)),
         None if epic_snapshot::in_loop(dir).exists() => return Ok(()),
-        _ => epic.join(RECORDS),
-    };
-    (fs::DirBuilder::new().recursive(true).mode(0o700))
-        .create(&place)
-        .and_then(|()| fs::set_permissions(&place, fs::Permissions::from_mode(0o700)))
-        .map_err(|error| failed(&place, &error))?;
+        _ => {}
+    }
+    own_folder(&epic)?;
     let _lock = lock(&epic)?;
+    own_folder(&place)?;
     super::ledger::remove_file(&place.join(DONE))?;
-    keep_moves(dir, &place)?;
+    keep_moves(dir, &place, true)?;
     write_atomic(&dir.join(LASTING), &format!("{}\n", place.display()))
 }
 
-/// Have the loop `dir` and `place` record the same changes of name: those of the one
-/// that knows more, since the records name the epic as it was when they were written.
-fn keep_moves(dir: &Path, place: &Path) -> Result<(), String> {
+fn misnamed(dir: &Path) -> String {
+    let file = dir.join(LASTING);
+    format!("{} doesn't name the records of this epic", file.display())
+}
+
+/// Whether there is a folder at `path`.
+///
+/// # Errors
+/// Nobody can tell, or anything else is there: a link leads to what isn't larch's.
+fn is_folder(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(found) if found.is_dir() => Ok(true),
+        Ok(_) => Err(format!("{} is no folder", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(failed(path, &error)),
+    }
+}
+
+/// Have a folder at `path` that is the user's alone.
+fn own_folder(path: &Path) -> Result<(), String> {
+    if !is_folder(path)? {
+        let made = (fs::DirBuilder::new().recursive(true).mode(0o700)).create(path);
+        made.map_err(|error| failed(path, &error))?;
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| failed(path, &error))
+}
+
+/// See that the loop `dir` and `place` record the same changes of name: those of the one
+/// that knows more, since the records name the epic as it was when they were written. Only
+/// with `write` the other one gets them.
+///
+/// # Errors
+/// They contradict each other, or one can't be read or written.
+fn keep_moves(dir: &Path, place: &Path, write: bool) -> Result<(), String> {
     let (own, lasting) = (relocations(dir)?, relocations(place)?);
-    let names = |all: &[Relocation]| -> Vec<(String, String)> {
+    let moves = |all: &[Relocation]| -> Vec<(String, String, u64)> {
         let done = all.iter().filter(|one| one.done);
-        done.map(|one| (one.from.clone(), one.to.clone())).collect()
+        done.map(|one| (one.from.clone(), one.to.clone(), one.id))
+            .collect()
     };
-    let (ours, theirs) = (names(&own), names(&lasting));
+    let (ours, theirs) = (moves(&own), moves(&lasting));
     let (all, to) = if ours == theirs {
         return Ok(());
     } else if ours.starts_with(&theirs) {
@@ -127,6 +156,9 @@ fn keep_moves(dir: &Path, place: &Path) -> Result<(), String> {
             place.join(RELOCATIONS).display()
         ));
     };
+    if !write {
+        return Ok(());
+    }
     let text: String = all.iter().map(Relocation::line).collect();
     write_atomic(&to.join(RELOCATIONS), &text)
 }
@@ -137,22 +169,28 @@ fn lock(epic: &Path) -> Result<RecordLock, String> {
     RecordLock::take(epic.join(format!("{RECORDS}.lock")), RECORDS, "-")
 }
 
-/// Where the records of the loop `dir` go when its epic gets `key`: from and to. None
-/// when nothing is to be moved, or was before.
+/// Where the records of the loop `dir` go when its epic, with the key `old`, gets the key
+/// `new`: from and to. None when nothing is to be moved, or was before.
 ///
 /// # Errors
-/// There are records under `key` already.
-pub(super) fn to_move(dir: &Path, key: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
+/// The loop names another place, or there are records under `new` already.
+pub(super) fn to_move(
+    dir: &Path,
+    (old, new): (&str, &str),
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let Some(from) = of_loop(dir) else {
         return Ok(None);
     };
-    let epics = from.parent().and_then(Path::parent);
-    let epics = epics.ok_or_else(|| format!("{} is no folder of an epic", from.display()))?;
-    let to = epics.join(state_name(key)).join(RECORDS);
+    let state = state_dir()?;
+    let of = |key| state.join(state_name(key)).join(RECORDS);
+    let to = of(new);
     if from == to {
         return Ok(None);
     }
-    if from.exists() && to.exists() {
+    if from != of(old) {
+        return Err(misnamed(dir));
+    }
+    if is_folder(&from)? && is_folder(&to)? {
         return Err(format!(
             "{} holds records already: those in {} can't go there",
             to.display(),
@@ -169,18 +207,18 @@ pub(super) fn to_move(dir: &Path, key: &str) -> Result<Option<(PathBuf, PathBuf)
 /// What can't be moved or written.
 pub(super) fn relocate(dir: &Path, (from, to): (&Path, &Path)) -> Result<(), String> {
     if from.exists() {
-        let parent = to.parent().unwrap_or(to);
-        (fs::DirBuilder::new().recursive(true).mode(0o700))
-            .create(parent)
-            .map_err(|error| failed(parent, &error))?;
+        own_folder(to.parent().unwrap_or(to))?;
         fs::rename(from, to).map_err(|error| failed(from, &error))?;
     }
     write_atomic(&dir.join(LASTING), &format!("{}\n", to.display()))
 }
 
 /// As [`keep_moves`], for the place that the loop `dir` names.
-pub(super) fn note_moves(dir: &Path) -> Result<(), String> {
-    of_loop(dir).map_or(Ok(()), |place| keep_moves(dir, &place))
+///
+/// # Errors
+/// As [`keep_moves`].
+pub(super) fn note_moves(dir: &Path, write: bool) -> Result<(), String> {
+    of_loop(dir).map_or(Ok(()), |place| keep_moves(dir, &place, write))
 }
 
 /// The epic of the loop `dir` is done at `now`: [`sweep`] removes its records in time.
@@ -221,11 +259,13 @@ pub(super) fn sweep(now: i64) -> Vec<String> {
         Err(why) => return vec![why],
     };
     // Anything else there, and what a link leads to, is another owner's.
-    let epics = all.iter().filter(|epic| {
-        is_epic(&epic.file_name()) && epic.file_type().is_ok_and(|kind| kind.is_dir())
-    });
+    let epics = all.iter().filter(|epic| is_epic(&epic.file_name()));
     epics
-        .filter_map(|epic| clear(&epic.path(), now).err())
+        .filter_map(|epic| match epic.file_type() {
+            Ok(kind) if kind.is_dir() => clear(&epic.path(), now).err(),
+            Ok(_) => None,
+            Err(error) => Some(failed(&epic.path(), &error)),
+        })
         .collect()
 }
 
@@ -236,6 +276,12 @@ fn clear(epic: &Path, now: i64) -> Result<(), String> {
     let (place, aside) = (epic.join(RECORDS), epic.join(format!("{RECORDS}-removed")));
     let is_due = || {
         let mark = place.join(DONE);
+        if !is_folder(&place)? {
+            return Ok(false);
+        }
+        if mark.is_symlink() {
+            return Err(format!("{} is a link", mark.display()));
+        }
         let Some(done) = read_optional_text(&mark)? else {
             return Ok(false);
         };
@@ -243,13 +289,12 @@ fn clear(epic: &Path, now: i64) -> Result<(), String> {
         let done = done.map_err(|_| format!("{} holds no time", mark.display()))?;
         Ok::<_, String>(now.saturating_sub(done) > KEPT_S)
     };
-    let is_left = || aside.symlink_metadata().is_ok();
-    if !is_due()? && !is_left() {
+    if !is_folder(&aside)? && !is_due()? {
         return Ok(());
     }
     let _lock = lock(epic)?;
     let remove = || fs::remove_dir_all(&aside).map_err(|error| failed(&aside, &error));
-    if is_left() {
+    if is_folder(&aside)? {
         remove()?;
     }
     // The epic may have gone on before the lock was had.

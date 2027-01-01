@@ -78,6 +78,7 @@ mod tables_v2_tests {
 
     fn author(world: &World, reference: &str, holds: &str) -> Result<Outcome, String> {
         steps::waiting_add(&WaitingAddArgs {
+            wall: None,
             run: world.run.dir.clone(),
             kind: "author".to_owned(),
             reference: reference.to_owned(),

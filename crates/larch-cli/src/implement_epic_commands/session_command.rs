@@ -15,7 +15,7 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, dispatch, handles,
+    cleaning, debugging, deciding_alone, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -41,8 +41,8 @@ use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
-        blocks,
         brief::{NextPhase, Phase, Role},
+        deciding,
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -60,11 +60,12 @@ use larch_core::{
         watch::{Event, look},
         withheld_words,
     },
+    issue_places::Asker,
     review_engine::subject::Digest,
     shell_quote,
 };
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -77,16 +78,26 @@ const REPLY: &str = "reply";
 /// What the name of the action begins with that hands a bug of larch to the
 /// debugger, before the bug's entry.
 const NOTICE: &str = "notice:";
+/// What the name of the action begins with that has the session decide a question.
+const QUESTION: &str = "question:";
 mod ending;
 mod grand;
 pub(super) mod phases;
+mod places;
 pub(super) mod results;
 use ending::Ending;
+use places::Asked;
 use results::Of;
 
 /// The keys of the actions given and still open, a line each, so that one that
 /// can't be settled doesn't keep the others back.
 const TOLD: &str = "session-told";
+/// How long a call waits while only pauses are left: a host ends one after 600 seconds.
+const REST_SECONDS: u64 = 540;
+/// Says that the run's start tried the steps that were given up before once more.
+const AGAIN: &str = "tried-again";
+/// The steps whose agent fell silent in this session.
+const RETIRED: &str = "retired";
 
 type StartJob<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, String>;
 
@@ -188,6 +199,8 @@ struct View {
     holds: BTreeMap<String, String>,
     /// Whether one of them goes on without the session's next answer.
     moving: bool,
+    /// What only pauses, whichever question or job it is of now.
+    paused: BTreeSet<String>,
     /// What an earlier session left, as `next` tells it.
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
@@ -200,6 +213,8 @@ struct View {
     /// Something is settled before anything else, so nothing is recorded yet:
     /// what an earlier session left may still be carried in over it.
     barred: bool,
+    /// The steps that an earlier session's agent or job may still work on.
+    left_at_work: BTreeMap<String, bool>,
     /// A result was recorded, or refused: the look is made again.
     taken: bool,
     /// The steps with a result recorded since the last checkpoint.
@@ -235,6 +250,12 @@ impl View {
         self.stop(step, why);
     }
 
+    /// Hold `step`, which is tried again after a pause: `of` names it in each of them.
+    fn pause(&mut self, step: &str, of: &str, why: &str) {
+        self.paused.insert(of.to_owned());
+        self.stop(step, why);
+    }
+
     /// Hold `step`, whose next request `why` keeps back, and tell of it.
     fn fail(&mut self, step: &str, why: &str) {
         self.stop(step, &format!("uncertain: {why}"));
@@ -255,8 +276,14 @@ struct Driver<'a> {
     pace: &'a Pace,
     settings: &'a Settings,
     began: i64,
+    /// For how many seconds at most it waits.
+    most: u64,
     /// What this call has recorded, or tried to.
     tried: RefCell<BTreeSet<String>>,
+    /// What the last pass asked of the machine's places.
+    asked: RefCell<Asked>,
+    /// Who asks for them, looked up once.
+    asker: OnceCell<Asker>,
 }
 
 /// `session`: the session's next action.
@@ -306,7 +333,14 @@ pub(super) fn session_at(
         pace,
         settings,
         began: pace.now(),
+        most: if args.rest {
+            REST_SECONDS
+        } else {
+            settings.await_seconds
+        },
         tried: RefCell::default(),
+        asked: RefCell::default(),
+        asker: OnceCell::new(),
     };
     driver.is_the_newest()?;
     driver.answered(args)?;
@@ -485,9 +519,9 @@ impl Driver<'_> {
         if job_state(dir, &operation.job).is_some() {
             return Err(format!("{name} still runs: nothing was changed"));
         }
-        if self.waits_for_operator(step, dir, &operation)? {
+        if self.waits_for_answers(step, dir, &operation)? {
             return Err(format!(
-                "{name} waits for the operator's answer: nothing was changed"
+                "{name} waits for its reviewers' answers: nothing was changed"
             ));
         }
         if operation.verb == "chore" && chore_done(dir, &operation)? {
@@ -561,14 +595,21 @@ impl Driver<'_> {
         if let Err(why) = self.verb(&["waiting-check", "--run", &self.run_dir()]) {
             notes.push(format!("note waiting-check failed: {}", one_line(&why)));
         }
+        if self.is_first()? && !self.held_back()? && self.run.read_kept(AGAIN)?.is_empty() {
+            deciding_alone::try_again(self.run, true)?;
+            self.run.write(AGAIN, "given-up steps are tried again\n")?;
+        }
         loop {
-            // What an earlier session left is carried in before a step is judged.
-            if !recovering::held(self.run)?.1.is_empty() {
+            notes.extend(self.settles()?);
+            // What an earlier session left is carried in before a step is judged, and a
+            // question about it goes with what it is about.
+            let asks = |row: &WaitingRow| recovering::asks(&row.why);
+            if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
                     line.starts_with("unanswered ") || line.starts_with("uncarried ")
                 };
-                notes = done.lines.into_iter().filter(told).collect();
+                notes.extend(done.lines.into_iter().filter(told));
             }
             if let Some(act) = results::superseded(self.run)? {
                 return self.give(&act, &notes);
@@ -591,6 +632,11 @@ impl Driver<'_> {
             if view.taken {
                 continue;
             }
+            if verdict.verdict == "blocked" && !self.stopping() {
+                for step in verdict.rows.iter().filter_map(|row| outside::unread(row)) {
+                    view.pause(step, step, "waits until the links of its issue can be read");
+                }
+            }
             let chosen = self.choose(&mut view, &verdict.held)?;
             // The operator can have cancelled since the look. A request that is on
             // record as given goes out.
@@ -600,18 +646,21 @@ impl Driver<'_> {
             if let Some(act) = chosen {
                 return self.give(&act, &notes);
             }
-            let under_way = view.moving || verdict.waits;
+            let under_way = view.moving || verdict.waits || self.rests(&view)?;
             if !under_way {
                 // Each was given before, and nothing moves before it is settled:
                 // the session may end over a judgment alone.
                 let ends = !verdict.barred
                     && (verdict.verdict != "go" || self.stopping() || !view.broken.is_empty());
-                // A question without words would hold up the epic: no operator sees it.
-                let over = self.stopping() || !view.broken.is_empty();
-                let lost = |act: &Act| !over && verdict.lost.contains(&act.name);
-                let kept = |act: &Act| act.kind != Kind::Judge || !ends || lost(act);
+                // A question that is no wall is the session's to decide before it ends, but
+                // for an end that waits for nothing.
+                let decides = !self.stops()?;
+                let kept = |act: &Act| {
+                    act.kind != Kind::Judge || !ends || (decides && act.name.starts_with(QUESTION))
+                };
                 let act = match view.acts.iter().position(kept) {
                     Some(at) => view.acts.remove(at),
+                    None if self.goes_on_alone(&verdict)? => continue,
                     None => self.end(&verdict, &view)?,
                 };
                 return self.give(&act, &notes);
@@ -623,9 +672,46 @@ impl Driver<'_> {
                 mark
             };
             if !self.wait(&mark)? {
-                return self.give(&wait_act(&view, &verdict), &notes);
+                return self.give(&self.wait_act(&view, &verdict), &notes);
             }
         }
+    }
+
+    /// Before the session ends over steps that wait: try what was given up once more.
+    /// Whether anything goes on.
+    fn goes_on_alone(&self, pass: &Pass) -> Result<bool, String> {
+        if pass.barred || self.stops()? {
+            return Ok(false);
+        }
+        Ok(pass.verdict == "blocked" && deciding_alone::try_again(self.run, false)?)
+    }
+
+    /// Whether the session ends as soon as nothing is under way.
+    fn stops(&self) -> Result<bool, String> {
+        Ok(self.stopping() || self.forced()?.is_some())
+    }
+
+    /// Whether nothing is decided now: the session stops, or words of the operator wait, or
+    /// the continuation, that may be an answer.
+    fn held_back(&self) -> Result<bool, String> {
+        let words = self.inbox().is_some_and(|act| act.name == "inbox");
+        Ok(words || self.continuation()?.is_some() || self.stops()?)
+    }
+
+    /// Settle what code can, unless it is [`Self::held_back`].
+    fn settles(&self) -> Result<Vec<String>, String> {
+        if self.held_back()? {
+            return Ok(Vec::new());
+        }
+        let notes = deciding_alone::settle_rows(self.run, self.pace);
+        Ok(notes.unwrap_or_else(|why| vec![format!("note {}", one_line(&why))]))
+    }
+
+    /// Whether the session waits for the pauses in `view`: not when it stops, nor when
+    /// nothing has got past them for a day.
+    fn rests(&self, view: &View) -> Result<bool, String> {
+        let long = deciding_alone::paused_for_long(self.run, &view.paused, self.pace.now())?;
+        Ok(!view.paused.is_empty() && !long && !self.stops()?)
     }
 
     /// Refuse a session that has ended, or that another one came after: it writes and
@@ -637,7 +723,7 @@ impl Driver<'_> {
     /// Wait for a change of what `mark` says, no longer than the rest of this
     /// call's time: whether there was one.
     fn wait(&self, mark: &str) -> Result<bool, String> {
-        let most = i64::try_from(self.settings.await_seconds).unwrap_or(150);
+        let most = i64::try_from(self.most).unwrap_or(150);
         let every = i64::try_from(self.settings.watch_seconds).unwrap_or(60);
         let stopping = self.stopping();
         let mut priced = self.began;
@@ -645,9 +731,9 @@ impl Driver<'_> {
             self.sleep()?;
             // Another one can have taken the epic over since.
             self.is_the_newest()?;
-            let changed = self.look()?.mark() != mark;
+            let view = self.look()?;
             self.is_the_newest()?;
-            if changed {
+            if view.mark() != mark || self.has_got_a_place(&view)? {
                 return Ok(true);
             }
             let now = self.pace.now();
@@ -660,6 +746,29 @@ impl Driver<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// The one wait for everything under way. Where that is pauses alone, the next call
+    /// waits for as long as the host lets one run, so that the session costs little.
+    fn wait_act(&self, view: &View, pass: &Pass) -> Act {
+        let mut lines = if !view.moving && !pass.waits {
+            vec![
+                "why nothing is left but pauses".to_owned(),
+                format!("then session --run {} --rest", self.run_argument()),
+                "timeout 600000, for that call".to_owned(),
+            ]
+        } else {
+            let why = if self.asked.borrow().waits() {
+                "why the machine has no free place for the steps that are ready: each starts by itself once one is free"
+            } else {
+                "why agents or jobs are at work, and nothing else is ready"
+            };
+            vec![why.to_owned()]
+        };
+        let holds = view.holds.iter();
+        lines.extend(holds.map(|(step, why)| format!("outstanding {step} {why}")));
+        lines.extend(view.left(pass));
+        Act::new(Kind::Wait, "-", "-", lines)
     }
 
     fn sleep(&self) -> Result<(), String> {
@@ -680,7 +789,19 @@ impl Driver<'_> {
         let table = self.run.table()?;
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
+        view.left_at_work.clone_from(evidence.left_at_work());
         view.acts.extend(self.inbox());
+        match deciding_alone::left(self.run, self.pace) {
+            Ok((paused, judged)) => {
+                for one in paused {
+                    view.pause(&one.question, &one.of, &one.why);
+                }
+                for (row, fails) in &judged {
+                    view.acts.push(self.question_act(row, fails.as_deref())?);
+                }
+            }
+            Err(why) => view.acts.push(Act::judge("questions", &why)),
+        }
         view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
             view.acts.push(Act::judge("red-main", &why));
@@ -762,15 +883,10 @@ impl Driver<'_> {
                 view.red.push(project);
             }
         }
-        for (project, is_at_work) in evidence.repaired_before() {
+        for project in evidence.repaired_before().keys() {
             let name = format!("red-main:{project}");
             let why = "an agent of an earlier session may still repair it";
-            // What nobody can tell, the operator is asked about, which no wait ends.
-            if *is_at_work {
-                view.hold(&name, why);
-            } else {
-                view.stop(&name, why);
-            }
+            view.hold(&name, why);
             view.red.push(project.clone());
         }
         Ok(())
@@ -829,6 +945,13 @@ impl Driver<'_> {
             }
             Stands::Live | Stands::Uncertain(_) | Stands::Leaving => {
                 self.overtime(request, dir, stands == Stands::Leaving)?;
+                if self.is_silent(request, &seen)? {
+                    view.stop(
+                        step,
+                        &format!("{name} fell silent: the next session goes on"),
+                    );
+                    return Ok(());
+                }
                 view.acts.extend(self.overtime_act(request, dir)?);
             }
             Stands::Done => {
@@ -1023,12 +1146,12 @@ impl Driver<'_> {
                 format!("why the actions of {step} are done: does its issue's Done-when hold?"),
                 format!("yes step --run {run} close {step}"),
                 format!(
-                    "no waiting-add --run {run} --kind question --reference - --holds {step} --why <what is missing>"
+                    "no settle-alone --run {run} --step {step} --asked <what is missing> --give-up --why <why>"
                 ),
             ]
         } else {
             vec![format!(
-                "why the actions of {step} aren't all done: its output says why, and a question it asked holds the step. It goes on where it stopped once that is settled"
+                "why the actions of {step} aren't all done: its output says why, and a row holds the step. It goes on where it stopped once that is settled"
             )]
         };
         for end in ["stdout.log", "stderr.log"] {
@@ -1106,6 +1229,29 @@ impl Driver<'_> {
             request.asked = Some(now);
         }
         save(dir, request)
+    }
+
+    /// Whether the agent of `request` has no more time and has been silent for long since
+    /// it was asked to stop. It counts as ended then, and its step goes on in the next
+    /// session: nothing of this one is shared with it.
+    fn is_silent(&self, request: &Request, seen: &Seen) -> Result<bool, String> {
+        let (Some(_), Some(asked), Some(agent), Seen::Unread(_)) =
+            (&request.over, request.asked, request.agent_id(), seen)
+        else {
+            return Ok(false);
+        };
+        let step = &request.step;
+        let retired = self.run.read_kept(RETIRED)?;
+        if retired.lines().any(|own| own == step) {
+            return Ok(true);
+        }
+        if self.pace.now() - asked < recovering::SILENT_SECONDS {
+            return Ok(false);
+        }
+        recovering::retire(self.run, &format!("agent-{agent}"), step)?;
+        self.off_the_list(step)?;
+        self.run.write(RETIRED, &format!("{retired}{step}\n"))?;
+        Ok(true)
     }
 
     fn overtime_act(&self, request: &Request, dir: &Path) -> Result<Option<Act>, String> {
@@ -1244,6 +1390,52 @@ impl Driver<'_> {
         Ok(())
     }
 
+    /// Have the session decide what the question `row` is about.
+    /// `fails` is why the command can't settle it by itself.
+    fn question_act(&self, row: &WaitingRow, fails: Option<&str>) -> Result<Act, String> {
+        let call = format!(
+            "settle-alone --run {} --question {}",
+            shell_quote(&self.run_dir()),
+            row.reference
+        );
+        let mut lines = vec![
+            format!("why {}", one_line(&withheld_words::told_why(row))),
+            format!("holds {}", steps::dashed(&row.holds)),
+        ];
+        if withheld_words::is_unreadable(row) {
+            lines.push(format!("words-lost {}", self.asked_by(row)));
+        }
+        lines.extend(fails.map(|why| format!("larch tries to settle it, and fails: {why}")));
+        lines.extend(self.before(&row.holds, &row.why)?);
+        lines.extend([
+            format!("decide {call} --decision <what> --why <why>"),
+            format!("or, where no safe way is left, {call} --give-up --why <why>"),
+        ]);
+        let name = format!("{QUESTION}{}", row.reference);
+        Ok(Act::new(Kind::Judge, &name, &row.since, lines))
+    }
+
+    /// Which session asked the question `row`, whose words this machine lacks (#10678).
+    fn asked_by(&self, row: &WaitingRow) -> String {
+        match super::checkpoint::asker_of(&self.run.epic(), row) {
+            Ok(Some((key, true))) => format!("session {key} asked it"),
+            Ok(Some((key, false))) => {
+                format!("the last session known to have begun by then is {key}")
+            }
+            _ => "nobody can tell which session asked it".to_owned(),
+        }
+    }
+
+    /// What was decided before on `asked`, of the steps it `holds`, as an act tells it.
+    fn before(&self, holds: &[String], asked: &str) -> Result<Vec<String>, String> {
+        let earlier = deciding_alone::earlier(self.run, holds, asked)?;
+        let mut lines: Vec<String> = earlier.iter().map(|one| format!("before {one}")).collect();
+        if !lines.is_empty() {
+            lines.push("it came back: take another way if the last one didn't help".to_owned());
+        }
+        Ok(lines)
+    }
+
     /// What waits for the session in its inbox.
     fn inbox(&self) -> Option<Act> {
         // A run of no loop has none.
@@ -1303,8 +1495,6 @@ struct Pass {
     owed: Vec<String>,
     /// The projects that a repair of their default branch keeps back.
     held: Vec<String>,
-    /// The questions that nobody here can read.
-    lost: Vec<String>,
 }
 
 impl Driver<'_> {
@@ -1312,6 +1502,7 @@ impl Driver<'_> {
     /// jobs, and leave in `view` what the session must do.
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
+        self.asked.take();
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             view.acts.extend(acts);
@@ -1337,12 +1528,13 @@ impl Driver<'_> {
             let step = Request::named(&act.name).map(|(step, _)| step);
             !act.kind.begins() || !step.is_some_and(waits)
         });
-        let lost = self.unreadable()?;
-        pass.lost = lost.keys().cloned().collect();
+        let places = self.places_for(&lines, &held, view)?;
         for line in &lines {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
+                // It stays ready until the machine has a place for it.
+                _ if self.lacks_place(&table, line, &places)? => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
@@ -1372,10 +1564,6 @@ impl Driver<'_> {
                 }
                 // Of `red-main` one that others repair, or that nobody can tell now: it is
                 // looked at again.
-                ["waiting", "question", reference, ..] if lost.contains_key(reference) => {
-                    let why = lost[reference].as_str();
-                    view.acts.push(Act::judge(reference, why));
-                }
                 ["waiting" | "red-main" | "outside", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
@@ -1391,37 +1579,16 @@ impl Driver<'_> {
         pass.began |= self.instead(&held, view)?;
         self.tidy(&table, view)?;
         pass.held = held;
-        pass.waits |= pass.verdict == "wait"
+        // A run that the tripwire stopped waits for no agent of a broken session.
+        let waits = !halted(self.run) || !self.run.lists()?.running.is_empty();
+        pass.waits |= self.asked.borrow().waits()
+            || (pass.verdict == "wait" && waits)
             || pass
                 .verdict
                 .strip_prefix("drain ")
                 .is_some_and(|left| left != "0");
         self.phases_pass(&mut pass, view)?;
         Ok(pass)
-    }
-
-    /// The questions on the list whose words this machine lacks (#10678), each with what
-    /// the session does about it: the operator can't answer one.
-    fn unreadable(&self) -> Result<BTreeMap<String, String>, String> {
-        let mut rows = self.run.waiting()?;
-        rows.retain(withheld_words::is_unreadable);
-        if rows.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let keys = super::checkpoint::session_keys(&self.run.epic());
-        let all = rows.into_iter().map(|row| {
-            let by = match &keys {
-                Ok(keys) => blocks::session_at(keys, &row.since),
-                Err(_) => None,
-            };
-            let by = by.map_or_else(
-                || ", and nobody can tell which run that was".to_owned(),
-                |key| format!(", when the last session known to have begun was {key}"),
-            );
-            let why = format!("words-lost {}{by}", withheld_words::told_why(&row));
-            (row.reference, why)
-        });
-        Ok(all.collect())
     }
 
     /// The lines of `next`. It asks the forge whether a default branch is red, and claims
@@ -1475,10 +1642,13 @@ impl Driver<'_> {
                 .write(UNPREPARED, &(view.failed.join("\n") + "\n"))?;
             let said = self.scheduled();
             larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
-            for line in &said? {
+            let said = said?;
+            let places = self.places_for(&said, held, view)?;
+            for line in &said {
                 let words: Vec<&str> = line.split(' ').collect();
                 if let ["start", step, _] | ["review", step] = words[..]
                     && !waits(step)
+                    && places.contains(step)
                 {
                     began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -1622,8 +1792,9 @@ impl Driver<'_> {
         let dir = self.dir(RED);
         let mut requests = requests_of(&dir)?;
         let mut held = view.red.clone();
+        let repaired = view.red.clone();
         let may_be_repaired = |project: &String| {
-            view.red
+            repaired
                 .iter()
                 .any(|own| own == project || own == ANY_PROJECT)
         };
@@ -1652,8 +1823,19 @@ impl Driver<'_> {
             if self.stopping() {
                 continue;
             }
-            if failed >= MOST_TRIES {
-                view.acts.push(self.red_given_up((project, issues), failed));
+            // What failed twice is tried again all the same, after longer and longer.
+            let last = requests
+                .iter()
+                .rfind(|of| red_project(of).eq_ignore_ascii_case(project));
+            let last = last
+                .and_then(|request| request.ended.as_ref())
+                .map_or(0, |ended| ended.at);
+            if let Some(more) = failed.checked_sub(MOST_TRIES)
+                && self.pace.now() < last + deciding::pause(more)
+            {
+                let why = format!("red after {failed} repairs: the next one begins later");
+                let name = format!("red-main {project}");
+                view.pause(&name, &name, &why);
                 continue;
             }
             let of = (RED, "red-main agent");
@@ -1713,20 +1895,6 @@ impl Driver<'_> {
             ),
         ];
         Act::new(Kind::Judge, "red-main", "unasked", lines)
-    }
-
-    /// What the session does once `made` repairs left `project` red.
-    fn red_given_up(&self, (project, issues): (&str, &str), made: usize) -> Act {
-        let (root, run) = (self.ports.root, self.run_dir());
-        let lines = vec![
-            format!(
-                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until its emergency issues are closed or, once in a loop, the branch is green"
-            ),
-            format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
-            format!("write {project} on a line of its own at the end of {run}/red-main-left"),
-            format!("then session --run {}", self.run_argument()),
-        ];
-        Act::new(Kind::Judge, "red-main", &format!("{project} {made}"), lines)
     }
 
     /// The request after `requests`, those of `key`: a start of its `role`, due
@@ -1911,7 +2079,7 @@ impl Driver<'_> {
             && recovering::not_ended(self.run, step)?.is_empty()
         {
             // Its record never says so. Woken, it would pass for stopped.
-            let why = "the operator said that it has stopped";
+            let why = "it counts as ended: the operator said so, or it fell silent";
             return self.succeed(step, why.to_owned());
         }
         Ok(match (known, mode) {
@@ -2303,6 +2471,10 @@ impl Driver<'_> {
         let mut lines = vec![format!("action {} {}", act.kind.as_str(), act.name)];
         lines.extend(act.lines.iter().cloned());
         lines.extend(notes.iter().cloned());
+        lines.extend(self.places_told()?);
+        if act.kind == Kind::End {
+            self.gives_places_back();
+        }
         // It holds nothing back: what can't be looked at is looked at again.
         let seen = super::assignments::observe(self.run).unwrap_or_else(|why| vec![one_line(&why)]);
         lines.extend(seen.iter().map(|line| format!("note {line}")));
@@ -2370,6 +2542,9 @@ impl Driver<'_> {
     /// Why the session ends: nothing is ready and nothing is under way.
     fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
+        let given_up = deciding_alone::given_up(self.run)?;
+        let retired = self.run.read_kept(RETIRED)?;
+        let retired: Vec<&str> = retired.lines().collect();
         let (cause, why) = match (self.forced()?, word, view.broken.first_key_value()) {
             (Some(forced), ..) => forced,
             (_, "drain", _) => (
@@ -2385,12 +2560,35 @@ impl Driver<'_> {
                 "phase-done",
                 "every phase of the epic is done, and each has its records".to_owned(),
             ),
-            (_, _, Some((step, why))) => (
+            _ if !view.paused.is_empty() => (
                 "infrastructure",
+                format!(
+                    "for a day nothing got past what should pass by itself: {}",
+                    (view.holds.iter())
+                        .map(|(step, why)| format!("{step} {why}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
+            _ if !retired.is_empty() => (
+                "host",
+                format!("the next session goes on with {}", retired.join(", ")),
+            ),
+            (_, _, Some((step, why))) => (
+                if deciding_alone::host_again(self.run)? {
+                    "host"
+                } else {
+                    "infrastructure"
+                },
                 format!("no agent of {step} could be started: {why}"),
             ),
             _ => {
-                let mut why = "only the operator, or what a row names, can free a step".to_owned();
+                let all = given_up.iter().map(|(step, why)| format!("{step} ({why})"));
+                let mut why = if given_up.is_empty() {
+                    "only the operator, or what a row names, can free a step".to_owned()
+                } else {
+                    format!("given up: {}", all.collect::<Vec<_>>().join(", "))
+                };
                 for told in pass.rows.iter().filter_map(|row| outside::told(row)) {
                     why = format!("{why}; {told}");
                 }
@@ -2502,15 +2700,6 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
         .filter(|issue| issue.parse::<u64>().is_ok());
     let issues: Vec<_> = issues.map(|issue| format!("{project}#{issue}")).collect();
     (!issues.is_empty()).then(|| issues.join(","))
-}
-
-/// The one wait for everything under way.
-fn wait_act(view: &View, pass: &Pass) -> Act {
-    let mut lines = vec!["why agents or jobs are at work, and nothing else is ready".to_owned()];
-    let holds = view.holds.iter();
-    lines.extend(holds.map(|(step, why)| format!("outstanding {step} {why}")));
-    lines.extend(view.left(pass));
-    Act::new(Kind::Wait, "-", "-", lines)
 }
 
 /// How a step's next request reaches its owner.

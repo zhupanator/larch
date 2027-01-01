@@ -151,7 +151,15 @@ mod lasting_tests {
             .public_files = false;
         drop(state);
         let run = whole.host.dir();
-        let ask = ["waiting-add", "--run", &run, "--kind", "question"];
+        let ask = [
+            "waiting-add",
+            "--run",
+            &run,
+            "--kind",
+            "question",
+            "--wall",
+            "order",
+        ];
         verb(&[&ask[..], &["--holds", "s1", "--why", WORDS]].concat()).expect("asked");
         let lines = whole.goes();
         assert_eq!(lines[0], "action end operator", "{lines:?}");
@@ -164,7 +172,10 @@ mod lasting_tests {
         whole.loses_its_folder(FOLDERS[0], false);
         whole.goes();
         let ended = whole.ends();
-        assert!(ended[1].ends_with(&format!("\ts1\t{WORDS}")), "{ended:?}");
+        assert!(
+            ended[1].ends_with(&format!("\ts1\tWall (order): {WORDS}")),
+            "{ended:?}"
+        );
         whole.is_answered("q1");
     }
 
@@ -185,10 +196,11 @@ mod lasting_tests {
         let (_, key) = whole.host.run.session();
         whole.loses_its_folder(FOLDERS[0], true);
         for _ in 0..2 {
-            let lines = whole.stops_at("action judge q1").join("\n");
+            let lines = whole.stops_at("action judge question:q1").join("\n");
             assert!(!lines.contains("[words withheld"), "{lines}");
-            assert!(lines.contains("words-lost (withheld: only the machine of the run that asked"));
-            assert!(lines.contains(&key), "{key}: {lines}");
+            assert!(lines.contains("(withheld: only the machine of the run that asked"));
+            let asker = format!("words-lost session {key} asked it");
+            assert!(lines.contains(&asker), "{asker}: {lines}");
         }
         let dir = whole.host.looped.dir();
         let refused = record_answer(&dir, "q1", "answer q1: yes", None, &Pace::fake(0));
@@ -196,7 +208,7 @@ mod lasting_tests {
         let ended = whole.ends();
         assert!(!ended.iter().any(|it| it.contains("q1")), "{ended:?}");
         whole.follows();
-        whole.stops_at("action judge q1");
+        whole.stops_at("action judge question:q1");
         whole
     }
 
@@ -232,13 +244,24 @@ mod lasting_tests {
         const ANEW: &str = "May the name be told, hushed or not?";
         let mut whole = the_session_takes_it_back(kind);
         let run = whole.host.dir();
-        let ask = ["waiting-add", "--run", &run, "--kind", "question"];
+        let ask = [
+            "waiting-add",
+            "--run",
+            &run,
+            "--kind",
+            "question",
+            "--wall",
+            "order",
+        ];
         verb(&[&ask[..], &["--holds", "s1", "--why", ANEW]].concat()).expect("asked");
         withdraws(&whole);
         let lines = whole.goes();
         assert_eq!(lines[0], "action end operator", "{lines:?}");
         let ended = whole.ends();
-        assert!(ended[1].ends_with(&format!("\ts1\t{ANEW}")), "{ended:?}");
+        assert!(
+            ended[1].ends_with(&format!("\ts1\tWall (order): {ANEW}")),
+            "{ended:?}"
+        );
         whole.is_answered("q2");
     }
 
@@ -332,6 +355,41 @@ mod lasting_tests {
         assert_eq!(mode & 0o777, 0o700);
     }
 
+    /// A link in the place of a folder of the epic leads to what isn't larch's: a loop that
+    /// starts there neither goes on nor changes it.
+    #[test]
+    fn a_link_in_the_place_of_the_records_is_refused() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let (dir, place) = (host.looped.dir(), lasting::of(&host.run).expect("a place"));
+        let key = loop_key("forge.test", host.looped.epic);
+        let apart = host.looped.world.scratch().join("apart");
+        fs::create_dir_all(apart.join("records")).expect("another's");
+        for it in [&apart, &apart.join("records")] {
+            fs::set_permissions(it, fs::Permissions::from_mode(0o755)).expect("open");
+        }
+        fs::remove_file(dir.join("lasting")).expect("a loop that names no place");
+        let epic = place.parent().expect("the epic's");
+        for (link, to) in [
+            (place.as_path(), apart.join("records")),
+            (epic, apart.clone()),
+        ] {
+            fs::remove_dir_all(link).expect("the real one");
+            symlink(&to, link).expect("a link");
+            let why = lasting::begin(&dir, &key).expect_err("a link");
+            assert!(why.contains("is no folder"), "{why}");
+            fs::remove_file(link).expect("the link");
+            fs::create_dir(link).expect("a real one");
+        }
+        for it in [&apart, &apart.join("records")] {
+            let mode = fs::metadata(it).expect("another's").permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+        assert_eq!(
+            fs::read_dir(apart.join("records")).expect("read").count(),
+            0
+        );
+    }
+
     /// A loop goes on after another one that knows more changes of name, and gets them.
     #[test]
     fn the_longer_history_of_names_wins() {
@@ -350,9 +408,12 @@ mod lasting_tests {
                 assert_eq!(fs::read_to_string(file(at)).expect("read"), both);
             }
         }
-        fs::write(file(&dir), line("a/old", "a/else")).expect("own");
-        let why = lasting::begin(&dir, &key).expect_err("they contradict each other");
-        assert!(why.contains("other changes of name"), "{why}");
+        // The same names of another repository are another change.
+        for other in [line("a/old", "a/else"), both.replace("\t7\t", "\t8\t")] {
+            fs::write(file(&dir), other).expect("own");
+            let why = lasting::begin(&dir, &key).expect_err("they contradict each other");
+            assert!(why.contains("other changes of name"), "{why}");
+        }
     }
 
     /// A record of words that can't be read is no lost one: it stays beside the next.
@@ -362,10 +423,12 @@ mod lasting_tests {
         let words = lasting::words(&host.run).dir;
         fs::create_dir_all(&words).expect("a folder");
         let file = words.join(readers::PUBLISHED);
-        fs::write(&file, "[[\"cut").expect("damaged");
-        readers::confirmed(&host.run, "").expect("confirmed");
         let aside = words.join(format!("{}.damaged", readers::PUBLISHED));
-        assert_eq!(fs::read_to_string(aside).expect("kept"), "[[\"cut");
+        for cut in ["[[\"cut", ""] {
+            fs::write(&file, cut).expect("damaged");
+            readers::confirmed(&host.run, "").expect("confirmed");
+            assert_eq!(fs::read_to_string(&aside).expect("kept"), cut);
+        }
     }
 
     /// A tree that git has not checked out whole, or at another commit, doesn't count.

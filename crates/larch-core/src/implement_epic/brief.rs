@@ -477,20 +477,30 @@ pub fn owner_brief_number(name: &str) -> Option<u32> {
 pub fn logged_work(log: &str) -> bool {
     log.lines()
         .filter(|line| !line.trim().is_empty())
-        .any(|line| {
-            let entry = line
-                .strip_prefix("- ")
-                .and_then(|rest| rest.split_once(' '))
-                .and_then(|(_, rest)| rest.split_once(": "));
-            match entry {
-                Some(("ask" | "answer", _)) => false,
-                Some(("note", text)) => {
-                    let taken_back = super::waiting::withdrawn_in(text);
-                    taken_back.is_none_or(|it| super::waiting::question_number(it).is_none())
-                }
-                _ => true,
-            }
-        })
+        .any(|line| !matches!(phase_of(line), Some(("ask" | "answer", _))))
+}
+
+/// The phase of a `log.md` line, and its text.
+fn phase_of(line: &str) -> Option<(&str, &str)> {
+    let (_, rest) = line.strip_prefix("- ")?.split_once(' ')?;
+    rest.split_once(": ")
+}
+
+/// A step's `log.md` without what the run decided about it by itself (#10679): that is
+/// no work of an agent.
+#[must_use]
+pub fn undecided(log: &str) -> String {
+    let decided = |line: &str| match phase_of(line) {
+        Some(("escalate", text)) => text.starts_with("held for "),
+        Some(("note", text)) => {
+            let withdrawn = super::waiting::withdrawn_in(text);
+            super::deciding::entry_head(text).is_some()
+                || withdrawn.is_some_and(|of| super::waiting::question_number(of).is_some())
+        }
+        _ => false,
+    };
+    let kept = log.split_inclusive('\n').filter(|line| !decided(line));
+    kept.collect()
 }
 
 /// The highest owner number a step's log and its owner briefs record:
@@ -1057,7 +1067,7 @@ pub const HANDBACK_KEYS: [&str; 22] = [
 
 /// The verbs that write the state tables or the limits of the run's projects,
 /// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 24] = [
+pub const STATE_VERBS: [&str; 25] = [
     "add",
     "checkpoint",
     "continuation",
@@ -1076,6 +1086,7 @@ pub const STATE_VERBS: [&str; 24] = [
     "reopen",
     "session",
     "set",
+    "settle-alone",
     "settle-merged",
     "shared-note",
     "skill-record",
@@ -1204,12 +1215,14 @@ const BGJOB_REQUIRED: [(&str, &[&str]); 2] = [
 /// `larch.sh` on its `PATH`.
 const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
 
-/// A code span's words as a shell would pass them, near enough: a
-/// double- or single-quoted string, and a placeholder `<...>` with its
+/// A code span's words as a shell would pass them, near enough.
+///
+/// A double- or single-quoted string, and a placeholder `<...>` with its
 /// spaces, is one word, and the quotes are dropped; outside quotes a `\`
 /// passes the next character as it is, so `'\''` is a `'` in a
 /// single-quoted word.
-fn span_words(span: &str) -> Vec<String> {
+#[must_use]
+pub fn span_words(span: &str) -> Vec<String> {
     shell_words(span).0
 }
 
@@ -2205,13 +2218,17 @@ mod tests {
         assert!(!logged_work(
             "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
         ));
-        assert!(!logged_work(
-            "- t ask: q1 May I?\n- t note: q1 withdrawn: it is done\n"
-        ));
-        assert!(logged_work("- t note: lift withdrawn: the grant ended\n"));
+        let other = "- t note: lift withdrawn: the grant ended\n";
+        assert!(logged_work(&undecided(other)));
         assert!(logged_work(
             "- t ask: q1 holds s4: why?\n- t start: s4 own\n"
         ));
+        let alone = "- t escalate: held for s4: x\n- t note: q1 withdrawn: x\n- t note: decided alone 1 (q1): \"a\" b. Why: c\n";
+        assert!(logged_work(alone));
+        assert_eq!(
+            undecided(&format!("{alone}- t start: s4 own\n")),
+            "- t start: s4 own\n"
+        );
     }
 
     fn next(text: &str) -> Option<String> {

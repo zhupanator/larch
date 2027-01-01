@@ -482,12 +482,7 @@ fn part_questions(
     gathered: &larch_core::implement_epic::records::Gathered,
     loop_dir: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let asks: Vec<super::issuing::Ask> = gathered
-        .sessions
-        .iter()
-        .filter_map(|(session, blocks)| Some((session, blocks.get("timeline")?)))
-        .flat_map(|(session, joined)| super::issuing::asks(session, &joined.text))
-        .collect();
+    let asks = asks_in(gathered);
     let mut open = Vec::new();
     for row in run.waiting()? {
         let sessions = match loop_dir.filter(|dir| dir.is_dir()) {
@@ -1401,9 +1396,34 @@ async fn keys_of(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>, String
     Ok(keys.collect())
 }
 
-/// [`keys_of`] for a caller without a forge.
-pub(super) fn session_keys(epic: &str) -> Result<Vec<String>, String> {
-    with_forge(epic, async |forge, _| keys_of(forge, epic).await)
+/// The questions that the sessions' timelines say were asked.
+fn asks_in(gathered: &larch_core::implement_epic::records::Gathered) -> Vec<super::issuing::Ask> {
+    gathered
+        .sessions
+        .iter()
+        .filter_map(|(session, blocks)| Some((session, blocks.get("timeline")?)))
+        .flat_map(|(session, joined)| super::issuing::asks(session, &joined.text))
+        .collect()
+}
+
+/// The session whose timeline says that it asked the question `row`; else the last one
+/// known to have begun by then, and `false`.
+pub(super) fn asker_of(
+    epic: &str,
+    row: &larch_core::implement_epic::table::WaitingRow,
+) -> Result<Option<(String, bool)>, String> {
+    let (asks, keys) = with_forge(epic, async |forge, _| {
+        let comments = session_comments(forge, epic).await?;
+        let asks = asks_in(&larch_core::implement_epic::records::gather(&comments));
+        Ok((asks, keys_of(forge, epic).await?))
+    })?;
+    let number = larch_core::implement_epic::waiting::question_number(&row.reference);
+    let own = |ask: &super::issuing::Ask| Some(ask.number) == number && ask.time == row.since;
+    let asked = asks.into_iter().find(own).map(|ask| (ask.session, true));
+    Ok(asked.or_else(|| {
+        let began = blocks::session_at(&keys, &row.since)?;
+        Some((began.to_owned(), false))
+    }))
 }
 
 /// Refuse a checkpoint behind a later session (protocol 2, rule 6): the
@@ -2083,11 +2103,19 @@ async fn adopt_all(
                     continue;
                 }
                 lines.push(format!("differs {step} {issue} not adopted: {why}"));
-                question(run, &step, &format!("{issue} could not be adopted: {why}"))?;
+                question(run, &step, &format!("{issue}{NOT_ADOPTED}{why}"))?;
             }
         }
     }
     Ok(())
+}
+
+const NOT_ADOPTED: &str = " could not be adopted: ";
+
+/// Whether the question `why` is about an issue that couldn't be made a child.
+pub(super) fn asks_of_adoption(why: &str) -> bool {
+    let issue = why.split_once(NOT_ADOPTED).map(|(issue, _)| issue);
+    issue.is_some_and(larch_core::implement_epic::table::is_issue_ref)
 }
 
 /// The line of `issue`, which the forge will not make a child (`why`), and
@@ -2328,6 +2356,14 @@ fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
     } else {
         vec![step.to_owned()]
     };
+    // The step that was given up over it is held until the issue is open again.
+    if sync::is_any_closed_early_question(why)
+        && super::deciding_alone::given_up(run)?
+            .iter()
+            .any(|(of, _)| of == step)
+    {
+        return Ok(());
+    }
     super::waitlist::ask_once(run, &holds, why).map(drop)
 }
 

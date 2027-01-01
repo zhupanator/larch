@@ -542,7 +542,9 @@ pub const fn reports(args: &AnomalyArgs) -> bool {
 /// hand-back, in at most [`NOTICE_LINES`] lines. Past that many, notices
 /// share a line. One that an earlier session's hand-back held is not in it.
 fn open_lines(run: &Run) -> Result<Vec<String>, String> {
-    let lines = left_lines(run)?;
+    let left = left(run)?;
+    left.listed(run)?;
+    let lines = left.lines();
     Ok(if lines.is_empty() {
         vec!["open none".to_owned()]
     } else {
@@ -550,23 +552,42 @@ fn open_lines(run: &Run) -> Result<Vec<String>, String> {
     })
 }
 
-/// [`open_lines`], none where nothing is open.
+/// The notices that a hand-back must have.
+#[derive(Default)]
+pub struct Left(Vec<Notice>);
+
+/// Each notice with no issue or not sent, without those that an earlier
+/// session's hand-back held.
 ///
 /// # Errors
-/// Fails on a record that can't be read. A notice that can't be marked is
-/// listed all the same, and told again by the next session.
-pub fn left_lines(run: &Run) -> Result<Vec<String>, String> {
-    let left: Vec<Notice> = notices(run)?
-        .into_iter()
-        .filter(|notice| !notice.handed && (notice.filed == OPEN || !notice.passed))
-        .collect();
-    let mut lines = vec![Vec::new(); left.len().min(NOTICE_LINES)];
-    let shared = lines.len();
-    for (index, notice) in left.iter().enumerate() {
-        note(run, notice, LISTED).ok();
-        lines[index * shared / left.len()].push(notice.text.as_str());
+/// Fails on a record that can't be read.
+pub fn left(run: &Run) -> Result<Left, String> {
+    let mut found = notices(run)?;
+    found.retain(|notice| !notice.handed && (notice.filed == OPEN || !notice.passed));
+    Ok(Left(found))
+}
+
+impl Left {
+    /// Their lines, at most [`NOTICE_LINES`], none where nothing is open.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![Vec::new(); self.0.len().min(NOTICE_LINES)];
+        let shared = lines.len();
+        for (index, notice) in self.0.iter().enumerate() {
+            lines[index * shared / self.0.len()].push(notice.text.as_str());
+        }
+        lines.iter().map(|texts| texts.join(" || ")).collect()
     }
-    Ok(lines.iter().map(|texts| texts.join(" || ")).collect())
+
+    /// Note that the hand-back of `run`'s session has them.
+    ///
+    /// # Errors
+    /// Fails at the first that can't be noted, so that a held lock is waited
+    /// for once. The next session tells it and those after it again.
+    pub fn listed(&self, run: &Run) -> Result<(), String> {
+        self.0
+            .iter()
+            .try_for_each(|notice| note(run, notice, LISTED))
+    }
 }
 
 /// Name what became of `entry`: its issue, the entry it repeats, or `none:`
@@ -1029,9 +1050,11 @@ mod tests {
         // After the earlier one was marked.
         mode(0o555);
         let shut = fs::write(two.dir.join("probe"), "").is_err();
-        let left = left_lines(&two);
+        let left = left(&two).expect("read");
+        let noted = left.listed(&two);
         mode(0o755);
-        assert_eq!(left.expect("both").len(), 2);
+        assert_eq!(left.lines().len(), 2);
+        assert_eq!(noted.is_err(), shut);
         let three = session(&base, 3, &["broken", "next", "-"]);
         // The mode stops nobody who may write everything.
         let again: &[&str] = if shut { &["notice 2.A1"] } else { &[] };

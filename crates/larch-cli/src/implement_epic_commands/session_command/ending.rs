@@ -151,7 +151,7 @@ impl Driver<'_> {
                 continue;
             }
             ending.left.extend(asked);
-            let file = self.hand_back(&ending, &unanswered)?;
+            let (file, unnoted) = self.hand_back(&ending, &unanswered)?;
             larch_adapters::remove_file_if_present(&self.run.dir.join(ENDING))?;
             let mut lines = vec![
                 format!("why {}", ending.why),
@@ -160,6 +160,7 @@ impl Driver<'_> {
             ];
             lines.extend(ending.left);
             lines.extend(unanswered);
+            lines.extend(unnoted);
             return Ok(Act::new(Kind::End, &ending.cause, "-", lines));
         }
     }
@@ -355,8 +356,13 @@ impl Driver<'_> {
         Ok(open.chain(asked).map(one_line).collect())
     }
 
-    /// Write the hand-back for the loop driver, last of all.
-    fn hand_back(&self, ending: &Ending, unanswered: &[String]) -> Result<PathBuf, String> {
+    /// Write the hand-back for the loop driver, last of all. With it comes a line
+    /// where larch's bugs in it couldn't be noted as handed back.
+    fn hand_back(
+        &self,
+        ending: &Ending,
+        unanswered: &[String],
+    ) -> Result<(PathBuf, Option<String>), String> {
         let (n, _) = self.run.session();
         let verdict = ending.verdict();
         let path = |name: &str, given: bool| {
@@ -388,9 +394,11 @@ impl Driver<'_> {
             ));
         }
         // The debugger's. A record that can't be read keeps no session from ending.
-        report.extend(debugging::left_lines(self.run).unwrap_or_else(|why| {
-            vec![format!("larch bugs that can't be read: {}", one_line(&why))]
-        }));
+        let bugs = debugging::left(self.run).unwrap_or_else(|why| {
+            report.push(format!("larch bugs that can't be read: {}", one_line(&why)));
+            debugging::Left::default()
+        });
+        report.extend(bugs.lines());
         for line in report {
             let _ = writeln!(text, "{}", one_line(&line));
         }
@@ -398,6 +406,13 @@ impl Driver<'_> {
         let dir = loop_of(self.run).unwrap_or_else(|| self.run.dir.clone());
         let file = dir.join(format!("session-{n}.md"));
         write_atomic(&file, &text)?;
-        Ok(file)
+        // Only now: one that is noted is told by no later session.
+        let unnoted = bugs.listed(self.run).err().map(|why| {
+            format!(
+                "larch bugs that the next session tells again: {}",
+                one_line(&why)
+            )
+        });
+        Ok((file, unnoted))
     }
 }

@@ -439,7 +439,7 @@ async fn merged(
 }
 
 /// Set how far the repair with `change` is. It is for every failure known when
-/// it became ready; [`Claim`] tells what failed later. With a `generation` nothing is
+/// it became ready that no earlier merge repairs; [`Claim`] tells what failed later. With a `generation` nothing is
 /// set, and nothing returned, once the repair was started over.
 async fn set(
     forge: &dyn RepairForge,
@@ -458,7 +458,8 @@ async fn set(
                 if known == change);
         if !is_known {
             for incident in &mut claim.incidents {
-                incident.in_repair = true;
+                // One with a merge hasn't failed since, and has its own proof.
+                incident.in_repair |= incident.merge_commits.is_empty();
             }
         }
         claim.repair = repair.clone();

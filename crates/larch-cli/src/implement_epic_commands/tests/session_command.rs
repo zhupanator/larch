@@ -20,7 +20,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         checkpoint::start_run,
         dispatch, epic_driver,
         locks::set_test_locks,
-        outcomes, progress,
+        outcomes,
+        owed_checks::keep_red,
+        progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -1706,6 +1708,38 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs().len(), 2);
     }
 
+    /// The red check of an earlier session (#10465): this one has no job of it, so the
+    /// kept result is what the session reads, without a job that an ending session would stop.
+    #[test]
+    fn a_red_check_of_an_earlier_session_is_judged_by_its_kept_result() {
+        for (kind, is_ending) in [
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitLab, false),
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, true),
+        ] {
+            let host = Host::new(kind, &[("a", "-")]).begun();
+            let (app, sha) = (names(kind).app, "a".repeat(40));
+            host.row("a", |step| step.state = StepState::Done);
+            if is_ending {
+                let left = "approvals\tleft app!9 its rule\n";
+                host.run.write("approvals-left", left).expect("left");
+            }
+            let kept = [
+                "pipeline red failed u/p",
+                "failed 7 test script_failure u/7",
+            ];
+            keep_red(&host.run, (app, &sha), &kept);
+            *host.first.borrow_mut() = vec![format!("post-merge a {app} {sha} red")];
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge a", "{lines:?}");
+            let (_, file) = lines[1].split_once(" red: see ").expect("a file");
+            let text = fs::read_to_string(file).expect("the result");
+            assert_eq!(text.lines().collect::<Vec<_>>(), kept);
+            assert_eq!(host.jobs(), Vec::<String>::new());
+        }
+    }
+
     /// A red landed commit whose branch somebody repairs has its report: the
     /// emergency issue, and no other is filed.
     #[test]
@@ -1723,6 +1757,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 format!("red-main {app} {answer}"),
                 format!("post-merge a {app} {sha} red"),
             ];
+            keep_red(&host.run, (app, &sha), &["pipeline red failed u/p"]);
             let lines = host.call(&[]);
             assert_eq!(lines[0], "action judge a");
             // Which of them is of this commit's failure, the session reads.

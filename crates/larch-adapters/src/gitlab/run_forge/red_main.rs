@@ -117,9 +117,15 @@ impl<'a> GitLabRepair<'a> {
         if !is_open_issue(&issue.state, &name)? {
             return Ok(());
         }
+        // A closed issue is done, so the comment comes first. An earlier try may
+        // have left it there.
+        let forge = self.run_forge();
+        let comments = forge.comments(&name).await?;
+        if !comments.iter().any(|own| own.body.contains(comment)) {
+            forge.post_comment(&name, comment).await?;
+        }
         let project = project(self.project)?;
         self.forge.reopen_or_close(&project, number, false).await?;
-        self.run_forge().post_comment(&name, comment).await?;
         Ok(())
     }
 }
@@ -180,6 +186,13 @@ impl RepairForge for GitLabRepair<'_> {
 
     fn retry(&self, _: Seen) -> RunFuture<'_, Retry> {
         Box::pin(std::future::ready(Ok(Retry::Refused)))
+    }
+
+    fn retry_job<'a>(&'a self, job: &'a str) -> RunFuture<'a, Retry> {
+        Box::pin(async move {
+            self.run_forge().retry_job(self.project, job).await?;
+            Ok(Retry::Started)
+        })
     }
 
     fn change(&self, number: u64) -> RunFuture<'_, ChangeNow> {
@@ -292,7 +305,7 @@ impl LandForge for GitLabRepair<'_> {
                 return Ok(Merge::Asked);
             }
             // GitLab counts no approval as owed while a rule is lifted, so none may
-            // be when that is read.
+            // be when that is read. A lift from another machine shows nowhere.
             let settings = self.forge.value(&["projects", self.project]).await?;
             let is_lifted = || self.forge.live_lift(Some(&settings)).is_some();
             let was_lifted = is_lifted();
@@ -392,6 +405,9 @@ mod tests {
         /// The branch's configuration, and what was asked for.
         lint: Option<Value>,
         asked: Vec<String>,
+        comments: Vec<Value>,
+        /// Issues can't be closed.
+        is_stuck: bool,
         issues: Vec<Value>,
     }
 
@@ -424,6 +440,39 @@ mod tests {
                 Some(json!({"id": 7, "username": "larch", "access_level": 40, "state": "active"}))
             }
             _ => None,
+        }
+    }
+
+    /// What is asked of the issues.
+    fn issues(project: &mut Project, request: &StubRequest, parts: &[&str]) -> Option<Value> {
+        let is_post = request.method.as_str() == "POST";
+        match *parts {
+            ["issues", _, "notes"] if is_post => {
+                let mut note: Value = serde_json::from_slice(&request.body).expect("a note");
+                note["id"] = json!(project.comments.len() + 1);
+                note["author"] = json!({"id": 7, "username": "larch"});
+                note["created_at"] = json!("2026-01-02T00:00:00Z");
+                project.comments.push(note.clone());
+                Some(note)
+            }
+            ["issues", _, "notes"] => Some(json!(project.comments)),
+            ["issues", _] if request.method.as_str() == "PUT" && project.is_stuck => None,
+            ["issues"] if is_post => {
+                let mut issue: Value = serde_json::from_slice(&request.body).expect("an issue");
+                issue["iid"] = json!(project.issues.len() + 1);
+                issue["id"] = json!(100 + project.issues.len());
+                issue["state"] = json!("opened");
+                issue["author"] = json!({"id": 7, "username": "larch"});
+                issue["web_url"] = json!("https://gl/g/p/-/issues/1");
+                issue["labels"] = json!([]);
+                project.issues.push(issue.clone());
+                Some(issue)
+            }
+            ["issues", iid] => {
+                let at = iid.parse::<usize>().ok();
+                at.and_then(|at| project.issues.get(at - 1)).cloned()
+            }
+            _ => fixed(project, parts),
         }
     }
 
@@ -488,8 +537,17 @@ mod tests {
             ["pipelines", id, "jobs"] if let Some((_, jobs)) = child(id) => Some(jobs.clone()),
             ["pipelines", id] => id.parse().ok().and_then(pipeline),
             ["pipelines", id, "jobs"] => {
-                let id = id.parse().ok();
-                id.and_then(of).map(|(_, jobs)| jobs.clone())
+                let all = id.parse().ok().and_then(of).map(|(_, jobs)| jobs.clone());
+                let is_shown = |own: &Value| {
+                    query.contains("include_retried=true") || own["retried"] != json!(true)
+                };
+                let all = all.as_ref().and_then(Value::as_array);
+                all.map(|all| all.iter().filter(|own| is_shown(own)).cloned().collect())
+            }
+            ["jobs", id, "retry"] if is_post => {
+                let mut again = job("test", "pending", false);
+                again["id"] = json!(id.parse::<u64>().map(|id| id + 100).ok());
+                Some(again)
             }
             ["pipelines", id, "bridges"] => {
                 let own = id.parse().ok().and_then(|id: u64| project.bridges.get(&id));
@@ -504,26 +562,18 @@ mod tests {
             }
             // A log that can't be read hides no failure.
             ["jobs", "12", "trace"] => return json_answer(502, &json!({})),
-            ["jobs", _, "trace"] => {
-                let trace = "test x::one ... FAILED\n".to_owned();
+            ["jobs", id, "trace"] => {
+                // The runner failed job 21 before its script.
+                let trace = if id == "21" {
+                    "section_start:1:prepare_executor\r\nERROR: Job failed (system failure): no pod\n"
+                } else {
+                    "test x::one ... FAILED\n"
+                };
+                let trace = trace.to_owned();
                 let answer = HttpResponseBuilder::new(200).body(trace);
                 return answer.build().expect("a trace");
             }
-            ["issues"] if is_post => {
-                let mut issue: Value = serde_json::from_slice(&request.body).expect("an issue");
-                issue["iid"] = json!(project.issues.len() + 1);
-                issue["id"] = json!(100 + project.issues.len());
-                issue["state"] = json!("opened");
-                issue["author"] = json!({"id": 7, "username": "larch"});
-                issue["web_url"] = json!("https://gl/g/p/-/issues/1");
-                issue["labels"] = json!([]);
-                project.issues.push(issue.clone());
-                return json_answer(201, &issue);
-            }
-            ["issues", iid] => {
-                let at = iid.parse::<usize>().ok();
-                at.and_then(|at| project.issues.get(at - 1)).cloned()
-            }
+            ["issues", ..] => issues(project, request, &parts),
             _ => fixed(project, &parts),
         };
         body.map_or_else(
@@ -728,6 +778,58 @@ mod tests {
         });
     }
 
+    /// A try that ends between the two leaves the comment, and the next one closes
+    /// the issue without another.
+    #[tokio::test]
+    async fn an_issue_is_closed_after_its_comment() {
+        with_project!(|change, repair, project| {
+            change(&|own| {
+                own.is_stuck = true;
+                own.issues
+                    .push(json!({"id": 100, "iid": 1, "project_id": 42, "title": "T",
+                    "description": "D", "state": "opened", "labels": [],
+                    "author": {"id": 7, "username": "larch"}, "web_url": "u"}));
+            });
+            assert!(repair.close_issue(1, true, "Repaired by x").await.is_err());
+            let count = || project.lock().expect("project").comments.len();
+            assert_eq!(count(), 1);
+            change(&|own| own.is_stuck = false);
+            repair
+                .close_issue(1, true, "Repaired by x")
+                .await
+                .expect("closed");
+            assert_eq!(count(), 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_job_that_gitlab_itself_failed_is_run_again_once() {
+        with_project!(|change, repair, project| {
+            let broken = |id: u64, is_old: bool| {
+                let mut own = job("test", "failed", false);
+                own["failure_reason"] = json!("runner_system_failure");
+                own["id"] = json!(id);
+                own["retried"] = json!(is_old);
+                own
+            };
+            let read = || async { repair.checks(Reach::Newest).await.expect("a state") };
+            change(&|own| own.commits = vec![("failed", json!([broken(21, false)]))]);
+            let first = read().await;
+            assert_eq!((first.broken, first.unread), (vec!["21".to_owned()], None));
+            assert_eq!(repair.retry_job("21").await, Ok(Retry::Started));
+            let asked = project.lock().expect("project").asked.clone();
+            assert!(asked.last().expect("a retry").ends_with("/jobs/21/retry"));
+            // A newer commit has a result.
+            change(&|own| own.commits.insert(0, ("success", one("test", "success"))));
+            assert_eq!(read().await.broken, [""; 0]);
+            let both = json!([broken(21, false), broken(20, true)]);
+            change(&|own| own.commits = vec![("failed", both.clone())]);
+            let second = read().await;
+            assert_eq!(second.broken, [""; 0]);
+            assert!(second.unread.expect("told").contains("twice"));
+        });
+    }
+
     /// What failed, and what is unread. `None` for a branch that is open.
     async fn seen(repair: &GitLabRepair<'_>) -> (Option<Vec<String>>, Option<String>) {
         let checked = repair.checks(Reach::Newest).await.expect("a state");
@@ -797,6 +899,23 @@ mod tests {
                 own.children.insert(502, ("success", jobs));
             });
             assert_eq!(seen(&repair).await, (Some(vec![]), None));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_list_of_pipelines_that_is_cut_is_told() {
+        with_project!(|change, repair, _project| {
+            for (count, is_cut) in [(49, false), (50, true)] {
+                change(&|own| {
+                    own.commits = vec![("success", one("test", "success")); count];
+                    own.shas = (1..=count).map(|at| (at, 1)).collect();
+                });
+                let (_, unread) = seen(&repair).await;
+                assert_eq!(unread.is_some(), is_cut, "{count} {unread:?}");
+            }
+            // All of the newest commits are there.
+            change(&|own| own.shas = (1..=40).map(|at| (at, 1)).collect());
+            assert_eq!(seen(&repair).await.1, None);
         });
     }
 

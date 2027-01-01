@@ -43,6 +43,9 @@ pub enum GitLabLifecycleError {
     InvalidSetting(&'static str),
     /// An item without the status widget carries both lifecycle labels.
     ConflictingLabels,
+    /// The labels of an item without the status widget weren't read in full, so
+    /// they name no lifecycle (#10703).
+    UnreadLabels,
 }
 
 impl fmt::Display for GitLabLifecycleError {
@@ -55,6 +58,9 @@ impl fmt::Display for GitLabLifecycleError {
             ),
             Self::ConflictingLabels => formatter
                 .write_str("the GitLab item carries both the implementing and the done label"),
+            Self::UnreadLabels => {
+                formatter.write_str("the labels of the GitLab item can't be read in full")
+            }
         }
     }
 }
@@ -176,7 +182,8 @@ impl GitLabLifecycleConfig {
     /// is `Open`; status names match without regard to case.
     ///
     /// # Errors
-    /// Refuses a labels-only item that carries both lifecycle labels.
+    /// Refuses a labels-only item that carries both lifecycle labels, or whose
+    /// labels weren't read in full.
     pub fn lifecycle_of(
         &self,
         item: &GitLabWorkItem,
@@ -191,10 +198,10 @@ impl GitLabLifecycleConfig {
                 GitLabLifecycle::Open
             });
         }
-        let labels: BTreeSet<&str> = item
-            .labels
+        let labels = item.labels.as_ref().filter(|_| item.evidence_gap.is_none());
+        let labels: BTreeSet<&str> = labels
+            .ok_or(GitLabLifecycleError::UnreadLabels)?
             .iter()
-            .flatten()
             .map(|label| label.title.as_str())
             .collect();
         match (
@@ -320,9 +327,14 @@ mod tests {
             config.lifecycle_of(&item(false, None, &["larch::done", "larch::implementing"])),
             Err(GitLabLifecycleError::ConflictingLabels)
         );
-        let mut no_widget = item(false, None, &[]);
-        no_widget.labels = None;
-        assert_eq!(config.lifecycle_of(&no_widget), Ok(GitLabLifecycle::Open));
+        let mut no_labels = item(false, None, &[]);
+        no_labels.labels = None;
+        let mut in_part = item(false, None, &["bug", "larch::done"]);
+        in_part.evidence_gap = Some("more labels than one page");
+        for unread in [no_labels, in_part] {
+            let read = config.lifecycle_of(&unread);
+            assert_eq!(read, Err(GitLabLifecycleError::UnreadLabels));
+        }
 
         let current: BTreeSet<String> = ["bug", "larch::implementing"]
             .into_iter()

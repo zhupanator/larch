@@ -1,7 +1,7 @@
 # run-step-checks.sh
 
 Captured relevant-checks wrapper and Step 3 checks/commit composite bgjob launcher.
-The wrapper resolves persisted `REPO_ROOT`, computes a checks-input identity (`HEAD` + worktree fingerprint covering staged, unstaged, and untracked content), re-joins a live identity-valid bgjob row or a validated-complete canonical result env when present, clears stale canonical result env state before fresh launch, seeds the merge-result env with that identity, and launches a bgjob whose foreground stdout is exactly `BGJOB_STATUS=STARTED STEP=<name> PGID=<n>`.
+The wrapper resolves persisted `REPO_ROOT`, computes a checks-input identity (`HEAD` + worktree fingerprint covering staged, unstaged, and untracked content), re-joins a live identity-valid bgjob row or a validated-complete canonical result env when present, clears stale canonical result env state before fresh launch, seeds the merge-result env with that identity, and launches a bgjob whose foreground stdout is exactly `BGJOB_STATUS=STARTED STEP=<name> PGID=<n>`. A validated-complete result makes it print that result with `BGJOB_STATUS=DONE` instead.
 
 ## Caller
 
@@ -25,7 +25,7 @@ Shared classifier: `scripts/larch.sh implement checks-result-identity`.
 
 ## KV grammar
 
-The bgjob child writes helper stdout plus verified identity fields into the merge-result env. After `scripts/larch.sh bgjob wait` returns `DONE`, the orchestrator reads `$IMPLEMENT_TMPDIR/bgjob/<step>.result.env` and gates continuation on `BGJOB_RC=0` plus the required site KVs. A live registry row or identity-valid completed result env reuses `bgjob wait`; stale completed result envs are cleared before a fresh `bgjob start`.
+The bgjob child writes helper stdout plus verified identity fields into the merge-result env. After `scripts/larch.sh bgjob wait` returns `DONE`, the orchestrator reads `$IMPLEMENT_TMPDIR/bgjob/<step>.result.env` and gates continuation on `BGJOB_RC=0` plus the required site KVs. A live registry row reuses `bgjob wait`, and an identity-valid completed result is gated the same way without a wait; stale completed result envs are cleared before a fresh `bgjob start`.
 
 ## Invariants
 

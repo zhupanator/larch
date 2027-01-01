@@ -305,8 +305,9 @@ impl Incident {
         !self.workflows.is_empty()
             && self.workflows.keys().all(|name| {
                 let has_all = |proof: &Proof| {
+                    let (_, contained) = proof.of(&self.id);
                     !proof.lost.contains(&self.id)
-                        && commits.iter().all(|one| proof.contained.contains(one))
+                        && commits.iter().all(|one| contained.contains(one))
                 };
                 proofs.get(name).is_some_and(has_all)
             })
@@ -450,7 +451,7 @@ impl Claim {
     fn add(
         &mut self,
         red: &RedRun,
-        keys: &BTreeSet<FailureKey>,
+        (keys, is_unread): (&BTreeSet<FailureKey>, bool),
         contained: &BTreeSet<&str>,
         id: &str,
     ) {
@@ -459,9 +460,22 @@ impl Claim {
         let pending_failed = matches!(&self.repair, Repair::Verifying { merge_commit }
             if contained.contains(merge_commit.as_str()));
         let mut unmet = Vec::new();
-        for failure in keys.iter().map(Failure::from) {
+        // Without its log a job that failed before in this workflow is no new failure,
+        // and no repair starts over for it. Any job beside it may only repeat that one,
+        // as a gate does, and waits for a look that reads the log.
+        let before: BTreeSet<String> = { self.incidents.iter() }
+            .filter(|incident| is_unread && incident.workflows.contains_key(workflow))
+            .flat_map(|incident| incident.failures.iter().map(|own| own.job.clone()))
+            .collect();
+        let all: Vec<Failure> = keys.iter().map(Failure::from).collect();
+        let is_before = |own: &Failure| own.test == ANY && before.contains(&own.job);
+        let has_before = all.iter().any(is_before);
+        for failure in all {
+            if has_before && failure.test == ANY && !is_before(&failure) {
+                continue;
+            }
             let known = |incident: &Incident| incident.failures.contains(&failure);
-            let mut is_new = !self.incidents.iter().any(known);
+            let mut is_new = !is_before(&failure) && !self.incidents.iter().any(known);
             let mut is_met = false;
             for incident in &mut self.incidents {
                 if !incident.meets(&failure) {
@@ -637,6 +651,19 @@ pub struct Proof {
     pub contained: BTreeSet<String>,
     /// The ids of the incidents that it can't prove, nor any later one.
     pub lost: BTreeSet<String>,
+    /// `seen` and `contained` of the incidents that have results of their own, by
+    /// their ids.
+    pub own: BTreeMap<String, (Seen, BTreeSet<String>)>,
+}
+
+impl Proof {
+    /// When the results that prove `incident` ended, and what they contain.
+    fn of(&self, incident: &str) -> (Seen, &BTreeSet<String>) {
+        let own = self.own.get(incident);
+        own.map_or((self.seen, &self.contained), |(seen, contained)| {
+            (*seen, contained)
+        })
+    }
 }
 
 /// What main's newest runs with a result say.
@@ -647,6 +674,8 @@ pub enum Reading<'a> {
     Red {
         red: &'a RedRun,
         keys: &'a BTreeSet<FailureKey>,
+        /// A log couldn't be read now, so `keys` can name its job as a whole.
+        is_unread: bool,
         /// Those of [`Claim::merge_commits`] that the run contains.
         contained: &'a BTreeSet<&'a str>,
     },
@@ -659,8 +688,14 @@ impl Reading<'_> {
     fn decides(self, claim: &Claim) -> bool {
         match self {
             Self::Green(proofs) => {
-                let mut reds = claim.incidents.iter().flat_map(|one| &one.workflows);
-                reds.all(|(name, red)| proofs.get(name).is_none_or(|proof| proof.seen > *red))
+                let is_newer = |one: &Incident| {
+                    let mut reds = one.workflows.iter();
+                    reds.all(|(name, red)| {
+                        let proof = proofs.get(name);
+                        proof.is_none_or(|proof| proof.of(&one.id).0 > *red)
+                    })
+                };
+                claim.incidents.iter().all(is_newer)
             }
             Self::Red { red, .. } => red.is_final(),
         }
@@ -671,7 +706,11 @@ impl Reading<'_> {
         match self {
             Self::Green(proofs) => {
                 let mut repaired = claim.incidents.iter().filter(|one| one.in_repair);
-                proofs.values().any(|proof| proof.contained.contains(merge))
+                let has = |proof: &Proof| {
+                    let mut own = proof.own.values();
+                    proof.contained.contains(merge) || own.any(|own| own.1.contains(merge))
+                };
+                proofs.values().any(has)
                     && repaired.all(|one| one.is_proven(proofs, &[merge.to_owned()]))
             }
             Self::Red { contained, .. } => contained.contains(merge),
@@ -727,6 +766,10 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
         Reading::Green(proofs) if free => next.end_lost(proofs),
         _ => Vec::new(),
     };
+    if !unproven.is_empty() && next.incidents.is_empty() {
+        // No run is left that could show its merge.
+        next.repair = Repair::Working;
+    }
     let decides = reading.decides(&next);
     // Nor does a run say anything about a repair that it doesn't contain.
     let mut verified = false;
@@ -746,10 +789,11 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     if let Reading::Red {
         red,
         keys,
+        is_unread,
         contained,
     } = reading
     {
-        next.add(red, keys, contained, me.incident);
+        next.add(red, (keys, is_unread), contained, me.incident);
     }
     let mut resolved = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
@@ -880,6 +924,7 @@ mod tests {
                     seen: Seen { run, attempt: 1 },
                     retried: false,
                     contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
+                    own: BTreeMap::new(),
                 };
                 Some((name.to_owned(), proof))
             });
@@ -924,6 +969,7 @@ mod tests {
                 seen: Seen { run: 8, attempt: 1 },
                 retried: false,
                 contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
+                own: BTreeMap::new(),
             };
             let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
             let green = super::decide(&claim, super::Reading::Green(&proofs), &me(B, 500));
@@ -949,6 +995,7 @@ mod tests {
             seen: Seen { run: 9, attempt: 1 },
             retried: true,
             contained: BTreeSet::new(),
+            own: BTreeMap::new(),
         };
         let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
         let green = |now| super::decide(&read, super::Reading::Green(&proofs), &me(B, now));
@@ -984,6 +1031,7 @@ mod tests {
                     seen,
                     retried,
                     contained,
+                    own: BTreeMap::new(),
                 };
                 let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
                 super::decide(claim, super::Reading::Green(&proofs), me)
@@ -992,6 +1040,7 @@ mod tests {
                 let reading = super::Reading::Red {
                     red,
                     keys,
+                    is_unread: false,
                     contained,
                 };
                 super::decide(claim, reading, me)

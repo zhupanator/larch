@@ -128,6 +128,25 @@ mod land_tests {
         assert!(!fake.issues()[0].1.open);
     }
 
+    /// One that an earlier merge repairs has its own proof: a filter by path can
+    /// keep its check from the commit of this one.
+    #[test]
+    fn a_repair_is_not_for_what_an_earlier_one_repaired() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        fake.change_claim(|claim| {
+            let mut earlier = claim.incidents[0].clone();
+            earlier.id = crate::red_main::claim::short_hash("earlier");
+            earlier.merge_commits = vec![commit(1)];
+            claim.incidents.insert(0, earlier);
+        });
+        let merged = Landing::Merged { commit: commit(3) };
+        assert_eq!(step(&fake, &pull, &a.at(1)), merged);
+        let claim = fake.claim().expect("a claim");
+        let covered = claim.incidents.iter().map(|one| one.in_repair);
+        assert_eq!(covered.collect::<Vec<_>>(), [false, true]);
+    }
+
     #[test]
     fn nothing_but_the_reviewed_and_green_change_of_this_repair_is_merged() {
         type Spoil = fn(&mut Look);

@@ -791,12 +791,22 @@ mod told_tests {
         let back = |it: &ItemId, _: &str| (*it == id(&first, 2)).then_some(false);
         let mut same = empty(&second);
         keep_open(&mut same, &told, back);
-        assert_eq!(same[0].findings, [], "its repair is under way");
+        assert_eq!(same[0].findings, [], "it is the same code");
         let mut check = third.clone();
         check.unit = Unit::Repairs {
             cycle: 1,
             check: "repairs".to_owned(),
         };
+        // The check of cycle 1 left it, and the search after it finds it again (#10687).
+        let known = [told.clone(), {
+            let mut left = empty(&check);
+            keep_open(&mut left, &told, back);
+            left
+        }]
+        .concat();
+        let mut again = empty(&third);
+        keep_open(&mut again, &known, back);
+        assert_eq!(again[0].findings.len(), 1, "its repair can be in this code");
         for at in [third, check] {
             let mut own = empty(&at);
             for _ in 0..2 {

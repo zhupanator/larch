@@ -35,7 +35,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         handback::recording::{RecordLine, digest, last_record},
         operator_answers::ANSWERED_HEADER_60,
         phases::Phase,
-        requests::{Cause, How, owner_of},
+        requests::{Cause, How, Request, owner_of},
         settings::Settings,
         split::split_note,
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -1063,7 +1063,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         outcomes::keep(&dir, "a:land-1:refused", &[]).expect("kept");
         host.ask("a");
         assert_eq!(host.next(), "start c.1");
-        assert_eq!(host.started("c.1", "id-c", "c own"), "wait -");
+        assert_eq!(
+            host.started("c.1", "id-c", "c own"),
+            "send notice:questions"
+        );
+        assert_eq!(host.after(&["--done", "notice:questions"]), "wait -");
         assert_eq!(host.jobs.borrow().started.len(), 0);
         host.run.save_waiting(&[]).expect("settled");
         // The landing is a job of the session's, once, and holds its step.
@@ -1364,8 +1368,36 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let words = "line a discussion /own/review-1".to_owned();
         assert!(told.contains(&words), "{told:?}");
         assert_eq!(host.next(), "wait -");
+        // While it can't be read, nothing of it is forgotten.
+        let text = fs::read(&older).expect("older");
+        fs::write(&older, [0xff]).expect("damaged");
+        assert_eq!(host.next(), "judge a");
+        fs::write(&older, text).expect("older");
+        assert_eq!(host.next(), "wait -");
         fs::write(&older, "").expect("older");
         assert_eq!(host.next(), "wait -");
+    }
+
+    /// What can't be read of the run's questions keeps nothing of a step that is
+    /// called `question` (#10688).
+    #[test]
+    fn a_step_called_question_is_no_question() {
+        let host = Host::new(ForgeKind::GitHub, &[("question", "")]).begun();
+        assert_eq!(host.next(), "start question.1");
+        let older = host.step_dir("question").join("older.md");
+        let waits = "look 1 B001: not filed yet\n";
+        fs::write(&older, waits).expect("older");
+        host.agent("id-a", "question own", Says::Working);
+        let told = host.started("question.1", "id-a", "question own");
+        assert_eq!(told, "judge question:older");
+        fs::write(&older, "").expect("filed");
+        let unsettled = host.run.dir.join("unsettled");
+        fs::write(&unsettled, [0xff]).expect("damaged");
+        assert_eq!(host.next(), "judge questions");
+        fs::remove_file(&unsettled).expect("read again");
+        assert_eq!(host.next(), "wait -");
+        fs::write(&older, waits).expect("older");
+        assert_eq!(host.next(), "judge question:older");
     }
 
     /// What the operator wrote comes before any start, and a ledger that can't
@@ -1379,10 +1411,17 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::write(&words, format!("{head}w1\tword\t-\ti1\tHold b.\n")).expect("word");
         assert_eq!(host.started("a.1", "id-a", "a own"), "judge inbox");
         assert_eq!(host.next(), "wait -");
+        // While it can't be read, nothing of it is forgotten.
+        let text = fs::read(&words).expect("words");
+        fs::write(&words, "damaged\n").expect("damaged");
+        assert_eq!(host.next(), "judge inbox");
+        fs::write(&words, text).expect("words");
+        assert_eq!(host.next(), "wait -");
         // It holds b before it marks the word.
         host.ask("b");
         fs::write(&words, "damaged\n").expect("damaged");
         assert_eq!(host.next(), "judge inbox");
+        assert_eq!(host.next(), "send notice:questions");
         assert_eq!(host.next(), "wait -");
         fs::remove_file(&words).expect("settled");
         assert_eq!(host.next(), "start c.1");
@@ -1507,6 +1546,25 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert!(counts.contains("host: 9 (start 3, wait 6)"), "{counts}");
         let of_it = "Requests of the red-main agent: 1 (repair 1)";
         assert!(counts.contains(of_it), "{counts}");
+    }
+
+    /// #10688: while the request of a repair can't be read, what was asked of it isn't
+    /// forgotten.
+    #[test]
+    fn a_repair_that_cannot_be_read_is_confirmed_once() {
+        let (host, _) = red();
+        let before = Pace::fake(Host::now() - 2000);
+        let lines = host.call_at(&before, &[]).expect("session").lines;
+        assert_eq!(lines[0], "action start @red-main.1");
+        assert_eq!(host.next(), "confirm @red-main.1");
+        assert_eq!(host.next(), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        let file = host.run.dir.join("red-main").join(Request::file(1));
+        let text = fs::read(&file).expect("its text");
+        fs::write(&file, "damaged").expect("damaged");
+        assert_eq!(host.next(), "judge red-main");
+        fs::write(&file, text).expect("its text");
+        assert_eq!(host.next(), "wait -");
     }
 
     /// A repair whose call nothing shows is asked about, and never made twice.
@@ -1785,6 +1843,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         fs::write(&answers, format!("{ANSWERED_HEADER_60}\n{row}\n")).expect("answered");
         assert_eq!(host.next(), "start a.1");
         assert_eq!(host.started("a.1", "id-a", "a own"), "judge unmatched");
+        assert_eq!(host.next(), "send notice:questions");
         assert_eq!(host.next(), "wait -");
         host.finish("a");
         host.hand_back_read("a");

@@ -15,6 +15,8 @@ use super::{
     ci_absence::{Evidence, Unshown},
     identity::ObjectSource,
 };
+use crate::redact_issue_text_outbound;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -299,6 +301,35 @@ pub enum LastEditor {
     Unnamed,
 }
 
+impl ChangeText {
+    /// Its public form, as the forge gets it.
+    ///
+    /// # Errors
+    /// A secret can't be taken out.
+    pub fn public(&self) -> Result<Self, Failure> {
+        let public = |text: &str| {
+            redact_issue_text_outbound(text)
+                .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))
+        };
+        Ok(Self {
+            title: public(&self.title)?,
+            description: public(&self.description)?,
+        })
+    }
+
+    /// Refuse a write over `self`, which the change has now, unless it is `before`.
+    ///
+    /// # Errors
+    /// The conflict.
+    pub fn still(&self, before: &Self) -> Result<(), Failure> {
+        if self == before {
+            return Ok(());
+        }
+        let why = "its title or description was changed meanwhile";
+        Err(Failure::new(FailureKind::Conflict, why))
+    }
+}
+
 /// An issue's body with who stands behind it, all from one answer, so the
 /// editor is the editor of exactly this text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -307,6 +338,14 @@ pub struct IssueText {
     /// `None` for a deleted account.
     pub author: Option<Account>,
     pub editor: LastEditor,
+}
+
+/// What a PR or MR says of itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeText {
+    pub title: String,
+    pub description: String,
 }
 
 /// A comment as read.
@@ -1653,6 +1692,18 @@ pub trait RunForge: Send + Sync {
     /// The pause between two tries of one read.
     fn read_pause(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
+    /// Whether the forge names `account` as the author of a change and as the only
+    /// one who ever edited its title or description. An edit whose editor it doesn't
+    /// name, or more edits than one read shows, is a "no".
+    fn is_text_of<'a>(&'a self, change: &'a str, account: &'a Account) -> RunFuture<'a, bool>;
+    /// Put `after` in the place of a change's title and description, in their public
+    /// form, if they still are `before`. Else a conflict, and nothing is written.
+    fn write_change_text<'a>(
+        &'a self,
+        change: &'a str,
+        before: &'a ChangeText,
+        after: &'a ChangeText,
+    ) -> RunFuture<'a, ()>;
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     /// The open changes that need branch `name` of `project`, every page; a
     /// list the forge or a page limit cuts fails the call, and so does a branch
@@ -2033,6 +2084,14 @@ macro_rules! impl_run_forge {
 
             fn close_change<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.close_change(change))
+            }
+
+            fn is_text_of<'a>(&'a self, change: &'a str, account: &'a $crate::implement_epic::forge::Account) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.is_text_of(change, account))
+            }
+
+            fn write_change_text<'a>(&'a self, change: &'a str, before: &'a $crate::implement_epic::forge::ChangeText, after: &'a $crate::implement_epic::forge::ChangeText) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.write_change_text(change, before, after))
             }
 
             fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::Branch>> {

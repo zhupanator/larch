@@ -17,12 +17,14 @@ use larch_core::implement_epic::{
     bindings::{Binding, parse_binding, transcript_id},
     cost::{
         AgentRow, Driver, Pricing,
+        cli::recorded_driver,
         driver::{
             self, Cut, DRIVER_TSV, NO_LOOP, NO_TRANSCRIPT, Span, counted_in, interval_line, millis,
             parse_cuts, recorded_span, render_cuts,
         },
     },
     ledger::LedgerRow,
+    records::Costs,
 };
 use std::{
     fs,
@@ -72,6 +74,33 @@ impl LoopRow {
         match self {
             Self::Priced { line, .. } => Some(line),
             Self::Unpriced(_) => None,
+        }
+    }
+
+    /// This row or, where the loop's directory is gone and nothing prices it any more, the
+    /// one that the session's costs comment `earlier` had, with its interval (#10696):
+    /// what came after it is lost.
+    #[must_use]
+    pub fn or_recorded(self, earlier: Option<&(Costs, String)>) -> Self {
+        let Some((costs, text)) =
+            earlier.filter(|_| matches!(&self, Self::Unpriced(why) if why == NO_LOOP))
+        else {
+            return self;
+        };
+        let row = costs.rows.iter().find_map(recorded_driver);
+        let line = (text.lines()).find(|line| driver::parse_interval_line(line).is_some());
+        let (Some(mut row), Some(line)) = (row, line) else {
+            return self;
+        };
+        row.cost = row.cost.lacking();
+        row.gaps
+            .push("its loop's directory is gone, its cost as last recorded".to_owned());
+        Self::Priced {
+            row: Box::new(row),
+            line: line.to_owned(),
+            cut: None,
+            binding: None,
+            dir: PathBuf::new(),
         }
     }
 

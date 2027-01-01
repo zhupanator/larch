@@ -256,6 +256,24 @@ mod closing_tests {
         assert_eq!(times(&lacking, now), None, "one between is not told");
     }
 
+    /// #10696: with a session whose last costs are lost, the sum says from which on.
+    #[test]
+    fn the_sum_names_the_first_session_with_lost_costs() {
+        let spent = Spent {
+            phases: [Amount::AtLeast(200_000); 5],
+            shared: Amount::Known(10_000),
+            issues: Vec::new(),
+            since: Some("20260101T000000Z".to_owned()),
+        };
+        let figures = Figures {
+            times: None,
+            spent: Ok(&spent),
+        };
+        let text = summary(None, &over(), figures);
+        let sum = "\n- in all: ≥ 101.00, incomplete from session 20260101T000000Z on";
+        assert!(text.contains(sum), "{text}");
+    }
+
     #[test]
     fn the_summary_has_the_records_figures_and_the_public_copy_no_text() {
         let known = |dollars: u128| Amount::Known(dollars * 10_000);
@@ -267,6 +285,7 @@ mod closing_tests {
                 ("acme/app#3".to_owned(), known(4)),
                 ("acme/app#2".to_owned(), known(3)),
             ],
+            since: None,
         };
         let figures = Figures {
             times: Some([7200, 3660, 0, 60, 0]),

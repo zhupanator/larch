@@ -95,7 +95,7 @@ const ENDS: &str = "ending";
 const OLDER: &str = ":older";
 /// What the name of the action begins with that has the session decide a question.
 pub(super) const QUESTION: &str = "question:";
-mod ending;
+pub(super) mod ending;
 mod grand;
 pub(super) mod phases;
 mod places;

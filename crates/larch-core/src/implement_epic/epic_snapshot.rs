@@ -1081,6 +1081,17 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
     Ok(items)
 }
 
+/// How the name of an item of [`shown_before`] begins.
+const BEFORE: &str = "review-";
+
+/// Whether `item` is one of [`shown_before`]: nothing that a lost review agreed on counts.
+#[must_use]
+pub fn is_shown_before(item: &Carried) -> bool {
+    let review = item.id.as_str().strip_prefix(BEFORE);
+    let review = review.and_then(|it| it.split_once('.'));
+    item.step.is_none() && review.is_some_and(|(number, _)| number.parse::<u32>().is_ok())
+}
+
 /// What the posted `records` of lost reviews say that no landed step of `table` repaired.
 ///
 /// What the operator `moved` out of the epic isn't among it, and what a later round found
@@ -1123,7 +1134,7 @@ pub fn shown_before(
             if is_over {
                 continue;
             }
-            let id = item_id(&[&format!("review-{review}"), &reference.to_string()])?;
+            let id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
             all.push(Carried {
                 id,
                 step: None,

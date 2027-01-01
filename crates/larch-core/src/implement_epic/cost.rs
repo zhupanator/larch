@@ -2135,8 +2135,14 @@ pub fn step_tripwire(
         }
     }
     if steps.partial {
-        let since = (steps.since.as_ref()).map(|key| format!("{PARTIAL} from session {key} on"));
-        missing.push(missing_line(CARRIED, since.as_deref().unwrap_or(PARTIAL)));
+        match &steps.since {
+            // First, since a verdict names only the first ones.
+            Some(key) => missing.insert(
+                0,
+                missing_line(CARRIED, &format!("{PARTIAL} from session {key} on")),
+            ),
+            None => missing.push(missing_line(CARRIED, PARTIAL)),
+        }
     }
     if !inputs.missing.is_empty() || steps.partial {
         costliest = costliest.map(|(step, cost)| (step, cost.lacking()));

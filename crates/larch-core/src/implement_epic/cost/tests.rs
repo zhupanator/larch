@@ -1187,6 +1187,15 @@ mod tripwire_tests {
         assert!(trip.tripped);
         let named = format!("{carried} from session 20260101T000000Z on");
         assert!(trip.lines.contains(&named), "{:?}", trip.lines);
+        // The verdict has room for three gaps, and the operator reads this one.
+        let inputs = TripInputs {
+            missing: ["one", "two", "three"].map(str::to_owned).to_vec(),
+            ..inputs
+        };
+        let trip = step_tripwire(&rows, &inputs, &steps, 20_000, 3);
+        let last = trip.lines.last().expect("the verdict");
+        let told = "can't tell: costs of earlier sessions, carried only in part from session 20260101T000000Z on; one; two; 1 more";
+        assert!(last.ends_with(told), "{last}");
         let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
         assert_eq!(none.lines[5], "steps 0 - -");
         assert_eq!(none.lines[6], "tripwire 1.00 ok");

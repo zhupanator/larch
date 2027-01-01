@@ -894,7 +894,6 @@ pub fn start_session(
     let given = delivery(dir, state.as_ref(), &body)?;
     let open = super::open_costs::keys(dir, start.protocol)?;
     let table = state.as_ref().map(|state| &state.table);
-    let spend = spend_line(start.comments, table, open.as_deref());
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
     let skill = skill_tabbed(&(start.skill)(start.new_loop)?);
@@ -913,6 +912,7 @@ pub fn start_session(
         if !given.is_empty() {
             write_atomic(Path::new(&answers), &given)?;
         }
+        super::open_costs::begin(dir, &issued.id, session)?;
         write_binding(&Binding {
             epic: start.epic.to_owned(),
             loop_dir: dir.display().to_string(),
@@ -969,7 +969,7 @@ pub fn start_session(
         format!("continuation\t{continuation}"),
         format!("answers\t{answers}"),
         steps.unwrap_or_else(|| "steps\tnone".to_owned()),
-        spend,
+        spend_line(start.comments, table, open.as_deref()),
         format!("limit\t{limit}"),
         format!("tripwire\t{tripwire}"),
         skill,
@@ -1198,6 +1198,7 @@ fn unstart(
         let _ = fs::remove_file(bindings.join(&issued.id));
     }
     let _ = fs::remove_file(brief);
+    let _ = super::open_costs::end(dir, &issued.id);
     let _ = remove_file(&allowance::issued_path(dir, issued.session));
     // Failing here, the next start does it.
     let _ = issued.kept.put_back(dir);

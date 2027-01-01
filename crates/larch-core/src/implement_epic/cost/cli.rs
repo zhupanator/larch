@@ -422,21 +422,29 @@ pub fn call_row(
 /// (#9526). `None` for any other row.
 #[must_use]
 pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
+    let call = row.key.starts_with(KEY_PREFIX);
+    let is_agent = row.column("agent") != "-" && row.role != super::driver::ROLE;
+    (call || is_agent).then(|| read_back(row))
+}
+
+/// The loop driver's row of an earlier costs comment, as [`recorded_row`] has the others.
+#[must_use]
+pub fn recorded_driver(row: &CostRow) -> Option<AgentRow> {
+    (row.role == super::driver::ROLE).then(|| read_back(row))
+}
+
+fn read_back(row: &CostRow) -> AgentRow {
     fn number<T: std::str::FromStr + Default>(row: &CostRow, name: &str) -> T {
         row.column(name).parse().unwrap_or_default()
     }
     let call = row.key.starts_with(KEY_PREFIX);
-    let agent = row.column("agent");
-    if !call && (agent == "-" || row.role == super::driver::ROLE) {
-        return None;
-    }
     let id = |name: &str| super::driver::decode_id(row.column(name)).unwrap_or_default();
     let models = match row.column("model") {
         "-" => BTreeSet::new(),
         models => models.split(',').map(str::to_owned).collect(),
     };
-    Some(AgentRow {
-        id: agent.to_owned(),
+    AgentRow {
+        id: row.column("agent").to_owned(),
         cli_key: call.then(|| row.key.clone()),
         billing: Billing::parse(row.column("billing")),
         bands: ["to_150k", "to_200k", "to_250k", "past_250k"].map(|band| number(row, band)),
@@ -470,7 +478,7 @@ pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
         cost: row.cost.map(|cost| cost * TEN_THOUSANDTH),
         models,
         ..AgentRow::default()
-    })
+    }
 }
 
 /// The one line of a Codex thread's total: `<thread id>` and its input (its

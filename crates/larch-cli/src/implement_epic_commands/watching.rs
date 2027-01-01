@@ -1205,6 +1205,10 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     })
 }
 
+/// How the gap of a conversation begins that can't be read. It may be read later, so it
+/// stands only as long as each reading finds it.
+pub(super) const UNREAD_REVIEW: &str = "the panel's calls: of a review, ";
+
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
 /// one for each launch in a conversation of the reviews in `root`, and what
 /// can't be read.
@@ -1246,7 +1250,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
             Err(error) => faults.push(format!("{name}: {error}")),
         }
     }
-    let gap = |fault| format!("{}: {fault}", cli::CALLS_GAP);
+    let gap = |fault| format!("{UNREAD_REVIEW}{fault}");
     CliCosts {
         rows,
         gaps: faults.into_iter().map(gap).collect(),
@@ -1260,6 +1264,14 @@ pub(super) fn launched_by(dir: &Path, key: &str) -> CliCosts {
     let place = super::lasting::of_loop(dir);
     let review = place.map(|place| super::epic_snapshot::in_loop(&place).join(REVIEWS));
     review.map_or_default(|review| conversed(&review, key))
+}
+
+/// Why `launches` may still come to more: a conversation that can't be read, or a launch
+/// that no reply has settled. The review that goes on settles it, whoever launched it.
+pub(super) fn unsettled(launches: &CliCosts) -> Option<String> {
+    let open = launches.rows.iter().find(|row| costs::is_outstanding(row));
+    let open = open.map(|row| format!("{} isn't settled", row.description));
+    launches.gaps.first().cloned().or(open)
 }
 
 /// The tripwire inputs of this session.
@@ -1310,16 +1322,19 @@ pub fn step_inputs(run: &Run) -> StepInputs {
     };
     let rows = read(CARRIED_FILE).map(|text| parse_carried(&text));
     let mark = read(CARRIED_PARTIAL_FILE);
+    // With no protocol to read nothing is priced, so nobody misses the name.
+    let names_it = run.protocol().is_ok_and(protocol::names_reviewers);
+    let first = mark.as_deref().filter(|_| names_it);
+    let since = first.and_then(super::late_costs::first_unread);
     let partial = mark.is_none_or(|mark| !mark.trim().is_empty())
         || rows
             .as_ref()
             .is_none_or(|rows| rows.iter().any(Option::is_none));
-    let gap = super::late_costs::first_gap(run).unwrap_or_default();
     StepInputs {
         steps,
         carried: rows.into_iter().flatten().flatten().collect(),
         partial,
-        since: gap.map(|(key, _)| key),
+        since: since.map(|(key, _)| key),
     }
 }
 

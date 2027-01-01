@@ -16,8 +16,8 @@ use super::{
     readers::{self, Readers},
     recovering::run_gone,
     watching::{
-        CliCosts, agent_files, calls_of, check_transcript, launched_by, prices_of, recorded_agents,
-        session_dir_of, step_names,
+        CliCosts, UNREAD_REVIEW, agent_files, agents_of_session, calls_of, check_transcript,
+        launched_by, prices_of, recorded_agents, session_dir_of, step_names,
     },
 };
 use larch_core::implement_epic::{
@@ -271,7 +271,7 @@ fn patch_of(
 ///
 /// # Errors
 /// Fails on a record that can't be read.
-fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
+pub(super) fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
     if let Some(binding) = read_binding(key, epic)? {
         return Ok(vec![PathBuf::from(binding.loop_dir)]);
     }
@@ -421,6 +421,7 @@ fn price_session<'a>(
         members.gaps.extend(
             missing
                 .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
+                .filter(|(_, what)| !what.starts_with(UNREAD_REVIEW))
                 .map(|(_, what)| what.clone()),
         );
     }
@@ -559,6 +560,25 @@ pub(super) fn other_runs(run: &Run) -> Result<Vec<Run>, String> {
         .collect())
 }
 
+/// Whether the session `key` of `epic` has no costs comment and its transcript shows no
+/// agent of it: it broke off before it spent anything.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) async fn never_began(
+    forge: &dyn RunForge,
+    epic: &str,
+    session: u32,
+    key: &str,
+) -> Result<bool, String> {
+    let transcript = find_transcript(None, key, epic, None)?;
+    if !agents_of_session(&session_dir_of(&transcript), session)?.is_empty() {
+        return Ok(false);
+    }
+    let comments = session_comments(forge, epic).await?;
+    Ok(earlier_costs(&comments, key, false)?.0.is_none())
+}
+
 /// Record the session `late` at `now` (Unix milliseconds).
 ///
 /// # Errors
@@ -624,7 +644,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
         &pricing,
         now,
     ) {
-        Ok(driver) => driver,
+        Ok(driver) => driver.or_recorded(earlier.as_ref()),
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
     let priced = Priced {

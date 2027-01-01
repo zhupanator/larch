@@ -7,7 +7,7 @@ use super::{
     bindings::record_agents,
     carrying, closing, instructions,
     issuing::UNCOUNTED,
-    late_costs::{Recorded, carry_ended, record_ended},
+    late_costs::{Recorded, carry_ended, record_ended, unread_line},
     ledger::{RUN_TSV, render_pairs, run_slug},
     lifting::loop_dir,
     locks::{EpicLocks, held, lock_dir, unlock, write_line},
@@ -19,7 +19,6 @@ use super::{
     readers::{self, Readers, projects_of},
     revision,
     room::Unfiled,
-    session_command::ending::ENDING,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -235,7 +234,6 @@ fn start_run_with(
         // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
-            open_costs::begin(&run)?;
         }
         lines.extend(owed_checks::adopt(&run)?);
         // Counted only now that no older run of the session may start a step.
@@ -360,11 +358,7 @@ async fn carry_rows(
         .iter()
         .filter(|fault| fault.block == "costs" && fault.unreadable && fault.session != key)
     {
-        lines.push(format!(
-            "carried unread session {}: {}",
-            fault.session,
-            one_line_of(&fault.why)
-        ));
+        lines.push(unread_line(&fault.session, &fault.why));
     }
     for (session, blocks) in gathered
         .sessions
@@ -379,34 +373,27 @@ async fn carry_rows(
                 fault.block == "costs" && fault.unreadable && fault.session == *session
             });
             if blocks.contains_key("timeline") && !unreadable {
-                lines.push(format!(
-                    "carried unread session {session}: no costs comment"
-                ));
+                lines.push(unread_line(session, "no costs comment"));
             }
             continue;
         };
         let costs = match larch_core::implement_epic::records::parse_costs(&joined.text) {
             Ok((costs, bad)) => {
                 if !bad.is_empty() {
-                    lines.push(format!(
-                        "carried unread session {session}: {} lines rejected",
-                        bad.len()
-                    ));
+                    let why = format!("{} lines rejected", bad.len());
+                    lines.push(unread_line(session, &why));
                 }
                 costs
             }
             Err(why) => {
-                lines.push(format!(
-                    "carried unread session {session}: {}",
-                    one_line_of(&why)
-                ));
+                lines.push(unread_line(session, &why));
                 continue;
             }
         };
         sessions += 1;
         // A gap of one row is in its amount; one of no item may be any step's.
         for (_, what) in costs.missing.iter().filter(|(item, _)| item == "-") {
-            lines.push(format!("carried unread session {session}: {what}"));
+            lines.push(unread_line(session, what));
         }
         rows.extend(
             costs
@@ -1840,9 +1827,7 @@ pub async fn checkpoint_with(
     ];
     let posted = post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await;
     lines.extend(posted.lines);
-    if posted.has_costs {
-        lines.extend(costs_kept(run, &key));
-    }
+    open_costs::published(run, posted.has_costs)?;
     lines.extend(sync_children(forge, run).await?);
     for step in super::cleaning::with_clones(run, &run.table()?.steps) {
         let cleaned = if super::cleaning::is_settled(step.state) {
@@ -1909,14 +1894,6 @@ async fn post_comments(
         }
     }
     posted
-}
-
-/// Keep that the session's last costs are on record now that it ends, and else that they
-/// are still to come: a line when that fails.
-fn costs_kept(run: &Run, key: &str) -> Option<String> {
-    let ended = loop_dir(run).filter(|_| run.exists(ENDING));
-    let kept = ended.map_or_else(|| open_costs::begin(run), |dir| open_costs::end(&dir, key));
-    (kept.err()).map(|why| format!("comment costs unnoted {}", one_line_of(&why)))
 }
 
 /// The changes of the plan that no comment tells yet.

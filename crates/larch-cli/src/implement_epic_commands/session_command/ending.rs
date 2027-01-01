@@ -201,6 +201,7 @@ impl Driver<'_> {
             }
             ending.left.extend(asked);
             let (file, bugs) = self.hand_back(&ending, &unanswered)?;
+            super::super::open_costs::ended(self.run)?;
             larch_adapters::remove_file_if_present(&self.run.dir.join(ENDING))?;
             let mut lines = vec![
                 format!("why {}", ending.why),

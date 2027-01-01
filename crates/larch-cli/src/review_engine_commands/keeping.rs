@@ -569,7 +569,11 @@ impl Keeper<'_> {
                 }
             )));
         }
-        self.take_over(&comments, &account)?;
+        for line in self.take_over(&comments, &account)? {
+            if line.starts_with("skipped ") {
+                eprintln!("{target}: {}", line.escape_debug());
+            }
+        }
         for checked in restored.checks.values() {
             keep_checked(step_dir, checked)?;
         }

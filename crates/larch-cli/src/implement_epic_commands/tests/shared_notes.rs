@@ -334,8 +334,8 @@ mod shared_notes_tests {
         }
     }
 
-    /// Acceptance 7: with no room even folded, `add`, `found` and
-    /// `split-start` give both figures and file, post and add nothing.
+    /// Acceptance 7: with no room even folded, `add`, `found`, `split-start`
+    /// and `skill-record` give both figures and file, post and add nothing.
     #[test]
     fn steps_without_room_are_refused_before_anything_is_filed() {
         for kind in KINDS {
@@ -344,6 +344,11 @@ mod shared_notes_tests {
             let mut kept = table(kind, &["one".to_owned(), "two".to_owned()]);
             kept.steps[0].state = StepState::Doing;
             let world = world(kind, &text, &kept, &short_title);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.state = StepState::Doing;
+            skill.note = "skill: release".to_owned();
+            kept.steps.push(skill);
+            world.run.save_table(&kept).expect("table");
             let state = || fs::read_to_string(world.run.dir.join("state.tsv")).expect("state");
             let before = state();
             let refused = |why: &str| {
@@ -380,6 +385,19 @@ mod shared_notes_tests {
                 step: "s1".to_owned(),
             });
             refused(&made.map(|outcome| outcome.lines).expect_err("split"));
+
+            let dir = world.run.step_dir("k").expect("step");
+            let issue = format!("{}#77", n.app);
+            let text = format!(
+                "step: k\nfinished: yes\nmerged: none\nwaiting: none\nstopped: none\nissues: {issue}\n"
+            );
+            fs::write(dir.join("handback.md"), text).expect("hand-back");
+            let made = steps::skill_record(&StepOnlyArgs {
+                run: world.run.dir.clone(),
+                step: "k".to_owned(),
+            });
+            refused(&made.map(|outcome| outcome.lines).expect_err("skill"));
+            assert!(!dir.join("handbacks.tsv").exists());
         }
     }
 

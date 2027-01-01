@@ -13,6 +13,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             binding::Pace,
             bindings::{larch_state_dir, set_test_var},
             ledger::LEDGER,
+            session_command::repair_id,
             session_requests::{red_dir, requests_of},
         },
         red_main_commands::{
@@ -28,7 +29,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         implement_epic::{
             ci::{Check, CheckState, Conclusion},
             forge::{DefaultCi, ForgeKind, RunFuture},
-            requests::How,
+            requests::{Cause, How, Request},
         },
         red_main::{
             checks::{judge, of_pipeline},
@@ -644,6 +645,17 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let give_up = ["give-up"];
         assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=not-mine");
         assert_eq!(of_repair(app, &ENTER, &first), "RED_MAIN=claimed");
+    }
+
+    /// Two runs may each make their first repair in one second.
+    #[test]
+    fn no_two_repairs_have_one_name() {
+        let of = |run: &str| {
+            let start = (run, 1, "a session");
+            repair_id(&Request::start(start, ("@red-main", 1, "-"), Cause::Red, 9))
+        };
+        assert_ne!(of("/runs/x-1"), of("/runs/x-2"));
+        assert!(!of("/a run/x 1").contains([' ', '/']));
     }
 
     #[test]

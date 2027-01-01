@@ -19,7 +19,7 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, progress,
+    outcomes, outside, owed_checks, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, KEPT_REPAIR, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},

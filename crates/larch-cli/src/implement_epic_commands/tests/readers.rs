@@ -17,7 +17,7 @@ mod readers_tests {
         table::{
             MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of,
         },
-        withheld_words::{WHAT, WHAT_PRIVATE, WHAT_UNTOLD, marks_in},
+        withheld_words::{WHAT, WHAT_PRIVATE, marks_in},
     };
     use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
@@ -377,14 +377,15 @@ mod readers_tests {
         for (items, single, why) in [
             (false, false, WHAT),
             (true, true, WHAT_PRIVATE),
-            (true, false, WHAT_UNTOLD),
+            (true, false, WHAT_PRIVATE),
         ] {
             let world = world(kind, 3, Some(true));
             let lib = names(kind).lib;
             let mut state = world.forge.state();
             state.settings.get_mut(lib).expect("lib").public_items = items;
             let reference = format!("{lib}#2");
-            if why == WHAT_UNTOLD {
+            if items && !single {
+                // Nobody can tell.
                 state.issues.remove(&reference).expect("issue");
             } else {
                 let issue = state.issues.get_mut(&reference).expect("issue");
@@ -395,7 +396,7 @@ mod readers_tests {
             let shown = epic(&world);
             assert!(!shown.contains(PRIVATE), "{items} {single}: {shown}");
             assert!(shown.contains("open words"), "{shown}");
-            for one in [WHAT, WHAT_PRIVATE, WHAT_UNTOLD] {
+            for one in [WHAT, WHAT_PRIVATE] {
                 assert_eq!(shown.contains(one), one == why, "{one}: {shown}");
             }
         }

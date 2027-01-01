@@ -11,7 +11,7 @@ use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::{ForgeKind, RunForge},
     table::{Step, StepKind, StepState, WaitingKind, is_issue_ref, project_of},
-    withheld_words::{self, Hidden, Marks, WHAT_PRIVATE, WHAT_UNTOLD},
+    withheld_words::{self, Hidden, Marks},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,8 +37,6 @@ pub(super) struct Readers<'a> {
     epic: String,
     home: Option<String>,
     asked: BTreeMap<String, bool>,
-    /// The issues that GitLab keeps to their project's members.
-    members_only: BTreeSet<String>,
     /// Issues that the forge knows nothing of, as they aren't filed yet, and whether each
     /// repairs a finding that is kept private.
     pub(super) unfiled: BTreeMap<String, bool>,
@@ -57,7 +55,6 @@ impl<'a> Readers<'a> {
             epic,
             home,
             asked: BTreeMap::new(),
-            members_only: BTreeSet::new(),
             unfiled: BTreeMap::new(),
         }
     }
@@ -97,9 +94,6 @@ impl<'a> Readers<'a> {
             return *open;
         }
         let issue = self.forge.read_issue(reference).await;
-        if issue.as_ref().is_ok_and(|issue| issue.members_only) {
-            self.members_only.insert(reference.to_owned());
-        }
         let open = issue.is_ok_and(|issue| !issue.members_only);
         self.asked.insert(reference.to_owned(), open);
         open
@@ -156,7 +150,7 @@ impl<'a> Readers<'a> {
             }
         }
         let mut steps = Vec::new();
-        let (mut kept, mut reasons) = (BTreeSet::new(), BTreeMap::new());
+        let (mut kept, mut of_closed) = (BTreeSet::new(), BTreeSet::new());
         let files = run.map_or_else(|| Ok(BTreeSet::new()), private_steps);
         for step in &state.table.steps {
             let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
@@ -172,7 +166,6 @@ impl<'a> Readers<'a> {
                 }
                 Err(why) => Err(why.clone()),
             };
-            let is_known = private.is_ok();
             let private = private.unwrap_or_else(|why| {
                 eprintln!(
                     "{}: its words are withheld, since nobody can tell whether it repairs a private finding: {why}",
@@ -187,12 +180,8 @@ impl<'a> Readers<'a> {
             let elsewhere =
                 works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
             // Of a closed project `unread` has the name too, and of a closed issue none.
-            let is_closed = elsewhere || unread.iter().any(|it| project_of(it).is_none());
-            if !is_closed && (private || !unread.is_empty()) {
-                let confidential = unread.iter().any(|it| self.members_only.contains(it));
-                let is_told = private && is_known || confidential;
-                let why = if is_told { WHAT_PRIVATE } else { WHAT_UNTOLD };
-                reasons.insert(step.name.clone(), why);
+            if elsewhere || unread.iter().any(|it| project_of(it).is_none()) {
+                of_closed.insert(step.name.clone());
             }
             steps.push((
                 step.name.as_str(),
@@ -203,7 +192,7 @@ impl<'a> Readers<'a> {
         }
         Hidden::of(steps, closed)
             .with_private(kept)
-            .with_reasons(reasons)
+            .with_closed(of_closed)
     }
 }
 

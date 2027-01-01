@@ -847,9 +847,9 @@ state, the continuation and the `timeline`, `anomalies` and `costs` comments. A
 text about the whole session is withheld as soon as one step's is. A private
 GitLab group's epic can be read by a member of any one of its projects, so its
 private projects do not pass the test. The plan names the reason: the step's
-project, or, where the epic's readers can read that, that the step is about
-something kept private, which its issue already shows. Where a record or an
-issue can't be read, it says that larch can't tell, and no more.
+project, or, where the epic's readers can read that, that what the step is
+about is, or may be, private. It says the same where a record or an issue can't
+be read, so it tells nobody which of the two it is.
 
 A withheld text of the state or the continuation leaves a mark with an id. The
 id is a digest keyed by the run's `words.key`, a random key with mode `0600`

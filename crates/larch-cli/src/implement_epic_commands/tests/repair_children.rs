@@ -22,7 +22,7 @@ mod repair_children_tests {
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
-        withheld_words::{WHAT, WHAT_PRIVATE, WHAT_UNTOLD},
+        withheld_words::{WHAT, WHAT_PRIVATE},
     };
     use larch_core::review_engine::subject::Severity;
     use larch_test_support::{CallHook, LostWrite};
@@ -1048,9 +1048,9 @@ mod repair_children_tests {
     }
 
     /// Nobody can tell where the repair's issue, or a step's directory, can't be read: the
-    /// words are withheld, and nothing is said of a subject that is private.
+    /// words are withheld, and the project isn't the reason.
     #[test]
-    fn the_plan_does_not_call_private_what_nobody_can_tell() {
+    fn the_plan_blames_no_project_where_nobody_can_tell() {
         let n = names(ForgeKind::GitHub);
         for is_issue in [true, false] {
             let rounds = Rounds::new(ForgeKind::GitHub, some(1, 1, &[]), Vec::new());
@@ -1074,8 +1074,8 @@ mod repair_children_tests {
                 }
             }
             let body = rounds.composed();
-            assert!(body.contains(WHAT_UNTOLD), "{body}");
-            assert!(!body.contains(WHAT_PRIVATE), "{body}");
+            assert!(body.contains(WHAT_PRIVATE), "{body}");
+            assert!(!body.contains(WHAT), "{body}");
         }
     }
 

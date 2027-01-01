@@ -592,6 +592,12 @@ mod owed_checks_tests {
             assert_eq!(fixture.count("create-issue "), 1);
             assert_eq!(fixture.standings(), [Standing::Bug(issue.clone())]);
             let reported = format!("reported {} {} {issue}", fixture.app(), sha('a'));
+            // Reported, but cut off before the note said so: only its end is owed.
+            let told = fixture.run.read("state.tsv");
+            fixture.run.write("state.tsv", &before).expect("state");
+            let owed = format!("post-merge s1 {} {} owed", fixture.app(), sha('a'));
+            assert_eq!(fixture.next(), [owed]);
+            fixture.run.write("state.tsv", &told).expect("state");
             let third = fixture.bug("Main is red").expect("found");
             assert_eq!(third.last(), Some(&reported));
             // Told, but cut off before that was kept.

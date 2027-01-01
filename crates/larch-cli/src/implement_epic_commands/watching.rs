@@ -1205,10 +1205,6 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     })
 }
 
-/// How the gap of a conversation begins that can't be read. It may be read later, so it
-/// stands only as long as each reading finds it.
-pub(super) const UNREAD_REVIEW: &str = "the panel's calls: of a review, ";
-
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
 /// one for each launch in a conversation of the reviews in `root`, and what
 /// can't be read.
@@ -1250,10 +1246,9 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
             Err(error) => faults.push(format!("{name}: {error}")),
         }
     }
-    let gap = |fault| format!("{UNREAD_REVIEW}{fault}");
     CliCosts {
         rows,
-        gaps: faults.into_iter().map(gap).collect(),
+        gaps: faults.iter().map(|fault| cli::review_gap(fault)).collect(),
         under_way: Vec::new(),
     }
 }

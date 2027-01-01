@@ -50,6 +50,22 @@ const AT_LEAST: &str = "≥";
 /// told from every other gap of a session (#9794).
 pub const CALLS_GAP: &str = "the panel's calls";
 
+/// What follows [`CALLS_GAP`] for a conversation of a review that can't be read.
+const OF_REVIEW: &str = ": of a review, ";
+
+/// The gap of such a conversation. It may be read later, so the gap stands only as long as
+/// each reading finds it.
+#[must_use]
+pub fn review_gap(fault: &str) -> String {
+    format!("{CALLS_GAP}{OF_REVIEW}{fault}")
+}
+
+/// Whether `gap` is a [`review_gap`].
+#[must_use]
+pub fn is_review_gap(gap: &str) -> bool {
+    (gap.strip_prefix(CALLS_GAP)).is_some_and(|rest| rest.starts_with(OF_REVIEW))
+}
+
 /// The prefix of a CLI call's key in the agents table.
 pub const KEY_PREFIX: &str = "cli:";
 

@@ -16,8 +16,8 @@ use super::{
     readers::{self, Readers},
     recovering::run_gone,
     watching::{
-        CliCosts, UNREAD_REVIEW, agent_files, agents_of_session, calls_of, check_transcript,
-        launched_by, prices_of, recorded_agents, session_dir_of, step_names,
+        CliCosts, agent_files, agents_of_session, calls_of, check_transcript, launched_by,
+        prices_of, recorded_agents, session_dir_of, step_names,
     },
 };
 use larch_core::implement_epic::{
@@ -26,10 +26,12 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     cost::{
         AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
-        check_note, check_priced, cli::CALLS_GAP, cli_identity, dollars4, loop_missing_line,
-        missing_lines, parse_context_line, parse_drain, parse_trip_line, prices_read_line,
-        read_agents_in, recorded_late_line, render_agents, render_checkpoints, render_drains,
-        render_session, session_kept, show_cents, transcript_line,
+        check_note, check_priced,
+        cli::{CALLS_GAP, is_review_gap},
+        cli_identity, dollars4, loop_missing_line, missing_lines, parse_context_line, parse_drain,
+        parse_trip_line, prices_read_line, read_agents_in, recorded_late_line, render_agents,
+        render_checkpoints, render_drains, render_session, session_kept, show_cents,
+        transcript_line,
     },
     forge::{Comment, RunForge},
     protocol,
@@ -421,7 +423,7 @@ fn price_session<'a>(
         members.gaps.extend(
             missing
                 .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
-                .filter(|(_, what)| !what.starts_with(UNREAD_REVIEW))
+                .filter(|(_, what)| !is_review_gap(what))
                 .map(|(_, what)| what.clone()),
         );
     }

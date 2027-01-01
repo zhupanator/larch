@@ -311,6 +311,9 @@ impl Driver<'_> {
     /// without.
     fn last_records(&self, ending: &Ending, goes_on: bool) -> Result<Vec<String>, String> {
         let run = self.run_dir();
+        // What an earlier checkpoint published says nothing of the last one's costs.
+        let none_yet = || super::super::open_costs::published(self.run, false);
+        none_yet()?;
         if ending.verdict() == SessionVerdict::Done {
             return self
                 .verb(&["checkpoint", "--run", &run, "--epic-closed"])
@@ -341,6 +344,7 @@ impl Driver<'_> {
                 // A question in a closed epic would keep the loop from taking it for done.
                 return Ok(Vec::new());
             }
+            none_yet()?;
             let done = match self.verb(&["checkpoint", "--run", &run]) {
                 Ok(done) => done,
                 Err(why) if goes_on && !self.run.exists(SUPERSEDED) => {

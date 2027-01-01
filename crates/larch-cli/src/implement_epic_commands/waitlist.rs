@@ -5,6 +5,7 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
+    deciding_alone,
     issuing::{Numbering, occurrence, read_issued},
     lifting::loop_dir,
     operator_answers::{consume, drop_marks, hold_run_ledger, settling},
@@ -13,10 +14,12 @@ use super::{
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
 use larch_core::implement_epic::{
+    deciding,
     evidence::Evidence,
     forge::{ChangeState, Mergeability, RunForge},
     operator_answers::{Answered, Issued, shown_as},
     ops::Op,
+    protocol,
     scheduler::waiting_line,
     table::{
         StateTable, StepKind, StepState, WaitingKind, WaitingRow, list, one_line, parse_list,
@@ -269,7 +272,13 @@ pub(super) fn ask_stop(
 /// operator's answer to it was used in another run.
 pub(super) fn resolved(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
     let step = row.holds.first().map_or("-", String::as_str);
-    if waiting::answered_since(&log_text(run, step)?, &row.since, &row.reference) {
+    let log = log_text(run, step)?;
+    if waiting::answered_since(&log, &row.since, &row.reference) {
+        return Ok(true);
+    }
+    if protocol::decides_alone(run.protocol()?)
+        && deciding::entries_of(&log, &row.reference).next().is_some()
+    {
         return Ok(true);
     }
     is_answered(run, dir, row)
@@ -503,12 +512,12 @@ pub(super) fn held_table(run: &Run, holds: &[String]) -> Result<StateTable, Stri
     Ok(table)
 }
 
-/// `waiting-add` under protocol 2: an author's ref is its PR, every held
+/// `waiting-add` of `why` under protocol 2: an author's ref is its PR, every held
 /// step is in the table, and the line says what the add did.
 ///
 /// # Errors
 /// Refuses as the rules say, writing nothing.
-pub fn waiting_add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs) -> Verb {
+pub fn waiting_add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, why: &str) -> Verb {
     let holds = list(&args.holds);
     if kind == WaitingKind::Author {
         super::steps::check_author(run, &args.reference, &holds)?;
@@ -520,11 +529,10 @@ pub fn waiting_add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs) -> Verb 
         args.reference.as_str()
     };
     // A hand-back read again asks of the same post in the same words (#9525).
-    let added = if kind == WaitingKind::Question && reference.is_empty() && posting::asks(&args.why)
-    {
-        add_once(run, &holds, &args.why)?
+    let added = if kind == WaitingKind::Question && reference.is_empty() && posting::asks(why) {
+        add_once(run, &holds, why)?
     } else {
-        add_row(run, kind, reference, &holds, &args.why)?
+        add_row(run, kind, reference, &holds, why)?
     };
     let line = match added.change {
         Change::Added => format!("waiting {} added", added.reference),
@@ -644,6 +652,7 @@ async fn check_row(
     table: &StateTable,
     row: &WaitingRow,
 ) -> Result<Checked, String> {
+    let is_given_up = protocol::decides_alone(run.protocol()?) && deciding::given_up(row).is_some();
     let settled = match row.kind {
         WaitingKind::Question => {
             return Ok(super::lifting::obsolete(forge, run, table, row)
@@ -657,6 +666,15 @@ async fn check_row(
             ChangeState::Closed => Some("closed"),
             ChangeState::Open => None,
         },
+        // The step that the run gave up waits for no issue, but for its own where a
+        // person closed that.
+        WaitingKind::Decision if is_given_up => {
+            let step = table.get(&row.reference);
+            match step.and_then(|step| deciding_alone::waits_for_issue(row, step)) {
+                Some(issue) => (!issue_closed(forge, issue).await?).then_some("reopened"),
+                None => None,
+            }
+        }
         WaitingKind::Decision => issue_closed(forge, &row.reference)
             .await?
             .then_some("closed"),

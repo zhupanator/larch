@@ -1883,6 +1883,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "waiting-settle",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-settle-alone",
+        "implement-epic",
+        "settle-alone",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-settle-merged",
         "implement-epic",
         "settle-merged",

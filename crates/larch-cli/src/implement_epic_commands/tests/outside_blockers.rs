@@ -154,6 +154,20 @@ mod outside_blockers_tests {
         a_step_waits_outside(ForgeKind::GitLab);
     }
 
+    /// A session doesn't end over links that can't be read: it waits, and reads them again.
+    #[test]
+    fn a_session_waits_for_links_that_it_can_not_read() {
+        let n = names(ForgeKind::GitHub);
+        let whole = Whole::new(ForgeKind::GitHub, &[("s1", n.app, "")], Plot::default());
+        *whole.halts.borrow_mut() = Box::new(|it| it.starts_with("action wait"));
+        let forge = &whole.host.looped.world.forge;
+        forge.script_refusal("outside_blockers", FailureKind::Timeout, "no answer");
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        assert!(lines.iter().any(|it| it.ends_with(" --rest")), "{lines:?}");
+        assert_eq!(whole.host.next(), "start s1.1");
+    }
+
     /// Links that can't be read hold their step alone, and only until they can be.
     #[test]
     fn a_step_whose_links_are_unread_waits_alone() {

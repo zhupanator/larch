@@ -61,6 +61,7 @@ mod question_identity_tests {
 
     fn add(run: &Run, why: &str) -> Result<Outcome, String> {
         waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.dir.clone(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),
@@ -498,6 +499,7 @@ mod question_identity_tests {
 
     fn ask_person(run: &Run) {
         waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.dir.clone(),
             kind: "person".to_owned(),
             reference: "p".to_owned(),
@@ -649,6 +651,7 @@ mod question_identity_tests {
         first.save_table(&table).expect("table");
         checkpoint(&first);
         waiting_add(&WaitingAddArgs {
+            wall: None,
             run: first.dir,
             kind: "person".to_owned(),
             reference: "q1".to_owned(),
@@ -840,6 +843,7 @@ mod question_identity_tests {
                 .script_refusal("comments", FailureKind::Rejected, "down");
             let (second, _) = begin(&looped, 1, &printed);
             let refused = waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: second.dir.clone(),
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
@@ -882,6 +886,7 @@ mod question_identity_tests {
             let (run, _) = begin(&looped, n, &printed);
             assert_eq!(run.waiting().expect("rows").len(), 1);
             let refused = waiting_add(&WaitingAddArgs {
+                wall: None,
                 run: run.dir,
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),

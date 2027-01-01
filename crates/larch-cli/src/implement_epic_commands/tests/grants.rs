@@ -67,6 +67,7 @@ mod grants_tests {
 
     fn add(run: &Path, kind: ForgeKind) -> Result<Outcome, String> {
         waiting_add(&WaitingAddArgs {
+            wall: None,
             run: run.to_path_buf(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),

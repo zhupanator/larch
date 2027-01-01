@@ -2072,11 +2072,19 @@ async fn adopt_all(
                     continue;
                 }
                 lines.push(format!("differs {step} {issue} not adopted: {why}"));
-                question(run, &step, &format!("{issue} could not be adopted: {why}"))?;
+                question(run, &step, &format!("{issue}{NOT_ADOPTED}{why}"))?;
             }
         }
     }
     Ok(())
+}
+
+const NOT_ADOPTED: &str = " could not be adopted: ";
+
+/// Whether the question `why` is about an issue that couldn't be made a child.
+pub(super) fn asks_of_adoption(why: &str) -> bool {
+    let issue = why.split_once(NOT_ADOPTED).map(|(issue, _)| issue);
+    issue.is_some_and(larch_core::implement_epic::table::is_issue_ref)
 }
 
 /// The line of `issue`, which the forge will not make a child (`why`), and
@@ -2317,6 +2325,14 @@ fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
     } else {
         vec![step.to_owned()]
     };
+    // The step that was given up over it is held until the issue is open again.
+    if sync::is_any_closed_early_question(why)
+        && super::deciding_alone::given_up(run)?
+            .iter()
+            .any(|(of, _)| of == step)
+    {
+        return Ok(());
+    }
     super::waitlist::ask_once(run, &holds, why).map(drop)
 }
 

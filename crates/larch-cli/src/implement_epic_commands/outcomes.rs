@@ -71,6 +71,29 @@ pub(super) fn keep(dir: &Path, name: &str, lines: &[String]) -> Result<(), Strin
     write_atomic(&dir.join(OUTCOME), &text)
 }
 
+/// Keep `lines` of what the command did by itself in the step directory `dir` with those
+/// that wait there already.
+///
+/// # Errors
+/// Names the file when it can't be read or written.
+pub(super) fn add(dir: &Path, name: &str, lines: &[String]) -> Result<(), String> {
+    let had = read(dir)?.filter(|kept| !kept.lines.is_empty());
+    let (name, mut all) = had.map_or_else(
+        || (name.to_owned(), Vec::new()),
+        |kept| (kept.name, kept.lines),
+    );
+    let new = lines.iter().map(|line| one_line(line));
+    for line in new.filter(|line| asks(line)) {
+        if !all.contains(&line) {
+            all.push(line);
+        }
+    }
+    if all.is_empty() {
+        return Ok(());
+    }
+    keep(dir, &name, &all)
+}
+
 /// Whether a result in `dir` still asks something of the session.
 ///
 /// # Errors

@@ -49,7 +49,7 @@ use larch_core::{
         ops::Op,
         phases::{Phase, Position},
         relocation::rename_project,
-        repair_children::repaired_by,
+        repair_children::{Searched, repaired_by},
         resolution::{
             Account, Due, Event, Harm, Means, Operation, Outcome as Ended, Resolution, Series,
             State, Write, built_on,
@@ -1217,6 +1217,8 @@ impl Job<'_> {
             place: &handed.grouping.place,
             all: &handed.findings,
             projects: &self.projects(),
+            // An operation counts on no repair of a cycle.
+            searched: &Searched::default(),
         };
         if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));

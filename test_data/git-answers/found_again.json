@@ -1,0 +1,485 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "940c42a95912e2692f1ddb0efc9969b6288af325"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/b116.ex\u00003\t0\tlib/b123.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/b116.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "fd29d04c069489d8373ed2e60b9813e11e3a2912"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/s1.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "8e64cc4e0d139853b5a533f3ccc52163263c0826"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/s1.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/s1.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "a77d57680d33cb8600f2676d844d36794d360965"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b116.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b116.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "940c42a95912e2692f1ddb0efc9969b6288af325"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b123.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "f920bf6d2520312aa6a3bc27cea4385776f91a6d"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b123.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "--",
+        ":(top,literal)lib/b109.ex"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "fd29d04c069489d8373ed2e60b9813e11e3a2912"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "4618ee74834a63a305c662fab06e3998452e4943",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "50b7b89d23e584f6f46716ab376ceea4f70570fd",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nnew file mode 100644\nindex 0000000..048a613\n--- /dev/null\n+++ b/lib/s1.ex\n@@ -0,0 +1,3 @@\n+defmodule s1 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "8e64cc4e0d139853b5a533f3ccc52163263c0826"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nnew file mode 100644\nindex 0000000..048a613\n--- /dev/null\n+++ b/lib/s1.ex\n@@ -0,0 +1,3 @@\n+defmodule s1 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "a77d57680d33cb8600f2676d844d36794d360965"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b116.ex b/lib/b116.ex\nnew file mode 100644\nindex 0000000..4a30118\n--- /dev/null\n+++ b/lib/b116.ex\n@@ -0,0 +1,3 @@\n+defmodule b116 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b116.ex b/lib/b116.ex\nnew file mode 100644\nindex 0000000..4a30118\n--- /dev/null\n+++ b/lib/b116.ex\n@@ -0,0 +1,3 @@\n+defmodule b116 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "--",
+        ":(top,literal)lib/b116.ex"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b116.ex b/lib/b116.ex\nnew file mode 100644\nindex 0000000..4a30118\n--- /dev/null\n+++ b/lib/b116.ex\n@@ -0,0 +1,3 @@\n+defmodule b116 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "940c42a95912e2692f1ddb0efc9969b6288af325",
+        "--",
+        ":(top,literal)lib/b123.ex"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b123.ex b/lib/b123.ex\nnew file mode 100644\nindex 0000000..c024edb\n--- /dev/null\n+++ b/lib/b123.ex\n@@ -0,0 +1,3 @@\n+defmodule b123 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "f920bf6d2520312aa6a3bc27cea4385776f91a6d"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b123.ex b/lib/b123.ex\nnew file mode 100644\nindex 0000000..c024edb\n--- /dev/null\n+++ b/lib/b123.ex\n@@ -0,0 +1,3 @@\n+defmodule b123 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d397544d6c5713924776db8844f9959261b2c5b3",
+        "940c42a95912e2692f1ddb0efc9969b6288af325"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "fd29d04c069489d8373ed2e60b9813e11e3a2912"
+      ],
+      "code": 0,
+      "stdout": "50b7b89d23e584f6f46716ab376ceea4f70570fd\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "a77d57680d33cb8600f2676d844d36794d360965"
+      ],
+      "code": 0,
+      "stdout": "4618ee74834a63a305c662fab06e3998452e4943\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "f920bf6d2520312aa6a3bc27cea4385776f91a6d"
+      ],
+      "code": 0,
+      "stdout": "d397544d6c5713924776db8844f9959261b2c5b3\u0000"
+    }
+  ],
+  "commits": {
+    "03c4435e66692701551ddb6755fa4dd352e44a0e": {
+      "parents": [
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "8e64cc4e0d139853b5a533f3ccc52163263c0826"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "The start\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "8e64cc4e0d139853b5a533f3ccc52163263c0826": {
+      "parents": [
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Build s1\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "940c42a95912e2692f1ddb0efc9969b6288af325": {
+      "parents": [
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "f920bf6d2520312aa6a3bc27cea4385776f91a6d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+        "lib/b123.ex": "100644 c024edb45df04d1d42723431877fcbc2e4b14a72",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "a77d57680d33cb8600f2676d844d36794d360965": {
+      "parents": [
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Build b116\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "c0e8dca4ff796e251080eff1cfcf87475eebb48b": {
+      "parents": [
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "fd29d04c069489d8373ed2e60b9813e11e3a2912"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26": {
+      "parents": [
+        "c0e8dca4ff796e251080eff1cfcf87475eebb48b",
+        "a77d57680d33cb8600f2676d844d36794d360965"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "f920bf6d2520312aa6a3bc27cea4385776f91a6d": {
+      "parents": [
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Build b123\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+        "lib/b123.ex": "100644 c024edb45df04d1d42723431877fcbc2e4b14a72",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "fd29d04c069489d8373ed2e60b9813e11e3a2912": {
+      "parents": [
+        "03c4435e66692701551ddb6755fa4dd352e44a0e"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Build b109\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    }
+  },
+  "trees": {
+    "4618ee74834a63a305c662fab06e3998452e4943": {
+      "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+      "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+      "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+      "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+      "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+    },
+    "50b7b89d23e584f6f46716ab376ceea4f70570fd": {
+      "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+      "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+      "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+      "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+    },
+    "d397544d6c5713924776db8844f9959261b2c5b3": {
+      "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+      "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
+      "lib/b116.ex": "100644 4a30118c43e5d8eae5f2578a3dcb93fee2ad0031",
+      "lib/b123.ex": "100644 c024edb45df04d1d42723431877fcbc2e4b14a72",
+      "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+      "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+    }
+  },
+  "blobs": {
+    "048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7": "defmodule s1 do\n  def run, do: :ok\nend\n",
+    "31d183f72ec485fb94233b81782007efc9ad27bb": "defmodule Shop do\nend\n",
+    "4a30118c43e5d8eae5f2578a3dcb93fee2ad0031": "defmodule b116 do\n  def run, do: :ok\nend\n",
+    "7e0f41a6118ba6e0687bbf73b227e75c3d638e2e": "defmodule b109 do\n  def run, do: :ok\nend\n",
+    "c024edb45df04d1d42723431877fcbc2e4b14a72": "defmodule b123 do\n  def run, do: :ok\nend\n",
+    "f7c9fe6266d0b4bfaf80357d040849b25baca501": "Lose nothing.\n"
+  }
+}

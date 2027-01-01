@@ -465,6 +465,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_red_branch_is_repaired_first_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_session_ends_after_the_repair_of_an_earlier_one	github	a whole epic over three sessions, with a repair of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_silent_repair_is_made_anew_on_github	github	a whole epic from its first child to its closing, with two repairs of its branch
+larch-cli/larch_cli	implement_epic_commands::tests::red_epic::red_epic_tests::a_silent_repair_is_made_anew_on_gitlab	github	a whole epic from its first child to its closing, with two repairs of its branch
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time
@@ -640,6 +642,10 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::decided::decided
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::decided::decided_tests::an_epic_that_decides_often_closes_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_defect_found_again_is_repaired_anew_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_defect_found_again_is_repaired_anew_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_defect_found_again_is_repaired_once_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_defect_found_again_is_repaired_once_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_finding_of_each_level_is_repaired_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_host_that_waits_closes_an_epic_on_github	github	a whole epic from its first child to its closing

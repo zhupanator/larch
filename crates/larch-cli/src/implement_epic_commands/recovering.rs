@@ -1172,6 +1172,25 @@ pub(super) fn own_agents(run: &Run) -> Result<Vec<SessionAgent>, String> {
     Broken::read(run, &dir, own)?.agents()
 }
 
+/// The runs that this run's own session made before it; none for a run of no loop.
+///
+/// # Errors
+/// As [`earlier_dirs`].
+pub(super) fn own_runs_before(run: &Run) -> Result<Vec<PathBuf>, String> {
+    let Some(dir) = loop_of(run) else {
+        return Ok(Vec::new());
+    };
+    let own =
+        fs::canonicalize(&run.dir).map_err(|error| format!("{}: {error}", run.dir.display()))?;
+    let (session, id) = run.session();
+    let mut runs = session_runs(&dir, &run.epic(), session, &id)?;
+    let at = runs
+        .iter()
+        .position(|old| fs::canonicalize(old).is_ok_and(|old| old == own));
+    runs.truncate(at.unwrap_or(runs.len()));
+    Ok(runs)
+}
+
 /// The directory of `step` in each run of the loop made before this one, of an
 /// earlier session or of its own; none for a run of no loop. A later run may
 /// have a newer owner of the step at work.
@@ -1613,6 +1632,31 @@ pub(super) fn retire(run: &Run, who: &str, step: &str) -> Result<(), String> {
         who,
         "silent after its time was over, so it counts as ended",
     )
+}
+
+/// Count the agent `who` of this run's own session, silent for long, as ended.
+///
+/// # Errors
+/// The record can't be written.
+pub(super) fn count_ended(run: &Run, who: &str) -> Result<(), String> {
+    let dir = loop_of(run).ok_or("the run is no loop's")?;
+    let why = "silent for an hour, so it counts as ended";
+    settle(&dir, &run.session().1, who, why)
+}
+
+/// Who of this run's own session counts as ended.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn counted_ended(run: &Run) -> Result<BTreeSet<String>, String> {
+    let (Some(dir), key) = (loop_of(run), run.session().1) else {
+        return Ok(BTreeSet::new());
+    };
+    let all = settled(&dir)?.into_iter();
+    Ok(all
+        .filter(|(id, _)| *id == key)
+        .map(|(_, who)| who)
+        .collect())
 }
 
 /// Take the operator's recorded answer to the question `reference` as the end

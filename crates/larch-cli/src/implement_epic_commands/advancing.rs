@@ -53,6 +53,7 @@ use larch_core::implement_epic::{
     rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
+    split::told,
     step_panel,
     table::{StateTable, Step, StepKind, StepState, one_line},
     timeline::Tier,
@@ -809,10 +810,10 @@ enum Halt {
 const NOTE_CHANGED: &str = "the step's note changed since the owner's push";
 
 /// What others than larch wrote in the note of `row` of `table`, whose directory is
-/// `dir`.
+/// `dir`, as its owner is told it.
 pub(super) fn note_words(dir: &Path, table: &StateTable, row: &Step) -> Result<String, String> {
     let left = read_optional_file(&dir.join(LEFT_TSV))?;
-    Ok(words_of(table, row, &left))
+    Ok(told(table, row, &words_of(table, row, &left)).into_owned())
 }
 
 /// An owner that starts at the first review, told why.

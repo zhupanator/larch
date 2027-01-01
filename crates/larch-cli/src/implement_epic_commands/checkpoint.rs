@@ -17,6 +17,7 @@ use super::{
     owed_checks, progress,
     readers::{self, Readers, projects_of},
     revision,
+    room::Unfiled,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -744,9 +745,33 @@ pub(super) fn state_to_write(run: &Run, body: &str) -> Result<DurableState, Stri
     Ok(state)
 }
 
+/// The titles of the issues of those steps of `table` that `what` lacks, and of the
+/// issues in `known`. One that can't be read has none.
+async fn titles_of(
+    forge: &dyn RunForge,
+    table: &StateTable,
+    known: &BTreeMap<String, Unfiled>,
+    what: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let titles = known
+        .iter()
+        .map(|(it, new)| (it.clone(), new.title.clone()));
+    let mut titles: BTreeMap<String, String> = titles.collect();
+    let steps = table.steps.iter();
+    for step in steps.filter(|step| !what.contains_key(&step.name)) {
+        if let Some(issue) = &step.issue
+            && !known.contains_key(issue)
+            && let Ok(item) = forge.read_issue(issue).await
+        {
+            titles.insert(issue.clone(), item.title);
+        }
+    }
+    titles
+}
+
 /// `body` with the three blocks a checkpoint writes for `state`, the plan's
-/// changes, and the notes [`compose_body`] gives. `known` holds the titles of
-/// issues that can't be read yet.
+/// changes, and the notes [`compose_body`] gives. `known` are issues that aren't
+/// filed yet.
 ///
 /// # Errors
 /// Refuses a write that breaks the description, and records it can't read.
@@ -756,12 +781,16 @@ pub(super) async fn composed(
     state: DurableState,
     body: &str,
     (epic_closed, writer): (bool, Option<&str>),
-    known: &BTreeMap<String, String>,
+    known: &BTreeMap<String, Unfiled>,
 ) -> Result<Composed, String> {
     let protocol = run.protocol()?;
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let mut readers = Readers::new(forge, &run.epic());
+    readers.unfiled = known
+        .iter()
+        .map(|(it, new)| (it.clone(), new.private))
+        .collect();
     let hidden = readers.hidden(&state, Some(run)).await;
     let marks = readers::marks(run, &hidden)?;
     let shown = withheld_words::published(&state, &hidden, &marks);
@@ -781,23 +810,10 @@ pub(super) async fn composed(
         .filter(|step| hidden.is(&step.name))
     {
         let repair = step.issue.as_ref().and_then(|issue| repairs.get(issue));
-        let text = repair.map_or(withheld_words::WHAT, String::as_str);
+        let text = repair.map_or_else(|| hidden.why(&step.name), String::as_str);
         what.insert(step.name.clone(), text.to_owned());
     }
-    let mut titles = known.clone();
-    for step in state
-        .table
-        .steps
-        .iter()
-        .filter(|step| !what.contains_key(&step.name))
-    {
-        if let Some(issue) = &step.issue
-            && !known.contains_key(issue)
-            && let Ok(item) = forge.read_issue(issue).await
-        {
-            titles.insert(issue.clone(), item.title);
-        }
-    }
+    let mut titles = titles_of(forge, &state.table, known, &what).await;
     titles.extend(repairs);
     let rendered = blocks::render_blocks(
         &shown,

@@ -545,7 +545,7 @@ async fn accounted(
             let before: Vec<Failed> = of_json(file)?;
             // A list that is here says itself which of the step's own checks count.
             let listed = confirming::has_lists(dir)?;
-            let new = |it: &Failed| !seen.contains(it) && !(listed && it.of.is_none());
+            let new = |it: &Failed| !(seen.contains(it) || listed && it.of.is_none());
             let before: Vec<Failed> = before.into_iter().filter(new).collect();
             seen.extend(before);
         }

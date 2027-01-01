@@ -18,11 +18,13 @@ mod owed_checks_tests {
     };
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
-        forge::{ChildStatus, DefaultCi, FailureKind, ForgeKind},
+        forge::{ChangeState, ChildStatus, DefaultCi, FailureKind, ForgeKind},
+        ops::Op,
         owed_check::{self, Standing},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::FakeChange;
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -611,6 +613,107 @@ mod owed_checks_tests {
         assert!(progress["title"].is_string());
         progress["reported"] = serde_json::Value::Null;
         fs::write(place, progress.to_string()).expect("progress");
+    }
+
+    /// The record of one commit's check says nothing of another's (#10465): a result
+    /// filed under the wrong name, or a record that names no commit, leaves the check
+    /// to be made.
+    #[test]
+    fn another_commits_result_ends_no_check() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            fixture.lands();
+            fixture.lib_is_green();
+            let checks = fixture.looped.dir().join("post-merge");
+            let file = |of: &str| {
+                fs::read_dir(&checks)
+                    .expect("checks")
+                    .map(|entry| entry.expect("entry").path())
+                    .find(|path| {
+                        path.file_name().is_some_and(|name| {
+                            name.to_string_lossy().starts_with(of)
+                                && name.to_string_lossy().ends_with(".json")
+                        })
+                    })
+                    .expect("a record")
+            };
+            let green = fs::read_to_string(file(&sha('b'))).expect("the lib's");
+            // The app's record, then put the lib's in its place.
+            fixture.shows(fixture.app(), 'a', vec![Some(read(vec![running()]))]);
+            assert_eq!(fixture.wait('a').code, 3);
+            let place = file(&sha('a'));
+            for other in [green.as_str(), "{}"] {
+                fs::write(&place, other).expect("misplaced");
+                fixture.shows(fixture.app(), 'a', vec![Some(read(vec![running()]))]);
+                assert_eq!(fixture.wait('a').code, 3, "{other}");
+                assert_eq!(fixture.standings(), [Standing::Owed], "{other}");
+            }
+        }
+    }
+
+    /// A merge that `step merged` or `step close` records owes its check as a landing's
+    /// does (#10465), and one whose commit the forge doesn't name yet isn't recorded.
+    #[test]
+    fn a_merge_recorded_by_step_owes_its_checks() {
+        for kind in KINDS {
+            for op in [Op::Merged, Op::Close] {
+                let fixture = Fixture::new(kind);
+                let n = names(kind);
+                let forge = &fixture.looped.world.forge;
+                let merges = [(n.app, 7, '1', 'a'), (n.lib, 8, '2', 'b')];
+                for (project, number, head, commit) in merges {
+                    let pr = format!("{project}{}{number}", n.change);
+                    forge.add_change(&pr, "b", &sha(head));
+                    let merge_commit = (number == 7).then(|| sha(commit));
+                    let change = |change: &mut FakeChange| {
+                        change.state = ChangeState::Merged;
+                        change.merge_commit = merge_commit;
+                    };
+                    forge.state().changes.entry(pr).and_modify(change);
+                }
+                let step = || {
+                    let forge = fixture.looped.world.dyn_forge();
+                    block_on(steps::step_op(forge, &fixture.run, "s1", &op))
+                };
+                let refused = step().expect_err("one has no commit yet");
+                assert!(refused.contains("no full merge commit of"), "{refused}");
+                assert_eq!(fixture.standings(), []);
+                let lib = format!("{}{}8", n.lib, n.change);
+                let mut state = forge.state();
+                state.changes.get_mut(&lib).expect("lib").merge_commit = Some(sha('b'));
+                drop(state);
+                step().expect("recorded");
+                let note = fixture.note();
+                for (project, commit) in [(n.app, 'a'), (n.lib, 'b')] {
+                    let owed = format!("post-merge owed {project} {}", sha(commit));
+                    assert!(note.contains(&owed), "{note}");
+                }
+            }
+        }
+    }
+
+    /// A note that says a check is over, set before the merge is recorded, ends nothing
+    /// (#10465).
+    #[test]
+    fn a_notes_words_end_no_check() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            let (app, commit) = (fixture.app(), sha('a'));
+            for said in [
+                format!("post-merge unknown {app} {commit} already checked"),
+                format!("post-merge bug {app} {commit} {app}#9"),
+            ] {
+                lines(steps::set(&crate::implement_epic_commands::SetArgs {
+                    run: fixture.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    fields: vec![format!("note=mine ; {said}")],
+                    force: false,
+                }));
+                assert_eq!(fixture.note(), "mine");
+            }
+            fixture.lands();
+            assert_eq!(fixture.standings(), [Standing::Owed, Standing::Owed]);
+        }
     }
 
     /// A red that another report covers, or that the session judged to be no

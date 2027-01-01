@@ -81,8 +81,8 @@ pub fn cover<T: AsRef<CallId>>(
         (SPENT.to_owned(), false)
     } else {
         match attempt(call, first, with, drive)? {
-            Tried::Done(covered) => return Ok(covered),
-            Tried::Missed(why, refused) => (why, refused),
+            Ok(covered) => return Ok(covered),
+            Err(missed) => missed,
         }
     };
     let first = record(with, call, why)?;
@@ -110,8 +110,8 @@ pub fn cover<T: AsRef<CallId>>(
         (SPENT.to_owned(), false)
     } else {
         match attempt(&stand_in, second, with, drive)? {
-            Tried::Done(covered) => return Ok(covered),
-            Tried::Missed(why, refused) => (why, refused),
+            Ok(covered) => return Ok(covered),
+            Err(missed) => missed,
         }
     };
     let second = record(with, &stand_in, why)?;
@@ -132,12 +132,9 @@ fn record(
     })
 }
 
-enum Tried<T> {
-    Done(Covered<T>),
-    /// It gave none, so that another may take the work: why, and whether its answers
-    /// were refused.
-    Missed(String, bool),
-}
+/// How the work went, or that it gave no answer, so that another may take the work: why,
+/// and whether its answers were refused.
+type Tried<T> = Result<Covered<T>, (String, bool)>;
 
 fn attempt<T: AsRef<CallId>>(
     call: &CallId,
@@ -145,7 +142,7 @@ fn attempt<T: AsRef<CallId>>(
     with: &Cover<'_>,
     drive: &mut Drive<'_, T>,
 ) -> Result<Tried<T>, String> {
-    let signed_out = || Tried::Done(Covered::SignedOut(call.reviewer.clone()));
+    let signed_out = || Ok(Covered::SignedOut(call.reviewer.clone()));
     Ok(match drive(call, (with.runs_on)(reviewer).as_ref())? {
         // It may be a stand-in's from before, when the reviewer is back.
         Ended::Answered(answer) => {
@@ -158,13 +155,13 @@ fn attempt<T: AsRef<CallId>>(
                 };
                 missed(with.dir, &first)
             })?;
-            Tried::Done(Covered::Answered { answer, instead_of })
+            Ok(Covered::Answered { answer, instead_of })
         }
-        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Tried::Missed(why, false),
-        Ended::Refused(why) => Tried::Missed(why, true),
+        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Err((why, false)),
+        Ended::Refused(why) => Err((why, true)),
         Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
-        Ended::Stopped => Tried::Done(Covered::Stopped),
-        Ended::NotLaunched(why) => Tried::Done(Covered::NotLaunched(why)),
-        Ended::Uncertain(open) => Tried::Done(Covered::Uncertain(open)),
+        Ended::Stopped => Ok(Covered::Stopped),
+        Ended::NotLaunched(why) => Ok(Covered::NotLaunched(why)),
+        Ended::Uncertain(open) => Ok(Covered::Uncertain(open)),
     })
 }

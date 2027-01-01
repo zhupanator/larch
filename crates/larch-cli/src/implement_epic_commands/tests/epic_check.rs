@@ -380,9 +380,12 @@ pub(super) mod epic_check_tests {
         );
         drop(away);
         let why = || "exit 1".to_owned();
-        is_gone.then(|| match mumbles {
-            true => brought(Ran::Answered, "perhaps".to_owned()),
-            false => brought(Ran::Failed { why: why() }, String::new()),
+        is_gone.then(|| {
+            if mumbles {
+                brought(Ran::Answered, "perhaps".to_owned())
+            } else {
+                brought(Ran::Failed { why: why() }, String::new())
+            }
         })
     }
 

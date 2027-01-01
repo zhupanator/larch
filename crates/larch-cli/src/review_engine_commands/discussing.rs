@@ -8,8 +8,8 @@
 //! where it was.
 
 use super::driving::{
-    Ended, Launcher, Ledger, Out, Work, answered, drive, is_renewed, keep, load, miss, missed,
-    save, text,
+    Brought, Ended, Launcher, Ledger, Out, Work, answered, drive, is_renewed, keep, load, miss,
+    missed, save, text,
 };
 use super::{
     grand::{DESCRIPTIONS, make},
@@ -114,6 +114,16 @@ fn left_file(role: &Party) -> String {
 
 pub(super) fn positions_file(exchange: u8, by: &Party) -> String {
     format!("positions-{exchange}-{by}.json")
+}
+
+/// What was `brought` from `stage`: a failed call where `request` was changed there.
+fn of_request(mut brought: Brought, stage: &Path, request: &Request) -> Brought {
+    if brought.ran == Ran::Answered
+        && let Err(why) = unchanged(&stage.join(REQUEST), request)
+    {
+        brought.ran = Ran::Failed { why };
+    }
+    brought
 }
 
 /// Record that nobody answers for a role: `call` gave no answer for `why`, by being
@@ -445,13 +455,8 @@ impl<'a> Held<'a> {
                     restored: &|of| self.part(with.conversation, &of.call, (request, &shown)),
                 };
                 let ended = drive(&work, &mut |call, chosen, stage| {
-                    let mut brought = launch(call, chosen, stage)?;
-                    if brought.ran == Ran::Answered
-                        && let Err(why) = unchanged(&stage.join(REQUEST), request)
-                    {
-                        brought.ran = Ran::Failed { why };
-                    }
-                    Ok(brought)
+                    let brought = launch(call, chosen, stage)?;
+                    Ok(of_request(brought, stage, request))
                 })?;
                 let refused = matches!(ended, Ended::Refused(_));
                 match ended {

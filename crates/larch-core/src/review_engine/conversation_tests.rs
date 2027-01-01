@@ -301,7 +301,7 @@ mod review_engine_conversation_tests {
         conversation
             .miss(&check(1), "no end", true)
             .expect("missed");
-        assert!(conversation.outages().is_empty());
+        assert_eq!(conversation.outages(), Vec::<&_>::new());
         assert!(!conversation.ask_again(|_| false), "it holds nothing");
         assert!(conversation.ask_again(|_| true));
         assert!(!conversation.ask_again(|_| true), "once");

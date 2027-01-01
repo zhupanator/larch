@@ -233,13 +233,7 @@ pub fn look(
     }
     let mut stood =
         round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
-    if matches!(stood.stand, Stand::NoReviewer(_)) {
-        let all = round.given_up()?;
-        // Once the operator was asked, this is called again with the answer.
-        if all.iter().any(|it| !it.asked) {
-            stood.stand = Stand::Refused(question(&round.what(), &all));
-        }
-    }
+    stood.stand = round.or_refused(stood.stand)?;
     lines.extend(said);
     if let Some(request) = &stood.request {
         lines.extend(request.lines(args, &inputs));
@@ -332,6 +326,20 @@ impl<'a> Round<'a> {
     /// Whether the work of `call` holds the review. It goes on without a proposer.
     fn holds(&self, call: &CallId) -> bool {
         call.stands_for.is_some() || self.panel.substitute(&call.reviewer).is_some()
+    }
+
+    /// `stand`, or the question for the operator where nobody reviews since every answer
+    /// was refused. Once it was asked, this is called again with the answer.
+    fn or_refused(&self, stand: Stand) -> Result<Stand, String> {
+        if !matches!(stand, Stand::NoReviewer(_)) {
+            return Ok(stand);
+        }
+        let all = self.given_up()?;
+        Ok(if all.iter().any(|it| !it.asked) {
+            Stand::Refused(question(&self.what(), &all))
+        } else {
+            stand
+        })
     }
 
     /// The work that was given up, since every answer to it was refused.

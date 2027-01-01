@@ -2391,7 +2391,7 @@ fn red_launch(root: &str, project: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, for /implement-epic, with --repo {project} on each red-main command, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
         ),
         ..Launch::default()
     }

@@ -422,7 +422,8 @@ mod call_forms_tests {
             let (name, more) = open.split_once(end).expect("a placeholder");
             out.push_str(before);
             out.push_str(&match name {
-                "<n" | "{{session" | "{{protocol" | "{{limit" => "2".to_owned(),
+                "<n" | "{{session" | "{{protocol" => "2".to_owned(),
+                "{{limit_option" => " --limit 2".to_owned(),
                 name if name.ends_with("commit") => "a".repeat(40),
                 _ => "word".to_owned(),
             });

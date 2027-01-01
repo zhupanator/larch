@@ -1271,7 +1271,7 @@ mod repair_children_tests {
     #[test]
     fn a_limit_beside_an_uncertain_filing_keeps_the_rest_together() {
         for kind in KINDS {
-            let rounds = Rounds::new(kind, some(1, 4, &[]), Vec::new());
+            let rounds = Rounds::new(kind, some(1, 5, &[]), Vec::new());
             let n = names(kind);
             let own = |number: u32, file: &str| {
                 group(&format!("{number} in {}", n.app), 1, &[number], &[file])
@@ -1281,6 +1281,7 @@ mod repair_children_tests {
                 own(2, "changes: b.rs"),
                 own(3, "changes: c.rs"),
                 own(4, "changes: c.rs"),
+                own(5, "changes: d.rs"),
             ];
             let forge = &rounds.epic.world.forge;
             {
@@ -1290,10 +1291,10 @@ mod repair_children_tests {
                 state.child_limit = Some(0);
             }
             rounds.answer(&all).expect_err("the first isn't known");
-            assert_eq!(rounds.created().len(), 1, "the second alone");
+            assert_eq!(rounds.created().len(), 2, "the second and the fifth");
             let (next, _) = rounds.next().expect("next");
             assert_eq!(next, Next::Wait);
-            assert_eq!(rounds.created().len(), 1);
+            assert_eq!(rounds.created().len(), 2);
             fs::remove_file(rounds.pending(1)).expect("never made");
             let (next, _) = rounds.next().expect("next");
             assert!(matches!(next, Next::Group(_)), "{next:?}");
@@ -1301,7 +1302,7 @@ mod repair_children_tests {
             let all = [own(1, "changes: a.rs"), rest];
             assert_eq!(rounds.answer(&all).expect("filed").0, Next::Filed);
             assert_eq!(rounds.step(1, 3).name, rounds.step(1, 4).name);
-            assert_eq!(rounds.created().len(), 3);
+            assert_eq!(rounds.created().len(), 4);
         }
     }
 
@@ -1317,24 +1318,25 @@ mod repair_children_tests {
             rounds
                 .answer(&[group(&heading, 1, &[1], &same)])
                 .expect("used");
-            let (used, before) = (rounds.step(1, 1), rounds.table());
+            let used = rounds.step(1, 1);
             rounds.again(2, some(2, 1, &[]));
             let more = ["changes: a.rs", &format!("joins: {}", used.name)];
+            let forge = &rounds.epic.world.forge;
+            // The comment lands, and its answer is lost.
+            (forge.state().lost_answers).insert("post_comment".to_owned());
             rounds
                 .answer(&[group(&heading, 2, &[1], &more)])
-                .expect("joined");
-            let comments = || {
-                rounds.epic.world.forge.state().issues[&there]
-                    .comments
-                    .len()
-            };
-            assert_eq!(rounds.step(2, 1).name, used.name);
-            assert_eq!((rounds.body(&used).as_str(), comments()), ("text", 2));
-            rounds.epic.world.run.save_table(&before).expect("table");
+                .expect_err("nobody knows");
+            forge.state().lost_answers.clear();
+            assert_eq!(repaired_by(&rounds.step(1, 1)).len(), 1);
             rounds.forget();
             assert_eq!(rounds.next().expect("next").0, Next::Filed);
             assert_eq!(rounds.step(2, 1).name, used.name);
-            assert_eq!((rounds.created().len(), comments()), (0, 2));
+            assert_eq!(rounds.body(&used), "text");
+            let comments = forge.state().issues[&there].comments.clone();
+            assert_eq!((rounds.created().len(), comments.len()), (0, 2));
+            let added = &comments[1].body;
+            assert!(added.starts_with("Findings to repair: 2\n"), "{added}");
         }
     }
 

@@ -881,12 +881,17 @@ impl<'a> Work<'a> {
                 let rest = ordered[at..].iter().map(|it| it.group);
                 let left: Vec<&Group> = rest.filter(|it| is_new(it)).collect();
                 let critical = |it: &Group| it.findings.iter().any(|one| self.is_critical(one));
-                if !combinable(&left, critical).is_empty() {
+                let pairs = combinable(&left, critical);
+                if begun.is_empty() && !pairs.is_empty() {
                     regroups = true;
-                    if begun.is_empty() {
-                        break;
-                    }
-                    // The groups stay as they are while an issue of theirs may still come.
+                    break;
+                }
+                // The groups stay as they are while an issue of theirs may still come.
+                if pairs
+                    .iter()
+                    .any(|(one, other)| [*one, *other].contains(&group.number))
+                {
+                    regroups = true;
                     held.insert(group.number);
                     continue;
                 }
@@ -1287,7 +1292,7 @@ impl<'a> Work<'a> {
             };
             Some(text)
         } else {
-            Some(repaired.comment()?)
+            Some(repaired.added_comment(all.len())?)
         };
         room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
         if let Some(text) = text {

@@ -655,6 +655,15 @@ impl Repaired<'_> {
         ))
     }
 
+    /// As [`Self::comment`], on the issue of an unstarted child, which then has `count`
+    /// findings.
+    ///
+    /// # Errors
+    /// A text whose secrets can't be taken out.
+    pub fn added_comment(&self, count: usize) -> Result<String, String> {
+        Ok(format!("{COUNT}{count}\n\n{}", self.comment()?))
+    }
+
     /// The findings in at most `room` bytes, where they lie, what shows their
     /// repair, and the marker.
     fn told(&self, room: usize) -> Result<String, String> {

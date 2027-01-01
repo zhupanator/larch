@@ -122,7 +122,10 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
     let repair = arguments.repair.as_deref();
     let reviewed = sessions.reviewed(&token);
     let number = arguments.change;
-    if sessions.serves(&token, repair)? && !(reviewed.agreed && reviewed.change == number) {
+    if !sessions.serves(&token, repair)? {
+        return Ok(landed(&Landing::NotMine));
+    }
+    if !(reviewed.agreed && reviewed.change == number) {
         return Ok("RED_MAIN_LAND=unreviewed\n".to_owned());
     }
     let begin = Instant::now();

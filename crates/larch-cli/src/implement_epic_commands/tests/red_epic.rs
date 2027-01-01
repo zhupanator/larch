@@ -31,7 +31,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         },
         red_main::{
             checks::{judge, of_pipeline},
-            claim::{Claim, ClaimWrite, Repair, Seen, StoredClaim},
+            claim::{Change, Claim, ClaimWrite, Repair, Seen, StoredClaim},
             enter::{
                 ChangeNow, Checked, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
                 Retry,
@@ -77,6 +77,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         meanwhile: Option<Box<dyn FnOnce() + Send>>,
         /// The head of the repair's open pull request.
         change: Option<String>,
+        /// The merge queue has it.
+        is_queued: bool,
     }
 
     /// A forge that answers `red-main` about it.
@@ -228,7 +230,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         }
 
         fn change(&self, _: u64) -> RunFuture<'_, ChangeNow> {
-            done(ChangeNow::Closed)
+            let head = self.state(|own| own.change.clone().filter(|_| own.is_queued));
+            done(head.map_or(ChangeNow::Closed, |head| ChangeNow::Open { head }))
         }
 
         fn contains<'a>(&'a self, commit: &'a str, contained: &'a str) -> RunFuture<'a, bool> {
@@ -317,7 +320,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                     branch: claim.branch().expect("a branch"),
                     is_ours: true,
                     is_draft: false,
-                    is_queued: false,
+                    is_queued: own.is_queued,
                     obstacle: None,
                     checks: Checks::Passed,
                 }
@@ -622,7 +625,21 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             whole.host.call_at(&pace, &[]).expect("session").lines
         };
         assert_eq!(at(50)[0], "action wait -");
-        let lines = at(61);
+        // The merge that it asked for decides first. Until then it keeps the repair.
+        branch.state(|own| {
+            let mut claim = before.clone();
+            let head = commit(900);
+            claim.repair = Repair::Submitted {
+                change: Change { number: 5, head },
+            };
+            own.stores(&claim.render().expect("a record"));
+            (own.change, own.is_queued) = (Some(commit(900)), true);
+        });
+        assert_eq!(at(61)[0], "action wait -");
+        assert_eq!(claim().generation, before.generation);
+        assert!(having(&first).is_file());
+        branch.state(|own| own.is_queued = false);
+        let lines = at(62);
         assert_eq!(lines[0], "action start @red-main.2", "{lines:?}");
         let again = format!("{described} 2");
         assert!(lines.contains(&format!("description {again}")));
@@ -665,7 +682,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         whole.host.agent("id-2", &again, Says::Working);
         let words = ["--started", "@red-main.2", "--agent", "id-2"];
         assert_eq!(whole.host.after(&words), "wait -");
-        whole.waits.set(whole.waits.get() + 3);
+        whole.waits.set(whole.waits.get() + 4);
         branch.repaired();
         whole.host.agent("id-2", &again, Says::Ended);
         *whole.halts.borrow_mut() = Box::new(|_| false);
@@ -704,6 +721,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let pace = Pace::fake(Host::now() + 61 * 60);
         let lines = whole.host.call_at(&pace, &[]).expect("session").lines;
         assert_eq!(lines[0], "action start @red-main.1", "{lines:?}");
+        let again = format!("description {described} 2");
+        assert!(lines.contains(&again), "{lines:?}");
         let first = requests_of(&before).expect("the repairs").remove(0);
         assert!(!first.is_open());
     }

@@ -48,6 +48,8 @@ use std::{
 
 /// The attempts of runs that this machine has dealt with.
 const REPORTED_FILE: &str = "reported.json";
+/// Stands for the agent of a repair while it was taken from one and no other has it.
+const NOBODY: &str = "-";
 /// Between two looks of a wait.
 const WAIT_SECONDS: u64 = 60;
 /// The most failures that the answer names.
@@ -201,13 +203,15 @@ pub fn replace_agent_for_epic(
         now: jiff::Timestamp::now().as_second(),
         waited: 0,
     };
+    // First: it never gets to know the new branch, also after a stop in between.
+    sessions.give_to(&token, NOBODY)?;
     let is_done = place.ask(own.now, async |forge| {
         replace_agent(forge, forge, own).await
-    })?;
-    if is_done {
-        sessions.take_from(&token, repair)?;
+    });
+    if is_done != Ok(true) {
+        sessions.give_to(&token, repair)?;
     }
-    Ok(is_done)
+    is_done
 }
 
 /// Whether the emergency issue `number` of `project` is open.
@@ -246,7 +250,12 @@ pub fn issues(entered: &Entered) -> Vec<String> {
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     let place = Place::of(arguments.repo.as_deref())?;
     let (sessions, token) = Sessions::open(&place)?;
-    if !sessions.serves(&token, arguments.repair.as_deref())? {
+    let repair = arguments.repair.as_deref();
+    // The agent that lost the repair asks for `/implement-epic`.
+    if repair.is_none() && !matches!(arguments.skill, SkillArgument::ImplementEpic) {
+        sessions.take_from(&token, NOBODY)?;
+    }
+    if !sessions.serves(&token, repair)? {
         return Ok(Entered::new(Entry::Claimed, None, None));
     }
     enter_at(&place, arguments.skill, arguments.may_merge)
@@ -595,7 +604,7 @@ fn make_private(directory: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sessions, answer, live, wait};
+    use super::{NOBODY, Sessions, answer, live, wait};
     use larch_core::red_main::{
         claim::{Seen, short_hash},
         enter::{Entered, Entry},
@@ -634,6 +643,27 @@ mod tests {
         sessions.clean(one, None);
         assert!(!file.exists() && sessions.directory.join(token).exists());
         assert_eq!((live(one, ""), live(one, "0")), (None, None));
+    }
+
+    #[test]
+    fn one_agent_at_most_has_the_repair() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("r"),
+        };
+        let who = [None, Some("1-5"), Some("2-9")];
+        let served = || who.map(|own| sessions.serves("t", own).expect("read"));
+        assert_eq!(served(), [true, false, false]);
+        sessions.give_to("t", "1-5").expect("given");
+        assert_eq!(served(), [false, true, false]);
+        sessions.give_to("t", NOBODY).expect("taken");
+        assert_eq!(served(), [false; 3]);
+        sessions.give_to("t", "2-9").expect("given");
+        // The end of the first takes nothing from the second.
+        sessions.take_from("t", "1-5").expect("no change");
+        assert_eq!(served(), [false, false, true]);
+        sessions.take_from("t", "2-9").expect("taken");
+        assert_eq!(served(), [true, false, false]);
     }
 
     #[test]

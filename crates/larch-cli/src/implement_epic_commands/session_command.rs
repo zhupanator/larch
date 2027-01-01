@@ -900,8 +900,7 @@ impl Driver<'_> {
     /// agent hands nothing back, so its end is all of its result.
     fn repairs(&self, evidence: &Evidence, view: &mut View) -> Result<(), String> {
         // `start-run` may have made another run of this session since.
-        let runs = recovering::own_runs_before(self.run)?;
-        let mut dirs: Vec<PathBuf> = runs.iter().map(|dir| dir.join("red-main")).collect();
+        let mut dirs = self.red_dirs_before()?;
         dirs.push(self.dir(RED));
         let mut known = Vec::new();
         for dir in &dirs {
@@ -967,6 +966,21 @@ impl Driver<'_> {
             view.red.push(project);
         }
         Ok(())
+    }
+
+    /// The directories of the repairs in this session's runs before this one.
+    fn red_dirs_before(&self) -> Result<Vec<PathBuf>, String> {
+        let runs = recovering::own_runs_before(self.run)?.into_iter();
+        Ok(runs.map(|dir| dir.join("red-main")).collect())
+    }
+
+    /// Hand `request` to the host, whose agent alone has the repair from now on.
+    fn begin_repair(&self, request: &Request) -> Act {
+        let project = red_project(request);
+        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+            Ok(()) => self.begin_act(request),
+            Err(why) => Act::judge("red-main", &why),
+        }
     }
 
     fn is_gitlab(&self) -> bool {
@@ -1924,7 +1938,7 @@ impl Driver<'_> {
                     self.unlaunch(&dir, request, How::Withdrawn, why)?;
                     continue;
                 }
-                view.acts.push(self.begin_act(request));
+                view.acts.push(self.begin_repair(request));
             }
             held.push(key);
         }
@@ -1963,16 +1977,18 @@ impl Driver<'_> {
                 evidence: vec![project.to_owned(), issues.to_owned()],
                 head: None,
             }];
-            let earlier = requests.iter().map(red_project);
-            let earlier = earlier
-                .filter(|of| of.eq_ignore_ascii_case(project))
-                .count();
+            // No two of the session's agents have one description.
+            let mut earlier = requests.iter().map(red_project).collect::<Vec<_>>();
+            for dir in self.red_dirs_before()? {
+                earlier.extend(requests_of(&dir)?.iter().map(red_project));
+            }
+            earlier.retain(|of| of.eq_ignore_ascii_case(project));
+            let earlier = earlier.len();
             let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
             request.launch = Some(launch);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-            give_to_agent(project, self.is_gitlab(), &repair_id(&request))?;
             save(&dir, &request)?;
-            view.acts.push(self.begin_act(&request));
+            view.acts.push(self.begin_repair(&request));
             requests.push(request);
         }
         if lines

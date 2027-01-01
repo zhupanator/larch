@@ -14,9 +14,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     bindings,
     clone::Git,
-    epic_check, epic_resolution,
-    epic_snapshot::{self, TREES},
-    grand_findings, one_owner,
+    epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
     outage::Waiting,
     programs::handed_on,
     progress, read_file, read_optional_file, relocating,
@@ -192,7 +190,9 @@ pub(super) fn name_of(run: &Run) -> String {
 }
 
 /// Keep where the work `of` stands: the session command asks the driver what is
-/// open in it. The lines for the session stay from one to the next.
+/// open in it. The lines for the session stay from one to the next. A question holds for
+/// this run alone: another one has the code that it is about checked out first, and the
+/// work asks it again from its records.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
@@ -204,6 +204,9 @@ pub(super) fn keep(run: &Run, dir: &Path, of: &str, mut now: Standing) -> Result
         }
     }
     now.lines = lines;
+    if !now.questions.is_empty() {
+        now = now.within(&name_of(run));
+    }
     write_atomic(&dir.join(stand_file(of)), &now.render()?)
 }
 
@@ -316,6 +319,7 @@ fn with_review<T>(
     let root = folder.join(REVIEWS);
     act(&Review {
         folder: &folder,
+        trees: &epic_snapshot::trees(run, &epic_snapshot::cycle_dir(run, cycle)),
         snapshot: &snapshot,
         id: &id,
         round,
@@ -386,10 +390,14 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
             let shown = shown.map(|(of, asked)| answered_line(of, &asked) + "\n");
             let told = format!("{}\n{}", request.name(), shown.collect::<String>());
             write_atomic(&dir.join(TOLD), &told)?;
-            lines.extend(open.iter().filter_map(asked_in).map(|(of, asked)| {
+            for (of, asked) in open.iter().filter_map(asked_in) {
                 let file = epic_snapshot::folder(&run).join(&asked.file);
-                format!("ask {of}/{} {}", asked.name, file.display())
-            }));
+                lines.push(format!("ask {of}/{} {}", asked.name, file.display()));
+                if let Some(unit @ (Unit::Repairs { .. } | Unit::Closing { .. })) = parse_unit(of) {
+                    let code = epic_check::code(&run, &unit);
+                    lines.push(format!("code {of}/{} {}", asked.name, code.display()));
+                }
+            }
             return Ok(Outcome::ok(lines));
         }
         let over = || one_owner::session_over(&run, &requests);
@@ -984,8 +992,8 @@ fn called(
     tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
-    let trees = epic_snapshot::cycle_dir(run, of.0).join(TREES);
-    let trees = |_: &CallId| Ok(trees.clone());
+    let trees = review.trees;
+    let trees = |_: &CallId| Ok(trees.to_owned());
     with_calls(run, of, &trees, (begin, lost), |calls| {
         review.go_on(calls, &discover, tell)
     })

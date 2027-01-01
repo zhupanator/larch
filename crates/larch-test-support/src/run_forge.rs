@@ -356,6 +356,8 @@ pub struct FakeState {
     /// that project is refused as moved there, and so is a lift's read of its id.
     /// No other call is.
     pub moved_projects: BTreeMap<String, Moved>,
+    /// Each text that a comment or a description got, in order, also those written over since.
+    pub written: Vec<String>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
@@ -1172,6 +1174,7 @@ impl FakeRunForge {
         self.refuse_quick_action(&kept)?;
         let id = self.new_number().to_string();
         let mut state = self.state();
+        state.written.push(kept.clone());
         let comments = Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
         comments.push(Comment {
             id: id.clone(),
@@ -1515,6 +1518,7 @@ impl FakeRunForge {
         if lost == Some(LostWrite::Unapplied) {
             return Ok(());
         }
+        state.written.push(after.clone());
         let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
         issue.body = after;
         state.calls.push(format!("write-body {epic}"));
@@ -1896,6 +1900,7 @@ impl RunForge for FakeRunForge {
         boxed(self.check("edit_comment").and_then(|()| {
             let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
             let mut state = self.state();
+            state.written.push(kept.clone());
             let comments =
                 Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
             let comment = comments

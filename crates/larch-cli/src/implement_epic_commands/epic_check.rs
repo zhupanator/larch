@@ -14,7 +14,7 @@ use super::{
         post, questions, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
-    epic_snapshot::{self, TREES, clones, left_by, mapped, messages, named_by, tree},
+    epic_snapshot::{self, clones, left_by, mapped, messages, named_by, tree, trees},
     fell_short,
     landed::{self, in_git},
     lift_carry::{Bare, BareGit},
@@ -114,6 +114,12 @@ pub(super) struct Frozen {
     pub moves: usize,
 }
 
+/// Where the trees that the check `unit` reads are checked out.
+pub(super) fn code(run: &Run, unit: &Unit) -> PathBuf {
+    let own = epic_snapshot::folder(run).join(unit_name(unit));
+    trees(run, &own.join(FROZEN))
+}
+
 fn kept(dir: &Path) -> Result<Option<Kept>, String> {
     let path = dir.join(PINNED);
     let text = read_optional_text(&path)?;
@@ -151,17 +157,18 @@ pub(super) async fn freeze(
     let since = since.ok_or("the run lost a change of name")?;
     let projects = kept.targets.iter().map(|it| it.pinned.project.as_str());
     let clones = clones(forge, projects, since).await;
+    let trees = trees(run, dir);
     let changes = in_git(|| {
         let all = kept.targets.iter().map(|it| {
-            tree(dir, &it.pinned, &clones)?;
-            changed(dir, it)
+            tree(&trees, &it.pinned, &clones)?;
+            changed(&trees, it)
         });
         all.collect::<Result<Vec<_>, _>>()
     })?;
     Ok(Frozen {
         revisions: revisions(&changes),
         changes,
-        trees: dir.join(TREES),
+        trees,
         moves: kept.moves,
     })
 }
@@ -204,7 +211,7 @@ pub(super) async fn had_landed(
             if project != Some(now.as_str()) {
                 continue;
             }
-            let bare = tree(dir, pinned, &clones)?;
+            let bare = tree(&trees(run, dir), pinned, &clones)?;
             let commit = (bare.read(commit)).ok_or_else(|| {
                 format!("the commit {commit} of {} can't be read", change.reference)
             })?;
@@ -244,15 +251,15 @@ async fn targets(
     Ok(all)
 }
 
-/// What changed in the branch `of` since it was read before, by its tree in `dir`.
-fn changed(dir: &Path, of: &Target) -> Result<PrChange, String> {
+/// What changed in the branch `of` since it was read before, by its tree in `trees`.
+fn changed(trees: &Path, of: &Target) -> Result<PrChange, String> {
     let now = of.pinned.revision();
     let reviewed = Revision {
         head: of.reviewed.clone(),
         ..now.clone()
     };
     let runner = programs();
-    let clone = ReviewClone::new(&dir.join(TREES).join(&now.of), &runner);
+    let clone = ReviewClone::new(&trees.join(&now.of), &runner);
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     runtime.block_on(since(&clone, (&reviewed, &now), &[]))
 }

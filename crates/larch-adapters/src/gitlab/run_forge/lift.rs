@@ -651,7 +651,7 @@ mod tests {
         let project: u64 = number.parse().ok()?;
         let issue = |iid: u64, title: &str| {
             json!({"id": iid, "iid": iid, "project_id": project, "title": title, "state": "opened",
-                "description": "text\n\\/close <REDACTED-TOKEN>",
+                "labels": [], "description": "text\n\\/close <REDACTED-TOKEN>",
                 "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}")})
         };
         let answered = match (request.method.as_str(), rest) {

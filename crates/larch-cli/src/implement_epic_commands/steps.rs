@@ -22,7 +22,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
-    elsewhere,
+    elsewhere, ended_by_word,
     forge::{ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
@@ -31,10 +31,10 @@ use larch_core::implement_epic::{
         recording::{RecordLine, digest},
     },
     limit,
-    operator_answers::{answerable, says_accept_unread},
+    operator_answers::{answerable, says_accept_unread, says_end_step},
     ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
     protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
-    split::{marked, split_issue_marker},
+    split::{self, marked, split_issue_marker},
     step_panel,
     sync::NotChild,
     table::{
@@ -324,6 +324,12 @@ pub async fn post_comment_once(
 
 pub fn step(args: &StepArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if let Some(answer) = &args.answer {
+        if args.operation != "done" {
+            return Err(format!("{}: --answer is of `done`", args.operation));
+        }
+        return super::ending_by_word::end(&run, &args.step, answer, &Pace::real());
+    }
     let op = Op::parse_for(&args.operation, args.argument.as_deref(), run.protocol()?)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
@@ -567,20 +573,22 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
     run.save_lists(&lists)?;
     drop(lock);
     let mut lines = vec![format!("step {name} {}", StepState::Done)];
-    lines.extend(done_child(forge, name, why, effect).await?);
+    let text = format!(
+        "Step {name} is done with no PR or review of its own: its Done-when holds with no change to make. {why}"
+    );
+    lines.extend(publish_done(forge, &text, effect).await?);
     Ok(Outcome::ok(lines))
 }
 
-/// The child issue of a step moved `done` with no PR: its status, its
+/// The child issue of a step moved `done` with no PR: its status, `text` as its
 /// comment unless posted already, and its close once every step sharing it
 /// is finished.
 ///
 /// # Errors
 /// Fails on a forge error posting the comment.
-async fn done_child(
+pub(super) async fn publish_done(
     forge: &dyn RunForge,
-    name: &str,
-    why: &str,
+    text: &str,
     effect: Effect,
 ) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
@@ -590,9 +598,7 @@ async fn done_child(
     if !status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
     }
-    let text = format!(
-        "Step {name} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
-    );
+    let text = format!("{text} (/implement-epic)");
     post_comment_once(forge, &issue, &text).await?;
     if status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
@@ -1095,7 +1101,7 @@ fn filled(
 /// The values every brief template may use, for `step` as [`at_current_heads`]
 /// gives it, `now`, each path as the run's protocol has it.
 fn builtins(
-    run: &Run,
+    (run, table): (&Run, &StateTable),
     (step, now): (&Step, &Step),
     dir: &Path,
     description: &str,
@@ -1106,11 +1112,8 @@ fn builtins(
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
-    let note = if step.note.is_empty() {
-        "-"
-    } else {
-        &step.note
-    };
+    let note = split::told(table, step, &step.note);
+    let note = if note.is_empty() { "-" } else { &note };
     Ok([
         ("step", step.name.clone()),
         ("epic", run.epic()),
@@ -1147,7 +1150,7 @@ fn builtins(
             "note_line",
             format!(
                 "**The step's note**: {}{context_line}",
-                brief::note_text(note)
+                brief::note_text(&withheld_words::told_note(note))
             ),
         ),
         ("context_line", context_line),
@@ -1255,7 +1258,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = args.number.filter(|_| role.is_worker()).unwrap_or(next);
     let builtins = builtins(
-        run,
+        (run, &table),
         (step, &at_current_heads(run, step, &dir, role, &values)?),
         &dir,
         &description,
@@ -2737,8 +2740,8 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     )
 }
 
-/// Hold the question `row` to what `settle-merged` does with it (#10275):
-/// `accepts` says that its recorded answer accepts the merge. Whether it does.
+/// Hold the question `row` to what `settle-merged` does with it (#10275), or `step
+/// done` (#10700). Whether its recorded `answer` accepts the merge, or ends the step.
 ///
 /// # Errors
 /// Refuses it once its answer ended the step, whether or not this loop has the
@@ -2747,14 +2750,31 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
 fn keep_acceptance(
     run: &Run,
     row: &WaitingRow,
-    accepts: bool,
+    answer: Option<&str>,
     withdrawn: Option<&str>,
 ) -> Result<bool, String> {
     let reference = &row.reference;
-    let Some(step) = unreviewed::asked(row) else {
-        return Ok(false);
-    };
     let table = run.table()?;
+    let Some(step) = unreviewed::asked(row) else {
+        let Some(step) = ended_by_word::asked(row) else {
+            return Ok(false);
+        };
+        let ends = answer.is_some_and(says_end_step);
+        let ended = table.get(step).and_then(ended_by_word::of);
+        let has_ended = ended.is_some_and(|it| it.question == *reference);
+        if has_ended || ends && withdrawn.is_none_or(|why| why.trim().is_empty()) {
+            return Err(format!(
+                "waiting-settle: {reference} ends {step}: `step done {step} --answer {reference}` settles it{}",
+                if has_ended {
+                    ""
+                } else {
+                    ", or --withdrawn <why> takes the question back"
+                }
+            ));
+        }
+        return Ok(ends);
+    };
+    let accepts = answer.is_some_and(says_accept_unread);
     let ended = table.get(step).is_some_and(|step| {
         let mut entries = unreviewed::of(step);
         entries.any(|entry| entry.question == *reference)
@@ -2859,8 +2879,7 @@ fn settle_after(
                 "waiting-settle: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
-        let accepts = answer.is_some_and(says_accept_unread);
-        let accepted = keep_acceptance(run, &row, accepts, withdrawn)?;
+        let accepted = keep_acceptance(run, &row, answer, withdrawn)?;
         if accepted {
             super::operator_answers::mark_withdrawn(run, &row)?;
         }
@@ -2875,7 +2894,7 @@ fn settle_after(
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted) {
-            let text = format!("{reference} withdrawn: {}", one_line(why));
+            let text = waiting::withdrawn(reference, &one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {
                 step,

@@ -23,8 +23,8 @@ use larch_core::{
     IssueMutationSnapshot, ProcessCancellation, VerifiedIssueMutation,
     gitlab::{
         GitLabError, GitLabErrorKind, GitLabLabelId, GitLabLifecycle, GitLabLifecycleConfig,
-        GitLabNamespacePath, GitLabWorkItem, GitLabWorkItemState, GitLabWorkItemUpdate,
-        select_status, unfenced_quick_action_line,
+        GitLabNamespacePath, GitLabWorkItem, GitLabWorkItemUpdate, select_status,
+        unfenced_quick_action_line,
     },
     has_designed_prefix, has_managed_prefix, mutation_postcondition, mutation_would_change,
     redact_issue_mutation_request, same_mutation_identity, snapshot_is_strictly_newer,
@@ -84,7 +84,8 @@ impl<'client> GitLabIssueMutationOwner<'client> {
     ///
     /// # Errors
     ///
-    /// Returns `read-failed`, `invalid-read-back`, or `invalid-lifecycle`.
+    /// Returns `read-failed`, `invalid-read-back`, or `invalid-lifecycle`. Labels that
+    /// can't be read in full are an invalid read-back.
     pub async fn read_lifecycle(
         &self,
         namespace: &GitLabNamespacePath,
@@ -92,6 +93,12 @@ impl<'client> GitLabIssueMutationOwner<'client> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabLifecycle, IssueMutationError> {
         let (_, item) = self.read(namespace, iid, cancellation).await?;
+        // Without a status the labels name the lifecycle: labels that GitLab gave in
+        // part, or not at all, name none (#10703).
+        let unread = item.labels.is_none() || item.evidence_gap.is_some();
+        if !item.has_status_widget && unread {
+            return Err(IssueMutationError::new("invalid-read-back"));
+        }
         self.lifecycle_of(&item)
     }
 
@@ -291,12 +298,10 @@ impl<'client> GitLabIssueMutationOwner<'client> {
             .work_item(namespace, iid, cancellation)
             .await
             .map_err(|error| gitlab_error("read-failed", &error))?;
-        let state = match item.state {
-            GitLabWorkItemState::Open => GitHubIssueState::Open,
-            GitLabWorkItemState::Closed => GitHubIssueState::Closed,
-            GitLabWorkItemState::Other(_) => {
-                return Err(IssueMutationError::new("invalid-read-back"));
-            }
+        let state = match item.state.is_open() {
+            Some(true) => GitHubIssueState::Open,
+            Some(false) => GitHubIssueState::Closed,
+            None => return Err(IssueMutationError::new("invalid-read-back")),
         };
         let Some(body) = item.description.clone() else {
             return Err(IssueMutationError::new("invalid-read-back"));

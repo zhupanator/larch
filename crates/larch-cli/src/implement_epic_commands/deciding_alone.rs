@@ -10,7 +10,7 @@ use super::{
     Outcome, Run, SettleAloneArgs, Verb,
     account::INFRASTRUCTURE,
     binding::Pace,
-    checkpoint, holding, landing, ledger, outcomes, posting,
+    checkpoint, declined, holding, landing, ledger, outcomes, posting,
     recording::StateLock,
     recovering::{self, is_answered, loop_of},
     review_first::child_panel::SIGNED_OUT,
@@ -23,7 +23,7 @@ use super::{
 use crate::review_engine_commands::outages;
 use larch_adapters::account_health;
 use larch_core::implement_epic::{
-    authority, deciding, elsewhere,
+    authority, deciding, elsewhere, ended_by_word,
     lift::with_note,
     operator_answers, parse_utc, protocol, skill_step,
     sync::{is_any_closed_early_question, is_closed_early_question},
@@ -75,8 +75,16 @@ enum Way {
 }
 
 fn way(row: &WaitingRow) -> Way {
+    match way_of(row) {
+        // The operator can't read it either: the session finds out what it was about.
+        Way::Wall if withheld_words::is_unreadable(row) => Way::Judge,
+        way => way,
+    }
+}
+
+fn way_of(row: &WaitingRow) -> Way {
     let why = row.why.as_str();
-    // Words that this machine lacks can't be judged here.
+    // Nobody can tell what only a mark is left of: it may be one.
     if deciding::is_at_wall(why) || withheld_words::is_mark(why.trim()) {
         Way::Wall
     } else if skill_step::is_stop(why) {
@@ -87,6 +95,7 @@ fn way(row: &WaitingRow) -> Way {
     } else if operator_answers::asks_lift(why)
         || rule_change::is_question(why)
         || authority::is_question(why)
+        || ended_by_word::asked(row).is_some()
     {
         Way::Wall
     } else if posting::asks(why) {
@@ -112,20 +121,21 @@ fn is_pause(why: &str) -> bool {
         || authority::passes(why)
 }
 
-/// Whether the question `row` is the operator's.
+/// Whether the question `row` is the operator's: the session settles none of these. One
+/// without words it finds out about, and takes back.
 pub(super) fn is_wall(row: &WaitingRow) -> bool {
-    matches!(way(row), Way::Wall)
+    matches!(way_of(row), Way::Wall)
 }
 
 /// Whether `row`, a question or person row of `run`, waits for the operator: the run
 /// decides by itself what is no wall.
 pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
     row.kind != WaitingKind::Question
-        || is_wall(row)
+        || (is_wall(row) && !withheld_words::is_unreadable(row))
         || !run.protocol().is_ok_and(protocol::decides_alone)
 }
 
-/// The questions of `run` that are no wall, and that the operator hasn't answered.
+/// The questions of `run` that are no wall, or that nobody here can read, and that the operator hasn't answered.
 ///
 /// # Errors
 /// The list, or the record of the answers, can't be read: nobody knows then whether there
@@ -133,7 +143,9 @@ pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
 fn open(run: &Run) -> Result<Vec<WaitingRow>, String> {
     let mut rows = Vec::new();
     for row in run.waiting()? {
-        if row.kind == WaitingKind::Question && !is_wall(&row) && !is_answered(run, &row.reference)?
+        if row.kind == WaitingKind::Question
+            && (!is_wall(&row) || withheld_words::is_unreadable(&row))
+            && !is_answered(run, &row.reference)?
         {
             rows.push(row);
         }
@@ -142,7 +154,7 @@ fn open(run: &Run) -> Result<Vec<WaitingRow>, String> {
 }
 
 /// Keep `line` for the hand-back, once.
-fn tell(run: &Run, line: &str) -> Result<(), String> {
+pub(super) fn tell(run: &Run, line: &str) -> Result<(), String> {
     let (mut told, line) = (run.read_kept(ALONE)?, one_line(line));
     if told.lines().any(|had| had == line) {
         return Ok(());
@@ -215,7 +227,12 @@ pub(super) fn given_up(run: &Run) -> Result<Vec<(String, String)>, String> {
 
 /// Give up each of `steps` for `why`: a row holds it, and with it what depends on it. `of`
 /// names the question, where there is one.
-fn give_up_steps(run: &Run, steps: &[String], of: &str, why: &str) -> Result<(), String> {
+pub(super) fn give_up_steps(
+    run: &Run,
+    steps: &[String],
+    of: &str,
+    why: &str,
+) -> Result<(), String> {
     // Of several, the words can be of another one's project: each names them all.
     let why = if steps.len() > 1 {
         format!("{of} {why}")
@@ -234,7 +251,7 @@ fn give_up_steps(run: &Run, steps: &[String], of: &str, why: &str) -> Result<(),
 }
 
 /// Take the question `row` back, unless the operator has answered it.
-fn withdraw(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
+pub(super) fn withdraw(run: &Run, row: &WaitingRow, why: &str) -> Result<(), String> {
     withdraw_after(run, row, why, &|| Ok(()))
 }
 
@@ -546,7 +563,9 @@ pub(super) fn try_again(run: &Run, at_start: bool) -> Result<bool, String> {
     for row in run.waiting()? {
         let key = format!("{person}\t{when}\t{}\n", row.reference);
         let is_closed = deciding::given_up(&row).is_none_or(is_any_closed_early_question);
-        if is_closed || text.contains(&key) {
+        // The same session's host declines the same call again.
+        let is_declined = !at_start && deciding::is_declined_again(&row);
+        if is_closed || is_declined || text.contains(&key) {
             continue;
         }
         text.push_str(&key);
@@ -613,14 +632,17 @@ fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
 }
 
 /// Take `line` of `step`'s recorded result where it waits for what passes by itself, for
-/// a login, or for a post that nobody knows the end of, where a hold ended it, or where it is
-/// for the hand-back alone. Whether it is one.
+/// a login, for a declined call, or for a post that nobody knows the end of, where a hold
+/// ended it, or where it is for the hand-back alone. Whether it is one.
 ///
 /// # Errors
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     if landing::is_too_late(line) {
         return tell(run, line).map(|()| true);
+    }
+    if let Some(said) = line.strip_prefix("escalate declined ") {
+        return declined::of_owner(run, step, said).map(|()| true);
     }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
         if is_signed_out(why) {
@@ -734,7 +756,7 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
             if is_wall(&row) {
                 return Err(refused(format!(
                     "{reference} waits for the operator: {}",
-                    row.why
+                    withheld_words::told_why(&row)
                 )));
             }
             Some(row)

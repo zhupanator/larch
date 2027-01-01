@@ -227,11 +227,8 @@ fn unknown_state(what: &str, state: &str) -> Failure {
 /// Whether the work item `what` is open. A state that larch doesn't know is a failed
 /// read, never a closed item (#10690).
 fn is_open(state: &GitLabWorkItemState, what: &str) -> Result<bool, Failure> {
-    match state {
-        GitLabWorkItemState::Open => Ok(true),
-        GitLabWorkItemState::Closed => Ok(false),
-        GitLabWorkItemState::Other(state) => Err(unknown_state(what, state)),
-    }
+    let open = state.is_open();
+    open.ok_or_else(|| unknown_state(what, state.as_wire()))
 }
 
 /// [`is_open`] of an issue as REST gives it.

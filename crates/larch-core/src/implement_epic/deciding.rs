@@ -30,6 +30,8 @@ pub(super) const ENTRY: &str = "decided alone ";
 pub const GIVEN_UP: &str = "given up: ";
 /// How a question begins that waits for what passes by itself.
 const PASSES: &str = "Passes by itself, no answer needed: ";
+/// How a question begins about a call that the host, or a person, declined.
+const DECLINED: &str = "The host, or a person, declined the call ";
 /// How many characters of what was open a note keeps: they tell one decision from another.
 const ABOUT: usize = 160;
 /// The minutes that work waits for what passes by itself, one pause after another. The
@@ -61,6 +63,33 @@ pub fn is_at_wall(why: &str) -> bool {
     why.strip_prefix(WALL)
         .and_then(|rest| rest.split_once("): "))
         .is_some_and(|(wall, _)| WALLS.iter().any(|(name, _)| *name == wall))
+}
+
+/// The words of a question about the call `call`, which was declined for `what`. None of
+/// them is the host's or the operator's.
+#[must_use]
+pub fn declined_call(call: &str, what: &str) -> String {
+    format!(
+        "{DECLINED}`{call}` for {what}. Allow that call, or make it yourself, then answer: larch goes on from there"
+    )
+}
+
+/// Whether `why` is [`declined_call`]'s, at its wall.
+#[must_use]
+pub fn is_declined(why: &str) -> bool {
+    is_at_wall(why) && words(why).starts_with(DECLINED)
+}
+
+/// Why a step is given up whose owner's call `call` was declined in two sessions.
+#[must_use]
+pub fn declined_again(call: &str) -> String {
+    format!("{DECLINED}`{call}` of its owner in two sessions")
+}
+
+/// Whether `row` gives its step up for [`declined_again`].
+#[must_use]
+pub fn is_declined_again(row: &WaitingRow) -> bool {
+    given_up(row).is_some_and(|why| why.starts_with(DECLINED))
 }
 
 /// The words of a question that waits for what passes by itself.

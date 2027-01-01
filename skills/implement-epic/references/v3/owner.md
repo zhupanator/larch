@@ -145,7 +145,7 @@ end: handback
 ```
 
 - **`more`** says that you did what was due: with `next: first review` after your first push, `next: round <n> check` after an answer or a repair (`<n>` from the request's name), `next: implement <what is left>` when the change isn't whole.
-- **Other verdicts** are `already-done` and `escalate`, with a line `escalate: question <text>`, `escalate: rule <file>`, `escalate: infra <URL>` or `escalate: stuck <why>`. That you and a reviewer disagree is none of them: the discussion ends by itself. larch writes `agreed` and `merged`, with their counts, from its own records.
+- **Other verdicts** are `already-done` and `escalate`, with a line `escalate: question <text>`, `escalate: rule <file>`, `escalate: infra <URL>`, `escalate: stuck <why>` or, when the host declines a call that you can't do without, `escalate: declined <the tool or verb>: <why>`. Never try that call another way. That you and a reviewer disagree is none of them: the discussion ends by itself. larch writes `agreed` and `merged`, with their counts, from its own records.
 - **`left`** is what of the issue the pull requests don't do, never a check, CI run, review or landing. It gets a step of its own. It stands, shown in your requests, until another `left` replaces it; `none` takes it back. The account's `## left` doesn't count. **`found: <text>`** is for other work that you met.
 - **Leave out** every field that is as it should be, and all counts. Write `unknown` for a count you are asked for and can't tell.
 - The last line comes last. A cut file, or one for another request, changes nothing.

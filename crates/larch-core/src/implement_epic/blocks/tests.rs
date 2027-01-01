@@ -407,6 +407,20 @@ mod blocks_tests {
     }
 
     #[test]
+    fn the_session_that_was_at_work_is_the_last_that_had_started() {
+        let keys = ["20260104T000000Z-b", "zzzz", "20260102T030405Z-a"].map(str::to_owned);
+        assert_eq!(session_at(&keys, "2026-01-02T03:04:04Z"), None);
+        assert_eq!(
+            session_at(&keys, "2026-01-02T03:04:05Z"),
+            Some("20260102T030405Z-a")
+        );
+        assert_eq!(
+            session_at(&keys, "2026-01-05T00:00:00Z"),
+            Some("20260104T000000Z-b")
+        );
+    }
+
+    #[test]
     fn protocol_two_summary_lists_repos_and_issues_past_the_child_limit() {
         let repos = ["https://x/o/a".to_owned(), "https://x/o/b".to_owned()];
         let issue = ["https://x/o/a/issues/9".to_owned()];

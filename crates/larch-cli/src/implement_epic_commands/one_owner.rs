@@ -38,8 +38,10 @@ use larch_core::{
         protocol,
         requests::{Back, Cause, Due, How, Reason, Request, owner_of},
         settings::Settings,
+        split,
         table::{StateTable, Step, one_line},
         utc_now,
+        withheld_words::told_note,
     },
     read_optional_text,
 };
@@ -690,14 +692,21 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
         ..NoteKnown::default()
     });
     if due.iter().any(decided) {
-        lines.push(format!("step-note {}", one_line(&row.note)));
+        lines.push(format!(
+            "step-note {}",
+            told_note(&one_line(&split::told(&table, row, &row.note)))
+        ));
     } else if let Some(what) = changed(&had.known, &words) {
         // Why `advance` ended may have told it.
         let told = |one: &Due| one.evidence.iter().any(|it| it.ends_with(&what));
         if !due.iter().any(told) {
-            lines.push(format!("step-note changed: {what}"));
+            lines.push(format!("step-note changed: {}", told_note(&what)));
         }
     }
+    let binding = super::declined::binding(run)?;
+    lines.extend(binding.iter().map(|words| {
+        format!("note the operator's words bind you, and nothing public may have them: {words}")
+    }));
     let heads = now.mr.iter().zip(&now.head);
     lines.extend(heads.map(|(pr, head)| {
         let recorded = row.mr.iter().zip(&row.head).find(|(own, _)| *own == pr);

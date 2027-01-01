@@ -564,14 +564,12 @@ fn issue_reference(value: &Value) -> String {
 /// An issue that is neither open nor closed, as far as larch can tell: it is unread,
 /// never closed (#10690).
 fn is_open(value: &Value, reference: &str) -> Result<bool, Failure> {
-    match text(value, "state").as_str() {
-        "open" => Ok(true),
-        "closed" => Ok(false),
-        _ => Err(failure(
+    super::operations::issue_is_open(&text(value, "state")).ok_or_else(|| {
+        failure(
             FailureKind::Other,
             format!("the answer for the issue `{reference}` shows no known state"),
-        )),
-    }
+        )
+    })
 }
 
 /// Map one REST issue to the run's view.

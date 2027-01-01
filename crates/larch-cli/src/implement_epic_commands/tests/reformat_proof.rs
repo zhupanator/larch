@@ -477,6 +477,7 @@ mod reformat_proof_tests {
                     operation: "start".to_owned(),
                     step: "s1".to_owned(),
                     argument: None,
+                    answer: None,
                 }));
                 assert_eq!(row(&world).state, StepState::Doing);
             };

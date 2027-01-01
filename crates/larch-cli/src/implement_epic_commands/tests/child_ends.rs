@@ -250,6 +250,17 @@ mod child_ends_tests {
                 let done = "Mark each `word`, `report`, `late` and `failure` done";
                 assert!(shipped(name).contains(done));
             }
+            if name == "skill-step" {
+                // What each report has to say (#9558, behavior 10).
+                for fact in [
+                    "each failed attempt",
+                    "each workaround",
+                    "what its checks covered and what not",
+                    "what triggers a failure",
+                ] {
+                    assert!(shipped(name).contains(fact), "{fact}");
+                }
+            }
             let text = shipped(name).to_lowercase();
             for gone in [
                 " vote",

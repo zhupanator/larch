@@ -44,7 +44,7 @@ follow-up: <issue> <kind>
 The helper, `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic reports --step-dir {{step_dir}}`, prints tab-separated lines:
 
 - With no other flag, it adds each new report to `reports.md` (`gathered <target>`), then prints `reported`.
-- `--wait <targets>` (comma-separated, or `none`) gathers for up to 150 s. It ends `reported` once each named target has a report, or `waiting <targets>`: run it again.
+- `--wait <targets>` (comma-separated, or `none`) gathers for up to 150 s. It ends `reported` once each named target has a report, or `waiting <targets>`: run it again. After two silent hours it records `no-report <target>` itself: list `<target>: no report` under the hand-back's `stopped`.
 - `--answered <target>`: run it before you answer a sub-agent that waits on you. It moves that report aside (`answered <target> <file or ->`), so the next wait takes only the sub-agent's next report.
 - `--relayed <target> --file <file>` records a report that came by message (`recorded <target>`), or `kept <target>` when the step has it already.
 
@@ -54,14 +54,7 @@ Run the skill to its final step. Gather after each sub-agent ends, and with `--w
 
 ## If you are a finish agent
 
-The step's first agent ended before the skill did. Finish from {{step_dir}} and the skill's run directory. Run `reports --wait <targets>` until it prints `reported`. Each `waiting` line also goes into `{{step_dir}}/waits.log`. Once 48 of those lines name a target (about two hours), write `{{step_dir}}/no-report.md` with a heredoc:
-
-```text
-target: <name>
-state: stopped: no report
-```
-
-Record it with `reports --relayed <name> --file {{step_dir}}/no-report.md`, and list `<name>: no report` under the hand-back's `stopped`.
+The step's first agent ended before the skill did. Finish from {{step_dir}} and the skill's run directory. Run `reports --wait <targets>` until it prints `reported`.
 
 ## Hand-back
 

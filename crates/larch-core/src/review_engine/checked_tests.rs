@@ -2,7 +2,7 @@
 mod review_engine_checked_tests {
     use super::super::{
         call::{CallId, Duty},
-        checked::{Checked, form, read_answer},
+        checked::{Checked, Reach, form, read_answer, smaller},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
         conversation::{Began, Conversation, End, Launch, Launched, RunsOn, Terms},
         evidence::Texts,
@@ -115,6 +115,75 @@ mod review_engine_checked_tests {
         let (repairs, named) = repairs();
         read_answer(&call(), (&repairs, &named), &revisions(), &answer(body))
             .map_err(|fault| fault.to_string())
+    }
+
+    /// [`check`] of the repairs of `cycle` in an epic's review.
+    fn check_in(cycle: u8, body: &str) -> Result<Checked, String> {
+        let (mut repairs, _) = repairs();
+        repairs.place.unit = Unit::Repairs {
+            cycle,
+            check: "repairs".to_owned(),
+        };
+        let named = RecordRef::of(&repairs, &write(&repairs).expect("written"));
+        let call = CallId {
+            place: repairs.place.clone(),
+            ..call()
+        };
+        let asks = form(&repairs, &revisions()).contains("\nchange: ");
+        assert_eq!(asks, cycle > 1);
+        read_answer(&call, (&repairs, &named), &revisions(), &answer(body))
+            .map_err(|fault| fault.to_string())
+    }
+
+    /// #10655: once no search of the epic follows, a new claim says which change brings
+    /// it or why it is ultra-serious. A smaller one is named, and no judge gets it.
+    #[test]
+    fn a_claim_beside_the_repairs_is_ultra_serious_or_only_named() {
+        let of = |reach: &str| {
+            format!(
+                "## 7b-2. done: refused\n## 7b-1. done: refused\n## new 1. the lock stays\nat: src/a.rs:20\n{reach}After a cut it stays.\nAssumption: none\nRepair: free it\nnew: 1"
+            )
+        };
+        let reach = |line: &str| check_in(2, &of(line)).map(|it| it.raised[0].reach.clone());
+        assert_eq!(
+            reach("change: src/a.rs:9\n"),
+            Ok(Some(Reach::Change("src/a.rs:9".to_owned())))
+        );
+        let data = "data: src/a.rs:20 drops the tail";
+        assert_eq!(
+            reach(&format!("beside: {data}\n")),
+            Ok(Some(Reach::Beside(data.to_owned())))
+        );
+        assert_eq!(reach("beside: smaller\n"), Ok(Some(Reach::Smaller)));
+        for (bad, why) in [
+            ("", "neither a `change:` nor a `beside:` line"),
+            ("change:\n", "names nothing"),
+            ("beside: data\n", "neither `smaller` nor"),
+            ("beside: speed: it is slow\n", "neither `smaller` nor"),
+            ("change: a.rs:1\nbeside: smaller\n", "says twice"),
+        ] {
+            let refused = reach(bad).expect_err(bad);
+            assert!(refused.contains(why), "{refused}");
+        }
+        // The check of the first cycle has a search behind it, and asks as before.
+        assert_eq!(check_in(1, &of("")).expect("read").raised[0].reach, None);
+
+        let claims = |line: &str| {
+            let checked = check_in(3, &of(line)).expect("read");
+            let all = checked.inventory(&[]).expect("claims").claims;
+            (
+                all.into_iter().map(|it| it.beside).collect::<Vec<_>>(),
+                smaller(&[checked]),
+            )
+        };
+        assert_eq!(claims("change: a.rs:9\n"), (vec![None], Vec::new()));
+        let beside = claims(&format!("beside: {data}\n"));
+        assert_eq!(beside, (vec![Some(data.to_owned())], Vec::new()));
+        let named = "src/a.rs:20: the lock stays: After a cut it stays.";
+        assert_eq!(
+            claims("beside: smaller\n"),
+            (Vec::new(), vec![named.to_owned()])
+        );
     }
 
     const SPLIT: &str = "\
@@ -389,6 +458,7 @@ new: 1";
                     record: Digest::of("its findings"),
                 }],
                 older: None,
+                beside: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
             }],

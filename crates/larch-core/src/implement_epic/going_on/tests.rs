@@ -2,7 +2,7 @@
 mod going_on_tests {
     use super::super::{
         Action, Condition, Course, Harm, Late, LateChecked, Repaired, Review, Round, Verified,
-        boundaries, check_place, score,
+        boundaries, check_place,
     };
     use crate::{
         implement_epic::{
@@ -50,7 +50,7 @@ mod going_on_tests {
     }
 
     /// An epic's review, played step by step.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Played {
         cycle: u8,
         rounds: Vec<Round>,
@@ -152,6 +152,7 @@ mod going_on_tests {
                     .collect(),
                 new: New::default(),
                 left: Vec::new(),
+                noted: Vec::new(),
             };
             change(&mut verified);
             assert_eq!(verified.check(), Ok(()));
@@ -266,41 +267,36 @@ mod going_on_tests {
         Action::Wait(steps.iter().map(|it| (*it).to_owned()).collect())
     }
 
+    /// #10655: however much its first round finds, a cycle has no second one.
     #[test]
-    fn the_score_decides_on_another_round() {
-        let of = |critical, blocking| score(New { critical, blocking });
-        assert_eq!((of(0, 1), of(0, 2), of(1, 0)), (4, 8, 12));
-        let mut one = Played::new();
-        assert_eq!(one.due(), [search(1, 1)]);
-        one.round(0, 1);
-        assert_eq!(one.last(), "round 1: C0 B1 = 4, enough");
-        assert_eq!(one.due(), [Action::Repair(place(1, 1))]);
-        for (critical, blocking) in [(0, 2), (1, 0)] {
-            let mut two = Played::new();
-            two.round(critical, blocking);
-            let due = [Action::Repair(place(1, 1)), search(1, 2)];
-            assert_eq!(two.due(), due, "the next round waits for nothing");
-        }
-        let mut three = Played::new();
-        three.round(0, 2).round(0, 2);
-        assert_eq!(three.last(), "round 2: C0 B2 = 8, another round");
-        three.round(0, 2);
-        assert_eq!(three.last(), "round 3: C0 B2 = 8, the last round");
-        assert!(
-            !three
-                .due()
-                .iter()
-                .any(|it| matches!(it, Action::Search { .. }))
-        );
-        // Nobody can put a round behind one that was enough, or a fourth one.
-        one.rounds.push(quiet(1, 2));
-        assert!(one.try_course().is_err());
-        three.rounds.push(quiet(1, 4));
-        assert!(three.try_course().is_err());
+    fn a_cycle_searches_the_epic_once() {
+        let mut played = Played::new();
+        assert_eq!(played.due(), [search(1, 1)]);
+        played.round(3, 0);
+        assert_eq!(played.last(), "round 1: C3 B0");
+        assert_eq!(played.due(), [Action::Repair(place(1, 1))]);
+        assert_eq!(played.course().position.phase, Phase::Repairs);
+    }
+
+    /// The rounds that an earlier larch made count, and the review goes on behind them.
+    #[test]
+    fn the_rounds_of_an_earlier_larch_count() {
+        let mut played = Played::new();
+        played.round(0, 2).round(0, 1);
+        assert_eq!(played.last(), "round 2: C0 B1");
+        let due = [Action::Repair(place(1, 1)), Action::Repair(place(1, 2))];
+        assert_eq!(played.due(), due);
+        played.child("b1", &["C1-R1-F1", "C1-R1-F2"], StepState::Done);
+        played.child("b2", &["C1-R2-F1"], StepState::Done);
+        assert_eq!(played.due(), [Action::Verify { cycle: 1 }]);
+        played.round(0, 0);
+        assert_eq!(played.due(), [Action::Verify { cycle: 1 }]);
+        played.rounds.push(quiet(1, 4));
+        assert!(played.try_course().is_err(), "a fourth one");
     }
 
     #[test]
-    fn a_round_of_known_defects_scores_nothing() {
+    fn a_round_of_known_defects_has_none_that_is_new() {
         let mut played = Played::new();
         played.round(0, 2);
         let at = place(1, 2);
@@ -315,7 +311,7 @@ mod going_on_tests {
             let first = played.findings[0].findings[number].defect.clone();
             played.findings[1].findings[number].first = Some(first);
         }
-        assert_eq!(played.last(), "round 2: C0 B0 = 0, enough");
+        assert_eq!(played.last(), "round 2: C0 B0");
         // One that a finder raised in the same words has no finding of its own.
         let back = &mut played.rounds[1].back;
         back.insert(ItemId::new("C1-R1-B001").expect("item"));
@@ -323,17 +319,12 @@ mod going_on_tests {
     }
 
     #[test]
-    fn a_round_searches_while_repairs_run_and_the_check_waits_for_all() {
+    fn the_check_waits_for_all_repairs() {
         let mut played = Played::new();
         played.round(0, 2);
         played.child("b1", &["C1-R1-F1"], StepState::Merged);
+        assert_eq!(played.due(), [Action::Repair(place(1, 1)), wait(&["b1"])]);
         played.child("b2", &["C1-R1-F2"], StepState::Todo);
-        assert_eq!(played.due(), [search(1, 2)]);
-        assert_eq!(played.course().position.phase, Phase::GrandReview);
-        played.round(0, 1);
-        let due = [Action::Repair(place(1, 2)), wait(&["b1", "b2"])];
-        assert_eq!(played.due(), due);
-        played.child("b3", &["C1-R2-F1"], StepState::Done);
         assert_eq!(played.due(), [wait(&["b1", "b2"])]);
         played.finish();
         assert_eq!(played.due(), [Action::Verify { cycle: 1 }]);
@@ -446,7 +437,7 @@ mod going_on_tests {
         assert_eq!(
             played.due(),
             [Action::Repair(place(2, 1))],
-            "it scores nothing"
+            "it is no new one"
         );
         played.child("b2", &["C2-R1-F1"], StepState::Done);
         assert_eq!(played.due(), [Action::Verify { cycle: 2 }]);
@@ -464,13 +455,20 @@ mod going_on_tests {
             }
             next.phase
         };
-        move_on(played.round(1, 0));
-        assert_eq!(move_on(played.round(0, 0)), Phase::Repairs);
+        assert_eq!(move_on(played.round(1, 0)), Phase::Repairs);
         move_on(played.child("b1", &["C1-R1-F1"], StepState::Done));
         assert_eq!(move_on(played.verify(&[], |_| ())), Phase::Repairs);
         assert_eq!(move_on(played.freeze()), Phase::GrandReview);
+        let mut quiet = played.clone();
+        move_on(played.round(0, 1));
+        move_on(played.child("b2", &["C2-R1-F1"], StepState::Done));
+        move_on(played.verify(&["C2-R1-F1"], |_| ()));
+        assert_eq!(move_on(played.freeze()), Phase::Repairs, "of the third");
+        move_on(played.child("b3", &["C2-V-F1"], StepState::Done));
+        assert_eq!(move_on(played.verify(&[], |_| ())), Phase::Resolution);
+        quiet.round(0, 0);
         assert_eq!(
-            move_on(played.round(0, 0)),
+            quiet.course().position.phase,
             Phase::Resolution,
             "a quiet cycle has no repairs"
         );
@@ -586,21 +584,51 @@ mod going_on_tests {
         }
     }
 
-    #[test]
-    fn three_cycles_with_serious_findings_go_to_the_resolution() {
+    /// Two cycles that searched the epic, the second with one defect, whose check is
+    /// what comes next.
+    fn searched_twice() -> Played {
         let mut played = Played::new();
-        for (cycle, step) in [(1, "b1"), (2, "b2"), (3, "b3")] {
-            played.round(1, 0).round(0, 0);
-            let own = format!("C{cycle}-R1-F1");
-            played.child(step, &[&own], StepState::Done);
-            assert_eq!(played.due(), [Action::Verify { cycle }], "cycle three too");
-            let failed: &[&str] = if cycle == 3 { &[&own] } else { &[] };
-            played.verify(failed, |_| ());
-            if cycle < 3 {
-                assert_eq!(played.due(), [Action::Freeze { cycle: cycle + 1 }]);
-                played.freeze();
-            }
-        }
+        played.round(1, 0);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        played.verify(&[], |_| ()).freeze().round(1, 0);
+        played.child("b2", &["C2-R1-F1"], StepState::Done);
+        assert_eq!(played.due(), [Action::Verify { cycle: 2 }]);
+        played
+    }
+
+    /// The third cycle begins with the repair of what the check before it left. It
+    /// freezes and searches nothing.
+    #[test]
+    fn the_last_cycle_searches_nothing() {
+        let mut played = searched_twice();
+        played.verify(&["C2-R1-F1"], |_| ());
+        let third = Position {
+            phase: Phase::Repairs,
+            cycle: 3,
+            round: 1,
+        };
+        let begins = played.course();
+        assert_eq!(begins.position, third);
+        assert_eq!(begins.due, [Action::Repair(check_place(EPIC, 2))]);
+        assert!(
+            played.last().contains("conditions not met 1")
+                && played
+                    .last()
+                    .ends_with("= another cycle: serious and still open: 1")
+        );
+        played.freeze();
+        assert_eq!(played.course().position, third);
+        assert_eq!(played.due(), begins.due, "the same once it is there");
+        played.child("b3", &["C2-V-F1"], StepState::Doing);
+        assert_eq!(played.due(), [wait(&["b3"])]);
+        played.finish();
+        assert_eq!(played.due(), [Action::Verify { cycle: 3 }]);
+        let mut held = played.clone();
+        held.verify(&[], |_| ());
+        assert_eq!(held.harms(), []);
+        assert!(held.last().ends_with("= enough"), "{}", held.last());
+
+        played.verify(&["C2-V-F1"], |_| ());
         let harms = played.harms();
         assert_eq!(harms.len(), 1);
         assert_eq!(harms[0].severity, Severity::Critical);
@@ -609,15 +637,74 @@ mod going_on_tests {
             harms[0].why,
             "its repair by b3 doesn't hold: the test says so"
         );
-        assert!(played.last().contains("= the last cycle: a critical"));
+        assert_eq!(
+            played.last(),
+            "cycle 3: repairs 1, critical 1, boundaries changed by 0, conditions not met 1, new C0 B0 = the last cycle: serious and still open: 1"
+        );
         // What the resolution does about it changes no figure and no harm.
         let mut remedy = played.findings.last().expect("the check's").clone();
         remedy.place = operation(EPIC, 1);
         played.findings.push(remedy);
         assert_eq!(played.harms(), harms);
-        assert_eq!(played.course().decided.len(), 9);
+        assert_eq!(played.course().decided.len(), 5);
         played.cycle = 4;
         assert!(played.try_course().is_err());
+    }
+
+    /// What asks for a search brings no cycle when none is left: the check has read
+    /// those repairs already.
+    #[test]
+    fn nothing_to_repair_brings_no_third_cycle() {
+        let mut played = searched_twice();
+        played.verify(&[], |it| {
+            it.repairs[0].boundaries = vec!["the ledger's file".to_owned()];
+        });
+        assert_eq!(played.harms(), []);
+        assert_eq!(played.course().position.phase, Phase::Resolution);
+        assert!(played.last().ends_with("= enough"), "{}", played.last());
+        // What landed since gets its own check.
+        played.lands("s4");
+        assert_eq!(played.due(), [Action::CheckLate(vec![format!("{APP}!s4")])]);
+        // A child's review left something: no finding has it, so no child repairs it.
+        let harm = left("b2.repair.1");
+        let mut played = searched_twice();
+        played.verify(&[], |it| it.left.push(harm.clone()));
+        assert_eq!(played.harms(), [harm]);
+    }
+
+    fn left(defect: &str) -> Harm {
+        Harm {
+            private: false,
+            defect: ItemId::new(defect).expect("item"),
+            severity: Severity::Blocking,
+            findings: Vec::new(),
+            why: "nobody checked it".to_owned(),
+            older: false,
+        }
+    }
+
+    /// No search reads what the check of the second cycle left, so the third keeps it.
+    #[test]
+    fn what_a_repair_left_outlives_the_last_cycle() {
+        let (one, two) = (left("b2.repair.1"), left("b3.repair.1"));
+        let mut played = searched_twice();
+        played.verify(&["C2-R1-F1"], |it| it.left.push(one.clone()));
+        played.freeze();
+        played.child("b3", &["C2-V-F1"], StepState::Done);
+        played.verify(&[], |it| it.left.push(two.clone()));
+        assert_eq!(played.harms(), [one, two]);
+    }
+
+    /// A third search that an earlier larch made counts like the others.
+    #[test]
+    fn a_third_search_of_an_earlier_larch_counts() {
+        let mut played = searched_twice();
+        played.verify(&[], |_| ()).freeze().round(1, 0);
+        assert_eq!(played.due(), [Action::Repair(place(3, 1))]);
+        played.child("b3", &["C3-R1-F1"], StepState::Done);
+        assert_eq!(played.due(), [Action::Verify { cycle: 3 }]);
+        played.verify(&["C3-R1-F1"], |_| ());
+        assert_eq!(played.harms()[0].findings, [name("C3-V-F1")]);
     }
 
     #[test]
@@ -626,11 +713,10 @@ mod going_on_tests {
         played.round(1, 0).round(0, 0);
         played.child("b1", &["C1-R1-F1"], StepState::Done);
         played.verify(&[], |_| ()).freeze();
-        played.round(1, 0).round(0, 0);
+        played.round(1, 0);
         played.child("b2", &["C2-R1-F1"], StepState::Done);
-        played.verify(&[], |_| ()).freeze();
-        played.round(0, 1);
-        played.child("b3", &["C3-R1-F1"], StepState::Done);
+        played.verify(&["C2-R1-F1"], |_| ()).freeze();
+        played.child("b3", &["C2-V-F1"], StepState::Done);
         played.lands("b3").lands("s4");
         let late =
             |all: &[&str]| Action::CheckLate(all.iter().map(|it| format!("{APP}!{it}")).collect());
@@ -667,14 +753,7 @@ mod going_on_tests {
 
     #[test]
     fn what_a_repair_left_goes_to_the_next_cycle_or_the_resolution() {
-        let harm = Harm {
-            private: false,
-            defect: ItemId::new("b1.repair.1").expect("item"),
-            severity: Severity::Blocking,
-            findings: Vec::new(),
-            why: "nobody checked it".to_owned(),
-            older: false,
-        };
+        let harm = left("b1.repair.1");
         let mut played = Played::new();
         played.round(0, 1);
         played.child("b1", &["C1-R1-F1"], StepState::Done);
@@ -704,16 +783,14 @@ mod going_on_tests {
                 why: "nothing helps".to_owned(),
             };
         }
-        for cycle in 2..=3 {
-            assert_eq!(played.due(), [Action::Freeze { cycle }]);
-            played.freeze().round(0, 0);
-        }
+        assert_eq!(played.due(), [Action::Freeze { cycle: 2 }]);
+        played.freeze().round(0, 0);
         assert_eq!(played.harms()[0].why, "no repair was possible");
         // The operator took it out of the epic, however often it is found.
         let mut again = played.findings[0].findings[0].clone();
         again.first = Some(again.defect.clone());
-        again.defect = ItemId::new("C3-R1-B001").expect("item");
-        played.findings[2].findings.push(again);
+        again.defect = ItemId::new("C2-R1-B002").expect("item");
+        played.findings[1].findings.push(again);
         played.moved.insert(name("C1-R1-F1"));
         assert_eq!(played.harms(), []);
     }

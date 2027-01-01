@@ -80,6 +80,10 @@ pub struct Claim {
     /// The evidence of a finder that marks the defect as older than the
     /// change.
     pub older: Option<String>,
+    /// Where every finder says that it lies beside the repairs that were checked: why it
+    /// is ultra-serious. It gets a repair only if it is critical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<String>,
     /// The items that an earlier review settled and handed on, and that still fail
     /// by this claim. No judge decides it again: it goes to the discussion.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -167,6 +171,8 @@ pub struct Proposal<'a> {
     pub at: &'a str,
     pub text: &'a str,
     pub older: Option<&'a str>,
+    /// As in [`Claim::beside`].
+    pub beside: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
     /// As in [`Claim::unseen`].
@@ -464,6 +470,7 @@ impl Inventory {
             let key = (at, even(one.title), failure);
             let text = one.text.trim().to_owned();
             let older = one.older.map(|it| it.trim().to_owned());
+            let beside = one.beside.map(str::to_owned);
             if let Some(at) = seen.get(&key).copied() {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
@@ -477,6 +484,12 @@ impl Inventory {
                     }
                     (before, older) => before.or(older),
                 };
+                claim.beside = match (claim.beside.take(), beside) {
+                    (Some(before), Some(beside)) if before != beside => {
+                        Some(format!("{before}\n{beside}"))
+                    }
+                    (before, beside) => before.and(beside),
+                };
                 continue;
             }
             seen.insert(key, claims.len());
@@ -487,6 +500,7 @@ impl Inventory {
                 texts: vec![text],
                 from: vec![one.from],
                 older,
+                beside,
                 carried: one.carried,
                 unseen: one.unseen,
             });
@@ -748,6 +762,7 @@ mod carried_tests {
                 at,
                 text: "Actual: the tail is lost",
                 older: None,
+                beside: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
                 unseen: None,
             });

@@ -151,6 +151,7 @@ pub(super) mod epic_snapshot_tests {
         fn found_wrong(&self, revisions: Vec<Revision>, wrong: &str) {
             let run = &self.epic.run;
             let checked = Verified {
+                noted: Vec::new(),
                 place: check_place(&run.epic(), 1),
                 revisions,
                 repairs: vec![Repaired {

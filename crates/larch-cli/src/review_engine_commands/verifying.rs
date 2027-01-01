@@ -19,14 +19,16 @@ use super::{
 };
 use larch_core::{
     implement_epic::{
-        epic_check::{Began, Confirmed, Subject, confirmed_new, returning, verdicts},
+        epic_check::{
+            Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
+        },
         epic_snapshot::{Snapshot, map::Map},
         going_on::{Harm, LateChecked, Verified},
         grand_review::Findings,
     },
     review_engine::{
         call::{CallId, Duty},
-        checked::{Checked, Verdict, together},
+        checked::{Checked, Verdict, smaller, together},
         claims::Inventory,
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, PrChange, revisions},
@@ -76,6 +78,8 @@ pub struct Outcome {
     /// The serious defects that the new claims were settled as, and the earlier ones
     /// that a checker raised again, which are known.
     pub confirmed: Vec<Confirmed>,
+    /// As in [`Verified::noted`].
+    pub noted: Vec<String>,
 }
 
 /// Asks several roles the same at one time.
@@ -226,6 +230,8 @@ impl Merged<'_> {
         let dir = self.records.dir(of.place);
         make(&dir)?;
         let (earlier, late, began) = self.earlier(of.place)?;
+        let noted = earlier.iter().filter_map(|it| it.verified.as_ref());
+        let noted: Vec<String> = noted.flat_map(|it| &it.noted).cloned().collect();
         let earlier = past(&earlier)?;
         let mut known: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
         known.extend(late);
@@ -241,7 +247,9 @@ impl Merged<'_> {
             begin: &first,
             ..*calls
         };
-        let note = of.note.to_owned() + &returning(&known_defects(&earlier)?, &known);
+        let note = of.note.to_owned()
+            + &returning(&known_defects(&earlier)?, &known)
+            + &already_named(&noted);
         let of = &Check { note: &note, ..*of };
         let keeper = Keeper {
             root: self.records.root,
@@ -282,9 +290,15 @@ impl Merged<'_> {
         let mut confirmed = settled.confirmed()?;
         let again = repeated(&earlier, &sorted, &confirmed)?;
         confirmed.extend(again);
+        let mut smaller = smaller(&checked);
+        smaller.extend(settled.smaller()?);
+        smaller.retain(|it| !noted.contains(it));
+        smaller.sort();
+        smaller.dedup();
         let outcome = Outcome {
             verdicts: verdicts(of.repairs, &checked)?,
             confirmed,
+            noted: smaller,
         };
         Ok(Ok((outcome, told)))
     }
@@ -401,6 +415,7 @@ impl Merged<'_> {
             conditions,
             new: confirmed_new(&outcome.confirmed),
             left: subject.harms(&outcome.verdicts)?,
+            noted: outcome.noted,
         };
         save(&self.records.dir(&subject.place), OUTCOME, &done)?;
         Ok(Ok(done))

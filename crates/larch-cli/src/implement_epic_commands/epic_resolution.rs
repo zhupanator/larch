@@ -329,8 +329,9 @@ pub(super) fn resolve_at(
     stands(run, (cycle, &dir), WORK, now)
 }
 
-/// What the last cycle froze, by the names of the projects after `moves`.
+/// What the last search froze, by the names of the projects after `moves`.
 fn read(run: &Run, cycle: u8, moves: &[(String, String)]) -> Result<(Snapshot, Map), String> {
+    let cycle = epic_snapshot::searched(run, cycle);
     let (snapshot, map) = epic_snapshot::mapped(run, cycle, moves)?;
     Ok((renamed(&snapshot, moves)?, renamed(&map, moves)?))
 }

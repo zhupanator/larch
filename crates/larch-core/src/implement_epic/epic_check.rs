@@ -14,7 +14,7 @@ use super::{
     sorting::record::is_private,
 };
 use crate::review_engine::{
-    checked::{Checked, Verdict},
+    checked::{Checked, GROUNDS, Verdict},
     claims::Inventory,
     discussion::{Earlier, Sources},
     left::Cause,
@@ -149,6 +149,8 @@ pub(super) fn told<'a>(
     own.ok_or_else(|| format!("nobody judged {cause}"))
 }
 
+/// What else a repair has to leave in order when no search of the epic follows.
+const CRITERIA: &str = "The last search judged the exit criteria of the epic before this repair: its obligations are in `review/epic/map.json`, the issues beside it. Each that the repair's change touches still holds. Name them with what shows it, or say that it touches none";
 const REPAIR: &str = "repair";
 const BOUNDARY: &str = "boundary";
 const LEFT: &str = "left";
@@ -258,6 +260,19 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
     Ok(all)
 }
 
+/// How a check that reads only repairs differs, for its note.
+const ONLY_REPAIRS: &str = "
+## Which kind of round this is
+
+The epic was searched as a whole twice, and isn't searched again. This round establishes one thing: whether each change since the last round repairs the problem that an earlier round found, and breaks nothing else. Read those changes and what they touch, and search nothing beyond them.
+
+A new claim says in its line `change:` which change brings it. One that lies beside the repairs is the exception. Raise it only when you can show by the code that it is ultra-serious, with one of these words in its line `beside:`:
+
+";
+const SMALLER: &str = "
+Don't look for anything smaller beside the repairs. What you happen to see gets the line `beside: smaller`: the operator is told its name, and nothing else follows from it.
+";
+
 impl Subject {
     fn prs_of(&self, step: &str) -> &[String] {
         if self.repairs.is_empty() {
@@ -288,10 +303,14 @@ impl Subject {
         for (number, Owed { finding, step }) in (1..).zip(&self.owed) {
             let told = named(findings, finding).and_then(|it| it.told.as_ref());
             let told = told.ok_or_else(|| format!("{finding} has no text here"))?;
-            let one = Due {
+            let mut one = Due {
                 cause: cause(REPAIR, number)?,
                 ..told.due.clone()
             };
+            if self.place.reads_only_repairs() {
+                one.cases = one.all_cases().to_vec();
+                one.cases.push(CRITERIA.to_owned());
+            }
             let what = format!(
                 "It was to be repaired like this: {}",
                 told.repair.text().trim()
@@ -370,6 +389,13 @@ impl Subject {
             );
         }
         note_left(&self.left, &mut text);
+        if self.place.reads_only_repairs() {
+            text.push_str(ONLY_REPAIRS);
+            for (word, what) in GROUNDS {
+                let _ = writeln!(text, "- `{word}`: {what}");
+            }
+            text.push_str(SMALLER);
+        }
         text
     }
 
@@ -477,6 +503,21 @@ pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
     }
     format!(
         "\n## What to raise again\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
+    )
+}
+
+/// The smaller defects that an earlier check named, for the note of the next one.
+#[must_use]
+pub fn already_named(noted: &[String]) -> String {
+    if noted.is_empty() {
+        return String::new();
+    }
+    let lines: String = noted
+        .iter()
+        .map(|it| format!("- {}\n", inset(it)))
+        .collect();
+    format!(
+        "\n## What is named already\n\nThe operator is told of these. Don't name them again.\n\n{lines}"
     )
 }
 

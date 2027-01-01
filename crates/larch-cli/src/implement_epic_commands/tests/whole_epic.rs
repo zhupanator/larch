@@ -1098,6 +1098,8 @@ pub mod whole_epic_tests {
         /// What was done so far, and where: the reviewers' calls, the owners' answers
         /// and the landings.
         pub calls: Vec<String>,
+        /// What each check of repairs read, by its place.
+        pub read: BTreeMap<String, String>,
         /// How many answers of reviewers can be used.
         pub answers: usize,
     }
@@ -1124,6 +1126,8 @@ pub mod whole_epic_tests {
         pub judged: &'static str,
         /// The security specialist reports it too, so that nobody else may read it.
         pub private: bool,
+        /// Where the finder of a check says that it lies.
+        pub reach: &'static str,
     }
 
     fn file(stage: &Path, name: &str) -> String {
@@ -1185,6 +1189,13 @@ pub mod whole_epic_tests {
                 let _ = writeln!(
                     text,
                     "## {item}. not needed: nobody could examine it\nevidence: code lib/shop.ex:1: nothing here shows it"
+                );
+                continue;
+            }
+            if title.is_some_and(|it| it.contains("hardly matters")) {
+                let _ = writeln!(
+                    text,
+                    "## {item}. not needed: smaller\nevidence: code lib/shop.ex:1: nobody loses by it"
                 );
                 continue;
             }
@@ -1367,7 +1378,21 @@ pub mod whole_epic_tests {
             for (name, _) in names.filter(|it| !it.0.starts_with("new")) {
                 let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
             }
-            return marked(&(text + "new: 0"));
+            let parts = ["note.md", "settled.md", "own-1.patch", "own-2.patch"];
+            let read = parts.map(|it| format!("# {it}\n{}", file(stage, it)));
+            plot.read.insert(place.clone(), read.concat());
+            let revisions = file(stage, "revisions.md");
+            let tree = revisions.lines().next().and_then(|it| it.split_once(". "));
+            let tree = tree.map_or("", |it| it.1);
+            let found: Vec<&Find> = plot.finds.iter().filter(|it| it.at == place).collect();
+            for (number, one) in (1..).zip(&found) {
+                let _ = write!(
+                    text,
+                    "## new {number}. {}\nat: {tree}/{}\n{}\nSituation: two orders\nExpected: both are kept\nActual: one is lost\nAssumption: none\nRepair: keep both\n",
+                    one.title, one.file, one.reach
+                );
+            }
+            return marked(&format!("{text}new: {}", found.len()));
         }
         says("search");
         println!("---- {program} searches {place}: {}", stage.display());
@@ -1468,6 +1493,7 @@ pub mod whole_epic_tests {
             file,
             judged: "KEEP | harm | lib/shop.ex:1 loses it",
             private: false,
+            reach: "change: lib/shop.ex:1",
         }
     }
 
@@ -1538,45 +1564,51 @@ pub mod whole_epic_tests {
         a_finding_of_each_level(ForgeKind::GitLab);
     }
 
-    /// Two projects, a finding in each cycle, and two harms that are left after the
-    /// last: one of the library, and one on both sides. Each has its remedy.
+    /// Two projects, three critical findings in the first round and one in the second
+    /// cycle (#10655). The epic is searched twice. The third cycle repairs what the check
+    /// before it left, and what that saw beside the repairs and is ultra-serious. Two
+    /// harms are left after it: one of the library, and one on both sides. Each has its
+    /// remedy.
     fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2]) {
+        const SMALLER: [&str; 3] = [
+            "The log is long",
+            "The color hardly matters",
+            "The name is odd",
+        ];
         let n = names(kind);
+        let beside = |title, reach| Find {
+            reach,
+            ..found("@repairs-2", title, "lib/shop.ex:1")
+        };
         let plot = Plot {
             finds: vec![
                 found("1-1", "Every order is lost", "lib/s1.ex:1"),
+                found("1-1", "Every orderly page is lost", "lib/s1.ex:2"),
+                found("1-1", "Every ordered list is lost", "lib/s1.ex:3"),
                 found("2-1", "The order of the library is lost", "lib/s1.ex:2"),
-                found(
-                    "3-1",
-                    "The third order is lost on both sides",
-                    "lib/shop.ex:1",
+                beside(
+                    "Every order is lost on both sides",
+                    "beside: data: lib/shop.ex:1 drops it",
                 ),
+                beside(SMALLER[0], "beside: smaller"),
+                beside(SMALLER[1], "beside: data: lib/shop.ex:1 drops it"),
+                Find {
+                    judged: "DISCARD | minor | it is a name",
+                    ..beside(SMALLER[2], "beside: unusable: nobody knows it")
+                },
             ],
             fails: vec!["@repairs-2", "@repairs-3"],
             remedies: vec![("the library", remedies[0]), ("both sides", remedies[1])],
             ..Plot::default()
         };
-        let calls = closed(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
-        // The second round searches while the defect of the first is repaired.
-        let at = |what: &str| calls.iter().position(|it| it.starts_with(what));
-        let order = [
-            at("search 1-1 "),
-            at("search b"),
-            at("search 1-2 "),
-            at("land b"),
-        ];
-        assert!(
-            order.is_sorted() && order[0].is_some(),
-            "{order:?} of {calls:#?}"
-        );
-        // The critical defect brings a second round, and each cycle the next, but for
-        // the third.
+        let steps = [("s1", n.app, ""), ("s2", n.lib, "s1")];
+        let (whole, calls) = at_its_end(kind, &steps, plot);
         for (what, times) in [
-            ("search 1-2 ", 7),
-            ("search 1-3 ", 0),
+            ("search 1-1 ", 7),
+            ("search 1-2 ", 0),
+            ("search 2-1 ", 7),
             ("search 2-2 ", 0),
-            ("search 3-1 ", 7),
-            ("search 4-1 ", 0),
+            ("search 3-1 ", 0),
             ("check @repairs-1 ", 2),
             ("check @repairs-2 ", 2),
             ("check @repairs-3 ", 2),
@@ -1584,6 +1616,42 @@ pub mod whole_epic_tests {
         ] {
             assert_eq!(did(&calls, what), times, "{what}: {calls:#?}");
         }
+        // The third cycle froze and searched nothing.
+        let jobs = whole.jobs.borrow();
+        let mut third = jobs.iter().filter(|it| it.1.starts_with("@cycle-3:"));
+        assert!(third.all(|it| it.1.contains("grand-check") || it.1.contains("grand-resolve")));
+        // Its check got the problems with their conditions, and the changes since the last.
+        let plot = whole.plot.lock().expect("the plot");
+        let read = &plot.read["@repairs-3"];
+        for part in [
+            "This round establishes one thing",
+            "`data`: it loses or damages data",
+            "required: it is kept",
+            "the exit criteria of the epic",
+        ] {
+            assert!(read.contains(part), "{part}: {read}");
+        }
+        let patch = read.split_once("# own-1.patch\n").expect("a patch").1;
+        assert!(!patch.contains("+defmodule s1 "), "{patch}");
+        assert!(patch.contains("+defmodule b"), "{patch}");
+        assert!(!plot.read["@repairs-1"].contains("establishes one thing"));
+        drop(plot);
+        // The operator hears once of what is smaller, and the epic only that there is some.
+        let summary = whole.host.run.read("summary.md");
+        let state = whole.host.looped.world.forge.state();
+        let epic = &state.issues[whole.host.looped.epic];
+        let mut public: String = epic.comments.iter().map(|it| it.body.as_str()).collect();
+        public += &state
+            .issues
+            .values()
+            .map(|it| &*it.body)
+            .collect::<String>();
+        drop(state);
+        for one in SMALLER {
+            assert_eq!(summary.matches(one).count(), 1, "{summary}");
+            assert!(!public.contains(one), "{one}: {public}");
+        }
+        assert!(public.contains("saw 3 smaller defects beside them"));
     }
 
     #[test]

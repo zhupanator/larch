@@ -1801,20 +1801,20 @@ Inactive, like all of protocol 3 (#9574). The `session` command moves an epic th
 | Phase | What the command does | It moves on |
 |---|---|---|
 | `children` | the steps of the plan, as before | to `grand-review` once the scheduler says `done` |
-| `grand-review` | the job `epic-snapshot` where the cycle has no snapshot, then `grand-review` until the round has handed back | to the next round, to `repairs`, or to `resolution` when nothing was found |
-| `repairs` | the repair children, as any other step, and then `grand-check` | to the next cycle once its snapshot is frozen, or to `resolution` |
+| `grand-review` | the job `epic-snapshot` where the cycle has no snapshot, then `grand-review` until its one round has handed back | to `repairs`, or to `resolution` when nothing was found |
+| `repairs` | the repair children, as any other step, and then `grand-check` | to the second cycle's search once its snapshot is frozen, to the third cycle's `repairs`, which has no snapshot and no search, or to `resolution` |
 | `resolution` | `grand-check` for late work, then `grand-resolve` while it has something to do | to `closing` once the resolution has nothing open and every step is done |
 | `closing` | the same two jobs, for work that came late | `finish` closes the epic, once each older defect has its issue |
 
 - **`next` and `session` say the same.** Both take the due step from one function. `next` prints `phase <position> <what it does>`, and the verdict `review` where the steps have nothing to do and the epic can't be closed yet. `done` then means that `finish` is due.
 - **The children are compared before each snapshot, the resolution, the closing and the end.** A child without a step, or whose status can't be made to agree, comes to the session as `judge children`, and the epic doesn't move on. `next` says so too, from the last comparison. The same holds while a landed commit still owes its check.
-- **The resolution begins only when every step is done** or the last cycle is over. Unfinished ordinary work asks for another cycle while there is one.
+- **The resolution begins only when every step is done.** Unfinished ordinary work asks for the second cycle. After that it is finished, and gets its own check first.
 
 - **One checkpoint for each move.** The run's file `phase-untold` stands while the epic hasn't heard of a move. No other move is made before that, and a checkpoint that failed is asked of the session.
 - **A phase with nothing to do** is left in the same call. It wakes no agent and calls no reviewer.
 - **One job for each cycle** runs at a time, beside the epic's steps. A job that broke off, or a snapshot that isn't complete, is given to the session as `judge @cycle-<n>:<job>`.
-- **What a cycle hands on.** The snapshot of a later cycle takes what is still serious, and each standing disagreement, from the records of the cycle before.
-- **New work.** A child that is added during any phase starts at once, beside the review. The next cycle and the closing wait until every step is done. What landed after the last snapshot gets its own check. A serious defect that is found there goes to the resolution, also in the closing.
+- **What a cycle hands on.** The snapshot of the second cycle takes what is still serious, and each standing disagreement, from the records of the cycle before.
+- **New work.** A child that is added during any phase starts at once, beside the review. The second cycle, the resolution and the closing wait until every step is done. What landed after the last snapshot gets its own check. A serious defect that is found there goes to the resolution, also in the closing.
 - **Older defects.** A round's judge may send a claim to be filed, as in a child's review. The `session` command runs `file-older --run <run>`, which files each once, in the project of its evidence, and knows it again by its marker. What it can't settle alone comes as `judge older`, with the file of the claims: a likely duplicate, or a text that may not be shown there. The answer goes back with `--step <review> --looked <file>`. The same call files what a finished step's review left without an issue, as [its own filing](#the-rest-of-a-childs-review-under-protocol-3) would, and what waits there comes as `judge <step>:older` again in each later session. The epic doesn't close before each has its issue or is private. The outcomes lie beside the epic's review records, so each session of the loop has them. A machine that lacks the records of the loop's earlier runs can't see what their steps left. The epic is told no title of an open question. What is private, or lies in no one project, is filed nowhere: `file-older` prints a `private` line for it, and the operator's own summary names it. A session that winds down starts no filing. What an answer to `judge older` settles is still filed then.
 - **A limited run, a wind-down, the tripwire and a step that waits for a person** end the session as before. A limited run that leaves children to do begins no final review.
 
@@ -1850,6 +1850,7 @@ Inactive, like all of protocol 3 (#9574). `finish` closes the epic only with the
 **The summary** has [protocol 2's form](#the-done-summary). After the session's own words come, from the records alone:
 
 - the cycles and rounds of the final review, each with its counts and what was decided;
+- the smaller defects that the checks of repairs saw beside them, which nobody repaired. Only the operator reads their names;
 - what became of each finding, for the operator alone: its repair with the issue, the PRs, the state and the last verdict, and behind it the last operation of the resolution that was for the same defect in the same project;
 - what was settled other than by a whole repair, and what stays, with the exit criteria that aren't met. A line before it says that this part is for the operator alone;
 - the older defects that went to no tracker, and the files on this machine that keep private findings. The epic's copy says only how many there are;
@@ -2137,7 +2138,7 @@ Inactive, like the records above (#9564). It is the search of a round of an epic
 - **Coverage.** An answer has a part `## Examined`. A thing counts as examined when it holds, with a line of code and a line of a test, when it is broken, with a finding, code and a test or where they were looked for, or when nothing of it is demanded any more. So coverage rests on this evidence, and not on what the judge makes of the finding. The command looks up each file and line in the frozen trees. An item that an earlier review handed on can ask about the words of a PR or of its commits: there a `contract` line with their file in `epic/changes/` and the line is enough. For a requirement or an interface it shows nothing. One reviewer's evidence never fills another's assignment. `unseen`, with what was missing, is no fault of the answer and no pass.
 - **What is left out** goes to the same reviewer again in the same round, alone, with why it is still open. Every answer that left it out counts as one of the two attempts of the reviewer, and then of its stand-in, whatever the assignment is called. After that it is a named gap, and asking again launches nobody. What an answer called unseen [goes on to the discussion](#what-nobody-can-examine). An assignment without any answer leaves the round incomplete.
 - **An outage.** The generic reviewer's stand-in takes each of its assignments, and no specialist does. Without either there is no review. A specialist has no stand-in. When it is out, its assignment is a gap and the round is incomplete, though the others cover every area. The job waits for it, as for a generic reviewer without its stand-in ([Nobody can be called](#nobody-can-be-called)), and asks again nobody who answered.
-- **A later round** has new conversations with the same frozen trees. Each reviewer gets the claims of the earlier rounds and is told to look elsewhere and for relatives of them. What an earlier cycle kept is listed apart, and is reported again when it is still there or back.
+- **The second cycle's round** has new conversations. Each reviewer gets the claims of the first one and is told to look elsewhere and for relatives of them. What the earlier cycle kept is listed apart, and is reported again when it is still there or back.
 - **A patch that is gone.** A brief names every patch of its paths. Where the cycle's `changes/` lacks one, nobody is asked, and the round is held with the names of the files. `epic-snapshot` for the same cycle writes them again.
 - **A stop.** The assignments are saved before the first call, and those given out again before theirs. The assignments of another map are refused.
 
@@ -2220,40 +2221,44 @@ A confirmed finding of protocol 3's final review is repaired by a child of the e
 
 The program decides whether protocol 3's final review goes on (#9567, inactive until #9577). `going_on::Review::course` computes it from the records of the review and the plan table each time it is asked. It keeps no counter, so a new session continues at the same place, and nobody gives it a score or a decision. It returns everything that may begin now.
 
-- **Another round.** C and B are the critical and blocking defects that a round confirmed and that were not known before. When `12C + 4B >= 8`, another round follows, up to three in a cycle. One blocker is 4 and ends the search, two are 8, and one critical defect is 12. Claims that are filed or discarded don't count. A round that isn't complete has no figures, so it is completed first.
-- **Rounds and repairs overlap.** All rounds of a cycle search the same frozen state. The repairs of a round begin at once, and the next round doesn't wait for them.
-- **The check of the repairs** begins when the search is over and every repair of the cycle is done or dropped. It says for each finding whether its condition holds on the merged result, also in the third cycle.
+- **Two rounds read the whole epic** (#10655): the one of the first cycle, and the one of the second cycle, on the tree with the first one's repairs. No round searches the same frozen tree again, however much was found.
+- **From the third cycle on, a round reads only the repairs.** It has no snapshot, no map and no search. It begins with the repair of what the check before it left open or found, and ends with the check of those repairs. That check reads what changed since the one before, and what that touches.
+- **The check of the repairs** begins when the search is over and every repair of the cycle is done or dropped. It says for each finding whether its condition holds on the merged result, in each cycle. A repair that breaks something else is a new defect.
 - **A failed repair** leaves the defect open. The check's own findings have it again, unchanged, as `C1-V-F2` in place of `C1-R1-F3`. The next cycle repairs it by a new child, against the same condition. Nobody judges it anew. The same holds when a later cycle raises a repaired defect again in the same words.
-- **Another cycle**, up to three, follows for each of these reasons:
+- **The second cycle** follows for each of these reasons:
   - a repair of a critical defect landed;
   - at least three repairs landed. A repair is one child, however many defects it repairs;
   - a repair changed a shared contract, a stored format, a trust boundary or recovery. It did when it changed a path of an interface in the epic's map, when nobody can tell its paths, and when a checker saw such a change that the map lacks;
   - the check confirmed a new defect;
   - a serious defect is still open, with or without a repair;
   - other work landed after the cycle's snapshot, unless the resolution has begun.
+- **The third cycle** follows only when the check of the second one's repairs left a defect to repair: a repair that fell short, or a new defect. The other reasons ask for a search, and there is none left. What a child's review left and that check didn't clear goes to the resolution.
+- **A defect beside the repairs** is the exception once no search follows, so in the checks of the second and the third cycle. The checker says of each new claim which change brings it (`change:`), or why it is ultra-serious (`beside:`): it loses or damages data, publishes what is private, opens a security hole, or makes the epic's result unusable. The judge and the three negotiators are told the same. Such a defect is settled as critical or not at all, and is then repaired like any other. What is smaller is named once in the operator's summary. The copy on the epic has only their number. It starts no repair, no round and no cycle.
+- **A review that an earlier larch began** goes on from its records. Its further rounds and a third search count as they are, and a round that is under way is finished. No new one begins.
 - **After the third cycle** serious defects that are still open go to the resolution, each with the reason why it is open. A review without any goes there too, with an empty list.
-- **Late work.** A PR that landed after the last cycle's snapshot and that the check of the repairs didn't read gets a focused check first. So does a documentation note that a resolution's `document` wrote: an operation's own check reads the PRs of every other remedy, and a note has no such check. In the third cycle it may run beside the check of the repairs.
+- **Late work.** A PR that landed after the last snapshot and that the check of the repairs didn't read gets a focused check first. So does a documentation note that a resolution's `document` wrote: an operation's own check reads the PRs of every other remedy, and a note has no such check. Once the epic was searched twice, it may run beside the check of the repairs.
 - **The log** of the cycle, under `@cycle-<c>`, has one line for each decision, with its figures:
 
 ```text
-round 2: C0 B2 = 8, another round
+round 1: C0 B2
 cycle 1: repairs 1, critical 0, boundaries changed by 0, conditions not met 1, new C0 B0 = another cycle: serious and still open: 1
 ```
 
 **What starts them.** `epic_check::course` in `crates/larch-cli/src/implement_epic_commands/` gives what is due for a run, and `epic_check::works` what of it is for the job `grand-check`. That one takes no order: it does all that is due.
 
 - It first records the landings that have no record yet, since what is due follows from them.
-- It freezes each target branch of the epic as `frozen/` in the check's folder, where the forge shows it, with the change since the last snapshot. A check that began keeps its commits and its question, whatever lands meanwhile.
+- It freezes each target branch of the epic as `frozen/` in the check's folder, where the forge shows it, with the change since the last snapshot. The check of the third cycle has the change since the one before it. A check that began keeps its commits and its question, whatever lands meanwhile.
 - Which interfaces a repair touched comes from the paths of its landed change in the frozen tree. The interfaces are those of all the cycles' maps, the last word on each counting. A change that nobody can tell counts as a changed boundary.
 - Late work whose change the forge doesn't show is checked by nobody: `grand-check` reads its landing again, then says `nobody can check <PR>` with the reason, and calls no reviewer.
 - A check that is on record but wasn't posted, after a stop, is posted by the next job.
 - The check of the repairs and that of late work run at the same time where both are due.
-- What the check of a cycle's repairs found is posted in each project. Its findings become children in the next cycle, once that is frozen: `grand-review` files them beside its first rounds, and neither waits for the other. `grand-check` files what is left after the search.
+- What the check of a cycle's repairs found is posted in each project. Its findings become children in the next cycle, once that is frozen: `grand-review` files them beside its search, and neither waits for the other. `grand-check` files what is left after that, and all that the third cycle repairs.
 
 **How the two checks run.** `verifying::Merged` in `crates/larch-cli/src/review_engine_commands/` runs them on the target branches with all repairs landed.
 
 - The check of the repairs asks `epic-generic` and `epic-peer` at the same time, whoever found the defect. A specialist is never called again for its own finding. Each repair holds only when neither of them says otherwise. No check of a child's review counts for it, since that one knew no condition of the epic.
-- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. Another cycle follows, whose snapshot carries it with the reason of the checker, or the resolution gets it.
+- The check of the second and the third cycle's repairs also judges, as a case of each condition, whether an exit criterion that the repair touches still holds. No later search looks at the criteria again.
+- Both checks also judge, as `left-<n>`, what the reviews of the landed children left: a last repair that nobody checked, a disagreement, an open defect, a gap, or that nobody knows what was left. One that doesn't hold is a serious harm of its own. After the first cycle the second follows, whose snapshot carries it with the reason of the checker. Later the resolution gets it.
 - Where the map shows no changed interface, they also say of each repair whether it changed something that others rely on.
 - The focused check of late work asks `epic-generic` alone, or its stand-in, with the change of the late PRs and no repair to judge.
 - What a checker raises anew goes to the judge once, and is then settled by the driver, the generic reviewer and its peer, like the claims of a round. It changes no verdict on a repair.

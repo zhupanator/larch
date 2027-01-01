@@ -27,7 +27,7 @@ use larch_core::{
         position::Positions,
         record::{Fault, RecordRef},
         rounds::disagreements,
-        settled::Settlement,
+        settled::{Settlement, smaller_beside},
         subject::ItemId,
     },
 };
@@ -123,6 +123,15 @@ impl Held<'_> {
         with(self, &self.given()?, |it| {
             confirmed(&settlement, it, &self.discussion.earlier)
         })
+    }
+
+    /// The defects beside the repairs of a check that turned out to be real and not
+    /// ultra-serious, a line each.
+    ///
+    /// # Errors
+    /// It isn't settled.
+    pub fn smaller(&self) -> Result<Vec<String>, String> {
+        smaller_beside(&self.is_settled()?, self.inventory)
     }
 
     /// Take the driver's `answer` to [`Told::Word`]. The same answer again changes

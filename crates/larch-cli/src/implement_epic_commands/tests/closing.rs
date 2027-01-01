@@ -52,7 +52,7 @@ mod closing_tests {
             course: Course {
                 position: at(Phase::Closing),
                 due: vec![Action::Resolve(Vec::new())],
-                decided: vec![(place, "round 1: C0 B0 = 0, enough".to_owned())],
+                decided: vec![(place, "round 1: C0 B0".to_owned())],
             },
             resolution: Some(Account {
                 frozen: true,
@@ -63,6 +63,7 @@ mod closing_tests {
             open: Vec::new(),
             unfiled: Vec::new(),
             unseen: Vec::new(),
+            smaller: Vec::new(),
             private: Vec::new(),
         }
     }
@@ -176,7 +177,7 @@ mod closing_tests {
                 WORDS,
                 "Child Issues: 1",
                 "The final review: 1 cycle, 1 round.",
-                "- cycle 1, round 1: C0 B0 = 0, enough",
+                "- cycle 1, round 1: C0 B0",
                 "- the epic's own steps: 0 h 0 min, ",
             ] {
                 assert!(summary.contains(part), "no `{part}` in {summary}");

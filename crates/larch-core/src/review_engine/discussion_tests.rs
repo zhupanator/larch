@@ -95,6 +95,7 @@ mod review_engine_discussion_tests {
                     )],
                     from: vec![finding("child-proposer", *number)],
                     older: None,
+                    beside: None,
                     carried: std::collections::BTreeSet::new(),
                     unseen: None,
                 })
@@ -322,6 +323,30 @@ mod review_engine_discussion_tests {
             Settled::Repair { severity, .. } => Some(*severity),
             _ => None,
         }
+    }
+
+    /// #10655: a defect beside the repairs is ultra-serious, or starts nothing.
+    #[test]
+    fn a_defect_beside_the_repairs_is_critical_or_not_needed() {
+        let said = "data: src/a.rs:1 drops the tail";
+        let mut inventory = sorted(&[(&[1], KEEP)], &[]);
+        inventory.claims[0].beside = Some(said.to_owned());
+        let mut talk = Talk::grand_from(inventory.clone());
+        let request = talk.asked(PEER, 1);
+        assert!(request.contains(said), "{request}");
+        let blocking = repair("C1-R1-B001", "blocking", "keep it");
+        let why = "it lies beside the repairs";
+        for role in ["driver", GRAND, PEER] {
+            talk.refused(role, 1, &blocking, why);
+        }
+        let critical = repair("C1-R1-B001", "critical", "keep it");
+        talk.say("driver", 1, &critical);
+        let smaller = simple("C1-R1-B001", "not needed: smaller");
+        talk.say(GRAND, 1, &smaller);
+        // Another finder says that a change brings it, so the bar doesn't hold.
+        inventory.claims[0].beside = None;
+        let mut talk = Talk::grand_from(inventory);
+        talk.say("driver", 1, &blocking);
     }
 
     #[test]

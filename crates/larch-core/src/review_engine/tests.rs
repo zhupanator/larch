@@ -90,6 +90,7 @@ mod review_engine_tests {
             texts: vec!["`a` | \"b\"\nit loses the rest".to_owned()],
             from,
             older: None,
+            beside: None,
             carried: std::collections::BTreeSet::new(),
             unseen: None,
         }

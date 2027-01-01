@@ -261,7 +261,7 @@ impl Driver<'_> {
             .replace("{{dir}}", &dir.display().to_string())
             .replace(
                 "{{snapshot}}",
-                &epic_snapshot::cycle_dir(self.run, cycle)
+                &epic_snapshot::cycle_dir(self.run, epic_snapshot::searched(self.run, cycle))
                     .display()
                     .to_string(),
             );
@@ -317,8 +317,7 @@ impl Driver<'_> {
             }
             let written = mtime(&dir.join(epic_driver::stand_file(of)));
             let whole = "the snapshot isn't complete".to_owned();
-            let lacks =
-                operation.verb == SNAPSHOT && epic_snapshot::of_cycle(self.run, cycle)?.is_none();
+            let lacks = operation.verb == SNAPSHOT && !epic_snapshot::is_frozen(self.run, cycle)?;
             let held = stand.held.as_ref();
             let held = held.filter(|_| written >= Some(operation.started));
             let held = held.or_else(|| lacks.then_some(&whole));
@@ -335,8 +334,8 @@ impl Driver<'_> {
         if !epic_driver::open(self.run, dir)?.is_empty() || self.stopping() {
             return Ok(None);
         }
-        // Each work of a cycle reads its snapshot, so that is made first.
-        let frozen = epic_snapshot::of_cycle(self.run, cycle)?.is_some();
+        // Each work of a cycle reads a snapshot, so that is made first.
+        let frozen = epic_snapshot::is_frozen(self.run, cycle)?;
         let verb = if frozen { verb } else { SNAPSHOT };
         let job = format!("{verb}-{}", next_job(dir, verb)?);
         let mut words = [

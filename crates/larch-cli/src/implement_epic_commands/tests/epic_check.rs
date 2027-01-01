@@ -239,14 +239,20 @@ pub(super) mod epic_check_tests {
                         serde_json::to_string(&map).expect("text")
                     }
                     "repairs" => {
-                        let finding = if is_round { "C1-R1-F1" } else { "C1-V-F1" };
+                        let finding = if is_round {
+                            format!("C{cycle}-R1-F1")
+                        } else {
+                            "C1-V-F1".to_owned()
+                        };
                         let group = format!(
                             "## 1 in {}\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: {finding}\nchanges: src/a.rs\n",
                             self.epic.app()
                         );
                         positions(&request, &group)
                     }
-                    "choice" if is_round => positions(&request, "## C1-R1-B001. as 2\n"),
+                    "choice" if is_round => {
+                        positions(&request, &format!("## C{cycle}-R1-B001. as 2\n"))
+                    }
                     "choice" => positions(&request, "## closing-late-1-R1-B001. as 2\n"),
                     _ if is_round => positions(&request, &wants("driver")),
                     _ => wanted(&request, "driver"),
@@ -278,9 +284,6 @@ pub(super) mod epic_check_tests {
         fn repaired(&self) -> Step {
             self.to_the_end(1, || self.review(true));
             let repair = self.last(2).name;
-            assert_eq!(self.due(), [Action::Search { cycle: 1, round: 2 }]);
-            self.moved(Phase::GrandReview, (1, 2));
-            self.to_the_end(1, || self.review(false));
             assert_eq!(self.due(), [Action::Wait(vec![repair.clone()])]);
             let told = reviewed(&self.epic.run, BTreeSet::new()).expect("records");
             let line = &told.findings[0];
@@ -288,7 +291,7 @@ pub(super) mod epic_check_tests {
                 line.contains(&repair) && line.ends_with("; not checked"),
                 "{line}"
             );
-            self.moved(Phase::Repairs, (1, 2));
+            self.moved(Phase::Repairs, (1, 1));
             assert_eq!(works(&self.epic.run), Ok(Vec::new()));
             self.lands(&repair, 12, "one\nthree\n");
             self.launched();
@@ -478,12 +481,7 @@ pub(super) mod epic_check_tests {
         let said = course(&epic.epic.run).expect("a course").decided;
         let line = &said.last().expect("a line").1;
         let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);
-        for line in [
-            "round 1: C1 B0 = 12, another round",
-            "round 2: C0 B0 = 0, enough",
-        ] {
-            assert_eq!(log.matches(line).count(), 1, "{log}");
-        }
+        assert_eq!(log.matches("round 1: C1 B0\n").count(), 1, "{log}");
         assert_eq!(log.matches(line).count(), 1, "{log}");
         for reason in [
             "repairs 1, critical 1, boundaries changed by 1, conditions not met 0",
@@ -509,6 +507,30 @@ pub(super) mod epic_check_tests {
             "{what}; then `repair` in the resolution: x9, a/app#99, dropped; it changed nothing"
         );
         assert!(told.findings[0].ends_with(&then), "{:?}", told.findings);
+    }
+
+    /// Acceptance 4 of #10655: an earlier larch began a second round of the first cycle.
+    /// It is finished, counts like the first, and no other follows it.
+    #[test]
+    fn a_second_round_of_an_earlier_larch_is_finished() {
+        let epic = Reviewed::new();
+        epic.to_the_end(1, || epic.review(true));
+        let repair = epic.last(2).name;
+        epic.moved(Phase::GrandReview, (1, 2));
+        let told = epic.epic.verb("next").expect("next").join("\n");
+        let runs = "phase grand-review cycle 1 round 2 runs grand-review";
+        assert!(told.contains(runs), "{told}");
+        epic.launched();
+        epic.to_the_end(1, || epic.review(false));
+        assert_ne!(epic.launched(), Vec::<String>::new());
+        assert_eq!(epic.due(), [Action::Wait(vec![repair.clone()])]);
+        epic.moved(Phase::Repairs, (1, 2));
+        epic.lands(&repair, 12, "one\nthree\n");
+        epic.to_the_end(1, || epic.checked());
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
+        let said = course(&epic.epic.run).expect("a course").decided;
+        let said: Vec<&str> = said.iter().map(|it| it.1.as_str()).collect();
+        assert_eq!(said[..2], ["round 1: C1 B0", "round 2: C0 B0"]);
     }
 
     /// Put on record that the resolution was to repair the finding `C1-R1-B001` once
@@ -708,7 +730,7 @@ pub(super) mod epic_check_tests {
         epic.repaired();
         epic.holds = false;
         epic.to_the_end(1, || epic.checked());
-        epic.moved(Phase::Resolution, (1, 2));
+        epic.moved(Phase::Resolution, (1, 1));
         let done = epic.epic.verb("grand-resolve").expect("grand-resolve");
         assert_eq!(done, ["asked harms-1"]);
         let run = &epic.epic.run;

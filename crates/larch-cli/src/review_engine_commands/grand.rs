@@ -596,6 +596,10 @@ impl Settling<'_> {
         let spec: Vec<&str> = spec.iter().map(String::as_str).collect();
         let trees = self.trees(&found.revisions)?;
         let (material, known_as) = judges(self.snapshot, self.map, self.material.to_vec())?;
+        let mut scope = JUDGES_SCOPE.to_owned();
+        if found.place.reads_only_repairs() {
+            scope += ONLY_REPAIRS;
+        }
         let asked = sorting::Asked {
             dir: self.dir,
             conversation: &conversation,
@@ -605,7 +609,7 @@ impl Settling<'_> {
             holds: calls.holds,
             ledger: calls.ledger,
             material: &Material {
-                scope: JUDGES_SCOPE,
+                scope: &scope,
                 files: &material,
                 spec: &spec,
                 known_as: &known_as,
@@ -902,6 +906,12 @@ const JUDGES_SCOPE: &str = scope!(
     "`epic/carried.md` has the facts and the evidence of what the children's reviews and the last \
 cycle handed on. None of it is settled for you."
 );
+
+/// What the judge of a check that reads only repairs is told beside that.
+const ONLY_REPAIRS: &str = " These claims come from a check that read only repairs and what they \
+changed. Keep one that is said to lie beside the repairs only when the code shows that it loses or \
+damages data, publishes what is private, opens a security hole, or makes the epic's result \
+unusable. One that is real and smaller is `DISCARD minor`: the operator is told its name.";
 
 /// `material` for the judge: of what was handed on it has the facts alone, by
 /// [`Handed::facts`]. An item's id tells how it was judged and by whom, so the

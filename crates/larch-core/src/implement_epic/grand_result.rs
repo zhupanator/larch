@@ -156,6 +156,7 @@ fn raised(
         at,
         text,
         older: None,
+        beside: None,
         carried: std::collections::BTreeSet::new(),
         unseen: unseen.clone(),
     });

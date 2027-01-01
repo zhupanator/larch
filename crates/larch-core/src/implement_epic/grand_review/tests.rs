@@ -85,6 +85,7 @@ mod told_tests {
                 texts: vec![(*text).to_owned()],
                 from: vec![finding("epic-data", at)],
                 older: None,
+                beside: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
             });

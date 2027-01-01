@@ -532,6 +532,7 @@ pub fn collect_with(
                 at: &one.at,
                 text: &one.text,
                 older: one.older.as_deref(),
+                beside: None,
                 carried: (carried.iter())
                     .filter(|it| it.call == answer.call && it.finding == at)
                     .map(|it| it.item.clone())

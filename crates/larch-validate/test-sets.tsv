@@ -391,6 +391,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_t
 larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_table_conflict_is_resolved_by_rows	github	0.74 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_folding_answer_is_of_the_public_text	github	0.80 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::operator_rules::operator_rules_tests::operator_rules_on_gitlab	github	1.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::outside_blockers::outside_blockers_tests::a_step_waits_for_what_blocks_it_outside_the_epic_on_github	github	a whole epic over two sessions
+larch-cli/larch_cli	implement_epic_commands::tests::outside_blockers::outside_blockers_tests::a_step_waits_for_what_blocks_it_outside_the_epic_on_gitlab	github	a whole epic over two sessions
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_body_over_the_limit_folded_is_refused_with_nothing_posted	github	0.59 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_github	github	0.98 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_gitlab	github	2.80 s of processor time

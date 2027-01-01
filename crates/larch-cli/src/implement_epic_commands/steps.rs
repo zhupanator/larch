@@ -45,7 +45,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -790,27 +790,44 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
-    let unstartable = super::session_requests::unstartable(run, &table)?;
+    let mut unstartable = super::session_requests::unstartable(run, &table)?;
     let repaired = super::session_requests::repaired(run, &table);
-    let (mut lines, held_back) = scheduler::pass(scheduler::Inputs {
-        unstartable: &unstartable,
-        repaired: &repaired,
-        recovering: &recovering,
-        unfinished: &unfinished,
-        table: &table,
-        waiting: &waiting,
-        running: &running,
-        agents: settings.agents,
-        draining: run.drains(),
-        no_skill_steps: run.exists("no-skill-steps"),
-        handed_back: &handed_back,
-        scripted: &scripted,
-        operations: &operations,
-        caps: &caps,
-        limit: limit
-            .as_ref()
-            .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
-    })?;
+    let looks_outside = protocol::drives_session(table.protocol);
+    let (mut looked, mut outside) = (BTreeSet::new(), Vec::new());
+    let (mut lines, held_back) = loop {
+        let passed = scheduler::pass(scheduler::Inputs {
+            unstartable: &unstartable,
+            repaired: &repaired,
+            recovering: &recovering,
+            unfinished: &unfinished,
+            table: &table,
+            waiting: &waiting,
+            running: &running,
+            agents: settings.agents,
+            draining: run.drains(),
+            no_skill_steps: run.exists("no-skill-steps"),
+            handed_back: &handed_back,
+            scripted: &scripted,
+            operations: &operations,
+            caps: &caps,
+            limit: limit
+                .as_ref()
+                .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
+        })?;
+        // Others get the places of the steps that something outside the epic blocks.
+        let kept = if looks_outside {
+            super::outside::kept_back(run, &table, &passed.0, &mut looked)
+        } else {
+            Vec::new()
+        };
+        if kept.is_empty() {
+            break passed;
+        }
+        unstartable.extend(kept.iter().map(|kept| kept.step.clone()));
+        outside.extend(kept);
+    };
+    super::outside::note(run, &outside)?;
+    held.extend(outside.into_iter().map(|kept| kept.line));
     for note in capped::changes(&run.read("log.md"), &held_back) {
         run.log("-", &waiting::log_line(&utc_now(), "note", &note))?;
     }

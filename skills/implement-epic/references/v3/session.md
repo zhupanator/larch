@@ -96,7 +96,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. Wait for that: an agent that is silent for an hour counts as ended by itself.
 
-**`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` line of a `wait` asks nothing: what fails is tried again.
+**`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` or `outside` line of a `wait` asks nothing.
 
 - `nobody looks whether a default branch is red`: run the `then` line with what stands before `session`, and begin each later call so. When it comes again all the same, log an `anomaly`.
 - Any other names a repair's record that can't be read, and nothing starts before that: restore the file, or, once the agent `red-main <project>` has ended, move it away.

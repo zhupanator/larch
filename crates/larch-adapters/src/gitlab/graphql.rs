@@ -69,7 +69,7 @@ const WORK_ITEM_CREATE: &str = concat!(
 );
 const LINKED_ITEMS_QUERY: &str = "query($id: WorkItemID!, $after: String) { workItem(id: $id) { \
      widgets { ... on WorkItemWidgetLinkedItems { linkedItems(first: 100, after: $after) { \
-     pageInfo { hasNextPage endCursor } nodes { linkType workItem { id iid state \
+     pageInfo { hasNextPage endCursor } nodes { linkType workItem { id iid title state \
      reference(full: true) workItemType { name } } } } } } } }";
 const ADD_LINKED_ITEMS: &str = "mutation($input: WorkItemAddLinkedItemsInput!) { \
      workItemAddLinkedItems(input: $input) { message errors } }";
@@ -361,8 +361,10 @@ struct WireLinkedItem {
 fn convert_linked_item(value: Value) -> Result<GitLabLinkedWorkItem, GitLabError> {
     let wire: WireLinkedItem = serde_json::from_value(value)
         .map_err(|_| malformed("GitLab returned an invalid linked item"))?;
+    let title = wire.work_item.as_ref().and_then(|item| item.get("title"));
     Ok(GitLabLinkedWorkItem {
         link_type: wire.link_type,
+        title: title.and_then(Value::as_str).unwrap_or_default().to_owned(),
         work_item: wire
             .work_item
             .filter(|item| !item.is_null())

@@ -361,6 +361,8 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
         why.to_owned()
     } else if let Some(why) = line.strip_prefix(&format!("blocked {step} "))
         && (why.contains(" is queued at ") || why.contains(" can't be read"))
+        // Of the run's own files that is none.
+        && !why.ends_with("record it again")
     {
         format!("{PASSES}{why}")
     } else {

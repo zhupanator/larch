@@ -9,8 +9,8 @@ mod deciding_alone_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, deciding_alone, looping::record_answer, recovering, rule_change,
-        waitlist::ask_once,
+        answering, binding::Pace, deciding_alone, looping::record_answer, outcomes, recovering,
+        rule_change, waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         deciding,
@@ -262,6 +262,29 @@ mod deciding_alone_tests {
     #[test]
     fn an_owner_goes_on_after_the_pause() {
         KINDS.into_iter().for_each(wakes);
+    }
+
+    /// A landing whose PR can't be read then is tried again after the pause.
+    #[test]
+    fn a_landing_is_tried_again_after_the_pause() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]).begun();
+        host.row("a", |row| {
+            row.state = StepState::Agreed;
+            row.mr = vec![format!("{}#7", names(ForgeKind::GitHub).app)];
+            row.head = vec!["a".repeat(40)];
+        });
+        let dir = host.step_dir("a");
+        fs::create_dir_all(&dir).expect("step");
+        let of = "handback: 3\nrequest: a.1\nstep: a\nverdict: agreed\nend: handback\n";
+        answering::settle(&host.run, &dir, of).expect("settled");
+        outcomes::keep(&dir, "a.1", &[]).expect("kept");
+        assert_eq!(host.next(), "wait -");
+        host.end_job("a:land-1", 0);
+        assert_eq!(host.next(), "wait -");
+        assert_eq!(host.jobs(), ["a:land-1"]);
+        let later = Pace::fake(Host::now() + 620);
+        host.call_at(&later, &[]).expect("session");
+        assert_eq!(host.jobs(), ["a:land-1", "a:land-2"]);
     }
 
     /// An owner of this session that is silent for an hour after its time was over counts

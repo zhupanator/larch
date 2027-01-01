@@ -9,7 +9,7 @@ use super::{
     forge::Issue,
     table::{StateTable, Step, project_of, reference_step},
 };
-use crate::{parse_prose_blockers, plan_shape::PlanShape};
+use crate::{parse_prose_blockers, plan_shape::PlanShape, sanitize_diagnostic_line};
 use std::collections::BTreeSet;
 
 /// What a row says of one wait.
@@ -52,6 +52,45 @@ pub struct Link {
     pub blocker: String,
     /// Whether the blocker is still open.
     pub open: bool,
+}
+
+/// What stands for a blocker that the forge counts and doesn't show to this
+/// account.
+pub const HIDDEN: &str = "an item that this account can't read";
+
+/// An open item that blocks another on the forge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Blocker {
+    /// The issue or the epic, or [`HIDDEN`].
+    pub reference: String,
+    /// Empty where the forge doesn't tell it.
+    pub title: String,
+}
+
+impl Blocker {
+    /// One that the account may not read, which counts as open.
+    #[must_use]
+    pub fn hidden() -> Self {
+        Self {
+            reference: HIDDEN.to_owned(),
+            title: String::new(),
+        }
+    }
+
+    /// What is known of it, for the operator alone: another project's title may
+    /// not be for the epic's readers.
+    #[must_use]
+    pub fn named(&self) -> String {
+        if self.title.is_empty() {
+            self.reference.clone()
+        } else {
+            format!(
+                "{} \"{}\"",
+                self.reference,
+                sanitize_diagnostic_line(&self.title)
+            )
+        }
+    }
 }
 
 /// What the check found.

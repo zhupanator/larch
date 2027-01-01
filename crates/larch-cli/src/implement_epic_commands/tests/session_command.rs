@@ -1042,6 +1042,8 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let n = names(kind);
         row.mr = vec![format!("{}{}7", n.app, n.change)];
         row.head = vec!["a".repeat(40)];
+        let forge = &host.looped.world.forge;
+        forge.add_change(&row.mr[0], "a", &row.head[0]);
         host.run.save_table(&table).expect("table");
         // Its owner's result is recorded, and the session has settled its lines.
         let dir = host.step_dir("a");

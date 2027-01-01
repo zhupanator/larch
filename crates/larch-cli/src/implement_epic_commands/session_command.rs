@@ -19,7 +19,7 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, progress,
+    outcomes, outside, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
@@ -617,6 +617,11 @@ impl Driver<'_> {
             let verdict = self.pass(&mut view)?;
             if view.taken {
                 continue;
+            }
+            if verdict.verdict == "blocked" && !self.stopping() {
+                for step in verdict.rows.iter().filter_map(|row| outside::unread(row)) {
+                    view.pause(step, "waits until the links of its issue can be read");
+                }
             }
             let chosen = self.choose(&mut view, &verdict.held)?;
             // The operator can have cancelled since the look. A request that is on
@@ -1398,8 +1403,9 @@ impl Driver<'_> {
 #[derive(Default)]
 struct Pass {
     verdict: String,
-    /// Its `waiting` rows, and those of a red default branch that asks nothing of
-    /// this session, as printed.
+    /// Its `waiting` rows, those of a red default branch that asks nothing of this
+    /// session, and those of the steps that something outside the epic blocks, as
+    /// printed.
     rows: Vec<String>,
     /// Work is under way that no request or operation of a step shows.
     waits: bool,
@@ -1477,7 +1483,7 @@ impl Driver<'_> {
                 }
                 // Of `red-main` one that others repair, or that nobody can tell now: it is
                 // looked at again.
-                ["waiting" | "red-main", ..] => pass.rows.push(line.clone()),
+                ["waiting" | "red-main" | "outside", ..] => pass.rows.push(line.clone()),
                 // The verdict says whether one of them is waited for.
                 ["recovering", ..] => {
                     if line.contains(" unrecorded ") {
@@ -2474,15 +2480,17 @@ impl Driver<'_> {
                 },
                 format!("no agent of {step} could be started: {why}"),
             ),
-            _ if !given_up.is_empty() => {
-                let all = given_up.iter().map(|(step, why)| format!("{step} ({why})"));
-                let all = all.collect::<Vec<_>>().join(", ");
-                ("operator", format!("given up: {all}"))
+            _ => {
+                let mut why = "only the operator, or what a row names, can free a step".to_owned();
+                if !given_up.is_empty() {
+                    let all = given_up.iter().map(|(step, why)| format!("{step} ({why})"));
+                    why = format!("given up: {}", all.collect::<Vec<_>>().join(", "));
+                }
+                for told in pass.rows.iter().filter_map(|row| outside::told(row)) {
+                    why = format!("{why}; {told}");
+                }
+                ("operator", why)
             }
-            _ => (
-                "operator",
-                "only the operator, or what a row names, can free a step".to_owned(),
-            ),
         };
         self.conclude(Ending {
             cause: cause.to_owned(),

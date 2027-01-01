@@ -516,22 +516,37 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
 /// session command starts nothing (#9739).
 pub(super) const CONTINUATION_READ: &str = "continuation-read";
 
-fn read_of(run: &Run, file: Option<&Path>) -> Verb {
-    run.protocol()?;
+/// The continuation that `run` is given: `file`, else the one that stands in for an
+/// epic's that is older than a broken session, else the epic's. `None` for none. With it
+/// what it stands in for.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn given(
+    run: &Run,
+    file: Option<&Path>,
+) -> Result<(Option<String>, Option<super::recovering::Stale>), String> {
     let stale = match file {
         Some(_) => None,
         None => super::recovering::stale_continuation(run)?,
     };
-    let given = file.or_else(|| stale.as_ref()?.file());
-    let text = match given {
-        Some(path) => read_file(path)?,
-        None if run.exists(EPIC_CONTINUATION) => run.read(EPIC_CONTINUATION),
-        None => {
-            let mut lines = vec!["continuation none".to_owned()];
-            lines.extend(stale.map(|stale| stale.line()));
-            return Ok(Outcome::ok(lines));
-        }
+    let text = match file.or_else(|| stale.as_ref()?.file()) {
+        Some(path) => Some(read_file(path)?),
+        None if run.exists(EPIC_CONTINUATION) => Some(run.read(EPIC_CONTINUATION)),
+        None => None,
     };
+    Ok((text, stale))
+}
+
+fn read_of(run: &Run, file: Option<&Path>) -> Verb {
+    run.protocol()?;
+    let (text, stale) = given(run, file)?;
+    let Some(text) = text else {
+        let mut lines = vec!["continuation none".to_owned()];
+        lines.extend(stale.map(|stale| stale.line()));
+        return Ok(Outcome::ok(lines));
+    };
+    let is_epics = file.or_else(|| stale.as_ref()?.file()).is_none();
     let named = check_continuation_for(run, &text, false)?;
     let root = run
         .dir
@@ -577,7 +592,7 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
         run.dir.join(CONTINUED).display()
     )];
     // The start of the run compared the epic's own.
-    if given.is_some() {
+    if !is_epics {
         let whose = "the continuation read in place of the epic's";
         lines.extend(super::progress::note_contradiction(run, &text, whose)?);
     }

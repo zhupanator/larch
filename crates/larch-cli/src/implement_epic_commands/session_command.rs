@@ -15,7 +15,7 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, deciding_alone, dispatch, handles,
+    cleaning, debugging, deciding_alone, declined, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -55,7 +55,7 @@ use larch_core::{
         },
         scheduler,
         settings::Settings,
-        table::{StateTable, Step, StepKind, StepState, WaitingRow, one_line},
+        table::{self, StateTable, Step, StepKind, StepState, WaitingRow, one_line},
         timeline, utc_now,
         waiting::person_holds,
         watch::{Event, look},
@@ -85,13 +85,22 @@ const QUESTIONS: &str = "notice:questions";
 /// question is known for.
 const INBOX: &str = "inbox";
 const UNMATCHED: &str = "unmatched";
+/// How the key of [`INBOX`] goes on where it can't be read: it has no lines then.
+const UNREAD: &str = "unread: ";
+/// The action that ends a session whose epic `finish` has to close first, and the one for
+/// an end that something keeps from being complete.
+const PHASE_DONE: &str = "phase-done";
+const ENDS: &str = "ending";
+/// How the action ends that asks about the older defects of a step's review.
+const OLDER: &str = ":older";
 /// What the name of the action begins with that has the session decide a question.
-const QUESTION: &str = "question:";
+pub(super) const QUESTION: &str = "question:";
 mod ending;
 mod grand;
 pub(super) mod phases;
 mod places;
 pub(super) mod results;
+use declined::{Declined, Of as DeclinedOf};
 use ending::Ending;
 use places::Asked;
 use results::Of;
@@ -99,6 +108,8 @@ use results::Of;
 /// The keys of the actions given and still open, a line each, so that one that
 /// can't be settled doesn't keep the others back.
 const TOLD: &str = "session-told";
+/// The key of the last action given, whichever way it came.
+const GIVEN: &str = "session-given";
 /// What stands before the key of one that a look made.
 const LOOKED: &str = "\t";
 /// How long a call waits while only pauses are left: a host ends one after 600 seconds.
@@ -359,6 +370,7 @@ pub(super) fn session_at(
         asker: OnceCell::new(),
     };
     driver.is_the_newest()?;
+    declined::begin(run)?;
     driver.answered(args)?;
     driver.go_on()
 }
@@ -440,15 +452,30 @@ impl Driver<'_> {
             }
             return self.recorded(name);
         }
+        if let Some(name) = &args.declined {
+            return self.declined(name, args);
+        }
         let failed = args.failed.as_deref();
         if failed == Some(QUESTIONS) || failed.and_then(notice_of).is_some() {
             // It stays unsent, so the hand-back tells of it, and of a question the end
             // asks or the next session tells.
             return Ok(());
         }
-        let Some(name) = args.started.as_ref().or(args.failed.as_ref()) else {
-            return Ok(());
-        };
+        if let Some(name) = args.started.as_ref().or(args.failed.as_ref()) {
+            let why = args.why.as_deref().unwrap_or("-");
+            return self.answer_of_host(name, args.agent.as_deref(), (How::Failed, why));
+        }
+        Ok(())
+    }
+
+    /// The host's call for the request `name` started `agent`, or none: how that ends the
+    /// request, and why.
+    fn answer_of_host(
+        &self,
+        name: &str,
+        agent: Option<&str>,
+        (how, why): (How, &str),
+    ) -> Result<(), String> {
         let missing = || format!("no request `{name}` was made: nothing was changed");
         let (step, number) = Request::named(name)
             .filter(|(step, _)| is_token(step) || *step == RED || cycle_of(step).is_some())
@@ -458,11 +485,10 @@ impl Driver<'_> {
             .into_iter()
             .find(|request| request.number == number)
             .ok_or_else(missing)?;
-        if let Some(agent) = &args.agent {
+        if let Some(agent) = agent {
             let agent = agent.strip_prefix("agent-").unwrap_or(agent);
             return self.started(&dir, request, agent);
         }
-        let why = args.why.as_deref().unwrap_or("-");
         if request
             .ended
             .as_ref()
@@ -483,10 +509,134 @@ impl Driver<'_> {
                 "{name} did start agent {agent}: it is taken for started"
             ));
         }
-        self.unlaunch(&dir, &mut request, How::Failed, why)?;
-        if request.channel == Channel::Wake {
+        self.unlaunch(&dir, &mut request, how, why)?;
+        if how == How::Failed && request.channel == Channel::Wake {
             // What it said of this host was wrong, or holds no more.
             one_owner::forget_mode(self.run)?;
+        }
+        Ok(())
+    }
+
+    /// A call for the action `name` was declined: nobody makes it again in this session, and
+    /// only what needs it waits.
+    fn declined(&self, name: &str, args: &SessionArgs) -> Result<(), String> {
+        let refused = |why: &str| Err(format!("{why}: nothing was changed"));
+        if name == QUESTIONS || notice_of(name).is_some() {
+            // Unsent, as one that failed.
+            return Ok(());
+        }
+        let call = args.call.as_deref().unwrap_or_default();
+        if !is_token(call) {
+            return refused(&format!(
+                "`{call}` is no name of a call: give the verb or the tool alone"
+            ));
+        }
+        let table = self.run.table()?;
+        let mut holds = args.holds.as_deref().map_or_default(table::list);
+        for step in &holds {
+            named_step(&table, step)?;
+        }
+        let Some(key) = self.key_given(name)? else {
+            return refused(&format!("no action `{name}` is open"));
+        };
+        // One that can't be read has no lines to name.
+        let is_unread = key.contains(&format!(" {INBOX} {UNREAD}"));
+        let inbox = if [INBOX, UNMATCHED].contains(&name) && !is_unread {
+            self.inbox_lines()?
+        } else {
+            Vec::new()
+        };
+        let line = match &args.word {
+            None if !inbox.is_empty() => {
+                return refused("name the line of the inbox that it was about with --word");
+            }
+            None => None,
+            Some(word) => {
+                let line = inbox.iter().find_map(|line| {
+                    let (kind, rest) = line.split_once('\t')?;
+                    let (id, rest) = rest.split_once('\t')?;
+                    (id == word).then_some((kind, rest))
+                });
+                let Some((kind, rest)) = line else {
+                    return refused(&format!("the action `{name}` has no open line `{word}`"));
+                };
+                // Of a word the kind stands first. An agent's report binds nobody.
+                let words = match kind {
+                    "answer" => Some(rest),
+                    "word" => rest.split_once('\t').map(|(_, words)| words),
+                    _ => None,
+                };
+                Some((word.as_str(), words))
+            }
+        };
+        let step = subject(&key);
+        // No step waits for the filing of what its review found besides.
+        if table.get(step).is_some()
+            && !name.ends_with(OLDER)
+            && !holds.iter().any(|held| held == step)
+        {
+            holds.push(step.to_owned());
+        }
+        let why = args.why.as_deref().unwrap_or("-");
+        let request = Request::named(name).and_then(|(_, number)| {
+            let begins = [Kind::Start, Kind::Wake, Kind::Confirm].map(Kind::as_str);
+            let begins = begins.contains(&key.split(' ').next()?);
+            begins.then_some(number)
+        });
+        let request = match request {
+            Some(number) => {
+                (requests_of(&self.dir(step))?.into_iter()).find(|request| request.number == number)
+            }
+            None => None,
+        };
+        let of = request.as_ref().map_or_else(
+            || DeclinedOf::act(&key),
+            |request| DeclinedOf::agent(&key, &worked_for(request)),
+        );
+        if request.is_some_and(|request| {
+            request.given.is_some() && request.acknowledged.is_none() && request.is_open()
+        }) {
+            // Its agent is none the worse for it, and the host neither. Why is for the
+            // hand-back alone.
+            let ended = (How::Withdrawn, "the call was declined");
+            self.answer_of_host(name, None, ended)?;
+        }
+        if line.is_some_and(|(_, words)| words.is_some()) {
+            self.take_back_briefs(&table)?;
+        }
+        let call = declined::Call {
+            name: call,
+            why,
+            holds: &holds,
+        };
+        declined::keep(self.run, of, line, &call)
+    }
+
+    /// The key of the action `name` that the session agent has: the last one given, or one
+    /// that is still open.
+    fn key_given(&self, name: &str) -> Result<Option<String>, String> {
+        let is_it = |key: &String| key.split(' ').nth(1) == Some(name);
+        let last = one_line(&self.run.read_kept(GIVEN)?);
+        if is_it(&last) {
+            return Ok(Some(last));
+        }
+        Ok(self.told()?.into_keys().find(is_it))
+    }
+
+    /// Take back each start that the host hasn't got yet: its brief lacks words that bind
+    /// its agent from now on.
+    fn take_back_briefs(&self, table: &StateTable) -> Result<(), String> {
+        for step in &table.steps {
+            let dir = self.dir(&step.name);
+            let last = requests_of(&dir)?.pop();
+            if let Some(mut last) = last
+                && last.is_open()
+                && last.given.is_none()
+                && last.launch.is_some()
+            {
+                let why = "its brief lacked the operator's newest words";
+                self.unlaunch(&dir, &mut last, How::Withdrawn, why)?;
+            }
         }
         Ok(())
     }
@@ -591,15 +741,19 @@ impl Driver<'_> {
         if !self.run.lists()?.running.iter().any(|name| name == step) {
             return Ok(());
         }
-        let lock = StateLock::take(self.run, "session")?;
         if super::named_step(&self.run.table()?, step)?.state == StepState::Todo {
             // Its brief alone put it there: `give-up` is for a step under way.
-            let mut lists = self.run.lists()?;
-            lists.running.retain(|name| name != step);
-            return self.run.save_lists(&lists);
+            return self.unlist(step);
         }
-        drop(lock);
         self.move_step("give-up", step).map(drop)
+    }
+
+    /// Take the step off the running list, and do nothing else.
+    fn unlist(&self, step: &str) -> Result<(), String> {
+        let _lock = StateLock::take(self.run, "session")?;
+        let mut lists = self.run.lists()?;
+        lists.running.retain(|name| name != step);
+        self.run.save_lists(&lists)
     }
 
     fn go_on(&self) -> Verb {
@@ -610,7 +764,7 @@ impl Driver<'_> {
         larch_adapters::remove_file_if_present(&self.run.dir.join(UNPREPARED))?;
         let mut notes = Vec::new();
         if let Some(ending) = Ending::begun(self.run)?
-            && results::superseded(self.run)?.is_none()
+            && !self.run.exists(SUPERSEDED)
         {
             return self.give(&self.conclude(ending)?, &notes);
         }
@@ -636,8 +790,14 @@ impl Driver<'_> {
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }
-            if let Some(act) = results::superseded(self.run)? {
+            if let Some(act) = self.superseded()? {
                 return self.give(&act, &notes);
+            }
+            let declined = declined::open(self.run)?;
+            if self.run.exists(SUPERSEDED) {
+                // Nothing but a new run may go on, and the call for that was declined.
+                let end = self.end(&Pass::default(), &View::default(), &declined)?;
+                return self.give(&end, &notes);
             }
             let mut view = self.look()?;
             // The look can have waited for the forge.
@@ -662,6 +822,7 @@ impl Driver<'_> {
                     view.pause(step, step, "waits until the links of its issue can be read");
                 }
             }
+            (view.acts).retain(|act| !declined.iter().any(|one| one.bars(&act.key)));
             let chosen = self.choose(&mut view, &verdict)?;
             // The operator can have cancelled since the look. A request that is on
             // record as given goes out.
@@ -676,7 +837,10 @@ impl Driver<'_> {
                 // Each was given before, and nothing moves before it is settled:
                 // the session may end over a judgment alone.
                 let ends = !verdict.barred
-                    && (verdict.verdict != "go" || self.stopping() || !view.broken.is_empty());
+                    && (verdict.verdict != "go"
+                        || self.stopping()
+                        || !view.broken.is_empty()
+                        || !declined.is_empty());
                 // A question that is no wall is the session's to decide before it ends, but
                 // for an end that waits for nothing.
                 let decides = !self.stops()?;
@@ -686,7 +850,7 @@ impl Driver<'_> {
                 let act = match view.acts.iter().position(kept) {
                     Some(at) => view.acts.remove(at),
                     None if self.goes_on_alone(&verdict)? => continue,
-                    None => self.end(&verdict, &view)?,
+                    None => self.end(&verdict, &view, &declined)?,
                 };
                 return self.give(&act, &notes);
             }
@@ -703,7 +867,8 @@ impl Driver<'_> {
                 mark
             };
             if !self.wait(&mark)? {
-                return self.give(&self.wait_act(&view, &verdict), &notes);
+                let told = declined::told(self.run)?;
+                return self.give(&self.wait_act(&view, &verdict, told), &notes);
             }
         }
     }
@@ -782,7 +947,7 @@ impl Driver<'_> {
 
     /// The one wait for everything under way. Where that is pauses alone, the next call
     /// waits for as long as the host lets one run, so that the session costs little.
-    fn wait_act(&self, view: &View, pass: &Pass) -> Act {
+    fn wait_act(&self, view: &View, pass: &Pass, told: Vec<String>) -> Act {
         let mut lines = if !view.moving && !pass.waits {
             vec![
                 "why nothing is left but pauses".to_owned(),
@@ -800,6 +965,7 @@ impl Driver<'_> {
         let holds = view.holds.iter();
         lines.extend(holds.map(|(step, why)| format!("outstanding {step} {why}")));
         lines.extend(view.left(pass));
+        lines.extend(told);
         Act::new(Kind::Wait, "-", "-", lines)
     }
 
@@ -824,7 +990,13 @@ impl Driver<'_> {
         view.left_at_work.clone_from(evidence.left_at_work());
         let inbox = self.inbox().unwrap_or_else(|why| {
             view.cut.extend([INBOX, UNMATCHED].map(str::to_owned));
-            Some(Act::judge(INBOX, &why))
+            let lines = vec![format!("why {}", one_line(&why))];
+            Some(Act::new(
+                Kind::Judge,
+                INBOX,
+                &format!("{UNREAD}{why}"),
+                lines,
+            ))
         });
         view.acts.extend(inbox);
         match deciding_alone::left(self.run, self.pace) {
@@ -1028,7 +1200,10 @@ impl Driver<'_> {
     ) -> Result<(), String> {
         let mut requests = requests_of(dir)?;
         let session = self.run.session().0;
-        if failed_starts(&requests, session) >= FAILED_STARTS
+        if (declined::open(self.run)?.iter()).any(|one| one.is_agent_of(step)) {
+            view.broken
+                .insert(step.to_owned(), "the call was declined".to_owned());
+        } else if failed_starts(&requests, session) >= FAILED_STARTS
             && let Some(end) = requests.last().and_then(|last| last.ended.as_ref())
         {
             view.broken.insert(step.to_owned(), end.why.clone());
@@ -1511,7 +1686,7 @@ impl Driver<'_> {
             lines.push(format!(
                 "command file-older --run {run} --step {step} [--looked <file>]"
             ));
-            let name = format!("{step}:older");
+            let name = format!("{step}{OLDER}");
             (view.acts).push(Act::new(Kind::Judge, &name, key.as_str(), lines));
         }
         Ok(())
@@ -1598,12 +1773,8 @@ impl Driver<'_> {
 
     /// What waits for the session in its inbox.
     fn inbox(&self) -> Result<Option<Act>, String> {
-        // A run of no loop has none.
-        if loop_of(self.run).is_none() {
-            return Ok(None);
-        }
-        let lines = super::origins::read_inbox(self.run, &[], self.pace)?;
-        if lines.iter().all(|line| line == "empty") {
+        let lines = self.inbox_lines()?;
+        if lines.is_empty() {
             return Ok(None);
         }
         let key = lines.join(" ");
@@ -1613,6 +1784,21 @@ impl Driver<'_> {
         let name = if open { UNMATCHED } else { INBOX };
         let lines = lines.iter().map(|line| format!("line {}", one_line(line)));
         Ok(Some(Act::new(Kind::Judge, name, &key, lines.collect())))
+    }
+
+    /// What waits in the inbox, but for the lines whose action was declined.
+    fn inbox_lines(&self) -> Result<Vec<String>, String> {
+        // A run of no loop has none.
+        if loop_of(self.run).is_none() {
+            return Ok(Vec::new());
+        }
+        let mut lines = super::origins::read_inbox(self.run, &[], self.pace)?;
+        let declined = declined::open(self.run)?;
+        lines.retain(|line| {
+            let id = line.split('\t').nth(1);
+            line != "empty" && !declined.iter().any(|one| Some(one.word.as_str()) == id)
+        });
+        Ok(lines)
     }
 
     /// The bugs of larch that the debugger isn't told of yet. They hold nothing.
@@ -1876,8 +2062,15 @@ impl Driver<'_> {
         Act::new(Kind::Confirm, "host", "-", lines)
     }
 
-    /// The continuation this session was given and hasn't read.
-    fn continuation(&self) -> Result<Option<Act>, String> {
+    /// The act for a run that another session has gone past, unless its call was declined.
+    fn superseded(&self) -> Result<Option<Act>, String> {
+        let declined = declined::open(self.run)?;
+        let act = results::superseded(self.run)?;
+        Ok(act.filter(|act| !declined.iter().any(|one| one.bars(&act.key))))
+    }
+
+    /// The continuation that this session was given and hasn't read.
+    fn unread(&self) -> Result<Option<Unread>, String> {
         let (session, key) = self.run.session();
         let issued = match loop_of(self.run) {
             Some(dir) => ledger(&dir)?.into_iter().find(|row| row.id == key),
@@ -1887,14 +2080,20 @@ impl Driver<'_> {
             .map(|row| row.continuation)
             .filter(|file| !matches!(file.as_str(), "-" | "epic" | ""));
         let given = session > 1 || file.is_some() || !self.run.read(EPIC_CONTINUATION).is_empty();
-        if !given || self.run.exists(CONTINUATION_READ) {
+        Ok((given && !self.run.exists(CONTINUATION_READ))
+            .then(|| file.map_or(Unread::OfEpic, Unread::File)))
+    }
+
+    /// The act that has the session read its continuation.
+    fn continuation(&self) -> Result<Option<Act>, String> {
+        let Some(unread) = self.unread()? else {
             return Ok(None);
-        }
+        };
         let run = self.run_argument();
-        let command = file.map_or_else(
+        let command = unread.file().map_or_else(
             || format!("command continuation-read --run {run}"),
             |file| {
-                let file = shell_quote(&file);
+                let file = shell_quote(file);
                 format!("command continuation-read --run {run} --file {file}")
             },
         );
@@ -1953,6 +2152,7 @@ impl Driver<'_> {
             }
         }
         let dir = self.dir(RED);
+        let declined = declined::open(self.run)?;
         let mut requests = requests_of(&dir)?;
         let mut held = view.red.clone();
         let repaired = view.red.clone();
@@ -1984,6 +2184,10 @@ impl Driver<'_> {
             let failed = tries_of(self.run, &key)?;
             held.push(key);
             if self.stopping() {
+                continue;
+            }
+            let whom = red_agent(project);
+            if declined.iter().any(|one| one.is_agent_of(&whom)) {
                 continue;
             }
             // What failed twice is tried again all the same, after longer and longer.
@@ -2084,7 +2288,11 @@ impl Driver<'_> {
 
     fn checkpoint_act(&self, why: &str) -> Act {
         // Each count that grew is owed a checkpoint of its own.
-        let key = format!("{why} {:?}", modified(&self.run.dir.join(COUNTED_FILE)));
+        let of_run = declined::OF_RUN;
+        let key = format!(
+            "{why}{of_run}{:?}",
+            modified(&self.run.dir.join(COUNTED_FILE))
+        );
         let command = format!("command checkpoint --run {}", self.run_argument());
         let lines = vec![format!("why {why}"), command];
         Act::new(Kind::Record, "checkpoint", &key, lines)
@@ -2637,6 +2845,7 @@ impl Driver<'_> {
 
     /// Give the host `act`: what it changes is on record before it is printed.
     fn give(&self, act: &Act, notes: &[String]) -> Verb {
+        self.run.write(GIVEN, &format!("{}\n", act.key))?;
         let reason = act.kind.reason();
         if act.kind == Kind::Record && act.key.ends_with(&format!(" {REPLY}")) {
             self.reply_asked(&act.name)?;
@@ -2722,7 +2931,7 @@ impl Driver<'_> {
     }
 
     /// Why the session ends: nothing is ready and nothing is under way.
-    fn end(&self, pass: &Pass, view: &View) -> Result<Act, String> {
+    fn end(&self, pass: &Pass, view: &View, declined: &[Declined]) -> Result<Act, String> {
         let (word, rest) = pass.verdict.split_once(' ').unwrap_or((&pass.verdict, ""));
         let given_up = deciding_alone::given_up(self.run)?;
         let retired = self.run.read_kept(RETIRED)?;
@@ -2738,8 +2947,13 @@ impl Driver<'_> {
                 format!("the run's limit of {rest} steps is reached"),
             ),
             (_, "held", _) => ("operator", rest.to_owned()),
+            _ if !declined.is_empty() => {
+                let all: Vec<String> = declined.iter().map(Declined::public).collect();
+                let all = all.join(", ");
+                ("declined", format!("the host, or a person, declined {all}"))
+            }
             (_, "done", _) => (
-                "phase-done",
+                PHASE_DONE,
                 "every phase of the epic is done, and each has its records".to_owned(),
             ),
             _ if !view.paused.is_empty() => (
@@ -2806,6 +3020,35 @@ fn subject(key: &str) -> &str {
     of_job
         .or_else(|| Request::named(name).map(|(step, _)| step))
         .unwrap_or(name)
+}
+
+/// A continuation that a session was given.
+enum Unread {
+    OfEpic,
+    /// That of this file.
+    File(String),
+}
+
+impl Unread {
+    fn file(&self) -> Option<&str> {
+        match self {
+            Self::OfEpic => None,
+            Self::File(file) => Some(file),
+        }
+    }
+}
+
+/// Whom the agent of `request` works for, by a name that every session gives it.
+fn worked_for(request: &Request) -> String {
+    if request.step == RED {
+        red_agent(&red_project(request))
+    } else {
+        request.step.clone()
+    }
+}
+
+fn red_agent(project: &str) -> String {
+    format!("{RED} {}", project.to_ascii_lowercase())
 }
 
 /// What became of a landed commit's owed check in one pass.

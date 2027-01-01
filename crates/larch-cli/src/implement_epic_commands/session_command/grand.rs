@@ -150,7 +150,9 @@ impl Driver<'_> {
         view: &mut View,
     ) -> Result<bool, String> {
         let asked = epic_driver::open(self.run, dir)?;
-        let barred = view.holds.contains_key(key) || view.broken.contains_key(key);
+        let declined = super::declined::open(self.run)?;
+        let declined = declined.iter().any(|one| one.is_agent_of(key));
+        let barred = declined || view.holds.contains_key(key) || view.broken.contains_key(key);
         if asked.is_empty() || barred || self.stopping() {
             return Ok(false);
         }

@@ -26,6 +26,7 @@ mod grand_resolution_tests {
     use larch_core::{
         implement_epic::{
             advance::{HEADINGS, TRANSFER_FILE, Transfer},
+            already_done,
             epic_snapshot::{Pinned, Snapshot},
             forge::{ChangeState, Failure, FailureKind, ForgeKind},
             going_on::{Condition, Harm, LateChecked, Verified, late_place},
@@ -68,6 +69,8 @@ mod grand_resolution_tests {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Lands {
         Merged,
+        /// What it asks for was there already, by another's PR.
+        There,
         Dropped,
         /// It is ready but for an approval.
         Unapproved,
@@ -563,6 +566,16 @@ mod grand_resolution_tests {
                 let pr = self.own_pr(number, &step);
                 match (self.script.lands)(number) {
                     Lands::Merged => self.set(&step.name, StepState::Done, &[pr]),
+                    Lands::There => {
+                        self.set(&step.name, StepState::Done, std::slice::from_ref(&pr));
+                        let run = &self.epic.world.run;
+                        let mut table = run.table().expect("table");
+                        let step = table.get_mut(&step.name).expect("step");
+                        step.mr.clear();
+                        step.head.clear();
+                        step.note = already_done::noted(&step.note, &pr);
+                        run.save_table(&table).expect("table");
+                    }
                     Lands::Dropped => self.set(&step.name, StepState::Dropped, &[]),
                     Lands::Unapproved => {
                         self.epic.world.forge.add_change(&pr, "fix", "5ea1ed0");
@@ -1260,14 +1273,18 @@ mod grand_resolution_tests {
     /// A plan can tell of a hole though the harm doesn't.
     #[test]
     fn a_plan_about_security_reaches_no_public_place() {
-        for kind in KINDS {
+        for (kind, fails) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
             let mut script = Script::new();
             script.plan = "refuse the hostile list";
+            script.says = Box::new(move |number| if fails && number == 1 { FAILS } else { GOOD });
+            script.lands = Box::new(|_| Lands::There);
             let play = Play::new(kind, script);
             let n = play.names();
             let play = play.harm("late-1-R1-B001", &[n.app], LOST);
             play.play();
-            assert_eq!(play.issues().len(), 1);
+            assert_eq!(play.issues().len(), 1 + usize::from(fails));
+            // Why the harm is still there can tell of the plan, so it is private from then on.
+            assert_eq!(play.series("h1").harm.open[0].finding.private, fails);
             for (name, body) in play.issues() {
                 assert!(!body.contains("hostile"), "{name}: {body}");
                 assert!(!body.contains("the page of"), "{name}: {body}");

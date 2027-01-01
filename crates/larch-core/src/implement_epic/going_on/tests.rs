@@ -148,6 +148,7 @@ mod going_on_tests {
                         step: step.name.clone(),
                         prs: vec![format!("{APP}!{}", step.name)],
                         boundaries: Vec::new(),
+                        private: false,
                     })
                     .collect(),
                 new: New::default(),
@@ -584,6 +585,23 @@ mod going_on_tests {
                 round: 1,
             });
             assert_eq!(played.harms()[0].private, private, "{why}");
+        }
+    }
+
+    /// What a check says of the repair of a private finding tells of that one.
+    #[test]
+    fn the_harm_of_a_private_repair_is_private() {
+        for private in [false, true] {
+            let mut played = Played::new();
+            played.round(0, 1);
+            played.child("b1", &["C1-R1-F1"], StepState::Done);
+            played.verify(&["C1-R1-F1"], |it| it.repairs[0].private = private);
+            played.ended = Some(Position {
+                phase: Phase::Resolution,
+                cycle: 1,
+                round: 1,
+            });
+            assert_eq!(played.harms()[0].private, private);
         }
     }
 

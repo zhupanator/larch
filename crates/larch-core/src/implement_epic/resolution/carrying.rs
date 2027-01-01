@@ -8,7 +8,7 @@ use crate::{
         epic_check::{
             Confirmed, cause, is_shown, landed_as, left_due, left_harms, note_left, told,
         },
-        epic_snapshot::Carried,
+        epic_snapshot::{Carried, is_kept_private},
         fell_short::FellShort,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
@@ -401,6 +401,9 @@ pub struct Owing {
     /// The title and description of each of `prs`, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
+    /// Whether the review of a step that landed for it is kept on this machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     /// What those of its children say that changed nothing and hold a check wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disputed: Vec<String>,
@@ -428,6 +431,14 @@ const TARGET: &str = "target";
 const EXIT: &str = "exit";
 
 impl Owing {
+    /// Whether something that is kept on this machine is among what it reads.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.kept
+            || self.targets.iter().any(|it| it.finding.private)
+            || self.left.iter().any(|it| is_kept_private(&it.id))
+    }
+
     /// The conditions as the checkers get them.
     ///
     /// # Errors
@@ -525,6 +536,7 @@ impl Owing {
                 project: one.project.clone(),
                 done: told.done,
                 why: told.why.clone(),
+                private: !told.done && self.is_kept(),
             });
         }
         let mut unmet = Vec::new();

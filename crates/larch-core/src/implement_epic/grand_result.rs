@@ -132,6 +132,7 @@ pub fn with_gaps(
         text,
         older: None,
         carried: std::collections::BTreeSet::new(),
+        kept: false,
     });
     inventory.with(raised.collect(), before)
 }

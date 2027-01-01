@@ -46,7 +46,7 @@ const FILED: &str = "filed";
 /// the defect is about security. Other words don't change that.
 const PRIVATE: &str = "private";
 
-const SECURITY: &str = "about security";
+const SECURITY: &str = "may be about security";
 
 /// What the session agent says of a filing that waits for it.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -647,7 +647,6 @@ mod review_engine_discovering_tests {
     /// goes to the discussion. What nobody had reviewed is one.
     #[test]
     fn a_failed_repair_goes_to_no_judge() {
-        let id = ItemId::new("s1.F1").expect("id");
         let gap = Handed::Gap(Gap {
             reviewer: party("child-generic"),
             assignment: assignment("whole"),
@@ -655,11 +654,18 @@ mod review_engine_discovering_tests {
             why: "it was out".to_owned(),
         });
         let open = Handed::Open(Open {
-            item: id.clone(),
+            item: ItemId::new("s1.F1").expect("id"),
             severity: Severity::Critical,
             why: "the tail is lost".to_owned(),
         });
-        for (what, is_new) in [(open, false), (gap, true)] {
+        for (what, is_new, name) in [
+            (open.clone(), false, "s1.F1"),
+            (gap.clone(), true, "s1.F1"),
+            (open, false, "kept-private.s1.F1"),
+            (gap, true, "kept-private.s1.F1"),
+        ] {
+            let id = ItemId::new(name).expect("id");
+            let named = format!("`{name}`");
             let panel = Panel::new(
                 200,
                 vec![Carried {
@@ -669,15 +675,15 @@ mod review_engine_discovering_tests {
                     what,
                 }],
             );
-            panel.tell("specialists", "s1.F1: state");
+            panel.tell("specialists", &format!("{name}: state"));
             let says = |call: &CallId, _: &Launch, stage: &Path| {
                 let assigned = file(stage, "assigned.md");
                 let generic = call.reviewer == party("epic-generic");
-                let own = generic && assigned.contains("`s1.F1`");
+                let own = generic && assigned.contains(&named);
                 let mut said = finds(stage, usize::from(own), &|_| true);
                 if own {
                     let mut lines = assigned.lines();
-                    let line = lines.find(|it| it.contains("`s1.F1`")).expect("it");
+                    let line = lines.find(|it| it.contains(&named)).expect("it");
                     let number = line.split_once(':').expect("a number").0;
                     let holds = format!("{number}: holds\n");
                     let broken = format!("{number}: broken, finding 1\n");
@@ -689,6 +695,7 @@ mod review_engine_discovering_tests {
             let found = searched(panel.goes(&says));
             assert_eq!(found.claims.len(), 1);
             assert_eq!(found.claims[0].is_new(), is_new);
+            assert_eq!(found.claims[0].kept, name != "s1.F1", "{name}");
             assert_eq!(found.sorting == Sorting::Pending, is_new);
             if !is_new {
                 assert_eq!(found.claims[0].carried.first(), Some(&id));

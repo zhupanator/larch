@@ -81,6 +81,10 @@ pub struct Held {
     pub project: String,
     pub done: bool,
     pub why: String,
+    /// Why it still fails can tell of something that is kept on this machine, so the
+    /// defect is private from then on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// What people are told by.
@@ -935,7 +939,11 @@ impl State {
             all.any(|one| (&one.defect, one.project.as_str()) == it.key())
                 || unseen.contains(&it.key())
         };
-        let open: Vec<Open> = one.targets.iter().filter(is_failed).cloned().collect();
+        let mut open: Vec<Open> = one.targets.iter().filter(is_failed).cloned().collect();
+        for one in &mut open {
+            let mut all = failed.iter().filter(|it| it.private);
+            one.finding.private |= all.any(|it| it.defect == *one.key().0);
+        }
         let why = failed.iter().map(|it| format!("{}: {}", it.defect, it.why));
         let why = why.collect::<Vec<_>>().join("; ");
         prs.clone_into(&mut one.prs);

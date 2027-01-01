@@ -35,6 +35,7 @@ use larch_core::{
         phases::{Phase, Progress},
         protocol,
         records::gather,
+        repair_children::PRIVATE_FILE,
         resolution::Account,
         table::{StateTable, WaitingRow, project_of},
         timeline::Entry,
@@ -175,7 +176,7 @@ pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
         for step in steps.into_iter().filter(|it| it.is_dir()) {
             for file in in_dir(&step)? {
                 let name = file.file_name().unwrap_or_default().to_owned();
-                if name.to_string_lossy().starts_with("private-") {
+                if name.to_string_lossy().starts_with(PRIVATE_FILE) {
                     let step = step.file_name().unwrap_or_default().to_owned();
                     own.insert((step, name), file);
                 }

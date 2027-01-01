@@ -15,8 +15,10 @@ use super::{
     epic_snapshot::{folder, kept},
     finding::file_found,
     recording::StateLock,
+    recovering::earlier_dirs,
     relocating,
     room::{self, unfiled},
+    round_files::{names_in, write_durable},
     splitting::outsider,
     write_atomic,
 };
@@ -31,8 +33,8 @@ use larch_core::{
         protocol,
         relocation::rename_project,
         repair_children::{
-            Beside, Left, Repaired, Waits, kept_alone, left, marked, marker as repair_marker,
-            markers, noted, repaired_by, unmerged, waited,
+            Beside, Left, PRIVATE_FILE, Repaired, Waits, keeps_back, kept_alone, left, marked,
+            marker as repair_marker, markers, noted, private_file, repaired_by, unmerged, waited,
         },
         table::{StateTable, Step, StepState, project_of},
     },
@@ -52,6 +54,11 @@ use std::{
 const REQUEST: &str = "request.md";
 const GROUPS: &str = "groups.json";
 const PENDING: &str = "pending-";
+/// The [`private_file`] of a step whose review is kept private, where no text of a finding
+/// says so.
+const REVIEWED: &str = "review";
+const REVIEWED_TEXT: &str =
+    "The issue of this step keeps a finding private, so the words of its review are here alone.\n";
 /// How long an issue may be missing from the forge's list after it was made.
 const LATE: Duration = Duration::from_mins(10);
 
@@ -171,6 +178,118 @@ pub(super) async fn moved_out(
         }
     }
     Ok(all)
+}
+
+/// The steps with a directory that has the text of a private finding, in `run` or an
+/// earlier one of its loop, or what [`reviewed_in_private`] found out.
+///
+/// # Errors
+/// The loop's runs or a directory can't be read.
+pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
+    // The directory of all steps, in each earlier run.
+    let mut roots = earlier_dirs(run, ".")?;
+    roots.push(run.dir.join("steps"));
+    let mut all = BTreeSet::new();
+    for root in roots {
+        let failed = |error: std::io::Error| format!("{}: {error}", root.display());
+        let steps = match fs::read_dir(&root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            steps => steps.map_err(failed)?,
+        };
+        for step in steps {
+            let step = step.map_err(failed)?;
+            if step.path().is_dir()
+                && (names_in(&step.path())?.iter()).any(|it| it.starts_with(PRIVATE_FILE))
+            {
+                all.insert(step.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Whether `step`, or another step for the same issue, is one of [`private_steps`].
+///
+/// # Errors
+/// As [`private_steps`].
+pub(super) fn has_private(run: &Run, step: &str) -> Result<bool, String> {
+    let (private, table) = (private_steps(run)?, run.table()?);
+    let others = table.get(step).map_or_default(|it| beside(&table, it));
+    let mut names = others.iter().map(|it| it.name.as_str()).chain([step]);
+    Ok(names.any(|it| private.contains(it)))
+}
+
+/// The steps of `table` for the issue of `step`, itself among them: the rest of a repair
+/// can have a step of its own.
+fn beside<'t>(table: &'t StateTable, step: &Step) -> Vec<&'t Step> {
+    (step.issue.as_deref()).map_or_default(|issue| table.sharing(issue))
+}
+
+/// Whether `step` of `epic` in `table` repairs a finding that is kept private, by the
+/// files of `run` or else by the step's issue. What is said of such a repair can tell of
+/// the finding in any words, so none of it goes to a forge.
+///
+/// # Errors
+/// The files or the issue can't be read, so nobody knows.
+pub(super) async fn is_kept_private(
+    forge: &dyn RunForge,
+    (epic, run): (&str, Option<&Run>),
+    (table, step): (&StateTable, &Step),
+) -> Result<bool, String> {
+    let private = run.map_or_else(|| Ok(BTreeSet::new()), private_steps)?;
+    is_one_kept_private(forge, (epic, run, &private), (table, step)).await
+}
+
+/// [`is_kept_private`], where `private` is what [`private_steps`] gives for `run`: who asks
+/// for many steps reads the directories once.
+///
+/// # Errors
+/// The issue can't be read, so nobody knows.
+pub(super) async fn is_one_kept_private(
+    forge: &dyn RunForge,
+    (epic, run, private): (&str, Option<&Run>, &BTreeSet<String>),
+    (table, step): (&StateTable, &Step),
+) -> Result<bool, String> {
+    let others = beside(table, step);
+    // A note can lack what the step repairs, and the file is there all the same.
+    let mut names = others.iter().map(|it| &it.name).chain([&step.name]);
+    if names.any(|it| private.contains(it)) {
+        return Ok(true);
+    }
+    let findings: Vec<Reference> = others.into_iter().flat_map(repaired_by).collect();
+    if findings.is_empty() {
+        return Ok(false);
+    }
+    let Some((issue, project)) = (step.issue.as_ref()).and_then(|it| Some((it, project_of(it)?)))
+    else {
+        return Ok(true);
+    };
+    let moves = run.map_or_else(|| Ok(Vec::new()), relocating::moves)?;
+    let text = by_now(&whole(forge, issue).await?.body, &moves);
+    Ok(keeps_back(&text, epic, project, &findings))
+}
+
+/// [`is_kept_private`] for the review of `step` in `run`, which keeps it for those that
+/// read the review's files later and have no forge at hand.
+///
+/// # Errors
+/// As [`is_kept_private`], and a file that can't be written.
+pub(super) async fn reviewed_in_private(
+    forge: &dyn RunForge,
+    run: &Run,
+    (table, step): (&StateTable, &Step),
+) -> Result<bool, String> {
+    let private = is_kept_private(forge, (&run.epic(), Some(run)), (table, step)).await?;
+    if private && !has_private(run, &step.name)? {
+        let dir = run.step_dir(&step.name)?;
+        write_durable(
+            &dir,
+            &private_file(REVIEWED),
+            REVIEWED_TEXT.as_bytes(),
+            None,
+        )?;
+    }
+    Ok(private)
 }
 
 /// The marked `body` of an issue, by the names that the projects have after `moves`.
@@ -955,9 +1074,10 @@ impl<'a> Work<'a> {
             {
                 continue;
             }
+            // A finished step's issue is told too: it shows each finding that its step
+            // notes, or else nobody could tell that none of them is private.
             let table = self.run.table()?;
-            let of = table.get(&step).filter(|it| !it.state.is_finished());
-            if let Some(issue) = of.and_then(|it| it.issue.as_deref()) {
+            if let Some(issue) = table.get(&step).and_then(|it| it.issue.as_deref()) {
                 let marker = self.as_written(issue, &repaired.marker()).await?;
                 let there = marked_by_run(self.forge, issue, &marker).await;
                 if !there.map_err(|why| why.to_string())? {

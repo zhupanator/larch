@@ -280,8 +280,10 @@ the code, or dismiss the alert with its reason; then the next run is green, or
 this one when `findings` runs again. An alert that CodeQL places in test code is a
 warning of the run. The log is public and the alerts are not, so it gives only
 their numbers, and whether they are in test code. `/implement-epic` reads this run
-in its `post-merge` check. `larch red-main enter` files an issue with the numbers
-of new alerts. `larch ci main-health` doesn't read it, so no merge waits for it.
+in its `post-merge` check. For `larch red-main enter` it is a run like any other of a
+merge, so one session repairs a red one, without a public word about the alert but
+its number. `larch ci main-health` doesn't read it, so no merge of `/implement` waits
+for it.
 
 Of the Rust code it scans what larch ships: `.github/codeql/rust.yml` leaves out
 the `tests` folders, the files of test modules and the crate `larch-test-support`,

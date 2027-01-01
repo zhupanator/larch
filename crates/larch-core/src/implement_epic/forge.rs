@@ -1554,9 +1554,6 @@ pub trait RunForge: Send + Sync {
         branch: &'a str,
         since: i64,
     ) -> RunFuture<'a, bool>;
-    /// The run or the commit by which `project`'s default branch is red and holds
-    /// a merge, as [`crate::red_main`] reads it.
-    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits) and
     /// otherwise merges the base in.
@@ -1955,10 +1952,6 @@ macro_rules! impl_run_forge {
 
             fn ran_on_push<'a>(&'a self, project: &'a str, branch: &'a str, since: i64) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
                 Box::pin(self.ran_on_push(project, branch, since))
-            }
-
-            fn red_main<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
-                Box::pin(self.red_main(project))
             }
 
             fn update_branch<'a>(&'a self, change: &'a str, head: &'a str, may_rebase: bool,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::UpdateResult> {

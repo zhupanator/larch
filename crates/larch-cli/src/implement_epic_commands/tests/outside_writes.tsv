@@ -92,7 +92,6 @@ op	rebase	write
 op	recheck_mergeability	read
 op	recover_approvals	write
 op	red_default_ci	read
-op	red_main	read
 op	remove_child	write
 op	repo_archived	read
 op	repository	read
@@ -101,7 +100,6 @@ op	retry	write
 op	retry_job	write
 op	runs	read
 op	save_title	write
-op	scans	read
 op	set_auto_merge	write
 op	set_squash	write
 op	set_status	write
@@ -242,6 +240,7 @@ call	larch-core/src/red_main/enter.rs	write	write_claim	larch-core/src/red_main/
 call	larch-core/src/red_main/filing.rs	end	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_close_that_failed_is_done_by_whoever_comes_next
 call	larch-core/src/red_main/filing.rs	end	close_issue	larch-core/src/red_main/enter/tests.rs::a_close_that_failed_is_done_by_whoever_comes_next
 call	larch-core/src/red_main/filing.rs	file	create_issue	larch-core/src/red_main/enter/tests.rs::an_issue_filed_before_a_crash_is_found_again
+call	larch-core/src/red_main/filing.rs	give_up	add_to_issue	larch-core/src/red_main/enter/tests.rs::an_issue_says_whether_somebody_works_on_it
 call	larch-core/src/red_main/filing.rs	name_issues	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_failure_that_the_owner_never_wrote_down_is_named_at_the_end
 call	larch-core/src/red_main/filing.rs	report_one	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_later_failure_is_reported_once_in_every_order_of_events
 call	larch-core/src/red_main/filing.rs	without_twins	close_issue	larch-core/src/red_main/enter/tests.rs::two_issues_that_a_crash_left_become_one_at_the_end

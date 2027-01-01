@@ -680,10 +680,8 @@ pub fn main_health_without_run(runs: &[WorkflowRun], commit: &str) -> MainHealth
     }
 }
 
-/// Report the failure of a workflow beside the first of [`WORKFLOWS`], by its
+/// Report the failure of a workflow beside the one that is waited for, by its
 /// push `runs`, newest first. One without a result holds nothing up.
-///
-/// [`WORKFLOWS`]: crate::red_main::WORKFLOWS
 #[must_use]
 pub fn main_health_beside(runs: &[WorkflowRun]) -> Option<MainHealthStatus> {
     let MainState::Red(red) = main_state(runs) else {

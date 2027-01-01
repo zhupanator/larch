@@ -69,7 +69,6 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - `approval <PR>`: *A missing approval*.
 - `landing blocked … moved …`, `left-lifted …`: nothing. The session ends `blocked`.
 - `blocked <step> … merged at <head>, not at <head>`, `<PR> is queued at …`, `… can't be read …`: a question row that holds the step, unless one is there.
-- `blocked <step> main is red <project> …`: nothing, it lands again. Where `<run>/red-main-left` names the project, a question row that holds the step.
 - `unanswered <step> <job> <pid>`: a job that may still run. Log an `anomaly` that names it, and run `stop-jobs --handle <handle> --step <step>`.
 - `refused <why>`, a name that ends in `:refused`: the result changed nothing. Repair what only you can, such as a question whose answer it waits for. The owner is asked again, or the job made again, after `--done`.
 
@@ -77,7 +76,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 - `close <step>`: when the issue's Done-when holds, `step --handle <handle> close <step>`. Else add what is left to its note.
 - `person <step>`: `waiting-add --handle <handle> --kind person --reference <step> --why <why>`.
-- `post-merge … red`: read the job named. A failure that the merged code caused is a bug: `found --kind bug … --against <step> --commit <commit>`. Any other is an `anomaly`, then `post-merge --handle <handle> --project <project> --commit <commit> --reported <A<n>>`.
+- `post-merge … red`: read the job named. If an issue on its `emergency` line has it: the `post-merge` below, `--reported <issue>`. A failure that the merged code caused is a bug: `found --kind bug … --against <step> --commit <commit>`. Any other is an `anomaly`, then `post-merge --handle <handle> --project <project> --commit <commit> --reported <A<n>>`.
 - `post-merge … could not be started: <why>`, or `post-merge … owed: see <job>`: the check itself failed, not the code. Put right what `<why>`, or that job's log in the step's `bgjob` directory, names, else log an `anomaly`. larch checks again by itself, once after a failure.
 - `chore` done: when the issue's Done-when holds, close the step, else a question row. A chore not all done has asked its own question.
 - `held <step> …`, or a record or job that can't be read: put right the file named. Never write a guess in its place.
@@ -95,9 +94,9 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 **`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. Where it asked the operator whether agents have stopped, `recover --handle <handle> --confirmed <q>` goes only with a recorded answer that says so of every one.
 
-**`red-main`**: the repair of a red default branch. A `red-main` line of a `wait` asks nothing.
+**`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` line of a `wait` asks nothing.
 
-- `after <n> repairs`: larch gave up. Do its `command` and `write` lines, and tell the operator in a question row that holds the steps of that project.
+- `after <n> repairs`: larch gave up. Do its `command` and `write` lines, and ask the operator in a question row with `--holds -`, an alert by its number alone.
 - `nobody looks whether a default branch is red`: run the `then` line with what stands before `session`, and begin each later call so. When it comes again all the same, log an `anomaly`.
 - Any other names a repair's record that can't be read, and nothing starts before that: restore the file, or, once the agent `red-main <project>` has ended, move it away.
 

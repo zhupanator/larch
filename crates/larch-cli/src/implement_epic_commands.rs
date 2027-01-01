@@ -2005,6 +2005,9 @@ pub struct LoopStartArgs {
     /// The checks of the loop's runs are urgent, from here on (#10413).
     #[arg(long)]
     asap: bool,
+    /// A person starts or resumes the loop with this session (#10622).
+    #[arg(long)]
+    by_person: bool,
     /// The lifecycle context of the skill that invoked this one: under
     /// `/run-and-debug` the session reports larch's bugs as it works (#9915).
     #[arg(long)]

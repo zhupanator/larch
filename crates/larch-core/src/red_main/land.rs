@@ -4,6 +4,7 @@
 use super::{
     claim::{Change, Claim, ClaimWrite, Repair},
     enter::{ChangeNow, RepairForge, TRIES, parsed, write},
+    filing,
 };
 use crate::implement_epic::forge::{Failure, FailureKind, RunFuture};
 
@@ -131,11 +132,17 @@ pub async fn change_own(
     ))
 }
 
-/// Leave the repair to the next session that asks. A ready change stays ready.
+/// Leave the repair to the next session that asks. A ready change stays ready,
+/// and the issues say first that nobody works on them.
 ///
 /// # Errors
 /// As [`change_own`].
 pub async fn give_up(forge: &dyn RepairForge, own: Own<'_>) -> Result<Option<Claim>, Failure> {
+    let stored = parsed(forge.read_claim().await?.as_ref())?;
+    let Some(claim) = stored.filter(|claim| claim.is_owned_by(own.token)) else {
+        return Ok(None);
+    };
+    filing::give_up(forge, &claim).await?;
     change_own(forge, own, &|claim| {
         claim.owner = None;
         if let Repair::Waiting { taken, .. } = &mut claim.repair {

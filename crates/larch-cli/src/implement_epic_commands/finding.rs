@@ -174,7 +174,7 @@ async fn room(
     let issue = checked.target.clone().unwrap_or_else(|| {
         let issue = unfiled(&args.project, 0);
         let title = args.title.clone();
-        let private = false;
+        let private = args.repairs.as_ref().is_some_and(|it| it.private);
         new.insert(issue.clone(), Unfiled { title, private });
         issue
     });

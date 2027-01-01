@@ -848,7 +848,8 @@ text about the whole session is withheld as soon as one step's is. A private
 GitLab group's epic can be read by a member of any one of its projects, so its
 private projects do not pass the test. The plan names the reason: the step's
 project, or, where the epic's readers can read that, that the step is about
-something kept private. Its issue already shows that much.
+something kept private, which its issue already shows. Where a record or an
+issue can't be read, it says that larch can't tell, and no more.
 
 A withheld text of the state or the continuation leaves a mark with an id. The
 id is a digest keyed by the run's `words.key`, a random key with mode `0600`

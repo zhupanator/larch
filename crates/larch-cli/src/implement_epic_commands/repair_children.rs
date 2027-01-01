@@ -936,6 +936,7 @@ impl<'a> Work<'a> {
                 note: new.note.clone(),
                 pending: (self.dir).join(format!("{PENDING}{}", &names.as_str()[..16])),
                 findings,
+                private: repaired.is_private(),
                 kept: repaired.kept_back(),
             }),
             ..FoundArgs::default()

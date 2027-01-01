@@ -22,11 +22,11 @@ mod repair_children_tests {
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
         table::{MovedRow, StateTable, Step, StepState},
-        withheld_words::{WHAT, WHAT_PRIVATE},
+        withheld_words::{WHAT, WHAT_PRIVATE, WHAT_UNTOLD},
     };
     use larch_core::review_engine::subject::Severity;
     use larch_test_support::{CallHook, LostWrite};
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     type Done = Result<(Next, Vec<String>), String>;
@@ -1045,6 +1045,73 @@ mod repair_children_tests {
             assert!(body.contains(told), "{body}");
             assert!(!body.contains(WHAT), "{body}");
         }
+    }
+
+    /// Nobody can tell where the repair's issue, or a step's directory, can't be read: the
+    /// words are withheld, and nothing is said of a subject that is private.
+    #[test]
+    fn the_plan_does_not_call_private_what_nobody_can_tell() {
+        let n = names(ForgeKind::GitHub);
+        for is_issue in [true, false] {
+            let rounds = Rounds::new(ForgeKind::GitHub, some(1, 1, &[]), Vec::new());
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            assert!(!rounds.composed().contains("withheld: "));
+            let run = &rounds.epic.world.run;
+            if is_issue {
+                let issue = rounds.step(1, 1).issue.expect("issue");
+                let gone = rounds.epic.world.forge.state().issues.remove(&issue);
+                gone.expect("issue");
+            } else {
+                let other = run.dir.join("steps/other");
+                fs::create_dir_all(&other).expect("step");
+                let closed = fs::Permissions::from_mode(0o000);
+                fs::set_permissions(&other, closed).expect("mode");
+                if fs::read_dir(&other).is_ok() {
+                    // The superuser reads all.
+                    continue;
+                }
+            }
+            let body = rounds.composed();
+            assert!(body.contains(WHAT_UNTOLD), "{body}");
+            assert!(!body.contains(WHAT_PRIVATE), "{body}");
+        }
+    }
+
+    /// The description has room for the fixed words of a private repair and for no more:
+    /// both checks before the filing measure those.
+    #[test]
+    fn a_private_repair_is_measured_by_the_words_that_are_written() {
+        let kind = ForgeKind::GitHub;
+        let n = names(kind);
+        let mut secret = some(1, 8, &[]);
+        secret[0].private = true;
+        let rounds = Rounds::new(kind, secret, Vec::new());
+        let of = [1, 2, 3, 4, 5, 6, 7, 8];
+        let one = [group(
+            &format!("1 in {}", n.app),
+            1,
+            &of,
+            &["changes: a.rs"],
+        )];
+        let epic = rounds.epic.world.run.epic();
+        let fill = |length: usize| {
+            let mut state = rounds.epic.world.forge.state();
+            state.issues.get_mut(&epic).expect("epic").body = "x".repeat(length);
+        };
+        let most = 200_000;
+        fill(most);
+        let refused = rounds.answer(&one).expect_err("no room");
+        let numbers: Vec<usize> = refused
+            .split(|it: char| !it.is_ascii_digit())
+            .filter_map(|it| it.parse().ok())
+            .collect();
+        let [whole, limit] = numbers[..] else {
+            panic!("{refused}");
+        };
+        fill(most - (whole - limit));
+        rounds.answer(&one).expect("filed");
+        assert_eq!(rounds.created().len(), 1);
     }
 
     /// #10683: the check for room knows from its caller what isn't filed yet.

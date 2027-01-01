@@ -46,7 +46,7 @@ use larch_core::implement_epic::{
     parse_utc, protocol, read_optional,
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars},
-    table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for},
+    table::{StateTable, Step, StepState, WaitingRow, one_line, parse_waiting_for, render_waiting},
     utc_seconds,
 };
 use std::{
@@ -1507,10 +1507,16 @@ pub(super) fn still_working(dir: &Path) -> Result<Option<OpenEnd>, String> {
 /// (#9159): write them to `asked.tsv` and carry each open answer recorded
 /// mid-session, and each a settle cut short must finish with, into
 /// `answers.md`. Those that the operator is still to answer, and whether another has an
-/// answer that came too late for this session (#10686).
+/// answer that came too late for this session (#10686). Of a list that can't be read, those
+/// that the epic had last; where that can't be read either, none, and [`unread_line`] says it.
 fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bool), String> {
-    let mut asked = questions(run);
-    if let (Some(run), false) = (run, asked.is_empty()) {
+    let Some(run) = run else {
+        return Ok((Vec::new(), false));
+    };
+    let Ok(mut asked) = mend_list(run).and_then(|()| questions(run)) else {
+        return Ok((Vec::new(), false));
+    };
+    if !asked.is_empty() {
         let mut kept = asked_rows(&asked, &run.display().to_string());
         let mut occurrences = Vec::new();
         for (row, kept) in asked.iter().zip(&mut kept) {
@@ -1527,7 +1533,7 @@ fn keep_questions(dir: &Path, run: Option<&Path>) -> Result<(Vec<WaitingRow>, bo
         }
     }
     // The next session decides by itself what is no wall (#10679).
-    let own = run.and_then(|run| Run::open(run).ok());
+    let own = Run::open(run).ok();
     asked.retain(|row| own.as_ref().is_none_or(|run| is_operators(run, row)));
     let Some(run) = own.filter(|run| run.protocol().is_ok_and(protocol::drives_session)) else {
         return Ok((asked, false));
@@ -1776,17 +1782,88 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 /// The rows of `run`'s waiting list the operator answers: its question
 /// rows and its person rows (#9408). A question whose words this machine lacks is the
 /// session's to settle (#10678).
-pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
-    run.map_or_default(|run| {
-        parse_waiting_for(&read(run, "waiting.tsv"), 2)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| {
-                answerable(row.kind)
-                    && !larch_core::implement_epic::withheld_words::is_unreadable(row)
-            })
-            .collect()
-    })
+///
+/// # Errors
+/// Names a list that is there and can't be read: it isn't one without questions (#10714).
+pub fn questions(run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let mut rows = own_list(run)?;
+    rows.retain(|row| {
+        answerable(row.kind) && !larch_core::implement_epic::withheld_words::is_unreadable(row)
+    });
+    Ok(rows)
+}
+
+/// `run`'s waiting list. One that [`mend_list`] moved aside, and couldn't replace, isn't empty.
+fn own_list(run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let (file, damaged) = (run.join("waiting.tsv"), run.join(DAMAGED_LIST));
+    if damaged.exists() && !file.exists() {
+        return Err(format!(
+            "{}: it is only there as {DAMAGED_LIST}, damaged",
+            file.display()
+        ));
+    }
+    list_of(&file)
+}
+
+fn list_of(file: &Path) -> Result<Vec<WaitingRow>, String> {
+    parse_waiting_for(&super::granting::read_ledger(file)?, 2)
+        .map_err(|why| format!("{}: {why}", file.display()))
+}
+
+/// The waiting list of a run as it was when `loop-end` couldn't read it.
+const DAMAGED_LIST: &str = "waiting-damaged.tsv";
+
+/// The waiting list that the epic last had, as `run` read or wrote it, with the words that
+/// this machine has of it.
+///
+/// # Errors
+/// Names what of the run can't be read, or has no state.
+pub(super) fn list_of_epic(run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let epic = super::granting::read_ledger(&run.join("epic.md"))?;
+    let of = Run {
+        dir: run.to_path_buf(),
+    };
+    let looped = super::lifting::loop_dir(&of);
+    let whole = super::readers::whole(run.parent(), looped.as_deref(), &epic);
+    let state = blocks::read_state(&whole, &super::bindings::runs())?;
+    state.map_or_else(
+        || Err("its epic.md has no state".to_owned()),
+        |state| Ok(state.waiting),
+    )
+}
+
+/// Put the list that the epic last had in the place of that of the ended `run`, which can't
+/// be read and is moved aside. Cut short between the two, the next end goes on.
+fn mend_list(run: &Path) -> Result<(), String> {
+    let (file, damaged) = (run.join("waiting.tsv"), run.join(DAMAGED_LIST));
+    if own_list(run).is_ok() {
+        return Ok(());
+    }
+    let rows = list_of_epic(run)?;
+    if file.exists() || !damaged.exists() {
+        fs::rename(&file, &damaged).map_err(|why| format!("{}: {why}", damaged.display()))?;
+    }
+    write_atomic(&file, &render_waiting(&rows))
+}
+
+/// The line of an end whose `run` has, or had, a waiting list that can't be read.
+fn unread_line(run: &Path) -> Option<String> {
+    let (why, then) = if let Err(why) = own_list(run) {
+        let gone = mend_list(run).err().unwrap_or_default();
+        let then = format!("what it asks is not known here, nor by the epic: {gone}");
+        (why, then)
+    } else {
+        let why = list_of(&run.join(DAMAGED_LIST)).err()?;
+        let then = "the questions are those that the epic had last";
+        (why, then.to_owned())
+    };
+    Some(format!("unread\t{}", one_line(&format!("{why}; {then}"))))
+}
+
+/// Whether a `blocked` end with these `lines` may have questions in `run`'s list that
+/// nobody can read.
+fn may_ask(lines: &[String], run: Option<&Path>) -> bool {
+    lines[0].starts_with("stop\tblocked") && run.is_some_and(|run| questions(run).is_err())
 }
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
@@ -2040,7 +2117,7 @@ fn conclude_as(
     };
     let mut stop = None;
     if let Some(resume) = cancelled
-        && (goes_on(&lines) || verdict == BROKEN)
+        && (goes_on(&lines) || verdict == BROKEN || may_ask(&lines, run.as_deref()))
     {
         stop = Some(CANCELLED);
         lines = cancelled_lines(lines, verdict != BROKEN, resume, (dir, &epic, &rows))?;
@@ -2114,12 +2191,14 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
 /// questions of `run`, which are held back for the resumed loop. An end whose `lines`
 /// ask put them to the operator, and after any other the next session tells of them. Where
 /// one of them was answered too late for this session, the end asks none: the loop goes on.
+/// [`unread_line`] comes right after the first line.
 fn close_row(
     dir: &Path,
     row: &LedgerRow,
     (run, lines): (Option<PathBuf>, &mut Vec<String>),
     stop: Option<&str>,
 ) -> Result<(), String> {
+    let unread = run.as_deref().and_then(unread_line);
     let asking = run.as_ref().filter(|_| lines[0].starts_with("ask\t"));
     let asking = asking.map(|run| Run { dir: run.clone() });
     if let Some(run) = &asking
@@ -2130,6 +2209,7 @@ fn close_row(
     } else {
         super::telling::ended(dir, asking.as_ref())?;
     }
+    lines.splice(1..1, unread);
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
     };
@@ -2287,10 +2367,8 @@ impl Ended<'_> {
         }
         said.splice(0..0, self.moved.clone());
         let open = |run: &Path| {
-            let run = Run {
-                dir: run.to_path_buf(),
-            };
-            run.waiting().is_ok_and(|rows| !rows.is_empty())
+            // One that can't be read is none without a row.
+            own_list(run).map_or(true, |rows| !rows.is_empty())
         };
         let waits = said.is_empty() && !self.why.starts_with(FAILED) && run.is_some_and(open);
         lines.splice(1..1, said);

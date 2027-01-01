@@ -20,11 +20,12 @@ use super::{
 };
 use larch_core::implement_epic::{
     deciding::{at_wall, declined_again, declined_call, is_declined},
+    handback::recording::digest,
     is_token,
     requests::Request,
     table::{WaitingKind, one_line},
 };
-use std::{fmt::Write as _, path::PathBuf};
+use std::{fmt::Write as _, fs, path::PathBuf};
 
 /// The loop's file of them, or that of a run without a loop: a line for each
 /// [`Declined`], its cells in the order of the fields.
@@ -340,7 +341,8 @@ pub(super) fn keep(
 }
 
 /// Take `escalate declined <call>: <why>` of `step`'s owner, whose text is `said`. The next
-/// session asks the owner once more. The same call declined again, the step is given up.
+/// session asks the owner once more. The same call declined again, the step is given up. One
+/// hand-back, whose digest the record has, counts once, however often it is taken.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
@@ -351,12 +353,15 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let name = name.trim_matches('`');
     let name = if is_token(name) { name } else { "a-call" };
     let holds = [step.to_owned()];
-    let of = Of::act(&format!("{OWNER}{step}:owner"));
-    let before = all(run)?.into_iter().any(|one| {
-        let same = one.of.about == of.about && one.call == name;
-        one.question == BACK && same
-    });
-    if before {
+    let handback = run.dir.join("steps").join(step).join("handback.md");
+    let handback = fs::read(&handback).map_err(|why| format!("{}: {why}", handback.display()))?;
+    let of = Of::act(&format!("{OWNER}{step}:owner {}", digest(&handback)));
+    let mut same = all(run)?;
+    same.retain(|one| one.of.about == of.about && one.call == name);
+    if same.iter().any(|one| one.of.key == of.key) {
+        return Ok(());
+    }
+    if same.iter().any(|one| one.question == BACK) {
         let why = one_line(why);
         tell(
             run,

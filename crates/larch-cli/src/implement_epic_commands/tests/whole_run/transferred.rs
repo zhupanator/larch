@@ -103,7 +103,7 @@ mod transferred_tests {
                 advanced(owner, head);
                 let world = &session.harness.world;
                 owe_project(world, kind, names(kind).app);
-                owe_pr(world, owner.pr);
+                owe_pr(&world.forge, owner.pr);
                 assert_eq!(pass(session), ["land s1", "go"]);
                 let (last, _) = landed(session, owner.pr, head);
                 assert!(last.starts_with("review-required "), "{last}");

@@ -924,6 +924,8 @@ that others can read.
   stays for 30 days after the epic is done, and then the next `loop-end` of any epic
   on the machine removes it. That of an epic which stays open stays until
   the user deletes it.
+  What is left of a [review whose records were lost](../implement-epic.md#a-review-whose-records-are-lost)
+  stays beside the new one, as long and for the same user.
 
 The owners are `crates/larch-cli/src/implement_epic_commands/epic_snapshot.rs` and,
 for the place, `lasting.rs` beside it. The

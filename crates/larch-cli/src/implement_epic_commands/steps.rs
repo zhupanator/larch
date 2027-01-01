@@ -2288,7 +2288,10 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
     let file = dir.join("handback.md");
+    // Before its text, so that one written meanwhile is not taken for recorded.
+    let written = super::recording::modified(&file);
     let text = read_file(&file)?;
+    let written = written?;
     let handback = skill_hand_back(&file, &text, &args.step, protocol)?;
     if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
         return Err(format!("{}: {why}", file.display()));
@@ -2372,6 +2375,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
         path: file.display().to_string(),
         verdict: handback.verdict().to_owned(),
         when: jiff::Timestamp::now(),
+        written: Some(written),
     };
     keep_line(&dir, &line)?;
     super::answering::settle(&run, &dir, &text)?;

@@ -24,7 +24,7 @@ pub(super) mod phases_tests {
     use larch_core::implement_epic::{
         blocks::{self, parts},
         forge::{Branch, Comment, ForgeKind, RunForge as _},
-        phases::{Phase, Position, Progress},
+        phases::{Phase, Position, Progress, Responsible},
         protocol::ACTIVE,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -156,12 +156,29 @@ pub(super) mod phases_tests {
         Line::try_parse_from(line.split(' ')).expect("a verb").verb
     }
 
+    /// `run`'s epic is in its final review `review`, as its own record says.
+    pub(in crate::implement_epic_commands::tests) fn in_review(run: &Run, review: u32) {
+        let known = Progress::parse(&run.read("progress"));
+        let mut one = known.unwrap_or_else(|_| Progress {
+            review,
+            position: Position::START,
+            outstanding: Vec::new(),
+            responsible: Responsible {
+                run: "run".to_owned(),
+                machine: "m-1".to_owned(),
+            },
+        });
+        one.review = review;
+        run.write("progress", &one.render()).expect("progress");
+    }
+
     fn progress(run: &Run) -> Progress {
         Progress::parse(&run.read("progress")).expect("progress")
     }
 
     fn move_to(run: &Run, position: Position) {
         let moved = Progress {
+            review: 1,
             position,
             ..progress(run)
         };

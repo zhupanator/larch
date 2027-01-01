@@ -117,7 +117,7 @@ impl Command {
             Event::Conflict => self.target_moves(),
             Event::Resolve => self.resolve(),
             Event::OweApproval => {
-                owe_pr(&self.whole.host.looped.world, &self.pr);
+                owe_pr(&self.whole.host.looped.world.forge, &self.pr);
                 self.show_status();
             }
             Event::AnswerLift => {
@@ -386,7 +386,7 @@ impl Command {
         let world = &self.whole.host.looped.world;
         let owed = world.forge.state().owed.contains_key(&self.pr);
         if owed && !self.conflict {
-            return owe_pr(world, &self.pr);
+            return owe_pr(&world.forge, &self.pr);
         }
         let mut state = world.forge.state();
         state.changes.get_mut(&self.pr).expect("the PR").mergeable = if self.conflict {

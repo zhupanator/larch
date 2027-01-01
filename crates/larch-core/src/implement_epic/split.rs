@@ -9,7 +9,7 @@ use super::forge::{Issue, Parent};
 use super::handback::recording::digest;
 use super::is_token;
 use super::lift::{NOTE_SEPARATOR, note_without};
-use super::repair_children::repaired_by;
+use super::repair_children::ever_repaired_by;
 use super::table::{
     AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
 };
@@ -403,7 +403,7 @@ fn without_size(note: &str) -> String {
 /// Whether a step of `issue` repairs what the epic's review found. Its size was settled
 /// when the findings were grouped, so no step of the issue is split.
 fn is_whole(table: &StateTable, issue: &str) -> bool {
-    (table.sharing(issue).into_iter()).any(|it| !repaired_by(it).is_empty())
+    (table.sharing(issue).into_iter()).any(|it| !ever_repaired_by(it).is_empty())
 }
 
 /// `note`, that of `step` in `table`, as the step's owner is told it: without the `size:`

@@ -2,7 +2,9 @@
 //! forges.
 #[cfg(test)]
 pub mod filing_tests {
-    use super::super::{block_on, grand_findings::grand_findings_tests::Epic};
+    use super::super::{
+        block_on, grand_findings::grand_findings_tests::Epic, phases::phases_tests::in_review,
+    };
     use crate::implement_epic_commands::{
         checkpoint::sync_children,
         epic_snapshot,
@@ -420,6 +422,40 @@ pub mod filing_tests {
             }
             let full = [looked("B001", &[&like, &title], None)];
             filed(&send(&epic, &one, None, &full).expect("filed")[0]);
+        }
+    }
+
+    /// What one review of the epic filed is shown to the next after a loss, which finds
+    /// the same under another title in another file, though no row tells of it.
+    #[test]
+    fn what_a_lost_review_filed_is_shown_to_the_next() {
+        for kind in KINDS {
+            let epic = in_one_project(kind);
+            let run = &epic.world.run;
+            let app = [format!("{}#9", epic.names().app)];
+            let found = |older: &[(&str, &str, Decision)]| {
+                round(&run.epic(), Unit::Epic { cycle: 1 }, &app, older)
+            };
+            for (review, file, title) in [
+                (1, "src/a.rs:2", "an old stop"),
+                (2, "src/b.rs:7", "the reader hangs"),
+                (3, "src/c.rs:9", "nothing is read"),
+            ] {
+                in_review(run, review);
+                let one = found(&[(file, title, FILE)]);
+                let asked = send(&epic, &one, None, &[]).expect("asked");
+                let maybe: Vec<String> = (asked.iter().filter(|it| it.starts_with("maybe ")))
+                    .filter_map(|line| line.split(' ').nth(3))
+                    .map(str::to_owned)
+                    .collect();
+                let maybe: Vec<&String> = maybe.iter().collect();
+                assert_eq!(maybe.len(), review as usize - 1, "{asked:?}");
+                if review > 1 {
+                    let looked = [looked("B001", &maybe, None)];
+                    filed(&send(&epic, &one, None, &looked).expect("filed")[0]);
+                }
+                std::fs::remove_dir_all(epic_snapshot::folder(run)).expect("lost");
+            }
         }
     }
 

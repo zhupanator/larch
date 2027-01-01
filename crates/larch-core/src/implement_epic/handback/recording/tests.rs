@@ -261,6 +261,7 @@ mod recording_tests {
             path: "/run/steps/7b/handback.md".to_owned(),
             verdict: "agreed".to_owned(),
             when,
+            written: None,
         };
         let text = format!("garbage\n{}", line.render());
         assert_eq!(last_record(&text), Some(line.clone()));
@@ -272,5 +273,61 @@ mod recording_tests {
         assert!(!line.replays(&digest, later));
         assert!(!line.replays(&super::super::digest(b"step: 7c\n"), when));
         assert_eq!(last_record("garbage\n"), None);
+    }
+
+    /// A line that has the file's time goes by it alone (#10710).
+    #[test]
+    fn a_record_line_goes_by_the_files_own_time() {
+        let at = |text: &str| -> jiff::Timestamp { text.parse().expect("time") };
+        let written = at("2026-12-15T09:17:48.1Z");
+        let line = RecordLine {
+            digest: digest(b"step: 7b\n"),
+            path: "/run/steps/7b/handback.md".to_owned(),
+            verdict: "more".to_owned(),
+            when: at("2026-12-15T09:17:48.2Z"),
+            written: Some(written),
+        };
+        assert_eq!(last_record(&line.render()), Some(line.clone()));
+        assert!(line.replays(&line.digest, written));
+        // Written again after the record, by a clock some milliseconds behind.
+        assert!(!line.replays(&line.digest, at("2026-12-15T09:17:48.197Z")));
+        assert!(!line.replays(&line.digest, at("2026-12-15T09:17:48.3Z")));
+        // A file time ahead of the clock changes nothing.
+        let ahead = RecordLine {
+            when: at("2026-12-15T09:17:48Z"),
+            ..line
+        };
+        assert!(ahead.replays(&ahead.digest, written));
+    }
+
+    /// A larch before #10710 reads only lines of four fields: it still finds each
+    /// receipt, and the last line is one. A time goes with the receipt right after it.
+    #[test]
+    fn the_files_time_hides_no_receipt_from_an_earlier_larch() {
+        let time: jiff::Timestamp = "2026-12-15T09:17:48.1Z".parse().expect("time");
+        let line = |verdict: &str, written| RecordLine {
+            digest: digest(verdict.as_bytes()),
+            path: "/h".to_owned(),
+            verdict: verdict.to_owned(),
+            when: time,
+            written,
+        };
+        let (more, agreed) = (line("more", Some(time)), line("agreed", None));
+        let text = more.render() + &agreed.render();
+        assert_eq!(records(&text), [more.clone(), agreed.clone()]);
+        let earlier: Vec<_> = text.lines().filter_map(RecordLine::parse).collect();
+        assert_eq!(earlier, [line("more", None), agreed.clone()]);
+        let last = more.render();
+        let last = last.lines().last().and_then(RecordLine::parse);
+        assert_eq!(last, Some(line("more", None)));
+        // A receipt cut off gives its time to no other.
+        let cut = format!(
+            "{}cut\toff\n{}",
+            "written\t2026-12-15T09:17:48Z\n",
+            agreed.render()
+        );
+        assert_eq!(records(&cut), [agreed]);
+        assert_eq!(last_record(&more.render()), Some(more));
+        assert_eq!(last_record("written\t2026-12-15T09:17:48Z\n"), None);
     }
 }

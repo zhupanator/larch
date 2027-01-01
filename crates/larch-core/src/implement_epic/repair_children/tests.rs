@@ -1,11 +1,13 @@
 #[cfg(test)]
 mod repair_children_tests {
     use super::super::{
-        Beside, Left, Repaired, Searched, Waits, keeps_back, kept, left, marked, marker, markers,
-        noted, outlived, plan_titles, repaired_by, traced, unmerged, waited,
+        Beside, Left, Repaired, Searched, Waits, ever_repaired_by, is_entry, keeps_back, kept,
+        left, marked, marker, markers, noted, outlived, plan_titles, repaired_before, repaired_by,
+        retired, traced, unmerged, waited,
     };
     use crate::{
         implement_epic::{
+            epic_snapshot::shown_before,
             forge::Issue,
             going_on::{Condition, Verified},
             grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
@@ -65,6 +67,7 @@ mod repair_children_tests {
 
     fn findings(at: &Place, findings: Vec<Finding>) -> Findings {
         Findings {
+            review: None,
             place: at.clone(),
             project: APP.to_owned(),
             revisions: Vec::new(),
@@ -118,6 +121,91 @@ mod repair_children_tests {
         let mut moved = step("b1", "third");
         moved.issue = Some("b/web#9".to_owned());
         assert_eq!(kept(Some(&had), &moved), "third");
+    }
+
+    /// What a step repaired in a lost review is no repair of a later one, and stays told.
+    #[test]
+    fn a_lost_review_leaves_its_repairs_as_history() {
+        let note = noted("repairs the roof", &names(&["C1-R1-F1", "X2-F1"]));
+        let had = step("b1", &noted(&note, &names(&["C1-V-F2"])));
+        let now = step("b1", &retired(&had.note, 1));
+        assert_eq!(
+            now.note,
+            "repairs the roof ; repaired in review 1 C1-R1-F1 X2-F1 ; repaired in review 1 C1-V-F2"
+        );
+        assert_eq!(repaired_by(&now), []);
+        assert_eq!(ever_repaired_by(&now), repaired_by(&had));
+        assert_eq!(repaired_before(&now, 1), repaired_by(&had));
+        assert_eq!(repaired_before(&now, 2), []);
+        assert_eq!(retired(&now.note, 2), now.note);
+        // The epic has the older note until it is told, and the session may shorten it.
+        assert_eq!(kept(Some(&had), &now), now.note);
+        assert_eq!(kept(Some(&now), &step("b1", "")), &now.note[19..]);
+        assert!(is_entry("repaired in review 1 C1-R1-F1"));
+        for text in [
+            "repaired in review 1 by hand",
+            "repaired in review x C1-R1-F1",
+        ] {
+            assert!(!is_entry(text), "{text}");
+        }
+        // A mark of one review isn't another's, but shows that the finding isn't private.
+        let later = crate::implement_epic::phases::in_review(EPIC, 2);
+        let own = names(&["C1-R1-F1"]);
+        let body = marker(&later, &own);
+        assert_eq!(marked(&body, &later, APP), own);
+        assert_eq!(marked(&body, EPIC, APP), []);
+        assert_eq!(marked(&marker(EPIC, &own), &later, APP), []);
+        assert!(!keeps_back(&body, EPIC, APP, &own));
+        assert!(keeps_back(&body, EPIC, APP, &names(&["C1-R1-F2"])));
+    }
+
+    /// The next review is handed what the epic shows that no landed step repaired.
+    #[test]
+    fn what_a_lost_review_showed_is_handed_on() {
+        let at = place(1, 1);
+        let mut secret = finding(&at, 3);
+        secret.private = true;
+        secret.told = None;
+        let first = findings(&at, vec![finding(&at, 1), finding(&at, 2), secret]);
+        let second = Findings {
+            review: Some(2),
+            ..first.clone()
+        };
+        let mut landed = step("b1", &retired(&noted("", &names(&["C1-R1-F1"])), 1));
+        landed.state = StepState::Done;
+        let mut open = step("b2", &retired(&noted("", &names(&["C1-R1-F2"])), 1));
+        open.state = StepState::Dropped;
+        let table = StateTable::new(vec![landed, open]);
+        let records = [first, second];
+        let shown = |records: &[Findings], moved: &[(u32, Reference)]| {
+            let moved = moved.iter().cloned().collect();
+            shown_before(records, &table, &moved).expect("items")
+        };
+        let all = shown(&records, &[]);
+        let ids: Vec<&str> = all.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "review-1.acme-app-C1-R1-F2",
+                "review-2.acme-app-C1-R1-F1",
+                "review-2.acme-app-C1-R1-F2"
+            ]
+        );
+        let why = all[0].what.facts().join("\n");
+        assert_eq!(why, "page 2 is lost\n\nevery page comes");
+        let moved = shown(&records, &[(1, names(&["C1-R1-F2"])[0].clone())]);
+        assert_eq!(moved, all[1..]);
+        // A later round found it again, and that repair didn't land.
+        let later = place(2, 1);
+        let mut again = finding(&later, 1);
+        again.first = Some(records[0].findings[0].defect.clone());
+        let [first, second] = records;
+        let found = shown(&[first, findings(&later, vec![again]), second], &[]);
+        let ids: Vec<&str> = found.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids[..2],
+            ["review-1.acme-app-C1-R1-F2", "review-1.acme-app-C2-R1-F1"]
+        );
     }
 
     #[test]

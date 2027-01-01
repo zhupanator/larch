@@ -6,8 +6,8 @@
 //! or PR of a step there. A post that is there never changes: the run's account
 //! alone counts, and another record of the same round and project is refused.
 
-use super::{Run, relocating};
-use crate::review_engine_commands::keeping::Keeper;
+use super::{Run, progress, relocating};
+use crate::review_engine_commands::keeping::{Keeper, records_of_all};
 use larch_core::{
     implement_epic::{
         epic_snapshot::renamed,
@@ -18,6 +18,7 @@ use larch_core::{
     },
     review_engine::record::{Record as _, RecordRef},
 };
+use std::collections::BTreeSet;
 
 /// Where the posts of `project` may be, the place for a new one first.
 fn homes(table: &StateTable, epic: &str, project: &str) -> Vec<String> {
@@ -56,7 +57,8 @@ pub async fn publish(
     if findings.place.subject != epic {
         return Err(format!("the findings are of {}", findings.place));
     }
-    let public = findings.public()?;
+    let mut public = findings.public()?;
+    public.review = Some(progress::review(run)?).filter(|it| *it > 1);
     let moves = relocating::moves(run)?;
     let id = public.id();
     let homes = homes(&run.table()?, &epic, &id.project);
@@ -109,6 +111,39 @@ pub async fn read(
         }
     }
     Ok(None)
+}
+
+/// The findings of each lost review of the epic that its projects show. None for its
+/// first one.
+///
+/// # Errors
+/// Comments that can't be read.
+pub async fn before(forge: &dyn RunForge, run: &Run) -> Result<Vec<Findings>, String> {
+    let (review, mut all) = (progress::review(run)?, Vec::new());
+    if review == 1 {
+        return Ok(all);
+    }
+    let (table, epic, moves) = (run.table()?, run.epic(), relocating::moves(run)?);
+    let of_steps = table
+        .steps
+        .iter()
+        .flat_map(|it| it.issue.iter().chain(&it.mr));
+    let projects = std::iter::once(&epic).chain(of_steps);
+    let projects: BTreeSet<&str> = projects.filter_map(|it| project_of(it)).collect();
+    for project in projects {
+        for home in homes(&table, &epic, project) {
+            for (one, _) in records_of_all::<Findings>(forge, &epic, &home).await? {
+                let one = renamed(&one, &moves)?;
+                if one.place.subject == epic
+                    && one.review.unwrap_or(1) < review
+                    && !all.contains(&one)
+                {
+                    all.push(one);
+                }
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// The records of `id` at `home`, by the names of today. One that was posted before

@@ -615,6 +615,7 @@ pub(super) fn end_landing(
         path: attempt.to_owned(),
         verdict: verdict.to_owned(),
         when: jiff::Timestamp::now(),
+        written: None,
     };
     if is_merged(verdict) {
         write_atomic(&dir.join(landed_file(&line.digest)), output)?;

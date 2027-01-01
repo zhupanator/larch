@@ -81,6 +81,8 @@ Act on its first line:
 
 Every end also has, after its other lines and before `terminal`, `left nothing`, or `left <n> <bytes>` and a `left-clone <path> <bytes> <why>` line for each clone that stays on this machine. `loop-end` has already deleted what may go. Tell the operator the count, the size and the reasons in one or two lines, apart from anything they post: the paths are private. Never ask whether to delete, and delete nothing by hand.
 
+An `unread <file>: <why>` line right after the first says that the session's list of questions can't be read: relay it.
+
 What stopped the session may stand after the first line, in this order. Relay each line there is, all of them when a restore and a trip meet:
 
 - `approvals <line>` lines and `restore <command>`: approvals an interrupted lift left off. They come first: the operator runs the `restore` command, from a clone on the lift's GitLab host, before anything else.

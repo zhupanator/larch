@@ -16,7 +16,7 @@ use super::{
         with_calls,
     },
     epic_snapshot, fell_short,
-    finding::marked_issue,
+    finding::{filed_by, marked_issue},
     landed::{self, in_git},
     lifting, one_owner, own_text, progress, relocating,
     repair_children::{Reviewed, file_groups, still_late},
@@ -40,7 +40,7 @@ use larch_core::{
         already_done,
         epic_snapshot::{Criterion, Pinned, Snapshot, TreePath, map::Map, renamed, tree_name},
         fell_short::{disputed, said},
-        forge::{ChangeState, Failure, FailureKind, RunForge},
+        forge::{ChangeState, Failure, FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
         going_on::{Action, Harm as Left, LateChecked},
         grand_driver::{Asked, Standing},
@@ -57,7 +57,7 @@ use larch_core::{
             touches,
         },
         settings::Settings,
-        table::{Step, StepState, WaitingRow, reference_step},
+        table::{Step, StepState, WaitingRow, one_line, reference_step},
     },
     read_optional_text,
     review_engine::{
@@ -762,6 +762,7 @@ impl Job<'_> {
         } else {
             let frozen = self.freeze_anew(&place, &self.reviewed())?;
             let mut before = series.history();
+            before.push_str(&self.told_before()?);
             for one in &series.operations {
                 if matches!(one.outcome, Some(Ended::Unlanded(_))) {
                     for both in self.disputed(&steps_of(self.run, one.number)?)? {
@@ -1464,6 +1465,48 @@ impl Job<'_> {
         Ok(format!("{KEPT}{name}{WHERE}"))
     }
 
+    /// Those of the issues `open` that tell a harm which a lost review of this epic left.
+    async fn left_before<'i>(
+        &self,
+        forge: &dyn RunForge,
+        open: &'i [Issue],
+    ) -> Result<Vec<&'i Issue>, String> {
+        let review = progress::review(self.run)?;
+        let is_one = |it: &&Issue| Operation::is_left_before(&it.body, &self.epic, review);
+        let mut all: Vec<&Issue> = open.iter().filter(is_one).collect();
+        if !all.is_empty() {
+            let account = forge.current_user().await.map_err(|why| why.to_string())?;
+            all.retain(|it| filed_by(it, &account.login));
+        }
+        Ok(all)
+    }
+
+    /// What a question says of the harms that lost reviews of this epic left, so that none
+    /// of them gets a second issue. Empty in a first review.
+    fn told_before(&self) -> Result<String, String> {
+        if progress::review(self.run)? == 1 {
+            return Ok(String::new());
+        }
+        let mut text = String::new();
+        with_forge(&self.epic, async |forge, _| {
+            for project in self.projects() {
+                let open = forge.open_issues(&project).await;
+                let open = open.map_err(|why| format!("{project}: {why}"))?;
+                for one in self.left_before(forge, &open).await? {
+                    let _ = writeln!(text, "- {}: {}", one.reference, one_line(&one.title));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(if text.is_empty() {
+            text
+        } else {
+            format!(
+                "\nAn earlier review of this epic, whose records are lost, left the harms of these issues. Where you leave the same harm in the same project, give its note exactly that title:\n\n{text}"
+            )
+        })
+    }
+
     /// The issue that tells `project` of the harm, made unless it is there, or why
     /// it isn't.
     async fn issue(
@@ -1473,14 +1516,19 @@ impl Job<'_> {
         project: &str,
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
-        let (title, body) = one.issue(series, own, &self.projects())?;
-        let marker = one.marker(&self.epic);
+        let marker = one.marker(&progress::epic_in_review(self.run)?);
+        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),
         };
         if let Some(there) = marked_issue(forge, &open, &marker).await? {
             return Ok(Ok(there));
+        }
+        // The reviewers were asked to give the same harm the title that it has there.
+        let before = self.left_before(forge, &open).await?;
+        if let Some(there) = before.iter().find(|it| it.title == title) {
+            return Ok(Ok(there.reference.clone()));
         }
         let name = format!("pending-x{}-{}", one.number, as_name(project));
         let pending = folder(self.run).join(name);

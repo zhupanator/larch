@@ -5,6 +5,7 @@
 mod accounts;
 mod debugged;
 mod decided;
+mod held;
 mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {
@@ -36,6 +37,7 @@ pub mod whole_epic_tests {
         looping::record_answer_from,
         one_owner::owner_turn_at,
         programs::set_test_programs,
+        progress,
         review_first::{
             dispatch::{Effects, NO_JOB},
             review_first_at,
@@ -518,7 +520,12 @@ pub mod whole_epic_tests {
                 let calls = self.plot.lock().expect("the plot").calls.clone();
                 let is_rewritten = calls.iter().any(|it| it.starts_with("rewrite "));
                 let mut changed = done.lines.iter().filter(|it| it.starts_with("changed "));
-                let other = changed.find(|it| !(is_rewritten && it.ends_with("50: its text")));
+                // What the landings brought before a review was lost went with its records.
+                let is_anew = progress::review(&self.host.run).expect("the review") > 1;
+                let other = changed.find(|it| {
+                    !(is_rewritten && it.ends_with("50: its text")
+                        || is_anew && it.ends_with(": it was left out"))
+                });
                 assert_eq!(other, None);
                 self.host.ended(&name, &done);
                 self.unregistered(&name);

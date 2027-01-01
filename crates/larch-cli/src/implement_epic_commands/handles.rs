@@ -54,7 +54,7 @@ pub(super) const FLAG: &str = "--handle";
 /// The step of a session's handle.
 const NO_STEP: &str = "-";
 /// The loop of a run that has none.
-const NO_LOOP: &str = "-";
+pub(super) const NO_LOOP: &str = "-";
 /// The role's word of a driver's handle.
 const DRIVER: &str = "driver";
 /// The one verb of a driver.
@@ -411,7 +411,7 @@ fn own_session(run: &Run) -> Result<(u32, String), String> {
 /// # Errors
 /// Names a `run.tsv` that names no loop, or that a run of a loop lost: such a
 /// run also keeps its loop's installation.
-fn loop_of(run: &Run) -> Result<String, String> {
+pub(super) fn loop_of(run: &Run) -> Result<String, String> {
     let file = run.path(RUN_TSV);
     let Some(text) = read_optional(&file)? else {
         return if run.exists(INSTALLATION_FILE) {

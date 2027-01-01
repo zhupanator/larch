@@ -11,13 +11,13 @@ use super::{
     binding::{epic_host, with_forge},
     epic_check,
     evidence_gate::with_words,
-    landed, lasting,
+    grand_findings, landed, lasting,
     lift_carry::{Bare, BareGit, is_detached_at},
     lifting::loop_dir,
     programs::programs,
     recording::{RecordLock, StateLock},
     relocating, remainders,
-    repair_children::{has_private, reviewed_in_private},
+    repair_children::{self, has_private, reviewed_in_private},
     review_cli::ReviewClone,
     write_atomic,
 };
@@ -37,7 +37,7 @@ use larch_core::{
             criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
             later_edits,
             map::{Interface, Judged, Map, inventory},
-            named_in, place, renamed, tree_name, unknown_rest,
+            named_in, place, renamed, shown_before, tree_name, unknown_rest,
         },
         forge::{EpicView, ForgeKind, Issue, RunForge},
         going_on::Harm,
@@ -814,6 +814,7 @@ impl Freeze<'_> {
         self.references(forge, &mut read).await;
         self.targets(forge, &mut read).await?;
         self.remainders(forge, &mut read).await?;
+        self.lost_reviews(forge, &mut read).await?;
         let projects = read.revisions.iter().map(|it| it.project.as_str());
         read.clones = clones(forge, projects, self.moves).await;
         Ok(read)
@@ -978,6 +979,22 @@ impl Freeze<'_> {
         Ok(())
     }
 
+    /// What the epic and its projects show of reviews whose records are lost.
+    async fn lost_reviews(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
+        if !matches!(self.at.unit, Unit::Epic { cycle: 1 }) {
+            return Ok(());
+        }
+        let moved = repair_children::moved_out_before(forge, self.run).await?;
+        match grand_findings::before(forge, self.run).await {
+            Ok(shown) => {
+                let shown = shown_before(&shown, &self.table, &moved)?;
+                read.carried.extend(shown);
+            }
+            Err(why) => (read.missing).push(missing("what the lost review posted", why)),
+        }
+        Ok(())
+    }
+
     /// The commit of each target branch: the one the cycle has already, else
     /// the one its landings were just read at, else where the forge shows it.
     async fn targets(&self, forge: &dyn RunForge, read: &mut Read) -> Result<(), String> {
@@ -1056,7 +1073,10 @@ impl Freeze<'_> {
             changes.any(|it| Some(&it.step) == step.as_ref())
         };
         let rest = std::mem::take(&mut read.carried).into_iter();
-        let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
+        // What a lost review left is of no step.
+        let rest: Vec<Carried> = rest
+            .filter(|it| it.step.is_none() || landed(&it.step))
+            .collect();
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
         found_wrong(&mut all.carried, &self.harms)?;

@@ -97,6 +97,7 @@ mod going_on_tests {
                 finding(at, number, severity)
             };
             self.findings.push(Findings {
+                review: None,
                 place: at.clone(),
                 project: APP.to_owned(),
                 revisions: vec![revision()],
@@ -165,6 +166,7 @@ mod going_on_tests {
                     .clone()
             });
             self.findings.push(Findings {
+                review: None,
                 place,
                 project: APP.to_owned(),
                 revisions: vec![revision()],

@@ -207,6 +207,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 names: BTreeSet::new(),
                 state: judge(&own.pipelines),
                 unread: None,
+                ..Checked::default()
             }))
         }
 

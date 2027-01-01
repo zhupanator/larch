@@ -1490,6 +1490,7 @@ fn step5c_adapter_with(arguments: &[OsString], runner: &dyn Step0Runner) -> Exit
         ]);
     }
     if adapter.fresh_attempt {
+        // The fingerprint names no repair, so nothing recovered can answer it.
         adapt_args.push("--replace-completed-result".to_owned());
     }
     adapt_args.extend([
@@ -1575,7 +1576,8 @@ fn entry_in_flight(host: &dyn ProcessIdentityHost, path: &Path, entry: &Registry
         && slot.is_held_by(entry)
         && !job_groups(entry, path).may_survive(host)
     {
-        unlink_entry(path);
+        // A row that stays is the directory's removal to recover or refuse.
+        let _ = unlink_entry(path);
     }
     false
 }

@@ -646,6 +646,9 @@ impl Phase {
     }
 }
 
+/// The step directory's file of the phase that its next owner starts at.
+pub const NEXT_PHASE: &str = "next-phase";
+
 /// A `next:` value: the phase and its advice.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NextPhase {

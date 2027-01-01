@@ -25,6 +25,11 @@ For a repair, say what it must achieve and not how. The owner chooses the way. N
 
 How likely a failure is refutes nothing. To dismiss a serious defect or to lower its severity takes evidence that refutes it: a test of the disputed case that passes, a contract's text, or code that makes the case impossible. Give it as `refuted`, with the failure it refutes, and your judgment why it does. Evidence that shows only that the defect is less grave is `refuted grade`. When you call a defect older, your `refuted` shows its age and lowers no severity.
 
+An item can name what may be the same defect. It says each time whether that needs an answer:
+
+- A claim that goes to an issue of its own needs one, below that item: `same as <claim>: yes` or `no`.
+- Another item needs none, since you take a position on each. Where you have looked into it, you may add the same line with that item's name. It stays on record and joins nothing. Only who leads the discussion, the change's owner or an epic's driver, joins items, and only in its first answer.
+
 ## The first exchange
 
 You take your position before you see any other, and the others don't see yours until all are in. Take one on every item, those you accept included. Where you agree with a proposal as it stands, you may name it instead of wording the result again.
@@ -45,7 +50,7 @@ What stays apart is settled by rule: the graver view stands unless evidence refu
 
 You alone may change the items. Give each new item its reason.
 
-- **Join** two items that one repair of one cause removes: `## R1-B001 + R1-B003. <view>`, with a `joined:` line. It keeps the first one's name.
+- **Join** two items that one repair of one cause removes: `## R1-B001 + R1-B003. <view>`, with a `joined:` line. It keeps the first one's name. A `same as` line doesn't join them.
 - **Split** an item that holds several defects: `## R1-B001a. <view>` and `## R1-B001b. <view>`, each with a `split:` line. A part has all claims of the item unless a `claims:` line names those it is about. Each claim is in at least one part.
 
 ## Your answer
@@ -72,7 +77,7 @@ refuted grade: contract docs/b.md:2: <the graver harm it rules out>
 judgment: <why that harm can't come>
 ## R1-B004. not needed: <why>
 evidence: contract docs/a.md:7: <what it shows>
-same as B007: <yes or no, where a claim beside the item asks for it>
+same as B007: <yes or no: needed for a claim that goes to an issue of its own, free for an item that may be the same defect>
 against: code src/b.rs:3: <second exchange: the case that their evidence leaves open>
 answers: test tests/a.rs::cut_file
 changed by: test tests/b.rs::two: <second exchange: what changed your mind>

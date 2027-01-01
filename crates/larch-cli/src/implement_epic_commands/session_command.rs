@@ -37,7 +37,7 @@ use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
-        brief::Role,
+        brief::{NextPhase, Phase, Role},
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -1715,12 +1715,21 @@ impl Driver<'_> {
         role: &str,
     ) -> Result<Request, String> {
         let (session, key) = self.run.session();
-        Ok(Request::start(
+        let cause = cause(dir, row, last)?;
+        let mut made = Request::start(
             (&self.run_dir(), session, &key),
             (&row.name, last.map_or(1, |last| last.number + 1), role),
-            cause(dir, row, last)?,
+            cause,
             self.pace.now(),
-        ))
+        );
+        if cause == Cause::More {
+            let what = one_owner::next_phase(dir)?.map_or_else(
+                || dir.join(&made.expects).display().to_string(),
+                |next| more(&next),
+            );
+            made.due = vec![Due::new(cause, vec![what])];
+        }
+        Ok(made)
     }
 
     /// How the step's next request reaches its owner.
@@ -2333,6 +2342,13 @@ fn due(
     let left = one_owner::left_due(dir, &heads)?;
     let left = left.filter(|left| !due.iter().any(|had| had.evidence == left.evidence));
     due.extend(left);
+    // Why the last operation ended at the owner is due beside all else, as words that
+    // somebody put into the step's note meanwhile. Else it would never hear of them.
+    let next = one_owner::next_phase(dir)?;
+    let ended = next.filter(|next| next.phase == Phase::FirstReview && next.advice.is_some());
+    if let Some(next) = ended {
+        one_owner::join(&mut due, vec![Due::new(Cause::More, vec![more(&next)])]);
+    }
     Ok(due)
 }
 
@@ -2382,6 +2398,12 @@ fn cause(dir: &Path, step: &Step, last: Option<&Request>) -> Result<Cause, Strin
         None if step.state == StepState::Todo => Cause::Begin,
         _ => Cause::Other,
     })
+}
+
+/// `next` as the evidence of what is more, with its why.
+fn more(next: &NextPhase) -> String {
+    let NextPhase { phase, advice } = next;
+    (advice.as_ref()).map_or_else(|| phase.to_string(), |why| format!("{phase}: {why}"))
 }
 
 /// Whether `step` is a skill's, under way, whose last agent handed back that

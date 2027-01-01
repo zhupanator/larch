@@ -9,20 +9,18 @@
 //! The published copy of a state, a log and each comment are all made here.
 
 use super::{
-    already_done,
     blocks::DurableState,
     capped, closing,
     cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
     elsewhere, is_token,
     landed::Landed,
-    owed_check, parse_utc,
+    note_entries, owed_check, parse_utc,
     records::parse_anomalies,
-    remainder_record, repair_children,
     reports::SkillSteps,
-    shared_notes, split, sync,
+    shared_notes, sync,
     table::{is_issue_ref, reference_parts},
     timeline::{Form as _, PHASES_2, Start, Text, parse},
-    unreviewed::{self, Accepted},
+    unreviewed,
     waiting::question_number,
     withheld_paths,
 };
@@ -163,11 +161,11 @@ impl Marks {
     /// One part of a note, trimmed: a record of larch's stays, one that ends in
     /// free words keeps its head, and any other text is withheld.
     fn part(&self, part: &str) -> String {
-        if part == "-" || is_fixed(part) {
-            return part.to_owned();
-        }
         if let Some((head, why)) = owed_check::unknown_why(part) {
             return format!("{head}{}", self.words(why));
+        }
+        if part == "-" || note_entries::is_entry(part) {
+            return part.to_owned();
         }
         for head in [
             "approvals bypassed ",
@@ -247,23 +245,6 @@ pub fn broken_session(why: &str) -> Option<&str> {
 
 fn are_steps(text: &str) -> bool {
     text.split(',').all(|step| is_token(step.trim()))
-}
-
-/// Whether `part` of a note is a record of larch's with no free words.
-fn is_fixed(part: &str) -> bool {
-    elsewhere::all(part).next().is_some()
-        || Accepted::parse(part).is_some()
-        || owed_check::is_entry(part) && owed_check::unknown_why(part).is_none()
-        || already_done::is_entry(part)
-        || remainder_record::is_entry(part)
-        || repair_children::is_entry(part)
-        || split::is_entry(part)
-        || part
-            .strip_prefix("holds: ")
-            .is_some_and(|steps| steps == "-" || are_steps(steps))
-        || part
-            .strip_prefix("owner asked: CI ")
-            .is_some_and(|digest| digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The length and the id of the mark that `text` begins with.
@@ -752,6 +733,7 @@ mod tests {
             "holds: s1,s2".to_owned(),
             "holds: -".to_owned(),
             "repairs C1-R1-F1".to_owned(),
+            "counts unknown: rounds".to_owned(),
             format!("owner asked: CI {digest}"),
             "split: part 1 of the split posted on o/lib#2; parts s1,s1b; left: parts s1b"
                 .to_owned(),

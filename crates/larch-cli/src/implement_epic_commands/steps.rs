@@ -34,7 +34,7 @@ use larch_core::implement_epic::{
     operator_answers::{answerable, says_accept_unread, says_end_step},
     ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
     protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
-    split::{marked, split_issue_marker},
+    split::{self, marked, split_issue_marker},
     step_panel,
     sync::NotChild,
     table::{
@@ -1101,7 +1101,7 @@ fn filled(
 /// The values every brief template may use, for `step` as [`at_current_heads`]
 /// gives it, `now`, each path as the run's protocol has it.
 fn builtins(
-    run: &Run,
+    (run, table): (&Run, &StateTable),
     (step, now): (&Step, &Step),
     dir: &Path,
     description: &str,
@@ -1112,11 +1112,8 @@ fn builtins(
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
-    let note = if step.note.is_empty() {
-        "-"
-    } else {
-        &step.note
-    };
+    let note = split::told(table, step, &step.note);
+    let note = if note.is_empty() { "-" } else { &note };
     Ok([
         ("step", step.name.clone()),
         ("epic", run.epic()),
@@ -1261,7 +1258,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = args.number.filter(|_| role.is_worker()).unwrap_or(next);
     let builtins = builtins(
-        run,
+        (run, &table),
         (step, &at_current_heads(run, step, &dir, role, &values)?),
         &dir,
         &description,

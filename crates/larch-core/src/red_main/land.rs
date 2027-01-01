@@ -152,6 +152,47 @@ pub async fn give_up(forge: &dyn RepairForge, own: Own<'_>) -> Result<Option<Cla
     .await
 }
 
+/// Take the repair of the session `own` from its agent, which fell silent, for another one.
+///
+/// The claim stays, and the next change needs a branch and a review of its own. Whether
+/// that is done: a merge that is asked for is waited for first, and one that happened
+/// stands.
+///
+/// # Errors
+/// As [`change_own`].
+pub async fn replace_agent(
+    forge: &dyn RepairForge,
+    changes: &dyn LandForge,
+    own: Own<'_>,
+) -> Result<bool, Failure> {
+    let stored = parsed(forge.read_claim().await?.as_ref())?;
+    let Some(claim) = stored.filter(|claim| claim.is_owned_by(own.token)) else {
+        return Ok(true);
+    };
+    match &claim.repair {
+        Repair::Verifying { .. } => return Ok(true),
+        Repair::Submitted { change } => {
+            let look = changes.look(change.number, Some(own.waited)).await?;
+            // The next `enter` finds the merge and writes it down.
+            if matches!(look.now, ChangeNow::Merged { .. }) {
+                return Ok(true);
+            }
+            if look.is_queued {
+                return Ok(false);
+            }
+        }
+        Repair::Working | Repair::Waiting { .. } => {}
+    }
+    let is_same = |now: &Claim| now.repair == claim.repair && now.generation == claim.generation;
+    let now = change_own(forge, own, &|now| {
+        if is_same(now) {
+            now.start_over();
+        }
+    })
+    .await?;
+    Ok(now.is_none_or(|now| now.generation != claim.generation))
+}
+
 /// Whether `look` is the change that the owner of `claim` made, or took over.
 ///
 /// # Errors
@@ -243,30 +284,33 @@ pub async fn land(
     // Asking again and again could put it into the queue for ever.
     if is_submitted {
         let why = "GitHub didn't merge it, or took it out of the queue";
-        return hand_over(forge, own, change, why.to_owned()).await;
+        return hand_over(forge, own, change, why.to_owned(), agreed.generation).await;
     }
     if look.checks == Checks::Waiting && is_last {
         let why = "its checks haven't ended";
-        return hand_over(forge, own, change, why.to_owned()).await;
+        return hand_over(forge, own, change, why.to_owned(), agreed.generation).await;
     }
     if look.checks == Checks::Waiting {
         return wait(forge, own, &claim, "for GitHub to allow the merge").await;
     }
     if !may_merge {
         let why = "this run may not merge".to_owned();
-        return hand_over(forge, own, change, why).await;
+        return hand_over(forge, own, change, why, agreed.generation).await;
     }
     // Written first: whoever comes after a crash asks GitHub what happened.
     let repair = Repair::Submitted {
         change: change.clone(),
     };
-    if set(forge, own, &change, repair).await?.is_none() {
+    if set(forge, own, &change, repair, Some(agreed.generation))
+        .await?
+        .is_none()
+    {
         return Ok(Landing::NotMine);
     }
     match changes.merge(number, head).await? {
         Merge::Merged { commit } => merged(forge, own, &change, &commit).await,
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
-        Merge::Refused(why) => hand_over(forge, own, change, why).await,
+        Merge::Refused(why) => hand_over(forge, own, change, why, agreed.generation).await,
     }
 }
 
@@ -276,12 +320,15 @@ async fn hand_over(
     own: Own<'_>,
     change: Change,
     why: String,
+    generation: u32,
 ) -> Result<Landing, Failure> {
     let repair = Repair::Waiting {
         change: change.clone(),
         taken: false,
     };
-    let is_mine = set(forge, own, &change, repair).await?.is_some();
+    let is_mine = set(forge, own, &change, repair, Some(generation))
+        .await?
+        .is_some();
     Ok(if is_mine {
         Landing::Ready(why)
     } else {
@@ -299,21 +346,27 @@ async fn merged(
         merge_commit: commit.to_owned(),
     };
     // The merge stands, whoever has the claim now, and that one finds it.
-    set(forge, own, change, repair).await?;
+    set(forge, own, change, repair, None).await?;
     Ok(Landing::Merged {
         commit: commit.to_owned(),
     })
 }
 
 /// Set how far the repair with `change` is. It is for every failure known when
-/// it became ready; [`Claim`] tells what failed later.
+/// it became ready; [`Claim`] tells what failed later. With a `generation` nothing is
+/// set, and nothing returned, once the repair was started over.
 async fn set(
     forge: &dyn RepairForge,
     own: Own<'_>,
     change: &Change,
     repair: Repair,
+    generation: Option<u32>,
 ) -> Result<Option<Claim>, Failure> {
-    change_own(forge, own, &|claim| {
+    let is_over = |claim: &Claim| generation.is_some_and(|own| own != claim.generation);
+    let now = change_own(forge, own, &|claim| {
+        if is_over(claim) {
+            return;
+        }
         let is_known = matches!(&claim.repair,
             Repair::Waiting { change: known, .. } | Repair::Submitted { change: known }
                 if known == change);
@@ -324,7 +377,8 @@ async fn set(
         }
         claim.repair = repair.clone();
     })
-    .await
+    .await?;
+    Ok(now.filter(|claim| !is_over(claim)))
 }
 
 async fn wait(

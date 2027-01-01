@@ -702,16 +702,16 @@ async fn read_main(
     for workflow in workflows {
         let own = runs.iter().map(|own| &own.run);
         let own = own.filter(|run| run.workflow_name == workflow);
-        let read = read_workflow(forge, own.cloned().collect(), claim.is_some(), purpose).await;
-        let read = match read {
+        let answer = read_workflow(forge, own.cloned().collect(), claim.is_some(), purpose).await;
+        let answer = match answer {
             // What another workflow says of its own failures stands without it.
             Err(failure) if failure.kind == FailureKind::Contradicted => {
                 endless.get_or_insert(failure);
                 continue;
             }
-            read => read?,
+            answer => answer?,
         };
-        match read {
+        match answer {
             None => return Ok(None),
             Some(Read::NoRuns) => {}
             Some(Read::Unknown) => {

@@ -2659,6 +2659,16 @@ mod tests {
     }
 
     #[test]
+    fn a_retried_job_that_shows_no_end_holds_up_no_known_failure() {
+        let mut again = check("fetch", CheckState::Missing);
+        again.job = "77".to_owned();
+        let broken = check("unit", CheckState::Done(Conclusion::Failure));
+        let (none, retried) = (BTreeMap::new(), ["77".to_owned()]);
+        let look = post_merge_look(&[again, broken], &none, &retried, true, true, 0, false);
+        assert_eq!(look, Look::Final(CiVerdict::Red));
+    }
+
+    #[test]
     fn post_merge_looks_and_lines() {
         let none = BTreeMap::new();
         let mut fetch = done("fetch", Conclusion::Failure);
@@ -2720,21 +2730,6 @@ mod tests {
         assert_eq!(
             post_merge_look(&[], &none, &retried, true, true, 0, false),
             Look::Wait(Unsettled::RetriedOpen)
-        );
-        // One that never shows its end holds up no known failure.
-        again.state = CheckState::Missing;
-        let broken = check("unit", CheckState::Done(Conclusion::Failure));
-        assert_eq!(
-            post_merge_look(
-                &[again.clone(), broken],
-                &none,
-                &retried,
-                true,
-                true,
-                0,
-                false
-            ),
-            Look::Final(CiVerdict::Red)
         );
         // A pipeline still failed with no failed job after a retry is waited for.
         again.state = CheckState::Done(Conclusion::Success);

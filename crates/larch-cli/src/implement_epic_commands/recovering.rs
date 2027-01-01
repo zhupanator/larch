@@ -1481,7 +1481,16 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
             let _ = writeln!(kept, "{key}{since}");
             continue;
         }
-        leave(run, &written_by(run, hold)?)?;
+        let steps = written_by(run, hold)?;
+        // So would a job of it.
+        let stopped = stop_jobs_of(run, dir, hold, &steps)?;
+        let all_gone = stopped.iter().all(|line| line.starts_with("stopped "));
+        lines.extend(stopped);
+        if !all_gone {
+            let _ = writeln!(kept, "{key}{since}");
+            continue;
+        }
+        leave(run, &steps)?;
         let why = format!(
             "silent for {} minutes, so it counts as ended",
             (now - since) / 60
@@ -1491,6 +1500,23 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
     }
     if kept != had {
         write_atomic(&path, &kept)?;
+    }
+    Ok(lines)
+}
+
+/// Stop the jobs that the session of `hold` left of `steps`: a line for each.
+fn stop_jobs_of(
+    run: &Run,
+    dir: &Path,
+    hold: &Hold,
+    steps: &[String],
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for dir in session_runs(dir, &run.epic(), hold.session, &hold.id)? {
+        let old = Run { dir };
+        let mut left = swept(&old, None)?;
+        left.retain(|(step, _)| steps.contains(step));
+        lines.extend(stop_step_jobs(&old, &left, STOP_REASON)?);
     }
     Ok(lines)
 }

@@ -4,7 +4,9 @@
 #[cfg(test)]
 pub(super) mod deciding_alone_tests {
     use super::super::{
-        ODD_FOLDER, names,
+        ODD_FOLDER,
+        left_jobs::left_jobs_tests::leave,
+        names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, verb},
     };
@@ -337,7 +339,7 @@ pub(super) mod deciding_alone_tests {
     #[test]
     fn a_login_that_is_gone_is_a_wall() {
         for kind in KINDS {
-            let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
+            let host = Host::new(kind, &[("a", ""), ("b", ""), ("c", "")]).begun();
             let account = "escalate infra infrastructure: account codex-2 signed-out: codex ended the call as not signed in; sign in to codex in this account's own directory";
             for line in ["escalate infra signed out codex", account] {
                 // Every step that meets it waits behind one question.
@@ -348,10 +350,22 @@ pub(super) mod deciding_alone_tests {
                     assert_eq!(row.holds.join(","), holds);
                     assert_eq!(questions(&host), 1);
                 }
-                assert_eq!(host.next(), "end operator");
-                host.run.write("ending", "").expect("none");
+                assert!(host.next().ends_with(" c.1"));
                 host.run.save_waiting(&[]).expect("none");
             }
+            // What a call left that was cut off between the two is taken together.
+            let why = "Wall (login): signed out codex";
+            for holds in ["a", "a,b"] {
+                let holds: Vec<String> = holds.split(',').map(str::to_owned).collect();
+                crate::implement_epic_commands::steps::add_question(&host.run, &holds, why)
+                    .expect("a question");
+            }
+            let line = "escalate infra signed out codex";
+            deciding_alone::takes(&host.run, "c", line).expect("taken");
+            let waiting = host.run.waiting().expect("rows");
+            assert_eq!(waiting.len(), 1, "{waiting:?}");
+            assert_eq!(waiting[0].holds, ["a", "b", "c"]);
+            host.run.save_waiting(&[]).expect("none");
             // An address with the word in it is none, nor is a quota that renews.
             for why in [
                 "https://x.example/account/runs: the CI is down",
@@ -387,15 +401,17 @@ pub(super) mod deciding_alone_tests {
             let host = Host::new(kind, &[("a", "")]).begun();
             let unread = "the author `ann` (id 1): access to x/lib could not be read (timed out)";
             let lacks = "the last editor `eve` (id 2) has no access to x/lib";
+            let long = "the author `ann` (id 1): access to x/lib could not be read (timed out; retry later)";
             for (lacking, left) in [
                 (vec![unread], 0),
+                (vec![long], 0),
                 (vec![unread, lacks], 1),
                 (vec![lacks], 1),
             ] {
                 let lacking: Vec<String> = lacking.into_iter().map(str::to_owned).collect();
                 let why = authority::question("x/app#2", &["x/lib".to_owned()], &lacking);
                 asks(&host, "a", &why);
-                let later = Pace::fake(Host::now() + 620);
+                let later = Pace::fake(Host::now() + 100_000);
                 deciding_alone::settle_rows(&host.run, &later).expect("settled");
                 assert_eq!(questions(&host), left, "{why}");
                 host.run.save_waiting(&[]).expect("none");
@@ -471,6 +487,54 @@ pub(super) mod deciding_alone_tests {
                 lines.iter().any(|it| it.contains("and fails: ")),
                 "{lines:?}"
             );
+        }
+    }
+
+    /// What can't be settled of one step keeps back no question of another, is tried again
+    /// more and more seldom, and is told at the end.
+    #[test]
+    fn a_failure_keeps_back_nothing_else() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", ""), ("b", "")]).begun();
+            host.run.write("ends-later", "a\n").expect("cut off");
+            let down = "escalate infra the forge is down";
+            deciding_alone::takes(&host.run, "b", down).expect("taken");
+            let at = |ahead: i64| {
+                let pace = Pace::fake(Host::now() + ahead);
+                let notes = deciding_alone::settle_rows(&host.run, &pace).expect("settled");
+                let fails = host.run.read_kept("unsettled").expect("what fails");
+                (notes, fails)
+            };
+            host.row("a", |row| row.state = StepState::Merged);
+            let (notes, first) = at(700);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(first.starts_with("a\t"), "{first}");
+            assert_eq!(questions(&host), 0);
+            assert_eq!(at(730), (Vec::new(), first.clone()));
+            assert_ne!(at(800).1, first);
+            let told = deciding_alone::told(&host.run).expect("told");
+            assert!(
+                told.iter()
+                    .any(|line| line.starts_with("a: nobody read its merge")),
+                "{told:?}"
+            );
+        }
+    }
+
+    /// Nothing is settled before the continuation is read: it may bring an answer.
+    #[test]
+    fn nothing_is_settled_before_the_continuation_is_read() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            asks(&host, "a", "x/app#3 could not be adopted: refused");
+            host.run
+                .write("continuation-epic.md", "verdict: continue\n")
+                .expect("a continuation");
+            assert_eq!(host.next(), "judge continuation");
+            assert_eq!(questions(&host), 1);
+            host.run.write("continuation-read", "x\n").expect("read");
+            host.next();
+            assert_eq!(questions(&host), 0);
         }
     }
 
@@ -630,6 +694,8 @@ pub(super) mod deciding_alone_tests {
         let step = host.step_dir("a");
         fs::create_dir_all(clone.join(".git")).expect("clone");
         fs::write(clone.join(".git/config"), "[core]\n").expect("config");
+        let registry = host.looped.scratch().join("registry");
+        let _job = leave(&step, &registry, "ci-1");
         host.started("b.1", "id-b", "b own");
         host.agent("id-a", "a own", Says::Quiet);
         host.agent("id-b", "b own", Says::Ended);
@@ -641,12 +707,19 @@ pub(super) mod deciding_alone_tests {
         assert!(clone.is_dir());
         // An hour later.
         assert!(an_hour_later(&host).contains("\tagent-id-r\t"));
+        let done = verb(&["recover", "--run", &host.dir()])
+            .expect("recovered")
+            .lines;
         let mut next = host.next();
         if next == "wake b.2" {
             host.agent("id-b", "b own", Says::Working);
             next = host.after(&["--started", "b.2", "--agent", "id-b"]);
         }
         assert!(next.starts_with("start a."), "{next}");
+        // Its job was stopped before.
+        let at = |part: &str| done.iter().position(|line| line.starts_with(part));
+        let (stopped, ended) = (at("stopped a ci-1"), at("ended agent-id-a: "));
+        assert!(stopped.is_some() && stopped < ended, "{done:?}");
         // Its successor has a clone of its own, and the old one can push nothing.
         assert!(!clone.exists());
         let left = step.join("clones-left/app-1/.git/config");

@@ -583,7 +583,7 @@ impl Driver<'_> {
         if let Err(why) = self.verb(&["waiting-check", "--run", &self.run_dir()]) {
             notes.push(format!("note waiting-check failed: {}", one_line(&why)));
         }
-        if self.is_first()? && self.run.read_kept(AGAIN)?.is_empty() {
+        if self.is_first()? && !self.held_back()? && self.run.read_kept(AGAIN)?.is_empty() {
             deciding_alone::try_again(self.run, true)?;
             self.run.write(AGAIN, "given-up steps are tried again\n")?;
         }
@@ -679,11 +679,16 @@ impl Driver<'_> {
         Ok(self.stopping() || self.forced()?.is_some())
     }
 
-    /// Settle what code can, unless the session stops, or words of the operator wait that
-    /// may be an answer.
-    fn settles(&self) -> Result<Vec<String>, String> {
+    /// Whether nothing is decided now: the session stops, or words of the operator wait, or
+    /// the continuation, that may be an answer.
+    fn held_back(&self) -> Result<bool, String> {
         let words = self.inbox().is_some_and(|act| act.name == "inbox");
-        if words || self.stops()? {
+        Ok(words || self.continuation()?.is_some() || self.stops()?)
+    }
+
+    /// Settle what code can, unless it is [`Self::held_back`].
+    fn settles(&self) -> Result<Vec<String>, String> {
+        if self.held_back()? {
             return Ok(Vec::new());
         }
         let notes = deciding_alone::settle_rows(self.run, self.pace);

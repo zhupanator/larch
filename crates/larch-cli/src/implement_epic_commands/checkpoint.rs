@@ -2084,7 +2084,7 @@ const NOT_ADOPTED: &str = " could not be adopted: ";
 /// Whether the question `why` is about an issue that couldn't be made a child.
 pub(super) fn asks_of_adoption(why: &str) -> bool {
     let issue = why.split_once(NOT_ADOPTED).map(|(issue, _)| issue);
-    issue.is_some_and(|issue| !issue.contains(' '))
+    issue.is_some_and(larch_core::implement_epic::table::is_issue_ref)
 }
 
 /// The line of `issue`, which the forge will not make a child (`why`), and

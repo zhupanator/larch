@@ -143,7 +143,10 @@ pub fn question(issue: &str, projects: &[String], shortfalls: &[String]) -> Stri
          edited by such an account, and replace the step with one on that issue; or have the \
          access named above granted or made readable and let the step run again; or abandon the \
          step",
-        shortfalls.join("; "),
+        // `; ` parts them, so none has one of its own.
+        (shortfalls.iter().map(|one| one.replace("; ", ", ")))
+            .collect::<Vec<_>>()
+            .join("; "),
         projects.join(", "),
     );
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -153,8 +156,6 @@ pub fn question(issue: &str, projects: &[String], shortfalls: &[String]) -> Stri
 const UNREAD: &str = " could not be read (";
 
 /// Whether `why` is a [`question`] over nothing but reads that failed: larch reads again.
-///
-/// A reason with a `; ` of its own is taken for a lack of access, which a person judges.
 #[must_use]
 pub fn passes(why: &str) -> bool {
     let lacking = why
@@ -167,7 +168,7 @@ pub fn passes(why: &str) -> bool {
 #[must_use]
 pub fn is_question(why: &str) -> bool {
     why.split_once(ASKS)
-        .is_some_and(|(issue, _)| !issue.contains(' '))
+        .is_some_and(|(issue, _)| super::table::is_issue_ref(issue))
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@
 //! The published copy of a state, a log and each comment are all made here.
 
 use super::{
+    authority,
     blocks::DurableState,
     capped, closing,
     cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
@@ -243,6 +244,10 @@ impl Marks {
     pub fn why(&self, why: &str) -> String {
         if why == "-" || elsewhere::is_question(why) || sync::is_any_closed_early_question(why) {
             return why.to_owned();
+        }
+        // A read that is made again by itself stays one, whatever its words say.
+        if authority::passes(why) {
+            return deciding::passing(&self.words(why));
         }
         let head = if unreviewed::asks_of(why).is_some() || why.starts_with(LIFT_WITHDRAWN) {
             why.find(": ").map_or(0, |at| at + 2)
@@ -776,6 +781,8 @@ mod tests {
         let given_up = deciding::given_up_for(&format!("{} secret", of(&["s1", "s3"])));
         let wall = deciding::at_wall("login", "secret").expect("a wall");
         let question = WaitingKind::Question;
+        let lacking = ["secret: access to o/secret could not be read (x)".to_owned()];
+        let unread = authority::question("o/app#2", &["o/secret".to_owned()], &lacking);
         let state = DurableState {
             table: StateTable {
                 steps,
@@ -785,6 +792,7 @@ mod tests {
                 row("s3", WaitingKind::Decision, given_up.clone()),
                 row("s1", question, wall),
                 row("s1", question, deciding::passing("secret")),
+                row("s1", question, unread),
             ],
             ..DurableState::default()
         };
@@ -800,6 +808,7 @@ mod tests {
         assert!(whys[0].starts_with("given up: "), "{whys:?}");
         assert!(deciding::is_at_wall(whys[1]), "{whys:?}");
         assert!(deciding::is_passing(whys[2]), "{whys:?}");
+        assert!(deciding::is_passing(whys[3]), "{whys:?}");
         let log = format!(
             "- 2026-12-14T10:00:00Z note: {both}\n- 2026-12-14T10:00:00Z note: {own}\n- 2026-12-14T10:00:00Z escalate: held for s3: {given_up}\n"
         );
@@ -883,6 +892,7 @@ mod tests {
             ("left: one; and two, in step s2", "left: *; *, in step s2"),
             ("skill: tidy all", "skill: *"),
             ("reformat paths: a.rs, b c.rs ; x", "reformat paths: * ; *"),
+            ("decided alone 1 a client: x", "*"),
             ("reformat failed: it broke", "reformat failed: *"),
             ("approvals bypassed the owners", "approvals bypassed *"),
             ("repairs the parser", "*"),

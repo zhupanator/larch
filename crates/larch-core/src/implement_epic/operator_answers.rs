@@ -451,6 +451,19 @@ pub fn lift_suffix(pr: &str, head: &str) -> String {
     format!(" (lift {pr} at {head})")
 }
 
+/// Whether the question `why` ends with [`lift_suffix`], or with it and
+/// [`not_carried_suffix`].
+#[must_use]
+pub fn asks_lift(why: &str) -> bool {
+    let bound = why.rsplit_once(" (lift ");
+    let bound = bound.and_then(|(_, bound)| bound.split_once(')'));
+    bound.is_some_and(|(bound, rest)| {
+        bound.split(' ').count() == 3
+            && bound.contains(" at ")
+            && (rest.is_empty() || rest.starts_with("; not carried from "))
+    })
+}
+
 /// The why suffix of a question asked again after a conflict round's carry
 /// record `carry` (in `file`) said `not carried`.
 #[must_use]

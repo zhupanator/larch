@@ -18,6 +18,9 @@ use std::fmt::Write as _;
 /// The verb that asks and settles.
 pub const VERB: &str = "settle-merged";
 const ENTRY: &str = "merged unreviewed ";
+/// Who stands for it: the operator, or the final review.
+const ACCEPTED: &str = "accepted";
+const LATER: &str = "later";
 /// How many digits name an unread commit: the question binds the full heads.
 const SHORT: usize = 12;
 
@@ -105,10 +108,12 @@ impl Facts {
         )
     }
 
-    /// What the answer to `question` accepted, one entry a PR.
+    /// What the answer to `question` accepted, or the final review reads `later`, one
+    /// entry a PR.
     #[must_use]
-    pub fn accepted(&self, question: &str) -> Vec<Accepted> {
+    pub fn accepted(&self, question: &str, later: bool) -> Vec<Accepted> {
         let entry = |merge: &Merge| Accepted {
+            later,
             merge: merge.clone(),
             issue: self.issue.clone(),
             open: self.open.clone(),
@@ -154,6 +159,8 @@ pub struct Accepted {
     open: Vec<String>,
     /// The ref of the question whose answer accepted it.
     pub question: String,
+    /// Nobody accepted it: the epic's final review reads it (#10679).
+    pub later: bool,
 }
 
 impl Accepted {
@@ -169,11 +176,12 @@ impl Accepted {
             }
         };
         format!(
-            "{ENTRY}{pr} {head} of {} read {} commits {} open {} accepted {}",
+            "{ENTRY}{pr} {head} of {} read {} commits {} open {} {} {}",
             self.issue,
             self.merge.read.as_deref().unwrap_or("-"),
             list(commits),
             list(&self.open),
+            if self.later { LATER } else { ACCEPTED },
             self.question
         )
     }
@@ -191,7 +199,7 @@ impl Accepted {
             commits,
             "open",
             open,
-            "accepted",
+            how @ (ACCEPTED | LATER),
             question,
         ] = words[..]
         else {
@@ -209,7 +217,18 @@ impl Accepted {
             issue: issue.to_owned(),
             open: list(open),
             question: question.to_owned(),
+            later: how == LATER,
         })
+    }
+
+    /// Who stands for the merge, in words.
+    fn by(&self) -> String {
+        let question = &self.question;
+        if self.later {
+            format!("the epic's final review reads it ({question})")
+        } else {
+            format!("accepted by the operator ({question})")
+        }
     }
 
     /// What of the merge no reviewer saw repaired or read, in a few words.
@@ -288,14 +307,7 @@ pub fn noted(note: &str, entries: &[Accepted]) -> String {
 #[must_use]
 pub fn plan_status(step: &Step, status: &str) -> String {
     let missing: Vec<String> = of(step)
-        .map(|entry| {
-            format!(
-                "{}: {}, accepted by the operator ({})",
-                entry.merge.pr,
-                entry.missing(),
-                entry.question
-            )
-        })
+        .map(|entry| format!("{}: {}, {}", entry.merge.pr, entry.missing(), entry.by()))
         .collect();
     if missing.is_empty() {
         status.to_owned()
@@ -313,13 +325,23 @@ pub fn lines(step: &Step) -> Vec<String> {
             let open = if entry.open.is_empty() {
                 String::new()
             } else {
-                format!("; blocking findings no check closed: {}", entry.open.join(","))
+                format!(
+                    "; blocking findings no check closed: {}",
+                    entry.open.join(",")
+                )
+            };
+            let by = if entry.later {
+                format!("Nobody accepted that: {}.", entry.by())
+            } else {
+                format!(
+                    "The operator accepted that ({}); it is no review.",
+                    entry.question
+                )
             };
             format!(
-                "Not reviewed: step {}: {}{open}. The operator accepted that ({}); it is no review.",
+                "Not reviewed: step {}: {}{open}. {by}",
                 step.name,
-                entry.merge.shown(),
-                entry.question
+                entry.merge.shown()
             )
         })
         .collect()
@@ -379,7 +401,7 @@ mod tests {
     fn settled(note: &str) -> StateTable {
         let mut table = table(note);
         table.steps[0].review = Review::Agreed;
-        let op = Op::SettleMerged(facts('d').accepted("q3"));
+        let op = Op::SettleMerged(facts('d').accepted("q3", false));
         apply(&mut table, &mut RunLists::default(), "s1", &op).expect("settled");
         table
     }
@@ -491,7 +513,7 @@ mod tests {
 
     #[test]
     fn only_an_issue_step_in_review_with_a_pr_is_settled() {
-        let op = Op::SettleMerged(facts('d').accepted("q3"));
+        let op = Op::SettleMerged(facts('d').accepted("q3", false));
         let refused = |change: &dyn Fn(&mut Step)| {
             let mut table = table("");
             change(&mut table.steps[0]);

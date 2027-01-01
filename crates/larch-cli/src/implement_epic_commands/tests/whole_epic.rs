@@ -4,6 +4,7 @@
 //! reviewers judge is played, and every job runs as its own words say.
 mod accounts;
 mod debugged;
+mod decided;
 mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {
@@ -453,6 +454,11 @@ pub mod whole_epic_tests {
                 let call = said(lines, "command ");
                 let done = run(call).expect("read");
                 println!("{}", done.lines.join("\n"));
+                return;
+            }
+            if name.starts_with("question:") {
+                let call = said(lines, "decide ").replace("<what>", "'The first.'");
+                run(&call.replace("<why>", "'The plan says so.'")).expect("decided");
                 return;
             }
             match said(lines, "why ") {

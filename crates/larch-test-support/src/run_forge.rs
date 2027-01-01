@@ -2121,6 +2121,25 @@ impl RunForge for FakeRunForge {
         }))
     }
 
+    fn unblock_epic<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("unblock_epic").and_then(|()| {
+            let mut state = self.state();
+            let links = &mut state
+                .issues
+                .get_mut(epic)
+                .ok_or_else(|| not_found(epic))?
+                .blocked_by;
+            let before = links.len();
+            links.retain(|blocker| blocker != issue);
+            if links.len() == before {
+                return Ok(());
+            }
+            state.calls.push(format!("unblock-epic {epic} {issue}"));
+            drop(state);
+            self.answered("unblock_epic")
+        }))
+    }
+
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>> {
         let snapshot = Self::next_snapshot(&mut self.state(), &format!("{project}@{sha}"));
         boxed(Ok(snapshot.unwrap_or_default()))

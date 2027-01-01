@@ -131,20 +131,44 @@ pub fn shortfall(
     }
 }
 
+const ASKS: &str = "'s block did not run, for want of write access: ";
+
 /// The question that holds a step whose block may not run.
 #[must_use]
 pub fn question(issue: &str, projects: &[String], shortfalls: &[String]) -> String {
     let text = format!(
-        "{issue}'s block did not run, for want of write access: {}. Answering yes does not \
+        "{issue}{ASKS}{}. Answering yes does not \
          authorize it: the command checks again and runs nothing. Either have an account with \
          write access to {} (Developer or above on GitLab) file the block in a new issue, last \
          edited by such an account, and replace the step with one on that issue; or have the \
          access named above granted or made readable and let the step run again; or abandon the \
          step",
-        shortfalls.join("; "),
+        // `; ` parts them, so none has one of its own.
+        (shortfalls.iter().map(|one| one.replace("; ", ", ")))
+            .collect::<Vec<_>>()
+            .join("; "),
         projects.join(", "),
     );
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a shortfall says where the forge didn't tell.
+const UNREAD: &str = " could not be read (";
+
+/// Whether `why` is a [`question`] over nothing but reads that failed: larch reads again.
+#[must_use]
+pub fn passes(why: &str) -> bool {
+    let lacking = why
+        .split_once(ASKS)
+        .and_then(|(_, rest)| rest.rsplit_once(". Answering yes does not authorize it"));
+    lacking.is_some_and(|(lacking, _)| lacking.split("; ").all(|it| it.contains(UNREAD)))
+}
+
+/// Whether `why` is a [`question`].
+#[must_use]
+pub fn is_question(why: &str) -> bool {
+    why.split_once(ASKS)
+        .is_some_and(|(issue, _)| super::table::is_issue_ref(issue))
 }
 
 #[cfg(test)]

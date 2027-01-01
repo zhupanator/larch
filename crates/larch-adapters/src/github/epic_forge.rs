@@ -140,12 +140,12 @@ impl<'a> GitHubEpicForge<'a> {
             .await?
         {
             let number = blocker.issue_number();
-            let same_repository = match self.service.issue(repository, number, cancellation).await {
-                Ok(issue) => issue.id == blocker.issue_id(),
-                Err(error) if error.kind() == GitHubOperationErrorKind::NotFound => false,
+            let issue = match self.service.issue(repository, number, cancellation).await {
+                Ok(issue) => Some(issue),
+                Err(error) if error.kind() == GitHubOperationErrorKind::NotFound => None,
                 Err(error) => return Err(error.into()),
             };
-            if !same_repository {
+            let Some(issue) = issue.filter(|issue| issue.id == blocker.issue_id()) else {
                 return Err(EpicForgeError::new(
                     EpicForgeErrorKind::Unavailable,
                     format!(
@@ -153,17 +153,14 @@ impl<'a> GitHubEpicForge<'a> {
                          blockers in the leaf's repository on GitHub"
                     ),
                 ));
-            }
+            };
             blockers.push(LinkedItem {
                 reference: EpicChildRef::GitHub {
                     repository: repository.clone(),
                     number,
                 },
-                state: if blocker.is_open() {
-                    ItemState::Open
-                } else {
-                    ItemState::Closed
-                },
+                // The list's own state says closed for one that it doesn't know.
+                state: item_state(issue.state),
             });
         }
         Ok(blockers)

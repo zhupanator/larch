@@ -8,10 +8,12 @@ mod repair_children_tests {
         names,
     };
     use crate::implement_epic_commands::{
+        StepOnlyArgs,
         checkpoint::{composed, state_to_write},
         epic_snapshot::folder,
         progress::begin,
         repair_children::{Next, Reviewed, answered, is_kept_private, next},
+        splitting::split_start,
     };
     use larch_core::implement_epic::{
         forge::{AccessTier, Account, FailureKind, ForgeKind, RunForge},
@@ -436,6 +438,63 @@ mod repair_children_tests {
                 assert_eq!(forge.state().issues[&at(number + 10)].comments.len(), 0);
             }
             assert_eq!(rounds.next(), Ok((Next::Filed, Vec::new())));
+        }
+    }
+
+    /// A finding joins a planned step that has a size: its owner does it whole, and so does
+    /// that of another step of the same issue.
+    #[test]
+    fn a_step_that_repairs_a_finding_is_not_split() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let (n, run) = (names(kind), &rounds.epic.world.run);
+            let mut table = rounds.table();
+            let planned = table.get_mut("s1").expect("step");
+            "size: 400 changed lines ; the pages".clone_into(&mut planned.note);
+            let number = planned.issue.clone().expect("issue");
+            let number = number.split_once('#').expect("number").1;
+            let mut beside = planned.clone();
+            (beside.name, beside.note) = ("s1b".to_owned(), "size: 300 changed lines".to_owned());
+            table.steps.push(beside);
+            run.save_table(&table).expect("table");
+            let same = format!("same as: #{number}: it asks for this");
+            let more = ["changes: a.rs", &same];
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &more);
+            let (_, lines) = rounds.answer(&[one]).expect("joined");
+            assert!(lines[0].starts_with("joined\ts1\t"), "{lines:?}");
+
+            let mut table = rounds.table();
+            let joined = table.get_mut("s1").expect("step");
+            assert_eq!(joined.note, "the pages ; repairs C1-R1-F1");
+            joined.state = StepState::Doing;
+            let beside = table.get_mut("s1b").expect("step");
+            assert!(!beside.note.contains("size:"), "{}", beside.note);
+            beside.state = StepState::Doing;
+            run.save_table(&table).expect("table");
+            let before = rounds.epic.world.forge.state().calls.len();
+            for step in ["s1", "s1b"] {
+                let dir = run.step_dir(step).expect("directory");
+                let split = "## 1. One\nneeds: -\n- it parses\n\n## 2. Two\nneeds: 1\n- it files\n";
+                fs::write(dir.join("split.md"), split).expect("split");
+                let part = format!(
+                    "Part 2 of #{number}, split at its start (over the plan's size: 900 lines against 400)\n\nIt files.\n"
+                );
+                fs::write(dir.join("part-2.md"), part).expect("part");
+                let refused = split_start(&StepOnlyArgs {
+                    run: run.dir.clone(),
+                    step: step.to_owned(),
+                });
+                let refused = refused.expect("refused");
+                assert_eq!(
+                    refused.lines,
+                    [format!(
+                        "split refused step {step} repairs what the epic's review found: do it whole, in one PR"
+                    )]
+                );
+                assert_eq!(refused.code, 1);
+            }
+            assert_eq!(rounds.epic.world.forge.state().calls.len(), before);
+            assert_eq!(rounds.table(), table);
         }
     }
 

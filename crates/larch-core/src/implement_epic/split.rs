@@ -387,12 +387,18 @@ pub fn split_note(note: &str, issue: &str, parts: &[String]) -> String {
     }
     let parts = parts.join(",");
     let added = format!("{mark}; parts {parts}; left: parts {parts}");
-    let note = note_without(note, |part| part.starts_with("size: "));
+    let note = without_size(note);
     if note.is_empty() || note == "-" {
         added
     } else {
         format!("{note}{NOTE_SEPARATOR}{added}")
     }
+}
+
+/// `note` without the `size:` of the plan, which has an owner split its step.
+#[must_use]
+pub fn without_size(note: &str) -> String {
+    note_without(note, |part| part.starts_with("size: "))
 }
 
 /// Whether `part` of a note is one of the parts that [`split_note`] adds.

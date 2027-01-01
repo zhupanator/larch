@@ -62,7 +62,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 **`<step>.<k>`, the result of an owner, or `<step>:<job>`, of a job.** Act on each `line`:
 
 - `escalate question …`: decide it.
-- `escalate stuck split <file>`: `split-start --handle <handle> --step <step>`. On `split refused` nothing more: its owner writes it again. On `split unsettled` decide.
+- `escalate stuck split <file>`: `split-start --handle <handle> --step <step>`. On `split refused` nothing more: its owner writes it again, or does the step whole. On `split unsettled` decide.
 - `… rule … not dealt with: <why>`: the command files a rule that an owner wants changed, and asks the operator about one that it can't do without. Put right what `<why>` names, or do it yourself: `found --handle <handle> --kind work --outside --step <step> --project <project> --title <title> --body-file <file> --against none`, or a question with `--wall order`. A change for another project than the step's is never filed: log an `anomaly`.
 - `escalate stuck …` otherwise: nothing. Its owner is asked again with the reason.
 - `found …`: `found`, as above.

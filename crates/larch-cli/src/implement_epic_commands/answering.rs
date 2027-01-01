@@ -104,6 +104,17 @@ pub(super) fn answers(run: &Run, dir: &Path, text: &str) -> Result<Answers, Stri
     })
 }
 
+/// The request that was asked after the one which the recorded hand-back `text` in
+/// `dir` answers. `None` while that is the newest.
+///
+/// # Errors
+/// A hand-back out of form, or requests that can't be read.
+pub(super) fn followed_by(dir: &Path, text: &str) -> Result<Option<String>, String> {
+    let (request, _) = short::body(text)?;
+    let last = requests_of(dir)?.last().map(Request::name);
+    Ok(last.filter(|last| *last != request))
+}
+
 /// Whether the hand-back `bytes` in `dir` answers a request that has its result,
 /// or that another followed: nothing is left to record of it.
 ///

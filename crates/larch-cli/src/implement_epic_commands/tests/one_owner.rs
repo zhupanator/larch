@@ -339,6 +339,10 @@ mod one_owner_tests {
             assert_eq!(host.after(&["--done", &refused]), "wait -");
         }
         assert_eq!(host.how("a"), [Some(How::NoResult); 2]);
+        let noted = host.run.read_kept("anomalies.md").expect("anomalies");
+        let said = "owner a own returned, and its hand-back was refused";
+        assert!(noted.contains(said), "{noted}");
+        assert!(!noted.contains("with no hand-back"), "{noted}");
         let lines = told(&host);
         assert!(has(&lines, "end: the step has another owner"), "{lines:?}");
         assert_eq!(host.next(), "wait -");

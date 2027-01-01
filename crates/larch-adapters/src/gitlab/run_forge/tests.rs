@@ -1564,6 +1564,11 @@ pub(super) mod gitlab_run_forge_tests {
             ("7", "running"),
             "the newer pipeline on the same commit and branch is not read"
         );
+        let own = ci.own.as_ref().expect("the pipeline itself");
+        assert_eq!(
+            (own.name.as_str(), own.state),
+            ("pipeline-7", CheckState::Running)
+        );
         assert_eq!(ci.retries.get("ci/build"), Some(&1));
         assert_eq!(ci.retries.get("ci/lint"), Some(&0));
         let by_job = |id: &str| {

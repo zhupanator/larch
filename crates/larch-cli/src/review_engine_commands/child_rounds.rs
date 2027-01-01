@@ -416,7 +416,7 @@ fn numbered(dir: &Path, before: &str, after: &str) -> Result<Vec<usize>, String>
 }
 
 /// The names in `dir`, in order; none when it isn't there.
-pub(super) fn names(dir: &Path) -> Result<Vec<String>, String> {
+pub fn names(dir: &Path) -> Result<Vec<String>, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,

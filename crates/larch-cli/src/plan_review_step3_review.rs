@@ -601,6 +601,7 @@ fn run_parent(root: &Path, parsed: &Step3ReviewArgs) -> ExitCode {
         ]);
     }
     if parsed.resume.has_resume_state() {
+        // The fingerprint names no resume, so nothing recovered can answer it.
         args.push(OsString::from("--replace-completed-result"));
     }
     args.extend([
@@ -1263,6 +1264,7 @@ mod tests {
             .find(|row| row.windows(2).any(|pair| pair == ["bgjob", "adapt"]))
             .expect("adapt argv");
         assert!(adapt.contains(&"--replace-completed-result".to_owned()));
+        assert!(!adapt.contains(&"--reuse-recovered-result".to_owned()));
         assert!(adapt.contains(&"--clear-on-fresh".to_owned()));
         assert!(adapt.contains(&"--input-fingerprint".to_owned()));
         let fingerprint = plan_fingerprint(&root);

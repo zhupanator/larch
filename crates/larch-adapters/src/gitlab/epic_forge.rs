@@ -196,6 +196,16 @@ impl<'a> GitLabEpicForge<'a> {
         epic: &EpicRef,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<EpicChildren, EpicForgeError> {
+        self.listed(epic, true, cancellation).await
+    }
+
+    /// The children of `epic`, each leaf with what blocks it if `with_blockers`.
+    async fn listed(
+        &self,
+        epic: &EpicRef,
+        with_blockers: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<EpicChildren, EpicForgeError> {
         let item = self.epic_item(epic, cancellation).await?;
         let mut children = EpicChildren::default();
         for child in self
@@ -211,10 +221,12 @@ impl<'a> GitLabEpicForge<'a> {
                 }
                 GitLabWorkItemType::Issue => {
                     let reference = child_reference(&child.reference)?;
-                    let blockers = self
-                        .client
-                        .linked_items(child.id, cancellation)
-                        .await?
+                    let links = if with_blockers {
+                        self.client.linked_items(child.id, cancellation).await?
+                    } else {
+                        Vec::new()
+                    };
+                    let blockers = links
                         .into_iter()
                         .filter(|link| link.link_type == GitLabIssueLinkType::IsBlockedBy)
                         .map(|link| blocker(&reference, link))
@@ -392,7 +404,9 @@ impl<'a> GitLabEpicForge<'a> {
         if item.state != GitLabWorkItemState::Open {
             return Ok(EpicMutation::AlreadyInDesiredState);
         }
-        require_closable(&self.children(epic, cancellation).await?)?;
+        // What blocks a child decides nothing here, and can be an item that `blocker`
+        // refuses.
+        require_closable(&self.listed(epic, false, cancellation).await?)?;
         let mut update = GitLabWorkItemUpdate::new(item.id);
         update.state_event = Some(GitLabStateEventInput::Close);
         let updated = self.client.update_work_item(&update, cancellation).await?;
@@ -470,7 +484,7 @@ fn malformed_reference(reference: &str) -> EpicForgeError {
 }
 
 /// Parse a child issue's full reference, `group/sub/project#iid`.
-fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
+pub(super) fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
     match GitLabReference::parse(reference) {
         Ok(GitLabReference::Issue { project, iid }) => Ok(EpicChildRef::GitLab { project, iid }),
         _ => Err(malformed_reference(reference)),
@@ -479,7 +493,7 @@ fn child_reference(reference: &str) -> Result<EpicChildRef, EpicForgeError> {
 
 /// Parse a child epic's full reference, `group/sub&iid` (or `group/sub#iid`,
 /// the form some GitLab versions give group work items).
-fn epic_reference(reference: &str) -> Result<EpicRef, EpicForgeError> {
+pub(super) fn epic_reference(reference: &str) -> Result<EpicRef, EpicForgeError> {
     reference
         .rsplit_once('&')
         .or_else(|| reference.rsplit_once('#'))

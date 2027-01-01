@@ -66,6 +66,7 @@ mod operator_answers;
 mod origins;
 mod outage;
 mod outcomes;
+mod outside;
 mod outstanding;
 mod owed_checks;
 mod pacing;

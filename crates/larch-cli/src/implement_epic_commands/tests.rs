@@ -78,6 +78,7 @@ mod no_own_ci_names;
 mod old_epics;
 mod one_owner;
 mod operator_rules;
+mod outside_blockers;
 mod outside_writes;
 mod overflow_parts;
 mod owed_checks;

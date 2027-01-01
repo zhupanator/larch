@@ -2763,7 +2763,8 @@ fn keep_acceptance(
             return Ok(false);
         };
         let ends = answer.is_some_and(says_end_step);
-        let has_ended = table.get(step).and_then(ended_by_word::of) == Some(reference);
+        let ended = table.get(step).and_then(ended_by_word::of);
+        let has_ended = ended.is_some_and(|it| it.question == *reference);
         if has_ended || ends && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(
                 "waiting-settle: {reference} ends {step}: `step done {step} --answer {reference}` settles it{}",

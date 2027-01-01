@@ -80,6 +80,22 @@ pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String
     Ok(all)
 }
 
+/// [`last_said`], where what `step` repairs is all on record: its silence then says that
+/// no check found that open.
+///
+/// # Errors
+/// As [`last_said`], and a repaired finding that this machine has no record of.
+pub(super) fn surely_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String> {
+    let known = of_repaired(run, step, |_| vec![()], |_, _| vec![()])?;
+    if known.len() < repaired_by(step).len() {
+        return Err(format!(
+            "this machine lacks the review's records of what {} repairs, so nobody can tell what the last check of it found",
+            step.name
+        ));
+    }
+    last_said(run, step)
+}
+
 /// Why `step` isn't done `by` that, in words for its owner. `None` where it may be.
 ///
 /// # Errors

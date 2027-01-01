@@ -298,7 +298,10 @@ impl Driver<'_> {
                 view.acts
                     .push(Act::new(Kind::Judge, "older", key.as_str(), lines));
             }
-            Err(why) => view.acts.push(Act::judge("older", &why)),
+            Err(why) => {
+                view.cut.insert("older".to_owned());
+                view.acts.push(Act::judge("older", &why));
+            }
         }
     }
 

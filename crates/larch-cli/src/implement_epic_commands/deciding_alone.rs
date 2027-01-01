@@ -118,6 +118,14 @@ pub(super) fn is_wall(row: &WaitingRow) -> bool {
     matches!(way(row), Way::Wall)
 }
 
+/// Whether `row`, a question or person row of `run`, waits for the operator: the run
+/// decides by itself what is no wall.
+pub(super) fn is_operators(run: &Run, row: &WaitingRow) -> bool {
+    row.kind != WaitingKind::Question
+        || is_wall(row)
+        || !run.protocol().is_ok_and(protocol::decides_alone)
+}
+
 /// The questions of `run` that are no wall, and that the operator hasn't answered.
 ///
 /// # Errors

@@ -48,18 +48,18 @@ pub(super) mod epic_check_tests {
                 map::{Answer, Judged},
                 tree_name,
             },
-            forge::{ForgeKind, RunForge as _},
+            forge::{ChangeState, ForgeKind, RunForge as _},
             going_on::{Action, check_place},
             grand_driver::{Standing, asked_in},
             grand_review::{Finding, Told},
             landed::Landed as Landings,
-            ops::Op,
+            ops::{Op, RunLists},
             origins::Input,
             phases::{Phase, Position},
             requests::{Cause, Request},
             resolution::{Event, Harm, Resolution},
             settings::Settings,
-            table::{Step, StepKind, StepState},
+            table::{StateTable, Step, StepKind, StepState, WaitingRow},
         },
         review_engine::{
             call::Duty,
@@ -74,11 +74,11 @@ pub(super) mod epic_check_tests {
             subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
         },
     };
-    use larch_test_support::{RecordedGit, git};
+    use larch_test_support::{FakeRunForge, RecordedGit, git};
     use std::{
         collections::BTreeSet,
         fs,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
     };
 
@@ -985,109 +985,230 @@ pub(super) mod epic_check_tests {
         assert!(told.contains("> The cut is refused."), "{told}");
     }
 
-    /// #10700: nothing but the operator's own answer to larch's question about the step as
-    /// it is ends it so, and a refusal writes nothing.
-    #[test]
-    fn a_child_that_fell_short_ends_on_the_operators_word_alone() {
-        const YES: &str = "end step";
-        let (epic, again) = fallen_short();
-        let (run, forge) = (&epic.epic.run, &epic.epic.looped.world.forge);
-        let (name, pace) = (again.name.as_str(), Pace::fake(0));
-        let issue = again.issue.clone().expect("its issue");
-        let end = |reference: &str| end(run, name, reference, &pace);
-        let all = || {
-            let log = fs::read(run.step_dir(name).expect("its folder").join("log.md")).ok();
-            let comments = forge.state().issues[&issue].comments.len();
+    const YES: &str = "end step";
+
+    /// A repair child under way whose finding the last check found open (#10700).
+    struct Ending {
+        epic: Reviewed,
+        name: String,
+        issue: String,
+    }
+
+    impl Ending {
+        fn new() -> Self {
+            let (epic, again) = fallen_short();
+            let (name, issue) = (again.name, again.issue.expect("its issue"));
+            let it = Self { epic, name, issue };
+            it.changed(|step| step.state = StepState::Doing);
+            it
+        }
+
+        fn run(&self) -> &Run {
+            &self.epic.epic.run
+        }
+
+        fn forge(&self) -> &FakeRunForge {
+            &self.epic.epic.looped.world.forge
+        }
+
+        fn end(&self, reference: &str) -> Verb {
+            end(self.run(), &self.name, reference, &Pace::fake(0))
+        }
+
+        /// Save the step as `change` makes it. The table that was there.
+        fn changed(&self, change: impl FnOnce(&mut Step)) -> StateTable {
+            let before = self.run().table().expect("table");
+            let mut table = before.clone();
+            change(table.get_mut(&self.name).expect("the step"));
+            self.run().save_table(&table).expect("table");
+            before
+        }
+
+        fn step(&self) -> Step {
+            let table = self.run().table().expect("table");
+            table.get(&self.name).expect("the step").clone()
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.run().step_dir(&self.name).expect("its folder")
+        }
+
+        fn all(&self) -> (StateTable, Vec<WaitingRow>, usize, String, RunLists) {
+            let run = self.run();
+            let log = fs::read_to_string(self.dir().join("log.md")).unwrap_or_default();
+            let comments = self.forge().state().issues[&self.issue].comments.len();
             let (table, rows) = (run.table().expect("table"), run.waiting().expect("rows"));
-            (table, rows, comments, log)
-        };
-        let refused = |reference: &str, why: &str| {
-            let before = all();
-            let said = end(reference).expect_err("refused");
+            (table, rows, comments, log, run.lists().expect("lists"))
+        }
+
+        /// Refused for `why`, and nothing was written.
+        fn refuses(&self, reference: &str, why: &str) {
+            let before = self.all();
+            let said = self.end(reference).expect_err("refused");
             assert!(said.contains(why), "{said}");
-            assert_eq!(all(), before, "{said}");
-        };
-        let why = |reference: &str| {
-            let rows = run.waiting().expect("rows");
+            assert_eq!(self.all(), before, "{said}");
+        }
+
+        fn why(&self, reference: &str) -> String {
+            let rows = self.run().waiting().expect("rows");
             let row = rows.iter().find(|it| it.reference == reference);
             row.expect("its row").why.clone()
-        };
-        let answer = |reference: &str, text: &str, shown: &str| {
+        }
+
+        /// The operator says `text`, shown `question`.
+        fn answer(&self, reference: &str, text: &str, question: &str) -> Result<(), String> {
             let input = Input {
                 id: format!("{reference} {text}"),
-                asked: Some(format!("{reference}: {shown}")),
+                asked: Some(format!("{reference}: {question}")),
                 text: text.to_owned(),
             };
-            let dir = epic.epic.looped.dir();
-            record_answer_from(&dir, reference, text, None, &[input], &pace)
-        };
-        let mut table = run.table().expect("table");
-        table.get_mut(name).expect("the step").state = StepState::Doing;
-        run.save_table(&table).expect("table");
-        refused("q1", "doesn't ask whether to end");
-        let asked = end("-").expect("asked").lines;
-        assert_eq!(asked, ["waiting q1 added"]);
-        assert!(why("q1").contains("repairs of cycle 1 found it insufficient"));
-        assert_eq!(end("-").expect("again").lines, ["waiting q1 kept"]);
-        refused("q1", "isn't recorded");
+            let dir = self.epic.epic.looped.dir();
+            let pace = Pace::fake(0);
+            record_answer_from(&dir, reference, text, None, &[input], &pace).map(drop)
+        }
+
+        /// The question is asked and answered [`YES`].
+        fn is_answered(&self) {
+            self.end("-").expect("asked");
+            self.answer("q1", YES, &self.why("q1")).expect("an answer");
+        }
+
+        fn settles(&self, reference: &str, withdrawn: Option<&str>) -> Verb {
+            settle_two(self.run(), reference, None, withdrawn, &Pace::fake(0))
+        }
+    }
+
+    /// #10700: nothing but the operator's own answer to larch's question about the step as
+    /// it is ends it so.
+    #[test]
+    fn a_child_that_fell_short_ends_on_the_operators_word_alone() {
+        let it = Ending::new();
+        it.refuses("q1", "doesn't ask whether to end");
+        assert_eq!(it.end("-").expect("asked").lines, ["waiting q1 added"]);
+        assert!(
+            it.why("q1")
+                .contains("repairs of cycle 1 found it insufficient")
+        );
+        assert_eq!(it.end("-").expect("again").lines, ["waiting q1 kept"]);
+        it.refuses("q1", "isn't recorded");
         // Only the question whole and alone may have been answered so.
-        let refusal = answer("q1", YES, "Is it done?").expect_err("not shown");
+        let refusal = it.answer("q1", YES, "Is it done?").expect_err("not shown");
         assert!(refusal.contains("nothing recorded"), "{refusal}");
-        answer("q1", "end step once it is read", &why("q1")).expect("other words");
-        refused("q1", "is not `end step`");
-        settle_two(run, "q1", None, None, &pace).expect("settled");
+        it.answer("q1", "end step once it is read", &it.why("q1"))
+            .expect("other words");
+        it.refuses("q1", "is not `end step`");
+        it.settles("q1", None).expect("settled");
 
         // Taken back, and listed again as by a lost session.
-        end("-").expect("asked");
-        answer("q2", YES, &why("q2")).expect("an answer");
-        let early = settle_two(run, "q2", None, None, &pace).expect_err("it ends the step");
+        it.end("-").expect("asked");
+        it.answer("q2", YES, &it.why("q2")).expect("an answer");
+        let early = it.settles("q2", None).expect_err("it ends the step");
         assert!(early.contains("`step done"), "{early}");
-        let listed = run.waiting().expect("rows");
-        settle_two(run, "q2", None, Some("wait"), &pace).expect("taken back");
-        run.save_waiting(&listed).expect("rows");
-        refused("q2", "was taken back");
-        run.save_waiting(&[]).expect("rows");
+        let listed = it.run().waiting().expect("rows");
+        it.settles("q2", Some("wait")).expect("taken back");
+        it.run().save_waiting(&listed).expect("rows");
+        it.refuses("q2", "was taken back");
+        it.run().save_waiting(&[]).expect("rows");
 
         // Given before the last check, or of another step.
-        let old = question(name, &issue, None);
-        let other = question("s9", &issue, Some(1));
+        let old = question(&it.name, &it.issue, None);
+        let other = question("s9", &it.issue, Some(1));
         for (at, asks) in ["q3", "q4"].into_iter().zip([old, other]) {
-            ask_once(run, &[name.to_owned()], &asks).expect("asked");
-            answer(at, YES, &asks).expect("an answer");
-            refused(at, "doesn't ask whether to end");
+            ask_once(it.run(), std::slice::from_ref(&it.name), &asks).expect("asked");
+            it.answer(at, YES, &asks).expect("an answer");
+            it.refuses(at, "doesn't ask whether to end");
         }
-        // A step that isn't under way, or has a PR.
-        end("-").expect("asked");
-        answer("q5", YES, &why("q5")).expect("an answer");
-        let before = run.table().expect("table");
-        for (state, mr) in [(StepState::Todo, None), (StepState::Doing, Some("a/app#9"))] {
-            let mut table = before.clone();
-            let step = table.get_mut(name).expect("the step");
-            step.state = state;
-            step.mr = mr.into_iter().map(str::to_owned).collect();
-            run.save_table(&table).expect("table");
-            refused("q5", "ends a step in doing without a PR");
-        }
-        run.save_table(&before).expect("table");
+    }
 
-        // Cut off before the comment, and before the question left the list.
-        let listed = run.waiting().expect("rows");
-        forge.state().denied.insert("post_comment".to_owned());
-        end("q5").expect_err("no comment");
-        run.save_waiting(&listed).expect("rows");
-        let late = settle_two(run, "q5", None, Some("late"), &pace).expect_err("it counts");
+    /// The same of a step that isn't as it has to be.
+    #[test]
+    fn no_word_ends_a_child_that_may_go_on() {
+        let it = Ending::new();
+        it.is_answered();
+        let before = it.changed(|step| step.state = StepState::Todo);
+        it.refuses("q1", "ends a step in doing");
+        it.run().save_table(&before).expect("table");
+
+        let idle = it.run().lists().expect("lists");
+        let mut lists = idle.clone();
+        lists.running.push(it.name.clone());
+        it.run().save_lists(&lists).expect("lists");
+        it.refuses("q1", "its owner may be at work");
+        it.run().save_lists(&idle).expect("lists");
+
+        // A PR that no hand-back named, and one on the row.
+        let (_, number) = it.issue.split_once('#').expect("a number");
+        let pr = "a/app#77";
+        it.forge()
+            .add_change(pr, &format!("{number}-fix"), &"7".repeat(40));
+        let said = format!("Part of {}.", it.issue);
+        let mut state = it.forge().state();
+        state.changes.get_mut(pr).expect("a PR").description = said;
+        drop(state);
+        let reserved = it.dir().join("round-1");
+        fs::write(&reserved, format!("2027-01-01T00:00:00Z\t{pr}\n")).expect("a reservation");
+        it.refuses("q1", "it isn't closed");
+        it.refuses("-", "it isn't closed");
+        fs::remove_file(&reserved).expect("a reservation");
+        it.changed(|step| step.mr = vec![pr.to_owned()]);
+        it.refuses("q1", "it isn't closed");
+
+        // The review's records are on another machine.
+        let (here, away) = (folder(it.run()), folder(it.run()).with_extension("away"));
+        fs::rename(&here, &away).expect("the records");
+        it.refuses("q1", "lacks the review's records");
+        fs::rename(&away, &here).expect("the records");
+
+        // One that was closed without a merge is no open PR.
+        let mut state = it.forge().state();
+        state.changes.get_mut(pr).expect("a PR").state = ChangeState::Closed;
+        drop(state);
+        it.end("q1").expect("ended");
+        assert_eq!((it.step().state, it.step().mr), (StepState::Done, vec![]));
+    }
+
+    /// An ending that was cut off is finished once, and nothing but the operator's answer
+    /// makes one.
+    #[test]
+    fn an_ending_by_the_operators_word_is_finished_once() {
+        let it = Ending::new();
+        it.is_answered();
+        let entry = format!("ended by the operator q1 of {}", it.issue);
+        let before = it.changed(|step| step.note = format!("{}; {entry}", step.note));
+        assert_eq!(it.run().table().expect("table"), before);
+
+        // Cut off after the step was saved, and before the comment.
+        let (listed, lists) = (
+            it.run().waiting().expect("rows"),
+            it.run().lists().expect("lists"),
+        );
+        let denied = "post_comment".to_owned();
+        it.forge().state().denied.insert(denied.clone());
+        it.end("q1").expect_err("no comment");
+        it.run().save_waiting(&listed).expect("rows");
+        it.run().save_lists(&lists).expect("lists");
+        it.forge().state().denied.remove(&denied);
+        let late = it.settles("q1", Some("late")).expect_err("it counts");
         assert!(late.contains("settles it"), "{late}");
-        forge.state().denied.remove("post_comment");
-        end("q5").expect("finished");
-        end("q5").expect("nothing more");
-        let (table, rows, comments, log) = all();
-        assert_eq!(table.get(name).expect("the step").state, StepState::Done);
-        assert!(rows.iter().all(|it| it.reference != "q5"), "{rows:?}");
-        assert_eq!(comments, 1);
-        let log = String::from_utf8(log.expect("a log")).expect("text");
+        // The entry outlives another note, and closes no other issue.
+        it.changed(|step| step.note = "words".to_owned());
+        assert!(it.step().note.contains(&entry), "{}", it.step().note);
+        let before = it.changed(|step| step.issue = Some("a/app#3".to_owned()));
+        it.refuses("q1", "has another issue now");
+        it.run().save_table(&before).expect("table");
+
+        it.end("q1").expect("finished");
+        it.end("q1").expect("nothing more");
+        let (_, rows, comments, log, lists) = it.all();
+        assert_eq!(
+            (it.step().state, rows, comments),
+            (StepState::Done, vec![], 1)
+        );
+        assert!(lists.finished.contains(&it.name), "{lists:?}");
+        assert!(!lists.running.contains(&it.name), "{lists:?}");
         assert_eq!(log.matches("The operator ended step").count(), 1, "{log}");
-        assert_eq!(log.matches("answer: q5").count(), 1, "{log}");
-        refused("q3", "in done");
+        assert_eq!(log.matches("answer: q1").count(), 1, "{log}");
+        it.refuses("q2", "is in done");
     }
 
     /// Acceptance 9 and 10: what lands once the last cycle is over gets its check by

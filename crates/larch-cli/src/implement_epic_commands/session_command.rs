@@ -34,7 +34,7 @@ use super::{
         dir_of, of_any, operation_of, red_project, repaired, requests_of, save, save_operation,
         unused_briefs,
     },
-    steps,
+    steps, telling,
     watching::{self, AgentEnd, mtime, price_now},
 };
 use clap::Parser;
@@ -77,6 +77,12 @@ const REPLY: &str = "reply";
 /// What the name of the action begins with that hands a bug of larch to the
 /// debugger, before the bug's entry.
 const NOTICE: &str = "notice:";
+/// The action that tells the loop's driver of new questions.
+const QUESTIONS: &str = "notice:questions";
+/// The action that has the session settle its inbox, and the one for answers that no
+/// question is known for.
+const INBOX: &str = "inbox";
+const UNMATCHED: &str = "unmatched";
 /// What the name of the action begins with that has the session decide a question.
 const QUESTION: &str = "question:";
 mod ending;
@@ -91,6 +97,8 @@ use results::Of;
 /// The keys of the actions given and still open, a line each, so that one that
 /// can't be settled doesn't keep the others back.
 const TOLD: &str = "session-told";
+/// What stands before the key of one that a look made.
+const LOOKED: &str = "\t";
 /// How long a call waits while only pauses are left: a host ends one after 600 seconds.
 const REST_SECONDS: u64 = 540;
 /// Says that the run's start tried the steps that were given up before once more.
@@ -168,6 +176,9 @@ struct Act {
     /// What makes it the same action at the next call.
     key: String,
     lines: Vec<String>,
+    /// Made by a look at the run, which every call has: not by the pass after it, which
+    /// stops at the barrier.
+    looked: bool,
 }
 
 impl Act {
@@ -177,6 +188,7 @@ impl Act {
             name: name.to_owned(),
             key: one_line(&format!("{} {name} {key}", kind.as_str())),
             lines,
+            looked: false,
         }
     }
 
@@ -200,6 +212,9 @@ struct View {
     moving: bool,
     /// What only pauses, whichever question or job it is of now.
     paused: BTreeSet<String>,
+    /// The steps, cycles and other parts whose look ended early: what else they have is
+    /// unknown.
+    cut: BTreeSet<String>,
     /// What an earlier session left, as `next` tells it.
     recovering: Vec<String>,
     /// The steps whose starts the host failed too often, and why.
@@ -415,13 +430,18 @@ impl Driver<'_> {
             return one_owner::keep_mode(self.run, mode);
         }
         if let Some(name) = &args.done {
+            if name == QUESTIONS {
+                return Ok(());
+            }
             if let Some(entry) = notice_of(name) {
                 return debugging::pass_on(self.run, &[entry.to_owned()]).map(drop);
             }
             return self.recorded(name);
         }
-        if args.failed.as_deref().and_then(notice_of).is_some() {
-            // It stays unsent, so the hand-back tells of it.
+        let failed = args.failed.as_deref();
+        if failed == Some(QUESTIONS) || failed.and_then(notice_of).is_some() {
+            // It stays unsent, so the hand-back tells of it, and of a question the end
+            // asks or the next session tells.
             return Ok(());
         }
         let Some(name) = args.started.as_ref().or(args.failed.as_ref()) else {
@@ -636,7 +656,7 @@ impl Driver<'_> {
                     view.pause(step, step, "waits until the links of its issue can be read");
                 }
             }
-            let chosen = self.choose(&mut view, &verdict.held)?;
+            let chosen = self.choose(&mut view, &verdict)?;
             // The operator can have cancelled since the look. A request that is on
             // record as given goes out.
             if !chosen.as_ref().is_some_and(|act| act.kind.begins()) {
@@ -663,6 +683,12 @@ impl Driver<'_> {
                     None => self.end(&verdict, &view)?,
                 };
                 return self.give(&act, &notes);
+            }
+            // The session's end would ask them itself.
+            let asked = telling::due(self.run, self.pace)?;
+            if !asked.is_empty() {
+                telling::handed_over(self.run, &asked, self.pace)?;
+                return self.give(&self.questions_act(&asked), &notes);
             }
             // A step that began since the look changes what a wait watches.
             let mark = if verdict.began {
@@ -693,8 +719,9 @@ impl Driver<'_> {
     /// Whether nothing is decided now: the session stops, or words of the operator wait, or
     /// the continuation, that may be an answer.
     fn held_back(&self) -> Result<bool, String> {
-        let words = self.inbox().is_some_and(|act| act.name == "inbox");
-        Ok(words || self.continuation()?.is_some() || self.stops()?)
+        // One that can't be read may have such words.
+        let none = |act: Option<Act>| act.is_none_or(|act| act.name != INBOX);
+        Ok(!self.inbox().is_ok_and(none) || self.continuation()?.is_some() || self.stops()?)
     }
 
     /// Settle what code can, unless it is [`Self::held_back`].
@@ -789,7 +816,11 @@ impl Driver<'_> {
         self.late(&table.steps, &mut view)?;
         let evidence = Evidence::read(self.run)?;
         view.left_at_work.clone_from(evidence.left_at_work());
-        view.acts.extend(self.inbox());
+        let inbox = self.inbox().unwrap_or_else(|why| {
+            view.cut.extend([INBOX, UNMATCHED].map(str::to_owned));
+            Some(Act::judge(INBOX, &why))
+        });
+        view.acts.extend(inbox);
         match deciding_alone::left(self.run, self.pace) {
             Ok((paused, judged)) => {
                 for one in paused {
@@ -799,10 +830,14 @@ impl Driver<'_> {
                     view.acts.push(self.question_act(row, fails.as_deref())?);
                 }
             }
-            Err(why) => view.acts.push(Act::judge("questions", &why)),
+            Err(why) => {
+                view.cut.insert(QUESTION.to_owned());
+                view.acts.push(Act::judge("questions", &why));
+            }
         }
         view.acts.extend(self.notices());
         if let Err(why) = self.repairs(&evidence, &mut view) {
+            view.cut.extend(["red-main", RED].map(str::to_owned));
             view.acts.push(Act::judge("red-main", &why));
         }
         self.review_looked(&evidence, &mut view);
@@ -814,10 +849,12 @@ impl Driver<'_> {
             }
             let looked = self.older(&step.name, &dir, &mut view);
             if let Err(why) = looked {
+                view.cut.insert(step.name.clone());
                 view.acts.push(Act::judge(&step.name, &why));
             }
             let looked = self.outcome(step, &dir, &mut view).and_then(|refused| {
                 if refused {
+                    view.cut.insert(step.name.clone());
                     // Nothing else of the step goes on before the session acted.
                     return Ok(());
                 }
@@ -825,10 +862,12 @@ impl Driver<'_> {
                 self.operation(step, &dir, &evidence, &mut view)
             });
             if let Err(why) = looked {
+                view.cut.insert(step.name.clone());
                 view.stop(&step.name, &format!("uncertain: {why}"));
                 view.acts.push(Act::judge(&step.name, &why));
             }
         }
+        view.acts.iter_mut().for_each(|act| act.looked = true);
         Ok(view)
     }
 
@@ -1411,6 +1450,23 @@ impl Driver<'_> {
         Ok(Act::new(Kind::Judge, &name, &row.since, lines))
     }
 
+    /// Tell the loop's driver that the operator is asked `rows`, none of whose words leave
+    /// the run's own machine.
+    fn questions_act(&self, rows: &[WaitingRow]) -> Act {
+        let all: Vec<&str> = rows.iter().map(|row| row.reference.as_str()).collect();
+        let all = all.join(",");
+        let lines = vec![
+            "agent main".to_owned(),
+            format!(
+                "say larch questions of session {}: {all}",
+                self.run.session().0
+            ),
+            self.done_line(QUESTIONS),
+            self.failed_line(QUESTIONS),
+        ];
+        Act::new(Kind::Send, QUESTIONS, &all, lines)
+    }
+
     /// What was decided before on `asked`, of the steps it `holds`, as an act tells it.
     fn before(&self, holds: &[String], asked: &str) -> Result<Vec<String>, String> {
         let earlier = deciding_alone::earlier(self.run, holds, asked)?;
@@ -1422,23 +1478,22 @@ impl Driver<'_> {
     }
 
     /// What waits for the session in its inbox.
-    fn inbox(&self) -> Option<Act> {
+    fn inbox(&self) -> Result<Option<Act>, String> {
         // A run of no loop has none.
-        loop_of(self.run)?;
-        let lines = match super::origins::read_inbox(self.run, &[], self.pace) {
-            Ok(lines) => lines,
-            Err(why) => return Some(Act::judge("inbox", &why)),
-        };
+        if loop_of(self.run).is_none() {
+            return Ok(None);
+        }
+        let lines = super::origins::read_inbox(self.run, &[], self.pace)?;
         if lines.iter().all(|line| line == "empty") {
-            return None;
+            return Ok(None);
         }
         let key = lines.join(" ");
         // Only its question's own answer settles an `unmatched`: the others go
         // on meanwhile.
         let open = lines.iter().all(|line| line.starts_with("unmatched\t"));
-        let name = if open { "unmatched" } else { "inbox" };
+        let name = if open { UNMATCHED } else { INBOX };
         let lines = lines.iter().map(|line| format!("line {}", one_line(line)));
-        Some(Act::new(Kind::Judge, name, &key, lines.collect()))
+        Ok(Some(Act::new(Kind::Judge, name, &key, lines.collect())))
     }
 
     /// The bugs of larch that the debugger isn't told of yet. They hold nothing.
@@ -1490,7 +1545,11 @@ impl Driver<'_> {
         self.asked.take();
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
-            view.acts.extend(acts);
+            let looked = |act| Act {
+                looked: true,
+                ..act
+            };
+            view.acts.extend(acts.into_iter().map(looked));
             pass.barred = true;
             return Ok(pass);
         }
@@ -1679,7 +1738,7 @@ impl Driver<'_> {
             return Ok(Some(vec![act]));
         }
         // Of `red-main` there is a repair that can't be read, and may act.
-        let settled = |act: &Act| !matches!(&*act.name, "inbox" | "red-main");
+        let settled = |act: &Act| !matches!(&*act.name, INBOX | "red-main");
         if !view.acts.iter().all(settled) {
             return Ok(Some(Vec::new()));
         }
@@ -2215,7 +2274,7 @@ impl Driver<'_> {
             }
             let why = format!("{} left work: {}: put it right", left.job, left.why);
             let act = Act::judge(step, &why);
-            if !by_an_end && !self.told()?.contains(&act.key) {
+            if !by_an_end && !self.told()?.contains_key(&act.key) {
                 view.acts.push(act);
                 return Ok(false);
             }
@@ -2351,7 +2410,7 @@ impl Driver<'_> {
             }
             // Once the session has looked at a failure, the check is made once more.
             let again =
-                state != "red" && failures < FAILED_STARTS && self.told()?.contains(&act.key);
+                state != "red" && failures < FAILED_STARTS && self.told()?.contains_key(&act.key);
             // It stays told until the check runs again.
             view.acts.push(act);
             if !again {
@@ -2390,19 +2449,25 @@ impl Driver<'_> {
         })
     }
 
-    fn told(&self) -> Result<BTreeSet<String>, String> {
+    /// Each with whether a look made it.
+    fn told(&self) -> Result<BTreeMap<String, bool>, String> {
         let text = self.run.read_kept(TOLD)?;
-        Ok(text.lines().map(str::to_owned).collect())
+        let own = |line: &str| {
+            let key = line.strip_prefix(LOOKED);
+            (key.unwrap_or(line).to_owned(), key.is_some())
+        };
+        Ok(text.lines().map(own).collect())
     }
 
     /// The first action not given yet, and keep that it is given now. A start
     /// is given until the host has it. `None` when each was given before.
-    fn choose(&self, view: &mut View, held: &[String]) -> Result<Option<Act>, String> {
+    /// One that this call couldn't see is left as it is.
+    fn choose(&self, view: &mut View, pass: &Pass) -> Result<Option<Act>, String> {
         let mut told = self.told()?;
         let act = loop {
             view.acts.sort_by_key(|act| match (act.kind, &*act.name) {
                 (Kind::Confirm, _) => 0,
-                (_, "state" | "inbox" | "continuation" | "red-main") | (Kind::Send, _) => 1,
+                (_, "state" | INBOX | "continuation" | "red-main") | (Kind::Send, _) => 1,
                 (Kind::Start, name) if name.starts_with(RED) => 1,
                 (Kind::Start | Kind::Wake, _) => 2,
                 (Kind::Stop, _) => 3,
@@ -2410,7 +2475,7 @@ impl Driver<'_> {
                 _ => 5,
             });
             let mut acts = view.acts.iter();
-            let at = acts.position(|act| act.kind.begins() || !told.contains(&act.key));
+            let at = acts.position(|act| act.kind.begins() || !told.contains_key(&act.key));
             let Some(act) = at.map(|at| view.acts.remove(at)) else {
                 break None;
             };
@@ -2422,7 +2487,7 @@ impl Driver<'_> {
                 let (step, _) = Request::named(&act.name).unwrap_or((&act.name, 0));
                 self.unprepared(step, &why, view);
                 if step != RED {
-                    self.instead(held, view)?;
+                    self.instead(&pass.held, view)?;
                 }
                 continue;
             }
@@ -2430,10 +2495,19 @@ impl Driver<'_> {
         };
         let open = view.acts.iter().chain(&act);
         let open: BTreeSet<&str> = open.map(|act| act.key.as_str()).collect();
-        told.retain(|key| open.contains(key.as_str()));
-        told.extend(act.iter().map(|act| act.key.clone()));
-        let mut text = told.into_iter().collect::<Vec<_>>().join("\n");
-        text.push('\n');
+        told.retain(|key, looked| {
+            // A record that is due again is made again.
+            let is_barred = !*looked && pass.barred && key.starts_with(Kind::Judge.as_str());
+            let is_unseen = is_barred || view.cut.contains(subject(key));
+            is_unseen || open.contains(key.as_str())
+        });
+        told.extend(act.iter().map(|act| (act.key.clone(), act.looked)));
+        let mut text = String::new();
+        for (key, looked) in told {
+            text.push_str(if looked { LOOKED } else { "" });
+            text.push_str(&key);
+            text.push('\n');
+        }
         self.run.write(TOLD, &text)?;
         Ok(act)
     }
@@ -2593,6 +2667,22 @@ impl Driver<'_> {
 fn notice_of(name: &str) -> Option<&str> {
     name.strip_prefix(NOTICE)
         .filter(|entry| debugging::is_entry(entry))
+}
+
+/// The step or cycle that the action with the key `key` is about.
+fn subject(key: &str) -> &str {
+    let name = key.split(' ').nth(1).unwrap_or_default();
+    // A step can be called `question` too, and its jobs are no questions.
+    let asked = name
+        .strip_prefix(QUESTION)
+        .and_then(|it| it.strip_prefix('q'));
+    if asked.is_some_and(|number| number.parse::<u32>().is_ok()) {
+        return QUESTION;
+    }
+    let of_job = name.split_once(':').map(|(step, _)| step);
+    of_job
+        .or_else(|| Request::named(name).map(|(step, _)| step))
+        .unwrap_or(name)
 }
 
 /// What became of a landed commit's owed check in one pass.

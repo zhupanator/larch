@@ -5,13 +5,16 @@
 //! step: it says nothing of the step's Done-when, and a finding stays open.
 
 use super::{
-    lift::{note_parts, with_note},
+    lift::{note_parts, note_without, with_note},
     operator_answers::END_STEP,
-    table::{Step, WaitingKind, WaitingRow},
+    table::{Step, WaitingRow},
+    unreviewed::asked_by,
     waiting::question_number,
 };
 
 const ASKS: &str = "end-step ";
+const OF_ISSUE: &str = ": its issue is ";
+const CHECKED: &str = "The check of the repairs of cycle ";
 const ENTRY: &str = "ended by the operator ";
 
 /// The question whether to end `step` of `issue`, which the check of the repairs of
@@ -20,20 +23,20 @@ const ENTRY: &str = "ended by the operator ";
 pub fn question(step: &str, issue: &str, check: Option<u8>) -> String {
     let found = check.map_or_else(
         || "No check found it insufficient".to_owned(),
-        |cycle| format!("The check of the repairs of cycle {cycle} found it insufficient"),
+        |cycle| format!("{CHECKED}{cycle} found it insufficient"),
     );
     format!(
-        "{ASKS}{step}: its issue is {issue}. {found}. End this step as it is, with no pull request? \"{END_STEP}\" ends it, and a finding that it was to repair stays open until a check reads what is there; \"hold\" or any other answer leaves the step as it is."
+        "{ASKS}{step}{OF_ISSUE}{issue}. {found}. End this step as it is, with no pull request? \"{END_STEP}\" ends it, and a finding that it was to repair stays open until a check reads what is there; \"hold\" or any other answer leaves the step as it is."
     )
 }
 
 /// The step that `why` asks about, where it is a [`question`], whole.
 #[must_use]
 pub fn asks_of(why: &str) -> Option<&str> {
-    let (step, rest) = why.strip_prefix(ASKS)?.split_once(": its issue is ")?;
+    let (step, rest) = why.strip_prefix(ASKS)?.split_once(OF_ISSUE)?;
     let (issue, rest) = rest.split_once(". ")?;
     let cycle = rest
-        .strip_prefix("The check of the repairs of cycle ")
+        .strip_prefix(CHECKED)
         .and_then(|rest| rest.split_once(' '))
         .and_then(|(cycle, _)| cycle.parse().ok());
     let plain = |it: &str| !it.contains(char::is_whitespace);
@@ -43,32 +46,56 @@ pub fn asks_of(why: &str) -> Option<&str> {
 /// The step that the listed `row` asks about: only a question does.
 #[must_use]
 pub fn asked(row: &WaitingRow) -> Option<&str> {
-    (row.kind == WaitingKind::Question)
-        .then(|| asks_of(&row.why))
-        .flatten()
+    asked_by(row, asks_of)
 }
 
-fn parse(part: &str) -> Option<&str> {
-    let question = part.strip_prefix(ENTRY)?;
-    question_number(question).map(|_| question)
+/// What a step's note keeps of its end: the question whose answer ended it, and the
+/// issue that this named.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ended {
+    pub question: String,
+    pub issue: String,
+}
+
+impl Ended {
+    fn parse(part: &str) -> Option<Self> {
+        let (question, issue) = part.strip_prefix(ENTRY)?.split_once(" of ")?;
+        question_number(question)?;
+        (!issue.contains(char::is_whitespace)).then(|| Self {
+            question: question.to_owned(),
+            issue: issue.to_owned(),
+        })
+    }
+
+    /// `note` with this entry.
+    #[must_use]
+    pub fn noted(&self, note: &str) -> String {
+        with_note(note, &format!("{ENTRY}{} of {}", self.question, self.issue))
+    }
 }
 
 /// Whether `part` of a note is such an entry.
 #[must_use]
 pub fn is_entry(part: &str) -> bool {
-    parse(part).is_some()
+    Ended::parse(part).is_some()
 }
 
-/// The question whose answer ended `step`.
+/// How the operator ended `step`.
 #[must_use]
-pub fn of(step: &Step) -> Option<&str> {
-    note_parts(&step.note).find_map(parse)
+pub fn of(step: &Step) -> Option<Ended> {
+    note_parts(&step.note).find_map(Ended::parse)
 }
 
-/// `note` with `question` as the one whose answer ended the step.
+/// `text`, the new note of the step that `saved` is the row of, with the entry of that
+/// row and no other: only the operator's answer adds one.
 #[must_use]
-pub fn noted(note: &str, question: &str) -> String {
-    with_note(note, &format!("{ENTRY}{question}"))
+pub fn kept(saved: Option<&Step>, text: &str) -> String {
+    let had = saved.and_then(of);
+    if note_parts(text).filter_map(Ended::parse).eq(had.clone()) {
+        return text.to_owned();
+    }
+    let own = note_without(text, is_entry);
+    had.map_or_else(|| own.clone(), |had| had.noted(&own))
 }
 
 /// What the step's issue and its log are told: that, and nothing of what was said.

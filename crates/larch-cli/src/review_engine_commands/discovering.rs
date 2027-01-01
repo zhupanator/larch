@@ -15,7 +15,10 @@ use super::{
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
-        epic_snapshot::{Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath},
+        epic_snapshot::{
+            Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath,
+            is_kept_private,
+        },
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
@@ -85,12 +88,14 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             for answer in &answers {
                 for one in &answer.examined {
                     if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
-                        && settled.contains(item)
+                        && (settled.contains(item) || is_kept_private(item))
                     {
                         carried.push(StillFails {
                             call: answer.call.clone(),
                             finding,
                             item: item.clone(),
+                            settled: settled.contains(item),
+                            kept: is_kept_private(item),
                         });
                     }
                 }

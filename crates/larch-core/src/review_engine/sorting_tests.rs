@@ -56,6 +56,7 @@ mod review_engine_sorting_tests {
             beside: None,
             carried: std::collections::BTreeSet::new(),
             unseen: None,
+            kept: false,
         }
     }
 
@@ -584,6 +585,19 @@ mod review_engine_sorting_tests {
             let text = format!("{} {secret} {}", "x".repeat(before), "z ".repeat(9_000));
             let body = one_filing(&[text.clone(), text], "x").concat();
             assert!(!body.contains("ghp_"), "{before}");
+        }
+    }
+
+    /// What came of something that is kept on this machine goes to no forge, whatever
+    /// its words are.
+    #[test]
+    fn a_kept_claim_is_filed_as_private() {
+        for kept in [false, true] {
+            let mut one = proposal("epic-generic", 1, "src/a.rs:1", "a page is lost");
+            one.kept = kept;
+            let inventory = decided(vec![one], &[Decision::FileOlder]);
+            let filed = to_file(&inventory, None).expect("filings");
+            assert_eq!(filed[0].private, kept);
         }
     }
 

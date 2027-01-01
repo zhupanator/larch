@@ -44,6 +44,9 @@ pub struct Inventory {
 pub struct Known {
     pub from: FindingRef,
     pub claim: ClaimRef,
+    /// As in [`Claim::kept`], of what said it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// One obligation of one reviewer, and what came of it.
@@ -92,6 +95,10 @@ pub struct Claim {
     /// decide it: it goes to the discussion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unseen: Option<Obligation>,
+    /// It came of something that is kept on this machine, so it stays here too,
+    /// whatever its words are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// How far the judge's work on an inventory is.
@@ -177,6 +184,8 @@ pub struct Proposal<'a> {
     pub carried: BTreeSet<ItemId>,
     /// As in [`Claim::unseen`].
     pub unseen: Option<Obligation>,
+    /// As in [`Claim::kept`].
+    pub kept: bool,
 }
 
 /// The lines of a finding's text that come behind its failure.
@@ -445,10 +454,15 @@ impl Inventory {
             let own = failing.entry((even(one.at), failure(one.text)));
             own.or_default().extend(one.carried.iter().cloned());
         }
+        let kept: BTreeSet<(String, String)> = (proposals.iter().filter(|it| it.kept))
+            .map(|one| (even(one.at), failure(one.text)))
+            .collect();
         for one in &mut proposals {
-            if let Some(items) = failing.get(&(even(one.at), failure(one.text))) {
+            let said = (even(one.at), failure(one.text));
+            if let Some(items) = failing.get(&said) {
                 one.carried.clone_from(items);
             }
+            one.kept |= kept.contains(&said);
         }
         let (mut claims, mut known) = (self.claims, self.known);
         let mut seen: BTreeMap<(String, String, String), usize> = (claims.iter().enumerate())
@@ -468,6 +482,7 @@ impl Inventory {
                 known.push(Known {
                     from: one.from,
                     claim: claim.clone(),
+                    kept: one.kept,
                 });
                 continue;
             }
@@ -479,6 +494,7 @@ impl Inventory {
                 let claim = &mut claims[at];
                 claim.from.push(one.from);
                 claim.carried.extend(one.carried);
+                claim.kept |= one.kept;
                 if !claim.texts.contains(&text) {
                     claim.texts.push(text);
                 }
@@ -507,6 +523,7 @@ impl Inventory {
                 beside,
                 carried: one.carried,
                 unseen: one.unseen,
+                kept: one.kept,
             });
         }
         claims.sort_by(|one, other| one.order().cmp(&other.order()));
@@ -769,6 +786,7 @@ mod carried_tests {
                 beside: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
                 unseen: None,
+                kept: false,
             });
         Inventory::collect(
             (&place(round), &[revision]),
@@ -827,6 +845,67 @@ mod carried_tests {
             let routed = all.routed().expect("routed");
             assert_eq!((routed.kept.len(), routed.held.len()), (1, held));
             assert_eq!(routed.file.len(), 1 - held);
+        }
+    }
+
+    /// A claim is kept here once one of those that say the same is, be they one claim or
+    /// two with titles of their own.
+    #[test]
+    fn a_claim_is_kept_with_what_says_the_same() {
+        let of = |round, number, title, kept| Proposal {
+            beside: None,
+            unseen: None,
+            from: FindingRef {
+                place: place(round),
+                finder: call(round).reviewer,
+                assignment: call(round).assignment,
+                number,
+                record: Digest::of("the answer"),
+            },
+            title,
+            at: "x/a.rs:1",
+            text: "Actual: the tail is lost",
+            older: None,
+            carried: BTreeSet::new(),
+            kept,
+        };
+        for other in ["a loss", "the tail"] {
+            for (first, second) in [(false, false), (true, false), (false, true)] {
+                let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+                let revision = Revision {
+                    of: "a~app@main".to_owned(),
+                    base: commit("a"),
+                    head: commit("b"),
+                };
+                let proposals = vec![of(1, 1, "a loss", first), of(1, 2, other, second)];
+                let all = Inventory::collect(
+                    (&place(1), &[revision]),
+                    vec![call(1)],
+                    Vec::new(),
+                    proposals,
+                    &[],
+                );
+                let all = all.expect("claims");
+                assert_ne!(all.claims.len(), 0);
+                assert!(all.claims.iter().all(|it| it.kept == (first || second)));
+                let all = all
+                    .with(vec![of(1, 3, "a loss", true)], &[])
+                    .expect("claims");
+                assert!(all.claims[0].kept);
+                // So is what only repeats a claim of an earlier round.
+                if all.claims.len() > 1 {
+                    continue;
+                }
+                let before = [judged(&all, "B001", Decision::KeepHarm)];
+                let again = Inventory::collect(
+                    (&place(2), &all.revisions),
+                    vec![call(2)],
+                    Vec::new(),
+                    vec![of(2, 1, "a loss", second)],
+                    &before,
+                );
+                assert_eq!(again.expect("claims").known[0].kept, second);
+            }
         }
     }
 

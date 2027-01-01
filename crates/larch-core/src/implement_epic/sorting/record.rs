@@ -675,7 +675,7 @@ fn filing(
         .collect();
     let finders = all.iter().flat_map(|claim| &claim.from);
     let whole = whole.join("\n");
-    let private = is_private(&whole, finders);
+    let private = all.iter().any(|claim| claim.kept) || is_private(&whole, finders);
     let (mut texts, line) = fitted(texts, lines)?;
     if several {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";

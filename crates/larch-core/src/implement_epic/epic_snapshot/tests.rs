@@ -1108,6 +1108,33 @@ After the list.
         assert_eq!(all.changes, gathered().changes);
     }
 
+    /// A private harm makes the item that it is about private, and a new one too.
+    #[test]
+    fn a_private_harm_marks_its_item() {
+        let named = |name: &str| ItemId::new(name).expect("an item");
+        let harm = |name: &str, private| super::super::Harm {
+            defect: named(name),
+            severity: Severity::Blocking,
+            private,
+            findings: Vec::new(),
+            why: "it is slow".to_owned(),
+            older: false,
+        };
+        let mut carried = vec![unknown_rest("s1").expect("an item")];
+        let harms = [
+            harm("s1.no-remainder", true),
+            harm("a", true),
+            harm("b", false),
+        ];
+        found_wrong(&mut carried, &harms).expect("marked");
+        let ids: Vec<&str> = carried.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, ["kept-private.s1.no-remainder", "kept-private.a", "b"]);
+        let again = kept_private(&carried[0].id).expect("an item");
+        assert_eq!(again, carried[0].id);
+        let private: Vec<bool> = carried.iter().map(|it| is_kept_private(&it.id)).collect();
+        assert_eq!(private, [true, true, false]);
+    }
+
     /// A judge learns what is there, and nothing of who judged it before.
     #[test]
     fn the_facts_name_no_judgment() {

@@ -10,10 +10,10 @@ pub(super) mod epic_check_tests {
             GrandReviewArgs, Run, StepOnlyArgs, Verb,
             binding::Pace,
             closing::reviewed,
-            epic_check::{Work, check_at, course, freeze, works},
+            epic_check::{Work, check_at, course, freeze, handed_on, works},
             epic_driver::{dir, open, position, review_at, stand_file, standing, take},
             epic_resolution,
-            epic_snapshot::{cycle_dir, folder, of_cycle},
+            epic_snapshot::{cycle_dir, folder, of_cycle, with_records},
             fell_short::{By, refusal, tell_owner},
             programs::set_test_programs,
             progress,
@@ -27,6 +27,8 @@ pub(super) mod epic_check_tests {
                 a_round_by, brought, judged, kept, plays, positions, runs_on, wants,
             },
             keeping_tests::review_engine_keeping_tests::ledger,
+            local_findings::{Past, past},
+            verifying::SUBJECT,
             verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks, wanted},
         },
     };
@@ -34,7 +36,7 @@ pub(super) mod epic_check_tests {
         implement_epic::{
             advance::HEADINGS,
             epic_snapshot::{
-                Missing, Pinned, Snapshot,
+                Missing, Pinned, Snapshot, is_kept_private,
                 map::{Answer, Judged},
                 tree_name,
             },
@@ -53,11 +55,13 @@ pub(super) mod epic_check_tests {
         review_engine::{
             call::Duty,
             conversation::Ran,
+            discussion::Earlier,
             evidence::unit_name,
             ledger::Status,
             left::Gap,
             record::{take as taken, write},
             remedies::{Choice, Judgment, Leaving, Note, Open, Opinion, Plan, Weighed},
+            settled::Disagreement,
             subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
         },
     };
@@ -93,7 +97,11 @@ pub(super) mod epic_check_tests {
     impl Reviewed {
         /// The first cycle's snapshot is frozen, and its round is due.
         fn new() -> Self {
-            let made = Self::landed(ForgeKind::GitHub);
+            Self::on(ForgeKind::GitHub)
+        }
+
+        fn on(kind: ForgeKind) -> Self {
+            let made = Self::landed(kind);
             made.epic
                 .verb("epic-snapshot --cycle 1")
                 .expect("a snapshot");
@@ -266,7 +274,16 @@ pub(super) mod epic_check_tests {
                     "choice" if is_round => {
                         positions(&request, &format!("## C{cycle}-R1-B001. as 2\n"))
                     }
-                    "choice" => positions(&request, "## closing-late-1-R1-B001. as 2\n"),
+                    "choice" => {
+                        let late = "closing-late-1-R1-B001";
+                        let repairs = "C1-repairs-repairs-R1-B001";
+                        let item = if of.contains("@repairs") {
+                            repairs
+                        } else {
+                            late
+                        };
+                        positions(&request, &format!("## {item}. as 2\n"))
+                    }
                     _ if is_round => positions(&request, &wants("driver")),
                     _ => wanted(&request, "driver"),
                 };
@@ -544,6 +561,88 @@ pub(super) mod epic_check_tests {
         let said = course(&epic.epic.run).expect("a course").decided;
         let said: Vec<&str> = said.iter().map(|it| it.1.as_str()).collect();
         assert_eq!(said[..2], ["round 1: C1 B0", "round 2: C0 B0"]);
+    }
+
+    /// What a cycle hands on of a private finding's repair says so, in whatever words.
+    fn a_private_repair_is_handed_on_as_private(kind: ForgeKind) {
+        for private in [false, true] {
+            let mut epic = Reviewed::on(kind);
+            let repair = epic.repaired();
+            let run = epic.epic.run.clone();
+            if private {
+                let dir = run.step_dir(&repair.name).expect("a directory");
+                fs::write(dir.join("private-C1-R1-F1.md"), "told here").expect("a file");
+            }
+            // Nobody can tell whether the checker's new claim is about the repair.
+            (epic.holds, epic.new) = (false, LOCK);
+            epic.to_the_end(1, || epic.checked());
+            let left = handed_on(&run, 1).expect("what is left");
+            let marks: Vec<bool> = left
+                .open
+                .iter()
+                .map(|it| is_kept_private(&it.item))
+                .collect();
+            // The defect, what the child's review left, and the new claim.
+            assert_eq!(marks, [private; 3], "{:?}", left.open);
+        }
+    }
+
+    #[test]
+    fn a_private_repair_is_handed_on_as_private_on_github() {
+        a_private_repair_is_handed_on_as_private(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_private_repair_is_handed_on_as_private_on_gitlab() {
+        a_private_repair_is_handed_on_as_private(ForgeKind::GitLab);
+    }
+
+    /// A standing disagreement on something private is handed on as private too.
+    #[test]
+    fn a_private_disagreement_says_so() {
+        let epic = Reviewed::new();
+        epic.to_the_end(1, || epic.review(true));
+        let rounds = with_records(&epic.epic.run, |records| past(&records.before(None)?));
+        let mut round = rounds.expect("rounds").remove(0);
+        round.settlement.items[0].disagreement = Some(Disagreement {
+            views: Vec::new(),
+            decided_by: "the severity".to_owned(),
+            refuted_by: Vec::new(),
+        });
+        let marked = |round: &Past| {
+            let all = round.disagreements().expect("disagreements");
+            all.iter()
+                .map(|it| is_kept_private(&it.item))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&round), [false]);
+        let item = ItemId::new("kept-private.b1.open.R1-B001").expect("an item");
+        for claim in &mut round.claims.claims {
+            claim.carried.insert(item.clone());
+        }
+        assert_eq!(marked(&round), [true]);
+        // Or its finding is private, by what was said of the defect elsewhere.
+        for claim in &mut round.claims.claims {
+            claim.carried.clear();
+        }
+        round.findings[0].findings[0].private = true;
+        assert_eq!(marked(&round), [true]);
+        // Or another item of the round that is the same defect has that finding.
+        let first = ItemId::new("C1-R0-B009").expect("an item");
+        let finding = &mut round.findings[0].findings[0];
+        finding.defect = ItemId::new("C1-R1-B009").expect("an item");
+        finding.first = Some(first.clone());
+        assert_eq!(marked(&round), [false]);
+        round.settlement.items[0].known = Some(first.clone());
+        round.shown = vec![Earlier {
+            id: first,
+            title: String::new(),
+            failure: String::new(),
+            required: String::new(),
+            claims: Vec::new(),
+            private: false,
+        }];
+        assert_eq!(marked(&round), [true]);
     }
 
     /// Put on record that the resolution was to repair the finding `C1-R1-B001` once
@@ -828,6 +927,33 @@ pub(super) mod epic_check_tests {
         let harms: Vec<&str> = harms.iter().map(|it| it.defect.as_str()).collect();
         assert_eq!(harms, ["late.no-remainder", "closing-late-1-R1-B001"]);
         assert_eq!(epic.checked(), ["done"]);
+    }
+
+    /// The check of late work says whether its step's review is kept on this machine, be
+    /// there something that it left or not.
+    #[test]
+    fn late_work_of_a_private_repair_is_checked_as_private() {
+        for private in [false, true] {
+            let mut epic = Reviewed::new();
+            epic.to_the_end(1, || epic.review(false));
+            for phase in [Phase::Resolution, Phase::Closing] {
+                epic.moved(phase, (1, 1));
+            }
+            epic.lands("late", 13, "one\nlate\n");
+            let run = epic.epic.run.clone();
+            if private {
+                let dir = run.step_dir("late").expect("a directory");
+                fs::write(dir.join("private-C1-R1-F1.md"), "told here").expect("a file");
+            }
+            (epic.new, epic.holds) = (LOCK, false);
+            epic.checked();
+            let all = fs::read_dir(folder(&run)).expect("the checks");
+            let all = all.map(|it| it.expect("a check").path());
+            let mut late = all.filter(|it| it.to_string_lossy().contains("late-1"));
+            let subject = late.find_map(|it| fs::read_to_string(it.join(SUBJECT)).ok());
+            let subject = subject.expect("what it reads");
+            assert_eq!(subject.contains("\"kept\": true"), private, "{subject}");
+        }
     }
 
     /// #9568: a repair that fell short in the last cycle is a harm of the resolution,

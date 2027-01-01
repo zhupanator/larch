@@ -175,6 +175,7 @@ pub mod review_engine_verifying_tests {
                     step: "s2".to_owned(),
                     prs: vec![REPAIR.to_owned()],
                     boundaries: Vec::new(),
+                    private: false,
                 }],
                 owed: vec![Owed {
                     finding: "a/app C1-R1-F1".parse().expect("a name"),
@@ -184,6 +185,7 @@ pub mod review_engine_verifying_tests {
                 prs: Vec::new(),
                 left: Vec::new(),
                 described: BTreeMap::from([(REPAIR.to_owned(), "# It holds\n".to_owned())]),
+                kept: false,
             }
         }
 

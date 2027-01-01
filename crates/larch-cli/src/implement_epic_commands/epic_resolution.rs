@@ -1012,6 +1012,7 @@ impl Job<'_> {
         });
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let works: Vec<(&str, &str)> = works.collect();
+        let kept = epic_check::is_any_kept(self.run, steps.iter().map(|it| it.name.as_str()))?;
         let left = epic_check::left(self.run, &self.run.table()?, &landed, &works)?;
         let commits = |pr: String| {
             let own = landed.landings.iter().find(|it| it.pr == pr);
@@ -1032,6 +1033,7 @@ impl Job<'_> {
             criteria: self.criteria(),
             left,
             beside,
+            kept,
             disputed: self.disputed(&steps)?,
         };
         save(&dir, OWING, &owing)?;
@@ -1099,6 +1101,7 @@ impl Job<'_> {
             roles: &[GENERIC, PEER],
             repairs: &repairs,
             note: &note,
+            kept: owing.is_kept(),
         };
         let name = |one: &str| format!("x{number}-{one}");
         let tell = |all: &[ToDriver]| {

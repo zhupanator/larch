@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod told_tests {
     use super::super::*;
-    use crate::implement_epic::epic_snapshot::{Role, Source};
+    use crate::implement_epic::epic_snapshot::{Role, Source, kept_private};
     use crate::implement_epic::fell_short::tell;
     use crate::implement_epic::going_on::{self, Harm, Repaired, Verified};
     use crate::implement_epic::sorting::record::settled_to_file;
@@ -90,6 +90,7 @@ mod told_tests {
                 beside: None,
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
+                kept: false,
             });
             let inventory = Inventory {
                 place: at.clone(),
@@ -551,6 +552,7 @@ mod told_tests {
         assert!(!one.earlier(&told).expect("known")[0].private);
         let again = |at: &Place| {
             vec![Known {
+                kept: false,
                 from: finding("epic-security", at),
                 claim: claim_ref(&first, 1),
             }]
@@ -583,6 +585,27 @@ mod told_tests {
         let private: Vec<bool> = three.known.iter().map(|it| it.private).collect();
         assert_eq!(private, [true, false]);
         assert!(three.findings(None).expect("third")[0].findings[0].private);
+    }
+
+    /// What the repair of a private finding left is private in the next cycle, in
+    /// words that don't tell it.
+    #[test]
+    fn a_defect_that_was_handed_on_as_private_is_private() {
+        let handed = id(&place(1, 1), 1);
+        for (item, private) in [
+            (handed.clone(), false),
+            (kept_private(&handed).expect("an item"), true),
+        ] {
+            let mut round = Round::new(&place(2, 1), &[APP], &["it is slow"]);
+            round.inventory.claims[0].carried.insert(item);
+            let told = round.findings(None).expect("findings");
+            assert_eq!(told[0].findings[0].private, private);
+            // A claim on what nobody had settled says it itself.
+            round.inventory.claims[0].carried.clear();
+            round.inventory.claims[0].kept = private;
+            let told = round.findings(None).expect("findings");
+            assert_eq!(told[0].findings[0].private, private);
+        }
     }
 
     /// An item that the driver split off may demand what the claim of another item
@@ -720,6 +743,7 @@ mod told_tests {
         let mut two = Round::new(&second, &[APP], &["a again", "new"]);
         two.settlement.items[0].known = Some(id(&first, 1));
         two.inventory.known = vec![Known {
+            kept: false,
             from: finding("epic-state", &second),
             claim: claim_ref(&first, 2),
         }];
@@ -801,14 +825,10 @@ mod told_tests {
         }
     }
 
-    /// #10649: a finding has what the check said of it: of its own condition, and of what
-    /// a child's review had left, by both names that the next cycle can have for it.
-    #[test]
-    fn a_finding_is_told_why_the_last_repair_fell_short() {
-        let (first, next) = (place(1, 1), place(2, 1));
-        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
-        let known = one.findings(None).expect("findings");
-        let mut check = first;
+    /// A check of the repairs of cycle 1, in which that of the first finding of `one` didn't
+    /// hold, and in which something is wrong that a child's review had left.
+    fn fell_short(one: &Round, first: &Place) -> Verified {
+        let mut check = first.clone();
         check.unit = Unit::Repairs {
             cycle: 1,
             check: "repairs".to_owned(),
@@ -820,14 +840,15 @@ mod told_tests {
             why: why.to_owned(),
         };
         let left = ItemId::new("b1.repair.R1-B005").expect("item");
-        let verified = Verified {
+        Verified {
             noted: Vec::new(),
-            place: check.clone(),
+            place: check,
             revisions: one.inventory.revisions.clone(),
             repairs: vec![Repaired {
                 step: "b1".to_owned(),
                 prs: vec![format!("{APP}#12")],
                 boundaries: Vec::new(),
+                private: false,
             }],
             conditions: vec![
                 condition(1, "b1", false, "an empty page is lost"),
@@ -842,23 +863,36 @@ mod told_tests {
                 why: "the tail is lost at 64 bytes".to_owned(),
                 older: false,
             }],
-        };
-        let told = |own: &[Findings], round: &Round, known: &[Findings], check: &Verified| {
-            let mut own = own.to_vec();
-            tell(
-                &mut own,
-                (&round.settlement, &round.inventory),
-                known,
-                &[check],
-            );
-            own.remove(0).findings
-        };
-        let why = |it: &Finding| {
-            let all = &it.told.as_ref().expect("told").fell_short;
-            all.iter().map(|it| it.why.clone()).collect::<Vec<_>>()
-        };
+        }
+    }
+
+    /// The first of `own` once `check` told it.
+    fn told(own: &[Findings], round: &Round, known: &[Findings], check: &Verified) -> Vec<Finding> {
+        let mut own = own.to_vec();
+        tell(
+            &mut own,
+            (&round.settlement, &round.inventory),
+            known,
+            &[check],
+        );
+        own.remove(0).findings
+    }
+
+    fn why(it: &Finding) -> Vec<String> {
+        let all = &it.told.as_ref().expect("told").fell_short;
+        all.iter().map(|it| it.why.clone()).collect()
+    }
+
+    /// #10649: a finding has what the check said of it: of its own condition, and of what
+    /// a child's review had left, by both names that the next cycle can have for it.
+    #[test]
+    fn a_finding_is_told_why_the_last_repair_fell_short() {
+        let (first, next) = (place(1, 1), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let known = one.findings(None).expect("findings");
+        let verified = fell_short(&one, &first);
         let mut of_check = known.clone();
-        of_check[0].place = check;
+        of_check[0].place = verified.place.clone();
         let own = told(&of_check, &one, &known, &verified);
         assert_eq!(why(&own[0]), ["an empty page is lost"]);
         assert_eq!(why(&own[1]), [""; 0], "its condition is met");
@@ -880,6 +914,10 @@ mod told_tests {
             let mut secret = known.clone();
             secret[0].findings[0].private = true;
             assert!(told(&fresh, &two, &secret, &verified)[0].private);
+            // So may they where the step is a private one for another reason.
+            let mut kept = verified.clone();
+            kept.repairs[0].private = true;
+            assert!(told(&fresh, &two, &known, &kept)[0].private);
             // Another project isn't told them, and where nobody knows whose they are,
             // they stay private.
             let mut other = fresh.clone();
@@ -909,18 +947,54 @@ mod told_tests {
         }
     }
 
+    /// What is kept private is known by its marked name too, and told to its project alone.
+    #[test]
+    fn a_private_item_is_told_why_it_fell_short() {
+        let (first, next) = (place(1, 1), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let known = one.findings(None).expect("findings");
+        let verified = fell_short(&one, &first);
+        let marked = |it: &str| kept_private(&ItemId::new(it).expect("item")).expect("item");
+        let (own, handed) = ("b1.repair.R1-B005", "cycle-1.open.b1.repair.R1-B005");
+        let twice = "cycle-1.open.kept-private.b1.repair.R1-B005";
+        for (harm, name) in [
+            (marked(own), marked(own)),
+            (marked(own), ItemId::new(twice).expect("item")),
+            (ItemId::new(own).expect("item"), marked(handed)),
+        ] {
+            let mut two = Round::new(&next, &[APP], &["the tail", "other"]);
+            two.inventory.claims[0].carried.insert(name);
+            let fresh = two.findings(None).expect("findings");
+            let mut kept = verified.clone();
+            (kept.left[0].defect, kept.left[0].private) = (harm, true);
+            let own = told(&fresh, &two, &known, &kept);
+            assert_eq!(why(&own[0]), ["the tail is lost at 64 bytes"]);
+            assert!(own[0].private);
+            let mut other = fresh;
+            other[0].project = WEB.to_owned();
+            assert_eq!(why(&told(&other, &two, &known, &kept)[0]), [""; 0]);
+        }
+    }
+
     #[test]
     fn a_repeat_by_the_security_specialist_is_told_as_private() {
         let (first, second) = (place(1, 1), place(2, 1));
-        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late", "it is long"]);
         let mut two = Round::new(&second, &[APP], &["new"]);
         let again = |by: &str, number| Known {
             from: finding(by, &second),
             claim: claim_ref(&first, number),
+            kept: number == 3,
         };
-        two.inventory.known = vec![again("epic-security", 1), again("epic-state", 2)];
+        // What is kept on this machine is private by whomever it is raised.
+        let all = [("epic-security", 1), ("epic-state", 2), ("epic-state", 3)];
+        two.inventory.known = all.map(|(by, number)| again(by, number)).into();
         let told = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
-        let all = [(id(&first, 1), true), (id(&first, 2), false)];
+        let all = [
+            (id(&first, 1), true),
+            (id(&first, 2), false),
+            (id(&first, 3), true),
+        ];
         assert_eq!(told, all.into());
     }
 

@@ -159,6 +159,7 @@ fn raised(
         beside: None,
         carried: std::collections::BTreeSet::new(),
         unseen: unseen.clone(),
+        kept: false,
     });
     inventory.with(raised.collect(), before)
 }

@@ -3,7 +3,10 @@
 //!
 //! What is withheld, and how, is [`withheld_words`]'s alone.
 
-use super::Run;
+use super::{
+    Run,
+    repair_children::{is_one_kept_private, private_steps},
+};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::{ForgeKind, RunForge},
@@ -31,6 +34,7 @@ const BLOCKS: [&str; 2] = ["state", "continuation"];
 /// read. One that the forge doesn't call so is not.
 pub(super) struct Readers<'a> {
     forge: &'a dyn RunForge,
+    epic: String,
     home: Option<String>,
     asked: BTreeMap<String, bool>,
 }
@@ -38,13 +42,14 @@ pub(super) struct Readers<'a> {
 impl<'a> Readers<'a> {
     /// Those of `epic`.
     pub(super) fn new(forge: &'a dyn RunForge, epic: &str) -> Self {
-        Self::of(forge, project_of(epic).map(str::to_owned))
+        Self::of(forge, epic.to_owned(), project_of(epic).map(str::to_owned))
     }
 
-    /// Those of the project `home`.
-    const fn of(forge: &'a dyn RunForge, home: Option<String>) -> Self {
+    /// Those of the project `home`, of what belongs to `epic`.
+    const fn of(forge: &'a dyn RunForge, epic: String, home: Option<String>) -> Self {
         Self {
             forge,
+            epic,
             home,
             asked: BTreeMap::new(),
         }
@@ -108,7 +113,8 @@ impl<'a> Readers<'a> {
         closed
     }
 
-    /// Whose words of `state` the epic doesn't show. The logs of its `run`
+    /// Whose words of `state` the epic doesn't show: those of a step whose projects they
+    /// can't all read, and of one that repairs a private finding. The logs of its `run`
     /// name what the state no longer has.
     pub(super) async fn hidden(&mut self, state: &DurableState, run: Option<&Run>) -> Hidden {
         let mut closed = self
@@ -137,20 +143,41 @@ impl<'a> Readers<'a> {
             }
         }
         let mut steps = Vec::new();
+        let mut kept = BTreeSet::new();
+        let files = run.map_or_else(|| Ok(BTreeSet::new()), private_steps);
         for step in &state.table.steps {
             let own: Vec<&String> = step.mr.iter().chain(&step.issue).collect();
             let names_project = !projects_of(own.iter().copied()).is_empty();
             let unread = self.closed(own).await;
+            // Nobody is to read what is said of a private finding's repair.
+            let private = match &files {
+                Ok(files) => {
+                    let of = (self.epic.as_str(), run, files);
+                    is_one_kept_private(self.forge, of, (&state.table, step)).await
+                }
+                Err(why) => Err(why.clone()),
+            };
+            let private = private.unwrap_or_else(|why| {
+                eprintln!(
+                    "{}: its words are withheld, since nobody can tell whether it repairs a private finding: {why}",
+                    step.name
+                );
+                true
+            });
+            if private {
+                kept.insert(step.name.clone());
+            }
             // A skill's work can be in any project that a step started in.
             let elsewhere =
                 works_in_closed && step.kind == StepKind::Skill && step.state != StepState::Todo;
             steps.push((
                 step.name.as_str(),
-                (names_project || elsewhere).then_some(unread.is_empty() && !elsewhere),
+                (names_project || elsewhere || private)
+                    .then_some(unread.is_empty() && !elsewhere && !private),
             ));
             closed.extend(unread);
         }
-        Hidden::of(steps, closed)
+        Hidden::of(steps, closed).with_private(kept)
     }
 }
 
@@ -182,7 +209,7 @@ pub(super) async fn mark_outside(
     words: &str,
 ) -> Result<Option<String>, String> {
     let state = named(run)?;
-    let mut readers = Readers::of(forge, Some(repo.to_owned()));
+    let mut readers = Readers::of(forge, run.epic(), Some(repo.to_owned()));
     let mut others = vec![run.epic()];
     others.extend(state.found.iter().map(|row| row.issue.clone()));
     for row in &state.moved {

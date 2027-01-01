@@ -98,6 +98,7 @@ mod review_engine_discussion_tests {
                     beside: None,
                     carried: std::collections::BTreeSet::new(),
                     unseen: None,
+                    kept: false,
                 })
                 .collect(),
             known: Vec::new(),

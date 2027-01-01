@@ -8,7 +8,7 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{Carried, Handed},
+    epic_snapshot::{Carried, Handed, is_kept_private},
     fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
@@ -60,6 +60,10 @@ pub struct Subject {
     /// The title and description of each PR that is checked, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
+    /// Whether the review of a step that it checks is kept on this machine, also one that
+    /// left nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 impl Record for Subject {
@@ -256,7 +260,7 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,
-            private: is_private(&why, []),
+            private: is_kept_private(&one.id) || is_private(&why, []),
             findings: Vec::new(),
             why,
             older: false,
@@ -279,6 +283,15 @@ Don't look for anything smaller beside the repairs. What you happen to see gets 
 ";
 
 impl Subject {
+    /// Whether it has something that is kept on this machine: a step, a repair, or what
+    /// the review of one left.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.kept
+            || self.repairs.iter().any(|it| it.private)
+            || self.left.iter().any(|it| is_kept_private(&it.id))
+    }
+
     fn prs_of(&self, step: &str) -> &[String] {
         if self.repairs.is_empty() {
             return &self.prs;

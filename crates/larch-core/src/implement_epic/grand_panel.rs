@@ -746,6 +746,7 @@ mod tests {
                     beside: None,
                     carried: BTreeSet::new(),
                     unseen: None,
+                    kept: false,
                 }],
                 known: Vec::new(),
                 sorting: Sorting::Ended {
@@ -777,6 +778,7 @@ mod tests {
         // Raised again in this cycle, it is on these trees too.
         let mut rounds = rounds;
         let known = Known {
+            kept: false,
             from: FindingRef {
                 place: place(2, 1),
                 finder: Party::new("epic-generic").expect("party"),

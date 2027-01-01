@@ -184,6 +184,7 @@ pub mod review_engine_child_rounds_tests {
             beside: None,
             carried: std::collections::BTreeSet::new(),
             unseen: None,
+            kept: false,
         };
         let group = Group {
             claims: vec![id],

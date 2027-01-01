@@ -15,6 +15,7 @@ use super::{
     one_owner, programs,
     recovering::earlier_dirs,
     red_round, remainders,
+    repair_children::is_kept_private,
     review_cli::ReviewClone,
     review_first::child_inputs::goes_elsewhere,
     same::LocalGit,
@@ -57,6 +58,7 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
@@ -431,6 +433,13 @@ fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
     Ok(digests.eq(named.digests.iter().cloned()))
 }
 
+/// Whether `named` is the file of what `agreed` left, as any reader may see it.
+fn is_any_of(named: &Named, agreed: &Agreed) -> Result<bool, String> {
+    Ok(is_of(named, &agreed.left)?
+        || is_of(named, &agreed.shown)?
+        || is_of(named, &agreed.left.without_words())?)
+}
+
 /// What the review of `step` left, with the words that a project which anyone may read
 /// doesn't show, from the review's own records. `shown` where no run here has them.
 ///
@@ -444,7 +453,7 @@ pub(super) fn with_words(run: &Run, step: &Step, shown: Left) -> Result<Left, St
     dirs.push(run.step_dir(&step.name)?);
     for dir in dirs.iter().rev() {
         if let Ok(agreed) = agreed_in(run, step, dir)
-            && is_of(&named, &agreed.shown)?
+            && is_any_of(&named, &agreed)?
         {
             return Ok(agreed.left);
         }
@@ -636,7 +645,7 @@ async fn unpublished(
     let mut known = named.round == u32::from(agreed.place().round);
     if known {
         // Who may read the project can have changed since.
-        known = is_of(&named, &agreed.left)? || is_of(&named, &agreed.shown)?;
+        known = is_any_of(&named, agreed)?;
     }
     if !known {
         return Ok(Some(format!(
@@ -665,25 +674,30 @@ pub(super) async fn put_on_record(
         return Ok(());
     }
     let first = step.mr.first().unwrap_or(&prs[0]);
-    let left = for_readers(forge, first, &agreed).await?;
-    let put = remainders::publish(forge, run, (&step.name, first), left).await;
+    let left = for_readers(forge, run, (step, first), &agreed).await?;
+    let put = remainders::publish(forge, run, (&step.name, first), &left).await;
     put.map(drop).map_err(|why| why.to_string())
 }
 
-/// What the review left, as those who read the project of `pr` may see it.
+/// What the review of `step` left, as those who read the project of `pr` may see it.
 async fn for_readers<'a>(
     forge: &dyn RunForge,
-    pr: &str,
+    run: &Run,
+    (step, pr): (&Step, &str),
     agreed: &'a Agreed,
-) -> Result<&'a Left, String> {
+) -> Result<Cow<'a, Left>, String> {
+    let table = run.table()?;
+    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await? {
+        return Ok(Cow::Owned(agreed.left.without_words()));
+    }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
     let settings = forge.settings(project).await;
     let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-    Ok(if settings.public_files {
+    Ok(Cow::Borrowed(if settings.public_files {
         &agreed.shown
     } else {
         &agreed.left
-    })
+    }))
 }
 
 /// Name what the ended review of `step` left again, where a session that broke off
@@ -699,8 +713,8 @@ pub(super) async fn name_again(forge: &dyn RunForge, run: &Run, step: &Step) -> 
     let Ok(agreed) = agreed(run, step)? else {
         return Ok(());
     };
-    let left = for_readers(forge, pr, &agreed).await?;
-    remainders::name_again(forge, run, (&step.name, pr), left).await
+    let left = for_readers(forge, run, (step, pr), &agreed).await?;
+    remainders::name_again(forge, run, (&step.name, pr), &left).await
 }
 
 /// The PRs whose heads aren't where the review left them. The inner error is a

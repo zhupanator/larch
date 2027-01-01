@@ -17,6 +17,7 @@ use super::{
     programs::programs,
     recording::{RecordLock, StateLock},
     relocating, remainders,
+    repair_children::{has_private, reviewed_in_private},
     review_cli::ReviewClone,
     write_atomic,
 };
@@ -33,7 +34,8 @@ use larch_core::{
         epic_snapshot::{
             Carried, Change, Child, Collected, Criterion, Gathered, Grown, Handed, LaterEdit,
             LeftOut, Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from,
-            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, later_edits,
+            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
+            later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, tree_name, unknown_rest,
         },
@@ -201,7 +203,8 @@ pub(super) fn mapped(run: &Run, cycle: u8, moves: &Moves) -> Result<(Snapshot, M
     Ok((snapshot, map))
 }
 
-/// What the review of `step` left, for whoever reviews the epic.
+/// What the review of `step` left, for whoever reviews the epic. What a private finding's
+/// repair left is private too, by its name.
 ///
 /// # Errors
 /// A record that can't be read.
@@ -215,10 +218,32 @@ pub(super) async fn left_by(
         return Ok(Vec::new());
     }
     let left = remainders::read(forge, run, &step.name).await?;
-    left.map_or_else(
+    let mut all = left.map_or_else(
         || Ok(vec![unknown_rest(&step.name)?]),
         |left| carried_from(&with_words(run, step, left)?),
-    )
+    )?;
+    let table = run.table()?;
+    if reviewed_in_private(forge, run, (&table, step)).await? {
+        for one in &mut all {
+            one.id = kept_private(&one.id)?;
+        }
+    }
+    Ok(all)
+}
+
+/// [`carried_by`] of `landing`, whose items are private where its step's review is. That is
+/// known here once [`left_by`] asked for the step.
+///
+/// # Errors
+/// As [`carried_by`] and [`has_private`].
+pub(super) fn named_by(run: &Run, landing: &Landing) -> Result<Vec<Carried>, String> {
+    let mut all = carried_by(landing)?;
+    if !all.is_empty() && has_private(run, &landing.step)? {
+        for one in &mut all {
+            one.id = kept_private(&one.id)?;
+        }
+    }
+    Ok(all)
 }
 
 /// Record `snapshot`, and then its id: a stop between them leaves none.
@@ -993,7 +1018,7 @@ impl Freeze<'_> {
         let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
-        found_wrong(&mut all.carried, &self.harms);
+        found_wrong(&mut all.carried, &self.harms)?;
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {
@@ -1107,7 +1132,7 @@ impl Freeze<'_> {
             })?;
             all.take(Gathered {
                 changes: vec![change],
-                carried: carried_by(landing)?,
+                carried: named_by(self.run, landing)?,
                 ..Gathered::default()
             });
         }

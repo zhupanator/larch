@@ -355,7 +355,7 @@ pub(super) fn settle_rows(run: &Run, pace: &Pace) -> Result<Vec<String>, String>
 
 /// End `step`, whose merge nobody read, and keep for the session what that leaves to it.
 /// The run's file names the step until both are done.
-fn settle_later(run: &Run, step: &str, pace: &Pace) -> Result<(), String> {
+pub(super) fn settle_later(run: &Run, step: &str, pace: &Pace) -> Result<(), String> {
     let others = |text: &str| {
         let others = text.lines().filter(|own| *own != step);
         others.fold(String::new(), |all, own| format!("{all}{own}\n"))

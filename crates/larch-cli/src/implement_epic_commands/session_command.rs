@@ -19,7 +19,7 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, progress,
+    outcomes, outside, own_merge, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
     red_main::{MOST_TRIES, forget_try, note_try, tries_of},
@@ -1348,7 +1348,11 @@ impl Driver<'_> {
                 .launch
                 .as_ref()
                 .map_or_else(|| request.name(), |launch| launch.description.clone());
-            let why = "its end is on record, and no hand-back that was taken";
+            let why = if back == Back::Refused {
+                "returned, and its hand-back was refused"
+            } else {
+                "returned with no hand-back: its end is on record"
+            };
             lines.lines = jobs_stopped(self.run, &step, dir, &owner, why, lines.lines)?;
         }
         if let Some(line) = lines
@@ -2337,6 +2341,9 @@ impl Driver<'_> {
         if view.holds.contains_key(step) || view.broken.contains_key(step) || self.stopping() {
             return Ok(false);
         }
+        if own_merge::settled(self.run, step, self.pace)? {
+            return Ok(true);
+        }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
         let dir = self.run.step_dir(step)?;
@@ -2597,6 +2604,16 @@ impl Driver<'_> {
         let held = held.is_some_and(|why| line != "advance" || why.starts_with("advance"));
         if held || halted(self.run) || super::ledger::is_cancelled(self.run)? {
             return Ok(false);
+        }
+        if line == "land" {
+            match own_merge::settled(self.run, step, self.pace) {
+                Ok(false) => {}
+                Ok(true) => return Ok(true),
+                Err(why) => {
+                    self.unprepared(step, &why, view);
+                    return Ok(false);
+                }
+            }
         }
         let left = if line == "advance" {
             left_by(&dir, step)?

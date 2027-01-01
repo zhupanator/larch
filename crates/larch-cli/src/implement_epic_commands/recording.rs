@@ -31,7 +31,7 @@ use super::{
     fell_short::{self, By},
     finding::sorted::due_lines,
     locks::{started, try_lock, unlock},
-    named_step, own_text,
+    named_step, own_merge, own_text,
     recovering::refuse_hiding,
     remainders,
     replying::{HANDBACK_STOP_REASON, fixer_lines, step_dirs, stop_step_jobs_but, succeeded},
@@ -534,7 +534,13 @@ fn record_anew(
         text: &text,
         shown: shown && unread.is_none(),
     };
-    let moves = recording::moves(&handback, table.protocol);
+    let mut moves = recording::moves(&handback, table.protocol);
+    if let (Verdict::AlreadyDone, Some(pr)) = (handback.owner.verdict, &handback.owner.done_by)
+        && own_merge::is_done_by(run, row, pr)?
+    {
+        // The hand-back is taken, and the next pass settles the step by its own merge.
+        moves.clear();
+    }
     // What the forge shows now may not be what a recording begun kept.
     if !going_on || shown {
         unfinished::begin(run, dir, &handback, &moves, &identity)?;

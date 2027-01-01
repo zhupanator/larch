@@ -328,10 +328,13 @@ pub fn hold_entry(input: &str, words: &str) -> String {
     format!("{}Words: {words}\n\n", hold_head(input))
 }
 
+/// How the entry of any hold starts.
+pub const HOLD_HEAD: &str = "#### hold\n\nInput: ";
+
 /// The start of the hold of `input`'s entry, which no other entry has.
 #[must_use]
 pub fn hold_head(input: &str) -> String {
-    format!("#### hold\n\nInput: {input}\n\n")
+    format!("{HOLD_HEAD}{input}\n\n")
 }
 
 /// Why the earlier grant `id`, in other words than the instruction, lifts

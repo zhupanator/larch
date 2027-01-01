@@ -1089,6 +1089,35 @@ pub(super) mod github_run_forge_tests {
         }
     }
 
+    /// The PR leaves the merge queue by its own id, and a refusal is one.
+    #[tokio::test]
+    async fn a_pr_is_taken_out_of_the_merge_queue() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let pull = json!({"node_id": "PR_x"});
+        let refused = json!({"data": {"dequeuePullRequest": null}, "errors": [{"message": "no"}]});
+        for (answer, is_out) in [
+            (
+                json!({"data": {"dequeuePullRequest": {"mergeQueueEntry": null}}}),
+                true,
+            ),
+            (refused, false),
+        ] {
+            let (service, log) = scripted(vec![
+                ("GET", "/repos/o/r/pulls/7", 200, pull.clone()),
+                ("POST", "/graphql", 200, answer),
+            ]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            assert_eq!(forge.dequeue("o/r#7").await.is_ok(), is_out);
+            let log = log.lock().expect("log").clone();
+            let sent = log.last().expect("a request");
+            assert!(
+                sent.contains("dequeuePullRequest(input:{id:$id})"),
+                "{sent}"
+            );
+            assert!(sent.contains(r#""id":"PR_x""#), "{sent}");
+        }
+    }
+
     #[test]
     fn a_queue_lookup_or_pr_read_that_shows_nothing_fails() {
         crate::runtime::LarchRuntime::new()

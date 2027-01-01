@@ -93,6 +93,9 @@ fn flag(row: &Value, key: &str) -> bool {
     row.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+/// The call that takes an MR's auto-merge back.
+const STOP_AUTO_MERGE: &str = "cancel_merge_when_pipeline_succeeds";
+
 /// An MR row as the lift reads it; `None` when its state or a field it
 /// needs is missing, or an open MR's auto-merge flag is no boolean: read as
 /// not set, it would end a restore that no one has seen. GitLab's `locked`, a merge under way that may still
@@ -489,6 +492,12 @@ impl GitLabRunForge<'_> {
             .ok_or_else(|| other(format!("!{iid} shows no readable state or auto-merge")))
     }
 
+    pub(super) async fn stop_auto_merge(&self, project: &str, iid: u64) -> Result<(), Failure> {
+        let iid = iid.to_string();
+        let at = ["projects", project, "merge_requests", &iid, STOP_AUTO_MERGE];
+        self.lift_write(Method::POST, &at, json!({})).await
+    }
+
     async fn lift_mr_write(
         &self,
         mr: LiftMr,
@@ -554,12 +563,7 @@ impl ApprovalLift for GitLabRunForge<'_> {
     }
 
     fn cancel_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, ()> {
-        Box::pin(self.lift_mr_write(
-            mr,
-            &["cancel_merge_when_pipeline_succeeds"],
-            Method::POST,
-            json!({}),
-        ))
+        Box::pin(async move { (self.stop_auto_merge(&mr.project.to_string(), mr.iid)).await })
     }
 
     fn set_auto_merge<'a>(&'a self, project: u64, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
@@ -938,6 +942,26 @@ mod tests {
             ]
         );
         assert_writes(&requests, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_mr_leaves_its_auto_merge() {
+        let requests = on_lift_stub(async |forge| {
+            forge.dequeue("g/p!13").await.expect("out");
+            let refused = forge.dequeue("g/p!14").await;
+            assert_eq!(
+                refused.map_err(|failure| failure.kind),
+                Err(FailureKind::Denied)
+            );
+        })
+        .await;
+        let sent: Vec<&str> = requests.iter().map(|it| it.path.as_str()).collect();
+        let at = |iid: u64| {
+            format!(
+                "/api/v4/projects/g%2Fp/merge_requests/{iid}/cancel_merge_when_pipeline_succeeds"
+            )
+        };
+        assert_eq!(sent, [at(13), at(14)]);
     }
 
     #[tokio::test]

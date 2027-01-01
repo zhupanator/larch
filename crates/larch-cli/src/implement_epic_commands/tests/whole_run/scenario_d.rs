@@ -27,7 +27,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 /// The owner's PR and one clean review; then the PR owes an approval.
 fn owing(owner: &Owner, issue: &str) -> (String, Counts) {
     let (head, counts) = clean(owner, issue);
-    owe_pr(&owner.session.harness.world, owner.pr);
+    owe_pr(&owner.session.harness.world.forge, owner.pr);
     (head, counts)
 }
 

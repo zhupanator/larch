@@ -2623,6 +2623,13 @@ impl RunForge for FakeRunForge {
         boxed(self.do_merge(change, head, MergeMethod::Merge, None))
     }
 
+    fn dequeue<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("dequeue").map(|()| {
+            self.log(format!("dequeue {change}"));
+            self.state().queued.remove(change);
+        }))
+    }
+
     fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
         boxed(
             self.check("queued")

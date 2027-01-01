@@ -3604,6 +3604,11 @@ impl GitLabRunForge<'_> {
         self.merge_change(change, head, true, None).await
     }
 
+    async fn dequeue(&self, change: &str) -> Result<(), Failure> {
+        let (path, iid) = issue_parts(change)?;
+        self.stop_auto_merge(path.as_str(), iid).await
+    }
+
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
         let (path, iid) = issue_parts(change)?;
         Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)

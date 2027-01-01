@@ -146,7 +146,7 @@ impl<'a> Play<'a> {
             }
             Event::Resolve => self.resolve(),
             Event::OweApproval => {
-                owe_pr(&self.harness.world, &self.pr);
+                owe_pr(&self.harness.world.forge, &self.pr);
                 self.show_status();
             }
             Event::Approve => {
@@ -285,7 +285,7 @@ impl<'a> Play<'a> {
                 Mergeability::Clean
             };
         } else {
-            owe_pr(&self.harness.world, &self.pr);
+            owe_pr(&self.harness.world.forge, &self.pr);
         }
     }
 

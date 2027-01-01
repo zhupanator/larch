@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant, typed},
+    origins::{HOLD, Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant, typed},
     table::project_of,
     utc_now,
 };
@@ -188,7 +188,7 @@ pub fn hold(args: &LoopHoldArgs) -> Verb {
 fn hold_kept(dir: &Path, sent: &[Word], input: &str) -> Result<bool, String> {
     if sent
         .iter()
-        .any(|word| word.kind == "hold" && word.input == input)
+        .any(|word| word.kind == HOLD && word.input == input)
     {
         return Ok(true);
     }
@@ -283,7 +283,7 @@ pub fn end_all_from(
     if !kept {
         answers
             .map_or_else(
-                || add_word(dir, "hold", &input.id, words).map(|_| ()),
+                || add_word(dir, HOLD, &input.id, words).map(|_| ()),
                 |answers| {
                     let entry = hold_entry(&input.id, words);
                     write_atomic(&path, &format!("{answers}{entry}"))

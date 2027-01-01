@@ -114,7 +114,7 @@ mod owner_lift_tests {
             .forge
             .script_checks(n.lib, &head, vec![vec![check("test", Conclusion::Success)]]);
         owe_project(world, kind, n.lib);
-        owe_pr(world, &pr);
+        owe_pr(&world.forge, &pr);
         let mut step = Step::new("s1", StepKind::Issue, Some(&issue));
         step.state = StepState::Review;
         step.mr = vec![pr.clone()];

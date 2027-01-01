@@ -5,6 +5,7 @@
 mod accounts;
 mod debugged;
 mod decided;
+mod held;
 mod shown;
 #[cfg(test)]
 pub mod whole_epic_tests {

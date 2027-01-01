@@ -15,7 +15,7 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, deciding_alone, dispatch, handles,
+    cleaning, debugging, deciding_alone, dispatch, handles, holding,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -2373,6 +2373,10 @@ impl Driver<'_> {
         }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
+        // Its landing would end at once. The inbox tells of a hold, or that it can't be read.
+        if line == "land" && !matches!(holding::holds(self.run, &table, row), Ok(None)) {
+            return Ok(false);
+        }
         let verb = match line {
             // Its PR is on record once `reformat-do` succeeded.
             "reformat" if row.state != StepState::Todo && !row.mr.is_empty() => "reformat-check",

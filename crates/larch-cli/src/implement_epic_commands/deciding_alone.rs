@@ -10,7 +10,7 @@ use super::{
     Outcome, Run, SettleAloneArgs, Verb,
     account::INFRASTRUCTURE,
     binding::Pace,
-    checkpoint, landing, ledger, outcomes, posting,
+    checkpoint, holding, landing, ledger, outcomes, posting,
     recording::StateLock,
     recovering::{self, is_answered, loop_of},
     review_first::child_panel::SIGNED_OUT,
@@ -613,11 +613,15 @@ fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
 }
 
 /// Take `line` of `step`'s recorded result where it waits for what passes by itself, for
-/// a login, or for a post that nobody knows the end of. Whether it is one.
+/// a login, or for a post that nobody knows the end of, where a hold ended it, or where it is
+/// for the hand-back alone. Whether it is one.
 ///
 /// # Errors
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
+    if landing::is_too_late(line) {
+        return tell(run, line).map(|()| true);
+    }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
         if is_signed_out(why) {
             return ask_login(run, step, why).map(|()| true);
@@ -632,9 +636,14 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     {
         ask_once(run, &[step.to_owned()], why)?;
         return Ok(true);
-    } else if let Some(why) = line.strip_prefix(&format!("blocked {step} "))
-        && landing::passes(why)
-    {
+    } else if let Some(why) = line.strip_prefix(&format!("blocked {step} ")) {
+        // What holds it is on record already, and it lands again once that has ended.
+        if holding::is_held(why) {
+            return Ok(true);
+        }
+        if !landing::passes(why) {
+            return Ok(false);
+        }
         why
     } else {
         return Ok(false);

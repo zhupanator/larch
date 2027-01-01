@@ -7,6 +7,7 @@ use super::{
     binding::{Pace, with_forge},
     evidence_gate::{self, When},
     gating::{How, gated_wait, gated_wait_after},
+    holding,
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     one_owner,
@@ -39,8 +40,8 @@ use larch_core::implement_epic::{
         AfterRebase, BringUp, Checked, KeptSquash, MergeCall, Outcome as Landing, SENT_SECONDS,
         SETTLE_POLL_SECONDS, SentMerge, Settle, Ticket, after_rebase, ahead, bring_up, check_given,
         kept_commit_merged, kept_commit_methods, kept_commit_project, kept_commit_squash,
-        kept_commit_squash_step, landing_project, lift_log_note, lock_line, lock_name, lock_pid,
-        may_lift, merge_methods, printed_lift_lines, settle, settle_merge, ticket_holder,
+        kept_commit_squash_step, landing_project, leave_queue, lift_log_note, lock_line, lock_name,
+        lock_pid, may_lift, merge_methods, printed_lift_lines, settle, settle_merge, ticket_holder,
         ticket_line, tickets_name, wants_approvals,
     },
     last_line,
@@ -979,6 +980,8 @@ struct Lander<'a> {
     pre: Before,
     /// The `approvals` lines of the lifts made, printed before the heads.
     approvals: Vec<String>,
+    /// What a hold could no longer stop, printed before the heads.
+    late: Vec<String>,
     /// The head that each PR handled before ended at.
     ended: BTreeMap<String, String>,
     halt: &'a Halt,
@@ -1002,19 +1005,20 @@ fn unmoved(now: &Step, row: &Step) -> bool {
 
 /// Why the landing of the step read as `row` may not go on: the operator cancelled
 /// its session (#10628), or by the table as it is now the step changed, or a step it
-/// waits for is no longer free.
-fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
+/// waits for is no longer free, or something holds it ([`holding`]).
+fn held(run: &Run, row: &Step) -> Result<Option<String>, String> {
     if super::ledger::is_cancelled(run)? {
-        let why = super::ledger::CANCELLATION.to_owned();
-        return Ok(Some(Landing::Blocked(why)));
+        return Ok(Some(super::ledger::CANCELLATION.to_owned()));
     }
     let table = run.table()?;
     let same = |now: &&Step| unmoved(now, row);
-    let why = table.get(&row.name).filter(same).map_or_else(
-        || Some("the step changed".to_owned()),
-        |now| scheduler::unmet(&table, now),
-    );
-    Ok(why.map(Landing::Blocked))
+    let Some(now) = table.get(&row.name).filter(same) else {
+        return Ok(Some("the step changed".to_owned()));
+    };
+    match scheduler::unmet(&table, now) {
+        None => holding::holds(run, &table, now),
+        unmet => Ok(unmet),
+    }
 }
 
 /// Where a step lands by its review's evidence, whether its PRs' targets still
@@ -1099,10 +1103,17 @@ pub(super) fn passes(why: &str) -> bool {
         || (rest.split_once(' ')).is_some_and(|(_, rest)| rest.starts_with(CHANGE_UNREAD))
 }
 
+/// Whether `line` of a landing says what a hold could no longer stop.
+pub(super) fn is_too_late(line: &str) -> bool {
+    line.starts_with(TOO_LATE)
+}
+
 /// How the reason begins of a landing that left no result.
 pub(super) const NO_RESULT: &str = "its landing has no result: ";
 pub(super) const PR_UNREAD: &str = " can't be read: ";
 const QUEUED: &str = " is queued at ";
+/// How a line begins that says what a hold could no longer stop.
+const TOO_LATE: &str = "too-late ";
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1170,12 +1181,33 @@ impl Lander<'_> {
     }
 
     /// The `merged` line, `<PR> <merge commit>` under both protocols.
-    fn log_merged(&self, pr: &str, commit: &str) -> Result<(), String> {
+    fn log_merged(&mut self, pr: &str, commit: &str) -> Result<(), String> {
         let merged = timeline::Merged {
             pr: pr.to_owned(),
             commit: commit.to_owned(),
         };
-        self.log("merged", &merged.to_string())
+        self.log("merged", &merged.to_string())?;
+        // The last look before it was sent found no hold.
+        let hold = self.run.table().and_then(|table| {
+            let now = table.get(&self.row.name).unwrap_or(self.row);
+            holding::holds(self.run, &table, now)
+        });
+        match hold {
+            Ok(None) => Ok(()),
+            Ok(Some(why)) | Err(why) => {
+                self.too_late(&format!("{pr}: {why}, but its merge came first"))
+            }
+        }
+    }
+
+    /// Say `what` a hold could no longer stop, once.
+    fn too_late(&mut self, what: &str) -> Result<(), String> {
+        let line = one_line(&format!("{TOO_LATE}{what}"));
+        if self.late.contains(&line) {
+            return Ok(());
+        }
+        self.late.push(line.clone());
+        self.log("note", &line)
     }
 
     /// Wait for CI on the expected head; `Some` ends the pass. A head
@@ -1340,7 +1372,7 @@ impl Lander<'_> {
         if let Some(next) = target_stands(self.forge, self.run, &self.step, &attempt.pr).await? {
             return Ok(Some(next));
         }
-        Ok(held(self.run, self.row)?.map(|end| Next::Done(Some(end))))
+        Ok(held(self.run, self.row)?.map(|why| Next::Done(Some(Landing::Blocked(why)))))
     }
 
     async fn bring_base_in(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
@@ -1458,11 +1490,17 @@ impl Lander<'_> {
     }
 
     /// Wait for the merge queue's merge, within the CI wait's limit.
-    async fn await_queue(&self, attempt: &mut Attempt) -> Result<Next, String> {
+    /// A hold takes the PR out of the queue again, where the forge does that.
+    async fn await_queue(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
         // The queue took it: the outcome is now its merge or its removal.
         self.sent_known()?;
         let start = self.pace.now();
         loop {
+            let hold = held(self.run, self.row);
+            let is_out = match &hold {
+                Ok(None) => false,
+                Ok(Some(why)) | Err(why) => self.leaves_queue(&attempt.pr, why).await?,
+            };
             let change = self
                 .forge
                 .read_change(&attempt.pr)
@@ -1499,6 +1537,9 @@ impl Lander<'_> {
                 }
                 (ChangeState::Open, _) => {}
             }
+            if is_out && change.state == ChangeState::Open {
+                return Ok(Next::Done(hold?.map(Landing::Blocked)));
+            }
             if self.queue_waited(start) {
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
@@ -1510,6 +1551,18 @@ impl Lander<'_> {
         }
     }
 
+    /// Take `pr` out of the merge queue for `why`. Whether it is out: a forge that
+    /// doesn't do it is named, and asked again at the next look.
+    async fn leaves_queue(&mut self, pr: &str, why: &str) -> Result<bool, String> {
+        let Err(failure) = leave_queue(self.forge, pr).await else {
+            return Ok(true);
+        };
+        self.too_late(&format!(
+            "{pr}: {why}, but the forge keeps it in its merge queue: {failure}"
+        ))?;
+        Ok(false)
+    }
+
     /// Whether a queue wait begun at `start` has used up the CI wait's limit.
     fn queue_waited(&self, start: i64) -> bool {
         u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS
@@ -1518,7 +1571,7 @@ impl Lander<'_> {
     /// The end for a PR that reads merged while the forge shows no full
     /// commit id for it: the outcome is still unknown. A merge this step sent
     /// is kept, so the next landing checks it again.
-    fn unrevised(&self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
+    fn unrevised(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
         if attempt.sent && !self.sent_file()?.exists() {
             self.sending(attempt, queue)?;
         }
@@ -1564,7 +1617,7 @@ impl Lander<'_> {
 
     /// Check a [`Self::pending`] merge of this PR. `None` when nothing stands
     /// in the way of a new try.
-    async fn recheck_sent(&self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
+    async fn recheck_sent(&mut self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
         let Some(sent) = self.pending(&attempt.pr)? else {
             return Ok(None);
         };
@@ -1649,7 +1702,7 @@ impl Lander<'_> {
     /// A PR this landing sent a merge for, or meant to, merged at another
     /// head: taken for landed when that head makes the reviewed change or the
     /// operator settled it. Else the landing ends, and the sent merge is kept.
-    async fn elsewhere(&self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
+    async fn elsewhere(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
         let change = self
             .forge
             .read_change(&attempt.pr)
@@ -1704,7 +1757,7 @@ impl Lander<'_> {
 
     /// Act on a settled merge answer.
     fn merged(
-        &self,
+        &mut self,
         attempt: &mut Attempt,
         result: Result<MergeResult, Failure>,
     ) -> Result<Next, String> {
@@ -2124,7 +2177,7 @@ impl Lander<'_> {
         if let Some(next) = target_stands(forge, run, step, pr).await? {
             return Ok(Some(next));
         }
-        Ok(held(run, row)?.map(|end| Next::Done(Some(end))))
+        Ok(held(run, row)?.map(|why| Next::Done(Some(Landing::Blocked(why)))))
     }
 
     /// The forge's privileged call for `attempt` at its head (#9204), the PR,
@@ -2483,8 +2536,8 @@ impl Lander<'_> {
         change: &ChangeRequest,
     ) -> Result<Option<Landing>, String> {
         attempt.stale_start.get_or_insert(change.behind);
-        if let Some(end) = held(self.run, self.row)? {
-            return Ok(Some(end));
+        if let Some(why) = held(self.run, self.row)? {
+            return Ok(Some(Landing::Blocked(why)));
         }
         if attempt.target.as_ref() != Some(&change.base) {
             let step = if reviewing::by_evidence(self.run, &self.step)? {
@@ -2887,8 +2940,8 @@ async fn land_held(
     }
     // Protocol 2 checks what the step waits for again under the lock: a
     // blocker can be added, or taken back, while the landing waited.
-    if let Some(end) = held(run, row)? {
-        return Ok(vec![end.line(&name)]);
+    if let Some(why) = held(run, row)? {
+        return Ok(vec![Landing::Blocked(why).line(&name)]);
     }
     let mut lander = Lander {
         forge,
@@ -2902,6 +2955,7 @@ async fn land_held(
         lifts: may_lift(step.kind),
         pre,
         approvals: Vec::new(),
+        late: Vec::new(),
         ended: BTreeMap::new(),
         halt,
     };
@@ -2971,6 +3025,7 @@ async fn land_held(
     });
     let mut lines = lander.red;
     lines.extend(lander.approvals);
+    lines.extend(lander.late);
     lines.extend(heads);
     lines.push(last.line(&name));
     Ok(lines)
@@ -3288,6 +3343,8 @@ pub async fn record_landing_checked(
     // The MRs that merged while a project's approval rules were down go
     // into the session's report (#9200).
     lines.extend(output.lines().filter_map(left::window_line));
+    let late = output.lines().filter(|line| is_too_late(line));
+    lines.extend(late.map(str::to_owned));
     if let Landing::Blocked(why) = &landing {
         lines.push(format!("blocked {name} {why}"));
         lines.extend(question.map(|question| format!("question {name} {question}")));

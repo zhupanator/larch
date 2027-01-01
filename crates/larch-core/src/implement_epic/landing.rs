@@ -484,6 +484,19 @@ pub async fn settle_merge(
     Ok(unread(answer, unrevised))
 }
 
+/// Take `pr` out of the merge queue: done only once the forge, read again, says so.
+///
+/// # Errors
+/// Why it is still in the queue, or may be.
+pub async fn leave_queue(forge: &dyn RunForge, pr: &str) -> Result<(), Failure> {
+    let taken = forge.dequeue(pr).await;
+    if !forge.queued(pr).await? {
+        return Ok(());
+    }
+    taken?;
+    Err(Failure::new(FailureKind::Other, "it is still queued"))
+}
+
 /// What a merge's `answer` comes to when no read settled it; `unrevised` says
 /// that one showed the change merged with no full revision.
 fn unread(answer: MergeResult, unrevised: bool) -> MergeResult {

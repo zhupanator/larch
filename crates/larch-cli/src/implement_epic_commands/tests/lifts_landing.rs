@@ -134,7 +134,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         /// project's rule `r` is the setting a lift lifts.
         fn owe(&self) {
             owe_project(&self.world, self.kind, self.lib());
-            owe_pr(&self.world, &self.pr);
+            owe_pr(&self.world.forge, &self.pr);
         }
 
         /// A lift section in the step's issue as an earlier filing wrote it,
@@ -573,10 +573,10 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     /// `pr` owes one approval, all it still owes.
-    pub(in crate::implement_epic_commands::tests) fn owe_pr(world: &World, pr: &str) {
-        let mut state = world.forge.state();
+    pub(in crate::implement_epic_commands::tests) fn owe_pr(forge: &FakeRunForge, pr: &str) {
+        let mut state = forge.state();
         state.owed.insert(pr.to_owned(), true);
-        state.changes.get_mut(pr).expect("pr").mergeable = owed(world.forge.kind());
+        state.changes.get_mut(pr).expect("pr").mergeable = owed(forge.kind());
     }
 
     /// The status of a PR that owes one approval.
@@ -1279,6 +1279,34 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         withdrawn_each(Some("gating_ci"), false);
         // It reads the requirement of a PR behind its base, and no CI.
         withdrawn_each(Some("approval_requirement"), true);
+    }
+
+    /// The operator's hold stops a lift as any other merge (#10708), whatever authorized
+    /// it: before the lock, at a read, and at the last look under the approvals lock.
+    #[test]
+    fn a_hold_that_the_session_has_not_read_stops_a_lift() {
+        use crate::implement_epic_commands::origins::add_word;
+        for kind in KINDS {
+            for by in [By::Answer, By::Grant] {
+                for operation in ["read_change", "gating_ci", "merge_lifting_approval"] {
+                    let lifting = Lifting::new(kind, StepKind::Issue, by);
+                    let dir = lifting.world.scratch().join("loop");
+                    let hold = move || {
+                        add_word(&dir, "hold", "u1", WORDS).expect("a word");
+                    };
+                    at_call(&lifting.world.forge, operation, 0, Box::new(hold));
+                    let lines = lifting.land();
+                    let why = "the session hasn't read the operator's hold w1";
+                    assert_eq!(last(&lines), format!("blocked it is held: {why}"));
+                    let calls = lifting.calls();
+                    let merges = calls.iter().filter(|it| it.starts_with("merge "));
+                    assert_eq!(merges.count(), 0, "{kind:?} {operation}: {calls:?}");
+                    let file = lifting.world.scratch().join("loop").join("words.tsv");
+                    fs::remove_file(file).expect("no word");
+                    assert_eq!(last(&lifting.land()), "merged s1");
+                }
+            }
+        }
     }
 
     #[test]

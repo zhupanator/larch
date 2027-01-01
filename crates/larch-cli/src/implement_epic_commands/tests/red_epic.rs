@@ -608,21 +608,28 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         (whole, branch, described)
     }
 
+    fn a_red_branch_is_repaired_beside_the_last_review(kind: ForgeKind) {
+        let (whole, branch, described) = repairing_last(kind);
+        branch.repaired();
+        whole.host.agent("id-red", &described, Says::Ended);
+        assert_eq!(whole.goes()[0], "action end phase-done");
+        let ended = requests_of(&red_dir(&whole.host.run)).expect("the requests");
+        let ended = ended
+            .iter()
+            .map(|own| own.ended.as_ref().map(|end| end.how));
+        assert_eq!(ended.collect::<Vec<_>>(), [Some(How::Result)]);
+        whole.finishes();
+        assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
+    }
+
     #[test]
-    fn a_red_branch_is_repaired_beside_the_last_review() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let (whole, branch, described) = repairing_last(kind);
-            branch.repaired();
-            whole.host.agent("id-red", &described, Says::Ended);
-            assert_eq!(whole.goes()[0], "action end phase-done");
-            let ended = requests_of(&red_dir(&whole.host.run)).expect("the requests");
-            let ended = ended
-                .iter()
-                .map(|own| own.ended.as_ref().map(|end| end.how));
-            assert_eq!(ended.collect::<Vec<_>>(), [Some(How::Result)]);
-            whole.finishes();
-            assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
-        }
+    fn a_red_branch_is_repaired_beside_the_last_review_on_github() {
+        a_red_branch_is_repaired_beside_the_last_review(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_red_branch_is_repaired_beside_the_last_review_on_gitlab() {
+        a_red_branch_is_repaired_beside_the_last_review(ForgeKind::GitLab);
     }
 
     /// The branch is green again and the epic's review is done, but the repair's agent of

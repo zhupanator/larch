@@ -3744,7 +3744,7 @@ Each scenario runs from the first child to the closed epic on both fake forges:
 | `a_branch_that_turns_red_holds_nothing_…`, in `tests/red_epic.rs` | the first merge turns the default branch red: the next step starts, is reviewed and lands before the repair ends |
 | `a_repair_outlives_its_session_…`, in `tests/red_epic.rs` | the session breaks off while its repair is under way: the next one waits for that agent and starts no second |
 | `a_repair_that_may_have_ended_is_asked_about`, in `tests/red_epic.rs` | the same, but the agent fell silent: no other repair starts, and the session ends for the operator |
-| `a_red_branch_is_repaired_beside_the_last_review`, in `tests/red_epic.rs` | all steps are finished and the epic's review is due when a new session first sees that the branch is red: it repairs the branch, waits for the agent and closes the epic |
+| `a_red_branch_is_repaired_beside_the_last_review_…`, in `tests/red_epic.rs` | all steps are finished and the epic's review is due when a new session first sees that the branch is red: it repairs the branch, waits for the agent and closes the epic |
 | `a_session_ends_after_the_repair_of_an_earlier_one`, in `tests/red_epic.rs` | that session breaks off as well, and the branch is green and the epic's review done while its repair's agent still works: the next session waits for that agent alone |
 | `the_next_run_ends_a_repair_whose_session_is_gone`, in `tests/red_epic.rs` | a run ended after its repair was merged: the first call of the next one closes the issue and the claim |
 

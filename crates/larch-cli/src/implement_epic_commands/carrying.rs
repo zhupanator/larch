@@ -13,6 +13,7 @@ use super::{
     leftover::LEFTOVER,
     posting, read_file,
     recording::{RECORDED, REFUSED},
+    recovering::CLONES_LEFT,
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
@@ -71,8 +72,8 @@ struct Source {
 }
 
 /// A step's subdirectories that are never carried (rule 6): its worker
-/// clones, what was saved of them, and its bgjob process-control files.
-const NEVER_CARRIED_DIRS: [&str; 3] = [CLONES, LEFTOVER, "bgjob"];
+/// clones, those of an agent that fell silent, what was saved of them, and its bgjob process-control files.
+const NEVER_CARRIED_DIRS: [&str; 4] = [CLONES, CLONES_LEFT, LEFTOVER, "bgjob"];
 
 /// Whether a path in a step's directory goes through `NEVER_CARRIED_DIRS`, in
 /// any letter case.

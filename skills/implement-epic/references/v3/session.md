@@ -55,7 +55,7 @@ The first line is `action <kind> <name>`. Do that one thing, then run what its `
 
 A `judge` holds only what it names. Settle it, then run its `then` line: for a result that is `session --run <run> --done <name>`.
 
-- **What is open, you decide**, as often as it takes: the best way within the epic's text, the repository's rules and the operator's recorded words, and of equals the one easier to undo. `settle-alone --handle <handle> --question <q> --decision <what> --why <why>`, or with `--step <step> --asked <what is open>` in place of the question. `before` lines are earlier decisions on the same: when the last one didn't help, take another way.
+- **What is open, you decide**, as often as it takes: the best way within the epic's text, the repository's rules and the operator's recorded words, and of equals the one easier to undo. `settle-alone --handle <handle> --question <q> --decision <what> --why <why>`, or with `--step <step> --asked <what is open>` in place of the question.
 - **A step is given up** only where every way left would merge what was refused, count as met what nobody examined, show private words, take another account, raise a limit or widen the epic: the same call, with `--give-up` in place of `--decision`. The rest lands.
 - **The operator is asked at a wall alone**, which no agent here can change: `waiting-add --handle <handle> --kind question --wall <login, money, access, approval, person or order> --holds <steps or -> --why <why>`.
 - **Work that is found** is an issue: `found --handle <handle> --kind work --step <step> --project <project> --title <title> --body-file <file> --against <the merged step it is a fault of, or none>`, with `--kind bug` for a defect.
@@ -95,7 +95,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 - Nothing else starts while a line is there. Mark each `word`, `report`, `late` and `failure` done once you have dealt with it: `inbox --handle <handle> --done <ids>`.
 - `unmatched <q> …`: nothing shows that the answer was given to this question. Never act on it. The question stays.
 
-**`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. Wait for that: an agent that is silent for an hour counts as ended by itself.
+**`recovering`**: an earlier session broke off. `recover --handle <handle>` shows what of it may still act. An agent silent for an hour counts as ended. To a row that asks whether a job has stopped, `recover --handle <handle> --confirmed <q>` needs a recorded answer that says so.
 
 **`red-main`**: the repair of a red default branch. Only projects red at the start wait for it. A `red-main` or `outside` line of a `wait` asks nothing.
 

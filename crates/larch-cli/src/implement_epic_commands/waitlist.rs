@@ -19,6 +19,7 @@ use larch_core::implement_epic::{
     forge::{ChangeState, Mergeability, RunForge},
     operator_answers::{Answered, Issued, shown_as},
     ops::Op,
+    protocol,
     scheduler::waiting_line,
     table::{
         StateTable, StepKind, StepState, WaitingKind, WaitingRow, list, one_line, parse_list,
@@ -271,7 +272,13 @@ pub(super) fn ask_stop(
 /// operator's answer to it was used in another run.
 pub(super) fn resolved(run: &Run, dir: &Path, row: &WaitingRow) -> Result<bool, String> {
     let step = row.holds.first().map_or("-", String::as_str);
-    if waiting::answered_since(&log_text(run, step)?, &row.since, &row.reference) {
+    let log = log_text(run, step)?;
+    if waiting::answered_since(&log, &row.since, &row.reference) {
+        return Ok(true);
+    }
+    if protocol::decides_alone(run.protocol()?)
+        && deciding::entries_of(&log, &row.reference).next().is_some()
+    {
         return Ok(true);
     }
     is_answered(run, dir, row)
@@ -645,6 +652,7 @@ async fn check_row(
     table: &StateTable,
     row: &WaitingRow,
 ) -> Result<Checked, String> {
+    let is_given_up = protocol::decides_alone(run.protocol()?) && deciding::given_up(row).is_some();
     let settled = match row.kind {
         WaitingKind::Question => {
             return Ok(super::lifting::obsolete(forge, run, table, row)
@@ -660,7 +668,7 @@ async fn check_row(
         },
         // The step that the run gave up waits for no issue, but for its own where a
         // person closed that.
-        WaitingKind::Decision if deciding::given_up(row).is_some() => {
+        WaitingKind::Decision if is_given_up => {
             let step = table.get(&row.reference);
             match step.and_then(|step| deciding_alone::waits_for_issue(row, step)) {
                 Some(issue) => (!issue_closed(forge, issue).await?).then_some("reopened"),

@@ -512,10 +512,13 @@ impl EpicAccount {
 /// The refusal of a session of another account than the epic's.
 const ANOTHER_BEGAN: &str = "this epic began under another account; go on from a session of that account, or, if the operator says to replace it, run `reviewers --run <run> --replace-account` first";
 
+/// How the line begins of a call that an account's login stops.
+pub const INFRASTRUCTURE: &str = "infrastructure: ";
+
 /// The line of a call that an account's login stops, and what follows from it.
 pub fn infrastructure_stop(why: &str, done: &str) -> String {
     format!(
-        "infrastructure: {why}. {done}; hand back `escalate: infra`, and make the same call again after the repair"
+        "{INFRASTRUCTURE}{why}. {done}; hand back `escalate: infra`, and make the same call again after the repair"
     )
 }
 

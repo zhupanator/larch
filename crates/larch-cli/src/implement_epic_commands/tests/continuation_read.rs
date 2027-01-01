@@ -239,6 +239,7 @@ mod continuation_read_tests {
             ".tmp",
             "cli-usage.tsv",
             "clones/reviewer-1/src/x.rs",
+            "clones-left/reviewer-1-1/src/x.rs",
             "bgjob/ci-s3-1.daemon-status.env",
         ] {
             put(&s3, rel, "never");

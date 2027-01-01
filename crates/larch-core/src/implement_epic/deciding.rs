@@ -7,6 +7,7 @@
 
 use super::{
     lift::note_parts,
+    sync::is_any_closed_early_question,
     table::{Step, WaitingKind, WaitingRow, one_line},
 };
 
@@ -15,7 +16,7 @@ const WALLS: [(&str, &str); 6] = [
     ("login", "an account has to sign in"),
     (
         "money",
-        "a quota or a limit that the operator set is used up",
+        "money, or a limit that the operator set, is used up: a quota that renews is none",
     ),
     ("access", "an account lacks a right"),
     ("approval", "the project requires a person's approval"),
@@ -24,7 +25,10 @@ const WALLS: [(&str, &str); 6] = [
 ];
 const WALL: &str = "Wall (";
 pub(super) const ENTRY: &str = "decided alone ";
-const GIVEN_UP: &str = "given up: ";
+/// How the why of a row begins that gives its step up.
+pub const GIVEN_UP: &str = "given up: ";
+/// How a question begins that waits for what passes by itself.
+const PASSES: &str = "Passes by itself, no answer needed: ";
 /// How many characters of what was open a note keeps: they tell one decision from another.
 const ABOUT: usize = 160;
 /// The minutes that work waits for what passes by itself, one pause after another. The
@@ -43,12 +47,96 @@ pub fn at_wall(wall: &str, why: &str) -> Result<String, String> {
     Err(format!("`{wall}` is no wall: {}", all.join(", ")))
 }
 
+/// What `why` says behind the wall it names, or all of it.
+#[must_use]
+pub fn words(why: &str) -> &str {
+    let behind = why.find("): ").filter(|_| is_at_wall(why));
+    behind.map_or(why, |at| &why[at + 3..])
+}
+
 /// Whether `why` is [`at_wall`]'s.
 #[must_use]
 pub fn is_at_wall(why: &str) -> bool {
     why.strip_prefix(WALL)
         .and_then(|rest| rest.split_once("): "))
         .is_some_and(|(wall, _)| WALLS.iter().any(|(name, _)| *name == wall))
+}
+
+/// The words of a question that waits for what passes by itself.
+#[must_use]
+pub fn passing(why: &str) -> String {
+    format!("{PASSES}{}", one_line(why))
+}
+
+/// Whether `why` is [`passing`]'s.
+#[must_use]
+pub fn is_passing(why: &str) -> bool {
+    why.starts_with(PASSES)
+}
+
+/// How much of a row's `why` says what becomes of it, and nothing of what it is about:
+/// the epic shows that much also where it withholds the words.
+#[must_use]
+pub fn head(why: &str) -> usize {
+    if is_at_wall(why) {
+        return why.find("): ").map_or(0, |at| at + 3);
+    }
+    if is_any_closed_early_question(why.strip_prefix(GIVEN_UP).unwrap_or_default()) {
+        return why.len();
+    }
+    let heads = [PASSES, GIVEN_UP].into_iter();
+    heads
+        .filter(|head| why.starts_with(head))
+        .map(str::len)
+        .sum()
+}
+
+/// What names the question `reference` in a record of a step: with all that it `holds`
+/// where that is more than one, since the words may then be of another one's project.
+#[must_use]
+pub fn of_question(reference: &str, holds: &[String]) -> String {
+    if holds.len() < 2 {
+        return format!("({reference})");
+    }
+    format!("({reference} of {})", holds.join(","))
+}
+
+/// The entries in `text`, a note or a log, for the decision on the question `reference`.
+pub fn entries_of<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = &'a str> {
+    let is_of = move |part: &&str| {
+        let head = entry_head(part).map_or("", |at| &part[..at]);
+        let named = head.split_once(" (").map_or("", |(_, named)| named);
+        named.split([' ', ')']).next() == Some(reference)
+    };
+    text.lines()
+        .flat_map(|line| line.split("; "))
+        .map(|part| part.find(ENTRY).map_or(part, |at| &part[at..]).trim())
+        .filter(is_of)
+}
+
+/// The steps that the question of the record `text` held, where it held several.
+pub fn steps_of(text: &str) -> impl Iterator<Item = &str> {
+    let rest = text.strip_prefix(GIVEN_UP).or_else(|| {
+        let rest = text.strip_prefix(ENTRY)?;
+        Some(
+            rest.trim_start_matches(|it: char| it.is_ascii_digit())
+                .trim_start(),
+        )
+    });
+    let named = rest
+        .and_then(|rest| rest.strip_prefix("(q"))
+        .and_then(|rest| rest.split_once(')'))
+        .and_then(|(named, _)| named.split_once(" of "));
+    named.into_iter().flat_map(|(_, steps)| steps.split(','))
+}
+
+/// How much of the entry `part` is its number and question; `None` for any other part.
+#[must_use]
+pub fn entry_head(part: &str) -> Option<usize> {
+    let rest = part.strip_prefix(ENTRY)?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let at = rest.find(": ").filter(|_| digits > 0)?;
+    Some(ENTRY.len() + at + 2)
 }
 
 /// How long the pause after `before` others is, in seconds. They grow, and never end: what
@@ -77,18 +165,31 @@ fn about(asked: &str) -> String {
     words.chars().take(ABOUT).collect()
 }
 
-/// The entry for the run's decision `choice` on what was `asked`, the one after `had`
-/// others: its number keeps one that says the same apart.
+/// The entry for the run's decision `choice` on what was `asked`, the one after `had`:
+/// its number keeps one that says the same apart. `of` is [`of_question`], or empty.
+/// `None` when `had` has it, since a call that was cut off is made again: a question is
+/// decided once, and what was open of a step not twice in a row in the same words.
 #[must_use]
-pub fn entry(had: usize, asked: &str, choice: &str, why: &str) -> String {
+pub fn entry<'a>(
+    had: impl Iterator<Item = &'a str>,
+    of: &str,
+    (asked, choice, why): (&str, &str, &str),
+) -> Option<String> {
+    let had: Vec<&str> = had.collect();
     let words = |text: &str| one_line(text).replace(';', ",");
-    format!(
-        "{ENTRY}{}: \"{}\" {}. Why: {}",
-        had + 1,
+    let said = format!(
+        ": \"{}\" {}. Why: {}",
         about(asked),
         words(choice).trim_end_matches('.'),
         words(why)
-    )
+    );
+    let is_there = if of.is_empty() {
+        had.last().is_some_and(|last| last.ends_with(&said))
+    } else {
+        had.iter().any(|one| one.contains(&format!(" {of}: ")))
+    };
+    let gap = if of.is_empty() { "" } else { " " };
+    (!is_there).then(|| format!("{ENTRY}{}{gap}{of}{said}", had.len() + 1))
 }
 
 /// The entries of `note` that the run decided alone.
@@ -139,8 +240,13 @@ mod tests {
         step.note = "size: 4".to_owned();
         let asked = "Is \"b\" in scope; or not?";
         for (had, asked) in [asked, asked, "one", "two", asked].into_iter().enumerate() {
-            let entry = entry(had, asked, "It is; s1 does it.", "the plan; 2");
-            step.note = with_note(&step.note, &entry);
+            let of = of_question(&format!("q{had}"), &[]);
+            let said = (asked, "It is; s1 does it.", "the plan; 2");
+            let had = entries(&step.note);
+            let made = entry(had, &of, said).expect("a new one");
+            // A call that was cut off is made again, and adds nothing.
+            step.note = with_note(&step.note, &made);
+            assert_eq!(entry(entries(&step.note), &of, said), None);
         }
         assert_eq!(entries(&step.note).count(), 5, "{}", step.note);
         assert_eq!(alone(&step), 7);
@@ -150,6 +256,32 @@ mod tests {
             same[0].ends_with("It is, s1 does it. Why: the plan, 2"),
             "{same:?}"
         );
+    }
+
+    #[test]
+    fn a_record_tells_its_question_and_its_steps() {
+        let holds = ["s1".to_owned(), "s2".to_owned()];
+        let of = of_question("q7", &holds);
+        let made = entry(std::iter::empty(), &of, ("a: b?", "c", "d")).expect("an entry");
+        assert!(
+            made.starts_with("decided alone 1 (q7 of s1,s2): \"a: b?\""),
+            "{made}"
+        );
+        assert!(steps_of(&made).eq(["s1", "s2"]));
+        assert!(steps_of(&given_up_for(&format!("{of} x"))).eq(["s1", "s2"]));
+        assert_eq!(steps_of("given up: s1 of s2").count(), 0);
+        let head = entry_head(&made).expect("its head");
+        assert_eq!(&made[..head], "decided alone 1 (q7 of s1,s2): ");
+        assert_eq!(entry_head("decided alone by nobody: x"), None);
+        let wall = at_wall("login", "x: y").expect("a wall");
+        for (why, shown) in [
+            (wall, "Wall (login): "),
+            (passing("x"), PASSES),
+            (given_up_for("x"), GIVEN_UP),
+            ("Which?".to_owned(), ""),
+        ] {
+            assert_eq!(&why[..super::head(&why)], shown);
+        }
     }
 
     #[test]

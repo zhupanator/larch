@@ -406,7 +406,9 @@ fn clones_at(run: &Run, step: &str, heads: &[&String]) -> Vec<PathBuf> {
 /// What the review that `stand` holds up leads to.
 fn held_up(looked: &Looked, stand: &Stand) -> Ending {
     let lines = &looked.outcome.lines;
-    let out = lines.iter().find(|line| line.starts_with("signed out "));
+    let out = lines
+        .iter()
+        .find(|line| line.starts_with(child_panel::SIGNED_OUT));
     if let Some(line) = out {
         return Ending::Escalate(format!("infra {}", one_line(line)));
     }

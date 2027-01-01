@@ -645,7 +645,7 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 
 /// The refusal of a note the description's redaction would change: a rule in
 /// it would reach the next session in other words than the operator's.
-pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, leave those words out and say that they aren't shown";
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text fails again: where it quotes the operator, ask the operator for wording that can be published, or from protocol 3 on leave those words out and say that they aren't shown";
 
 /// Refuse a note the description's redaction would change.
 pub(super) fn check_note(note: &str) -> Result<(), String> {
@@ -932,7 +932,7 @@ pub(super) fn at_current_heads(
         return Ok(step);
     }
     let names = super::file_names(dir);
-    if step.state == StepState::Todo && has_predecessor(&step, &names, &step_log(dir)) {
+    if step.state == StepState::Todo && has_predecessor(&step, &names, &step_log(run, dir)?) {
         step.state = StepState::Doing;
     }
     if !matches!(step.state, StepState::Doing | StepState::Review) {
@@ -1554,7 +1554,7 @@ fn owner_number(
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(u32, Option<String>), String> {
-    let log = step_log(dir);
+    let log = step_log(&Run::open(&args.run)?, dir)?;
     let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
     if let Some(start) = start {
         if values.contains_key("start_line") {
@@ -1572,8 +1572,14 @@ fn owner_number(
     Ok((number, line))
 }
 
-fn step_log(dir: &Path) -> String {
-    fs::read_to_string(dir.join("log.md")).unwrap_or_default()
+/// The step's log, without what the run decided by itself.
+fn step_log(run: &Run, dir: &Path) -> Result<String, String> {
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    Ok(if protocol::decides_alone(run.protocol()?) {
+        brief::undecided(&log)
+    } else {
+        log
+    })
 }
 
 /// Whether an owner of `step` was at work before, by its state, or by the
@@ -2779,6 +2785,31 @@ pub fn settle_two(
     withdrawn: Option<&str>,
     pace: &Pace,
 ) -> Verb {
+    settle_after(run, reference, (given, withdrawn), pace, None)
+}
+
+/// [`settle_two`] of a question that the run decides by itself (#10679): what follows from
+/// that is done `first`, under the same ledger lock, so that no answer comes between.
+///
+/// # Errors
+/// As [`settle_two`] and `first`, and, with nothing done, where the operator has answered.
+pub(super) fn settle_undecided(
+    run: &Run,
+    reference: &str,
+    why: &str,
+    pace: &Pace,
+    first: &dyn Fn() -> Result<(), String>,
+) -> Verb {
+    settle_after(run, reference, (None, Some(why)), pace, Some(first))
+}
+
+fn settle_after(
+    run: &Run,
+    reference: &str,
+    (given, withdrawn): (Option<&str>, Option<&str>),
+    pace: &Pace,
+    first: Option<&dyn Fn() -> Result<(), String>>,
+) -> Verb {
     let row = run
         .waiting()?
         .into_iter()
@@ -2792,6 +2823,14 @@ pub fn settle_two(
     let settle = |answer: Option<&str>,
                   used: &dyn Fn() -> Result<(), String>|
      -> Result<WaitingRow, String> {
+        if let Some(first) = first {
+            if answer.is_some() {
+                return Err(format!(
+                    "the operator answered {reference}: act on that, and `waiting-settle` it"
+                ));
+            }
+            first()?;
+        }
         let lock = StateLock::take(run, reference)?;
         let mut rows = run.waiting()?;
         let mut parked = settle_reads(run)?;

@@ -8,7 +8,9 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, ended_unread, land_given, landing_effects, record_landing_checked},
+    landing::{
+        Given, NO_RESULT, ended_unread, land_given, landing_effects, record_landing_checked,
+    },
     landing_left::{Left, begun_earlier, reconciled, replayed},
     locks, named_step,
     recording::CheckedResult,
@@ -595,7 +597,7 @@ pub async fn record_landing(
     let made;
     let no_result = |cause: &str| {
         let cause = one_line(cause);
-        format!("blocked {name} its landing has no result: {cause}")
+        format!("blocked {name} {NO_RESULT}{cause}")
     };
     let mut unjudged = None;
     let output = if ended {

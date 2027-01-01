@@ -13,6 +13,7 @@ use super::{
     grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
     landed::merged_prs,
     lift::{note_parts, note_without, with_note},
+    phases::mark_of,
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
     table::{StateTable, Step, StepState, project_of},
@@ -190,6 +191,18 @@ pub fn marked(body: &str, epic: &str, project: &str) -> Vec<Reference> {
         let names = line.strip_prefix(MARK)?.strip_suffix(&end)?;
         let read = names.split(' ').map(|it| format!("{project} {it}").parse());
         read.collect::<Result<Vec<_>, _>>().ok()
+    });
+    all.flatten().collect()
+}
+
+/// As [`marked`], for every final review of `epic`, each finding with its review.
+#[must_use]
+pub fn marked_ever(body: &str, epic: &str, project: &str) -> Vec<(u32, Reference)> {
+    let all = body.lines().filter_map(|line| {
+        let (names, review) = mark_of(line.strip_prefix(MARK)?, epic)?;
+        let read = names.split(' ').map(|it| format!("{project} {it}").parse());
+        let read = read.collect::<Result<Vec<_>, _>>().ok()?;
+        Some(read.into_iter().map(move |it| (review, it)))
     });
     all.flatten().collect()
 }
@@ -670,13 +683,9 @@ fn redacted(text: &str) -> Result<String, String> {
 /// that it doesn't.
 #[must_use]
 pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference]) -> bool {
-    // The mark of a review after the first names that too.
-    let plain = |line: &str| match line.split_once(&format!(" in {epic}, review ")) {
-        Some((names, _)) => format!("{names} in {epic} -->"),
-        None => line.to_owned(),
-    };
-    let lines: Vec<String> = body.lines().map(plain).collect();
-    let shown = marked(&lines.join("\n"), epic, project);
+    let shown: BTreeSet<Reference> = (marked_ever(body, epic, project).into_iter())
+        .map(|(_, it)| it)
+        .collect();
     (body.lines()).any(|line| [PLACES_KEPT, TEXT_KEPT].contains(&line.trim_end()))
         || !findings.iter().all(|it| shown.contains(it))
 }

@@ -35,8 +35,8 @@ use larch_core::{
         relocation::rename_project,
         repair_children::{
             Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, keeps_back,
-            kept_alone, left, marked, marker as repair_marker, markers, noted, outlived,
-            private_file, repaired_by, unmerged, waited,
+            kept_alone, left, marked, marked_ever, marker as repair_marker, markers, noted,
+            outlived, private_file, repaired_by, unmerged, waited,
         },
         table::{StateTable, Step, StepState, project_of},
     },
@@ -180,6 +180,30 @@ pub(super) async fn moved_out(
         if let Some(project) = project_of(&row.issue) {
             let text = whole(forge, &row.issue).await?.body;
             all.extend(marked(&by_now(&text, &moves), &epic, project));
+        }
+    }
+    Ok(all)
+}
+
+/// The findings of lost reviews whose children the operator moved out of the epic, each
+/// with its review.
+///
+/// # Errors
+/// An issue that can't be read.
+pub(super) async fn moved_out_before(
+    forge: &dyn RunForge,
+    run: &Run,
+) -> Result<BTreeSet<(u32, Reference)>, String> {
+    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
+    let (epic, review) = (run.epic(), progress::review(run)?);
+    if review == 1 {
+        return Ok(all);
+    }
+    for row in run.moved()? {
+        if let Some(project) = project_of(&row.issue) {
+            let text = by_now(&whole(forge, &row.issue).await?.body, &moves);
+            let marked = marked_ever(&text, &epic, project).into_iter();
+            all.extend(marked.filter(|(of, _)| *of < review));
         }
     }
     Ok(all)
@@ -728,11 +752,37 @@ impl<'a> Work<'a> {
                     return Ok(true);
                 }
             }
+            if self.stays_out(group).await? {
+                continue;
+            }
             let Some(name) = self.file_one(one, &names).await? else {
                 return Ok(false);
             };
             names.insert(group.number, name);
         }
+        Ok(true)
+    }
+
+    /// Whether the driver names for `group` an issue that a lost review made for the same
+    /// defect and that the operator moved out of the epic. The defect is then out of it too,
+    /// and the issue says so, as it does for the findings of its own review.
+    async fn stays_out(&mut self, group: &Group) -> Result<bool, String> {
+        let Some(same) = &group.same else {
+            return Ok(false);
+        };
+        let issue = format!("{}#{}", group.project, same.number);
+        if !self.run.moved()?.iter().any(|it| it.issue == issue) {
+            return Ok(false);
+        }
+        let text = self.now(&whole(self.forge, &issue).await?.body);
+        if marked_ever(&text, &self.run.epic(), &group.project).is_empty() {
+            return Ok(false);
+        }
+        let comment = (self.repaired(&self.epic, group, Waits::default())?).comment()?;
+        self.may_file()?;
+        let posted = self.forge.post_comment(&issue, &comment).await;
+        posted.map_err(|why| format!("{issue}: {why}"))?;
+        self.moved.extend(group.findings.iter().cloned());
         Ok(true)
     }
 
@@ -871,7 +921,8 @@ impl<'a> Work<'a> {
     }
 
     async fn usable(&self, project: &str, reference: &str) -> Result<Usable, String> {
-        let epic = self.epic.clone();
+        // The forge knows no name of a review.
+        let epic = self.run.epic();
         if reference == epic || self.run.moved()?.iter().any(|row| row.issue == reference) {
             return Ok(Usable::Unread);
         }

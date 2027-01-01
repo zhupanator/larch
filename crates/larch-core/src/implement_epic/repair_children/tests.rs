@@ -176,7 +176,12 @@ mod repair_children_tests {
         let mut open = step("b2", &retired(&noted("", &names(&["C1-R1-F2"])), 1));
         open.state = StepState::Dropped;
         let table = StateTable::new(vec![landed, open]);
-        let all = shown_before(&[first, second], &table).expect("items");
+        let records = [first, second];
+        let shown = |records: &[Findings], moved: &[(u32, Reference)]| {
+            let moved = moved.iter().cloned().collect();
+            shown_before(records, &table, &moved).expect("items")
+        };
+        let all = shown(&records, &[]);
         let ids: Vec<&str> = all.iter().map(|it| it.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -188,6 +193,19 @@ mod repair_children_tests {
         );
         let why = all[0].what.facts().join("\n");
         assert_eq!(why, "page 2 is lost\n\nevery page comes");
+        let moved = shown(&records, &[(1, names(&["C1-R1-F2"])[0].clone())]);
+        assert_eq!(moved, all[1..]);
+        // A later round found it again, and that repair didn't land.
+        let later = place(2, 1);
+        let mut again = finding(&later, 1);
+        again.first = Some(records[0].findings[0].defect.clone());
+        let [first, second] = records;
+        let found = shown(&[first, findings(&later, vec![again]), second], &[]);
+        let ids: Vec<&str> = found.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids[..2],
+            ["review-1.acme-app-C1-R1-F2", "review-1.acme-app-C2-R1-F1"]
+        );
     }
 
     #[test]

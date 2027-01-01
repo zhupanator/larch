@@ -173,6 +173,16 @@ mod lasting_tests {
             assert!(notes.iter().any(|it| it.contains(&note)), "{notes:?}");
             let lost = format!("the records of review {review} are gone");
             assert!(whole.public().contains(&lost), "{lost}");
+            let said = whole.host.looped.dir();
+            let said = fs::read_dir(said)
+                .expect("the loop")
+                .map(|it| it.expect("a file"));
+            let mut said =
+                said.filter(|it| it.file_name().to_string_lossy().starts_with("session-"));
+            assert!(
+                said.any(|it| fs::read_to_string(it.path()).is_ok_and(|it| it.contains(&lost))),
+                "{lost}"
+            );
         }
         let calls = whole.plot.lock().expect("the plot").calls.clone();
         let searches = calls.iter().filter(|it| it.starts_with("search 1-1 "));

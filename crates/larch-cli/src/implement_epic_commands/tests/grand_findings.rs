@@ -224,7 +224,7 @@ pub mod grand_findings_tests {
             let (run, forge) = (&epic.world.run, &*epic.world.forge);
             let one = epic.findings(1, n.lib, vec![finding(1, "C1-R1-B001", "it is late")]);
             epic.publish(&one).expect("published");
-            let shown = || epic.keep(|keeper| block_on(before(forge, run, keeper)));
+            let shown = || block_on(before(forge, run));
             assert_eq!(shown(), Ok(Vec::new()));
             crate::implement_epic_commands::progress::again(run).expect("anew");
             let other = epic.findings(1, n.lib, vec![finding(1, "C1-R1-B001", "it is lost")]);

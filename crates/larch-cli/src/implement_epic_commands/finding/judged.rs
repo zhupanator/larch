@@ -21,6 +21,7 @@ use larch_core::{
     implement_epic::{
         forge::{Issue, RunForge},
         found::{FoundKind, labels_for},
+        phases::mark_of,
         sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
         table::{StateTable, project_of},
     },
@@ -361,8 +362,10 @@ async fn candidates<'a>(
 ) -> Result<Vec<&'a Issue>, String> {
     let account = forge.current_user().await.map_err(|why| why.to_string())?;
     let Older { round, claim, .. } = &one.older;
-    let own_round = marker.strip_suffix(&format!(" {} in {} -->", claim.id, run.epic()));
-    let of_epic = format!(" in {} -->", run.epic());
+    // Those of the epic's lost reviews count too, and none of them is of this round.
+    let epic = run.epic();
+    let own_round = mark_of(marker, &epic)
+        .and_then(|(own, review)| Some((own.strip_suffix(claim.id.as_str())?, review)));
     let round = round.to_string();
     let elsewhere: BTreeSet<&str> = (there.recorded.iter())
         .filter(|(file, of, _)| (file, of) != (&review.rows, &round))
@@ -372,13 +375,13 @@ async fn candidates<'a>(
         if elsewhere.contains(issue.reference.as_str()) {
             return true;
         }
-        let mut marks = (issue.body.lines()).filter(|line| {
-            line.starts_with("<!-- implement-epic:sorted:") && line.ends_with(&of_epic)
-        });
+        let marks =
+            (issue.body.lines()).filter(|line| line.starts_with("<!-- implement-epic:sorted:"));
+        let mut marks = marks.filter_map(|line| mark_of(line, &epic));
         if filed_by(issue, &account.login)
-            && let Some(mark) = marks.next()
+            && let Some((mark, of)) = marks.next()
         {
-            return !own_round.is_some_and(|own| mark.starts_with(&format!("{own} ")));
+            return !own_round.is_some_and(|(own, review)| of == review && mark.starts_with(own));
         }
         titles.contains(&issue.title.as_str())
             || (one.files)

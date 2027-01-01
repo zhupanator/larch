@@ -7,7 +7,7 @@
 //! alone counts, and another record of the same round and project is refused.
 
 use super::{Run, progress, relocating};
-use crate::review_engine_commands::keeping::Keeper;
+use crate::review_engine_commands::keeping::{Keeper, records_of_all};
 use larch_core::{
     implement_epic::{
         epic_snapshot::renamed,
@@ -118,11 +118,7 @@ pub async fn read(
 ///
 /// # Errors
 /// Comments that can't be read.
-pub async fn before(
-    forge: &dyn RunForge,
-    run: &Run,
-    keeper: &Keeper<'_>,
-) -> Result<Vec<Findings>, String> {
+pub async fn before(forge: &dyn RunForge, run: &Run) -> Result<Vec<Findings>, String> {
     let (review, mut all) = (progress::review(run)?, Vec::new());
     if review == 1 {
         return Ok(all);
@@ -136,7 +132,7 @@ pub async fn before(
     let projects: BTreeSet<&str> = projects.filter_map(|it| project_of(it)).collect();
     for project in projects {
         for home in homes(&table, &epic, project) {
-            for (one, _) in keeper.records_on::<Findings>(forge, &home).await? {
+            for (one, _) in records_of_all::<Findings>(forge, &epic, &home).await? {
                 let one = renamed(&one, &moves)?;
                 if one.place.subject == epic
                     && one.review.unwrap_or(1) < review

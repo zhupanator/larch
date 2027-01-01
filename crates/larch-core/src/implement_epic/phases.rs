@@ -207,6 +207,37 @@ pub fn in_review(epic: &str, review: u32) -> String {
     }
 }
 
+/// What the line `mark` says before the name of `epic`, and of which of its final reviews
+/// it is: [`in_review`] read back. `None` for a line of anything else.
+#[must_use]
+pub fn mark_of<'m>(mark: &'m str, epic: &str) -> Option<(&'m str, u32)> {
+    let (mark, own) = (mark.strip_suffix(" -->")?, format!(" in {epic}"));
+    if let Some(what) = mark.strip_suffix(&own) {
+        return Some((what, 1));
+    }
+    let (what, review) = mark.rsplit_once(", review ")?;
+    let review = review.parse().ok().filter(|it| *it > 1)?;
+    Some((what.strip_suffix(&own)?, review))
+}
+
+/// What the epic and a hand-back are told of `review`, whose records are lost. It has
+/// nobody's words, so everyone may read it.
+#[must_use]
+pub fn lost(review: u32) -> String {
+    format!(
+        "the records of review {review} are gone: its snapshots, conversations, judgments and checks, and the texts of its private findings. Review {} begins with its first cycle. Nothing of the lost one counts as met, and its merged repairs stay",
+        review.saturating_add(1)
+    )
+}
+
+/// Whether `text` is what [`lost`] gives.
+#[must_use]
+pub fn tells_of_loss(text: &str) -> bool {
+    let number = text.strip_prefix("the records of review ");
+    let number = number.and_then(|it| it.split_once(' ')?.0.parse().ok());
+    number.is_some_and(|it| lost(it) == text)
+}
+
 /// Whether `line` begins as one that [`Progress::render`] writes.
 #[must_use]
 pub fn is_progress_line(line: &str) -> bool {

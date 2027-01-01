@@ -8,7 +8,7 @@
 use super::{Run, epic_snapshot::folder, progress, recording::StateLock, steps, write_atomic};
 use larch_core::{
     implement_epic::{
-        phases::{Phase, Position},
+        phases::{Phase, Position, lost},
         repair_children::retired,
     },
     read_optional_text,
@@ -58,6 +58,15 @@ pub(super) fn is_lost(run: &Run, at: Position) -> Result<bool, String> {
     Ok(review > 1 || !is_there(&folder.join("cycle-1"))?)
 }
 
+/// What each hand-back says of the reviews of `run` that were lost, if any was. The
+/// number of the present one tells of them, so no break between two sessions hides one.
+///
+/// # Errors
+/// As [`progress::review`].
+pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
+    Ok((1..progress::review(run)?).map(lost).collect())
+}
+
 /// Begin the review of `run` anew, which lost its records at `at`. Done again after a
 /// break, it does what is left.
 ///
@@ -89,14 +98,9 @@ pub(super) fn again(run: &Run, at: Position) -> Result<(), String> {
     if !anomalies.contains(&format!("Where: {place}\n")) {
         steps::log_anomaly(
             run,
-            &format!(
-                "the records of review {review} are gone: its snapshots, conversations, judgments and checks, and the texts of its private findings"
-            ),
+            &lost(review),
             &place,
-            &format!(
-                "begins review {} with its first cycle; nothing of the lost one counts as met, and its merged repairs stay",
-                review + 1
-            ),
+            "begins the review anew",
             "- the machine lost them, no bug of the skill",
         )?;
     }

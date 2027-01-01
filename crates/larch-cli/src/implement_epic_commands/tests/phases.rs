@@ -157,7 +157,8 @@ pub(super) mod phases_tests {
 
     /// `run`'s epic is in its final review `review`, as its own record says.
     pub(in crate::implement_epic_commands::tests) fn in_review(run: &Run, review: u32) {
-        let one = Progress {
+        let known = Progress::parse(&run.read("progress"));
+        let mut one = known.unwrap_or_else(|_| Progress {
             review,
             position: Position::START,
             outstanding: Vec::new(),
@@ -165,7 +166,8 @@ pub(super) mod phases_tests {
                 run: "run".to_owned(),
                 machine: "m-1".to_owned(),
             },
-        };
+        });
+        one.review = review;
         run.write("progress", &one.render()).expect("progress");
     }
 

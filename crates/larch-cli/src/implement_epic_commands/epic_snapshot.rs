@@ -17,14 +17,14 @@ use super::{
     programs::programs,
     recording::{RecordLock, StateLock},
     relocating, remainders,
-    repair_children::{has_private, reviewed_in_private},
+    repair_children::{self, has_private, reviewed_in_private},
     review_cli::ReviewClone,
     write_atomic,
 };
 use crate::review_engine_commands::{
     driving::written,
     grand::{MAP, TO_JUDGE, as_read},
-    keeping::{Keeper, REVIEWS},
+    keeping::REVIEWS,
     records::Records,
 };
 use clap::Args;
@@ -984,13 +984,12 @@ impl Freeze<'_> {
         if !matches!(self.at.unit, Unit::Epic { cycle: 1 }) {
             return Ok(());
         }
-        let keeper = Keeper {
-            root: &folder(self.run).join(REVIEWS),
-            subject: &self.at.subject,
-            unit: &self.at.unit,
-        };
-        match grand_findings::before(forge, self.run, &keeper).await {
-            Ok(shown) => read.carried.extend(shown_before(&shown, &self.table)?),
+        let moved = repair_children::moved_out_before(forge, self.run).await?;
+        match grand_findings::before(forge, self.run).await {
+            Ok(shown) => {
+                let shown = shown_before(&shown, &self.table, &moved)?;
+                read.carried.extend(shown);
+            }
             Err(why) => (read.missing).push(missing("what the lost review posted", why)),
         }
         Ok(())
@@ -1074,7 +1073,10 @@ impl Freeze<'_> {
             changes.any(|it| Some(&it.step) == step.as_ref())
         };
         let rest = std::mem::take(&mut read.carried).into_iter();
-        let rest: Vec<Carried> = rest.filter(|it| landed(&it.step)).collect();
+        // What a lost review left is of no step.
+        let rest: Vec<Carried> = rest
+            .filter(|it| it.step.is_none() || landed(&it.step))
+            .collect();
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
         found_wrong(&mut all.carried, &self.harms)?;

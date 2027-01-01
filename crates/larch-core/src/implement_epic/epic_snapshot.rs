@@ -1083,13 +1083,21 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
 
 /// What the posted `records` of lost reviews say that no landed step of `table` repaired.
 ///
+/// What the operator `moved` out of the epic isn't among it, and what a later round found
+/// again counts as it was found last.
 /// Nothing tells whether it still holds, so the new review is handed it. What is private
 /// was posted without its text, and nobody has that.
 ///
 /// # Errors
 /// As [`ItemId::new`].
-pub fn shown_before(records: &[Findings], table: &StateTable) -> Result<Vec<Carried>, String> {
+pub fn shown_before(
+    records: &[Findings],
+    table: &StateTable,
+    moved: &BTreeSet<(u32, Reference)>,
+) -> Result<Vec<Carried>, String> {
     let mut all: Vec<Carried> = Vec::new();
+    let of = |it: &Findings| it.review.unwrap_or(1);
+    let same = |one: &Findings, two: &Findings| (of(one), &one.project) == (of(two), &two.project);
     for record in records {
         let review = record.review.unwrap_or(1);
         let landed = table.steps.iter().filter(|it| it.state.is_landed());
@@ -1100,10 +1108,22 @@ pub fn shown_before(records: &[Findings], table: &StateTable) -> Result<Vec<Carr
             let Some(told) = finding.told.as_ref().filter(|_| !finding.private) else {
                 continue;
             };
-            let id = item_id(&[&format!("review-{review}"), &reference.to_string()])?;
-            if repaired.contains(&reference) {
+            // The same defect, each time that a round found it. One without its text says
+            // nothing in the place of this.
+            let each = records.iter().filter(|it| same(it, record)).flat_map(|it| {
+                let own = it.findings.iter();
+                let own = own.filter(|it| it.known_as() == finding.known_as() && !it.private);
+                own.map(|one| it.reference(one.number))
+            });
+            let mut is_over = repaired.contains(&reference);
+            for other in each {
+                is_over |= other.order() > reference.order();
+                is_over |= moved.contains(&(review, other));
+            }
+            if is_over {
                 continue;
             }
+            let id = item_id(&[&format!("review-{review}"), &reference.to_string()])?;
             all.push(Carried {
                 id,
                 step: None,

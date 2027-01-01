@@ -2,14 +2,22 @@
 //! real repositories.
 #[cfg(test)]
 pub(super) mod epic_snapshot_tests {
-    use super::super::{landed::landed_tests::Epic, names};
+    use super::super::{
+        block_on, grand_findings::grand_findings_tests::finding, landed::landed_tests::Epic, names,
+        phases::phases_tests,
+    };
     use crate::implement_epic_commands::{
         epic_check::{Frozen, with_messages},
         epic_snapshot::{self, and_left, folder},
+        grand_findings,
         lifting::loop_dir,
         programs::set_test_programs,
+        progress,
     };
-    use crate::review_engine_commands::grand::judged_map;
+    use crate::review_engine_commands::{
+        grand::judged_map,
+        keeping::{Keeper, REVIEWS},
+    };
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
@@ -19,16 +27,16 @@ pub(super) mod epic_snapshot_tests {
             },
             forge::{Branch, ForgeKind},
             going_on::{Harm, Repaired, Verified, check_place},
-            grand_review::New,
+            grand_review::{Findings, New},
             landed::Landed,
-            table::{Step, StepKind},
+            table::{StateTable, Step, StepKind},
         },
         review_engine::{
             evidence::unit_name,
             ledger::{Covered, Excluded, Kind as Why, Status},
             left::{Left, Open},
             record,
-            subject::{Digest, ItemId, Revision, Severity},
+            subject::{Commit, Digest, ItemId, Place, Revision, Severity, Unit},
         },
     };
     use larch_test_support::{RecordedGit, git};
@@ -560,6 +568,58 @@ pub(super) mod epic_snapshot_tests {
         );
         assert_eq!(release.start.as_str(), at);
         assert_eq!(whole.gathered.changes.len(), 4);
+    }
+
+    /// What each cycle and check of a lost review posted is an item of the new one (#10677).
+    #[test]
+    fn what_a_lost_review_left_open_is_carried_into_the_new_one() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let review = Review::new(kind);
+            let (app, _) = review.projects();
+            let (run, forge) = (&review.epic.run, &*review.epic.looped.world.forge);
+            phases_tests::in_review(run, 1);
+            let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+            let mut step = review.epic.step_in(app, "s2", StepKind::Issue, &[]);
+            step.issue = Some(format!("{app}#2"));
+            run.save_table(&StateTable::new(vec![step])).expect("table");
+            let units = [
+                Unit::Epic { cycle: 1 },
+                Unit::Epic { cycle: 2 },
+                Unit::Repairs {
+                    cycle: 2,
+                    check: "repairs-2".to_owned(),
+                },
+            ];
+            for (at, unit) in units.into_iter().enumerate() {
+                let defect = format!("C1-R1-B00{}", at + 1);
+                let record = Findings {
+                    place: Place {
+                        subject: run.epic(),
+                        unit,
+                        round: 1,
+                    },
+                    review: None,
+                    project: app.to_owned(),
+                    revisions: vec![Revision {
+                        of: format!("{}@main", app.replace('/', "~")),
+                        base: commit("a"),
+                        head: commit("b"),
+                    }],
+                    findings: vec![finding(1, &defect, "it is lost")],
+                };
+                let keeper = Keeper {
+                    root: &folder(run).join(REVIEWS),
+                    subject: &record.place.subject,
+                    unit: &record.place.unit,
+                };
+                block_on(grand_findings::publish(forge, run, &keeper, &record)).expect("posted");
+            }
+            progress::again(run).expect("anew");
+            review.freeze(1, "");
+            let all = review.snapshot(1).gathered.carried;
+            assert_eq!(all.len(), 3, "{all:?}");
+            assert!(all.iter().all(|it| it.step.is_none()));
+        }
     }
 
     /// Acceptance 8: what landed unseen, a PR's text and a criterion that changed

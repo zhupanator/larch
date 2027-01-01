@@ -2,7 +2,10 @@
 //! answers of the driver and the reviewers played by the test.
 #[cfg(test)]
 mod grand_resolution_tests {
-    use super::super::{Names, block_on, grand_findings::grand_findings_tests::Epic};
+    use super::super::{
+        Names, block_on, grand_findings::grand_findings_tests::Epic,
+        phases::phases_tests::in_review,
+    };
     use crate::{
         implement_epic_commands::{
             Verb,
@@ -146,6 +149,16 @@ mod grand_resolution_tests {
         away: Mutex<usize>,
     }
 
+    /// The description of `epic` holds the state of its run already.
+    fn holds(epic: &Epic) {
+        let run = &epic.world.run;
+        let (known, state) = (BTreeMap::new(), durable(run).expect("the state"));
+        let forge = &*epic.world.forge;
+        let written = block_on(composed(forge, run, state, "", (false, None), &known));
+        let body = written.expect("a body").body;
+        forge.add_issue(epic.names().epic, "the epic", &body);
+    }
+
     impl Play {
         fn new(kind: ForgeKind, script: Script) -> Self {
             let epic = Epic::new(kind);
@@ -157,12 +170,7 @@ mod grand_resolution_tests {
             now.position.round = 1;
             run.write("progress", &now.render()).expect("moved");
             fs::write(run.path("landed"), Landed::default().render()).expect("landed");
-            // The epic holds that already.
-            let (known, state) = (BTreeMap::new(), durable(run).expect("the state"));
-            let forge = &*epic.world.forge;
-            let written = block_on(composed(forge, run, state, "", (false, None), &known));
-            let body = written.expect("a body").body;
-            forge.add_issue(n.epic, "the epic", &body);
+            holds(&epic);
             let snapshot = freeze(&epic_snapshot::folder(run), &n);
             Self {
                 epic,
@@ -1079,6 +1087,46 @@ mod grand_resolution_tests {
             play.set(&step.name, StepState::Done, &[pr]);
             play.play();
             assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        }
+    }
+
+    /// The same harm, which a lost review left, gets no second issue.
+    #[test]
+    fn a_harm_that_a_lost_review_told_is_told_there() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let (n, run) = (play.names(), &play.epic.world.run);
+            in_review(run, 3);
+            holds(&play.epic);
+            let (there, other) = (format!("{}#70", n.app), format!("{}#71", n.app));
+            let marked =
+                |name: &str| format!("It stops.\n\n<!-- larch:epic-left X4 in {name} -->\n");
+            let forge = &play.epic.world.forge;
+            forge.add_issue(&other, "The page stops", &marked("o/other#1"));
+            let body = marked(&format!("{}, review 2", run.epic()));
+            forge.add_issue(&there, "The page stops", &body);
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            let before = play.issues().len();
+            play.play();
+            // The question told its title.
+            let (mut dirs, mut asked) = (vec![folder(&play.epic.world.run)], String::new());
+            while let Some(dir) = dirs.pop() {
+                for one in fs::read_dir(dir).expect("a folder") {
+                    let path = one.expect("an entry").path();
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else {
+                        asked.push_str(&fs::read_to_string(path).unwrap_or_default());
+                    }
+                }
+            }
+            assert!(asked.contains(&format!("- {there}: The page stops")));
+            assert!(!asked.contains(&other));
+            assert_eq!(play.told("h1")[0].there, Ok(there));
+            // The child alone that writes the note.
+            assert_eq!(play.issues().len(), before + 1);
         }
     }
 

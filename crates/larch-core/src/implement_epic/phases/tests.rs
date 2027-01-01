@@ -198,6 +198,14 @@ pub mod phases_tests {
         assert!(is_progress_line("Review: 2"));
         assert_eq!(in_review("a/b#1", 1), "a/b#1");
         assert_eq!(in_review("a/b#1", 2), "a/b#1, review 2");
+        for review in [1, 2, 12] {
+            let mark = format!("<!-- it in {} -->", in_review("a/b#1", review));
+            assert_eq!(mark_of(&mark, "a/b#1"), Some(("<!-- it", review)));
+            assert_eq!(mark_of(&mark, "a/b#2"), None);
+            assert!(tells_of_loss(&lost(review)));
+        }
+        assert_eq!(mark_of("<!-- it in a/b#1, review x -->", "a/b#1"), None);
+        assert!(!tells_of_loss(&lost(2).replace("its", "secret")));
     }
 
     #[test]

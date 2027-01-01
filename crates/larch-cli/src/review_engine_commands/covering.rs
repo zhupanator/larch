@@ -7,7 +7,7 @@
 use super::driving::{Ended, Out, miss, missed};
 use larch_core::review_engine::{
     call::CallId,
-    conversation::{Launched, Missed, RunsOn, SPENT},
+    conversation::{Launched, Missed, RunsOn, SPENT, Silence, TAKES_PART},
     left::Gap,
     panel::{Panel, Reviewer, Right},
     subject::Party,
@@ -78,11 +78,11 @@ pub fn cover<T: AsRef<CallId>>(
         return Err(format!("{call}: not a reviewer's own work"));
     }
     let why = if with.attempts[0] == 0 {
-        SPENT.to_owned()
+        (Silence::Out, SPENT.to_owned())
     } else {
         match attempt(call, first, with, drive)? {
-            Tried::Done(covered) => return Ok(covered),
-            Tried::Missed(why) => why,
+            Ok(covered) => return Ok(covered),
+            Err(missed) => missed,
         }
     };
     let first = record(with, call, why)?;
@@ -105,33 +105,30 @@ pub fn cover<T: AsRef<CallId>>(
     };
     with.panel.asked(&stand_in)?;
     let why = if with.takes_part.contains(&stand_in.reviewer) {
-        "it takes part in this review already".to_owned()
+        (Silence::Out, TAKES_PART.to_owned())
     } else if with.attempts[1] == 0 {
-        SPENT.to_owned()
+        (Silence::Out, SPENT.to_owned())
     } else {
         match attempt(&stand_in, second, with, drive)? {
-            Tried::Done(covered) => return Ok(covered),
-            Tried::Missed(why) => why,
+            Ok(covered) => return Ok(covered),
+            Err(missed) => missed,
         }
     };
     let second = record(with, &stand_in, why)?;
     Ok(Covered::NoReviewer(vec![first, second]))
 }
 
-fn record(with: &Cover<'_>, call: &CallId, why: String) -> Result<Missed, String> {
-    miss(with.dir, call, &why)?;
-    Ok(Missed {
-        call: call.clone(),
-        why,
-        outage: None,
-    })
+fn record(
+    with: &Cover<'_>,
+    call: &CallId,
+    (how, why): (Silence, String),
+) -> Result<Missed, String> {
+    miss(with.dir, call, (how, &why))
 }
 
-enum Tried<T> {
-    Done(Covered<T>),
-    /// It is out, so that another may take the work.
-    Missed(String),
-}
+/// How the work went, or that it gave no answer, so that another may take the work: how
+/// and why.
+type Tried<T> = Result<Covered<T>, (Silence, String)>;
 
 fn attempt<T: AsRef<CallId>>(
     call: &CallId,
@@ -139,7 +136,7 @@ fn attempt<T: AsRef<CallId>>(
     with: &Cover<'_>,
     drive: &mut Drive<'_, T>,
 ) -> Result<Tried<T>, String> {
-    let signed_out = || Tried::Done(Covered::SignedOut(call.reviewer.clone()));
+    let signed_out = || Ok(Covered::SignedOut(call.reviewer.clone()));
     Ok(match drive(call, (with.runs_on)(reviewer).as_ref())? {
         // It may be a stand-in's from before, when the reviewer is back.
         Ended::Answered(answer) => {
@@ -152,12 +149,13 @@ fn attempt<T: AsRef<CallId>>(
                 };
                 missed(with.dir, &first)
             })?;
-            Tried::Done(Covered::Answered { answer, instead_of })
+            Ok(Covered::Answered { answer, instead_of })
         }
-        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Tried::Missed(why),
+        Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Err((Silence::Out, why)),
+        Ended::Refused(why) => Err((Silence::Refused, why)),
         Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
-        Ended::Stopped => Tried::Done(Covered::Stopped),
-        Ended::NotLaunched(why) => Tried::Done(Covered::NotLaunched(why)),
-        Ended::Uncertain(open) => Tried::Done(Covered::Uncertain(open)),
+        Ended::Stopped => Ok(Covered::Stopped),
+        Ended::NotLaunched(why) => Ok(Covered::NotLaunched(why)),
+        Ended::Uncertain(open) => Ok(Covered::Uncertain(open)),
     })
 }

@@ -1,7 +1,13 @@
 //! How a job of an epic waits while its reviewers are out (#10608): by
 //! [`Waits`], with the run's clock and end, and one word to the operator.
 
-use super::{Run, binding::Pace, carrying::carried_log, epic_driver::stops, steps::log_anomaly};
+use super::{
+    Run,
+    binding::Pace,
+    carrying::carried_log,
+    epic_driver::{name_of, stops},
+    steps::log_anomaly,
+};
 use crate::review_engine_commands::outages::Waits;
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
@@ -33,6 +39,7 @@ impl Waiting<'_> {
     ) -> Result<(T, bool), String> {
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         Waits {
+            run: &name_of(self.run),
             conversations: self.conversations,
             holds: self.holds,
             now: &|| self.pace.now(),

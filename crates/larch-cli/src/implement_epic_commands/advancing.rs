@@ -589,6 +589,7 @@ fn go_on(
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?
         .filter(|had| new.as_ref().is_none_or(|new| *new == had.transfer));
     if let Some(end) = had.as_ref().and_then(|had| had.end.as_ref()) {
+        asks_operator(run, step, end)?;
         return file(step, dir, end);
     }
     if let Some(why) = holds(run, step, dir)? {
@@ -660,7 +661,16 @@ fn go_on(
     operation.kept.end = Some(end.clone());
     operation.keep()?;
     operation.note("ended")?;
+    asks_operator(run, step, &end)?;
     file(step, dir, &end)
+}
+
+/// Once `end` is kept: what of the review of `step` it asks the operator about.
+fn asks_operator(run: &Run, step: &str, end: &End) -> Result<(), String> {
+    if !protocol::keeps_owner(run.protocol()?) {
+        return Ok(());
+    }
+    super::review_first::child_panel::asked_operator(run, step, &end.handback)
 }
 
 /// Keep `made` for the operation. The same push handed over again is one of its own.

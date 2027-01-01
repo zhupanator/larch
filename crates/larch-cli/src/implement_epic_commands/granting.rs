@@ -17,12 +17,12 @@ use super::{
 use larch_core::implement_epic::{
     evidence::{Evidence, Record, Rewrite},
     grants::{
-        Grant, grant_entry, grant_refusal, hold_by, hold_ended, hold_entry, hold_head, loop_ended,
-        loop_ended_cell, split_projects,
+        Grant, grant_entry, grant_refusal, hold_by, hold_ended, loop_ended, loop_ended_cell,
+        split_projects,
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant, typed},
+    origins::{HOLD, Input, WORDS, cut_hold, parse_words, put_hold, said, take_grant, typed},
     table::project_of,
     utc_now,
 };
@@ -180,36 +180,8 @@ pub fn hold(args: &LoopHoldArgs) -> Verb {
     )?))
 }
 
-/// Whether the words of the hold of `input` are kept already: in `sent`, the
-/// rows of `words.tsv`, or in an answers file, one a start moved included.
-///
-/// # Errors
-/// Names an answers file that can't be read.
-fn hold_kept(dir: &Path, sent: &[Word], input: &str) -> Result<bool, String> {
-    if sent
-        .iter()
-        .any(|word| word.kind == "hold" && word.input == input)
-    {
-        return Ok(true);
-    }
-    let head = hold_head(input);
-    let files = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for file in files {
-        let path = file.map_err(|error| error.to_string())?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with("answers")
-            && name.ends_with(".md")
-            && read_ledger(&path)?.contains(&head)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// `loop-hold`: end every open grant of the loop with `<time> hold:
-/// <words>`. The words are kept for the session: in `answers.md` between
-/// sessions when a grant was open, else in `words.tsv`.
+/// <words>`. The words are kept for the session in `words.tsv`.
 ///
 /// The input's row in `inputs.tsv` comes first, cut short, with the grants
 /// open then. They end next, so no session reads a hold whose grants are
@@ -220,7 +192,7 @@ fn hold_kept(dir: &Path, sent: &[Word], input: &str) -> Result<bool, String> {
 /// # Errors
 /// Refuses protocol 1, words none of `inputs`, the host's operator inputs,
 /// holds, a turn that gave a hold already (#9734), an unreadable
-/// `grants.tsv`, `words.tsv` or `answers.md`, a first write that fails, or a
+/// `grants.tsv` or `words.tsv`, a first write that fails, or a
 /// lock that can't be taken; each writes nothing. A later fault says `cut
 /// short`, with which grants are ended, whether the words are kept, and to
 /// run it again.
@@ -251,14 +223,8 @@ pub fn end_all_from(
     let sent = read_ledger(&dir.join(WORDS))
         .and_then(|text| parse_words(&text))
         .map_err(unread)?;
-    let kept = retried && hold_kept(dir, &sent, &input.id).map_err(unread)?;
+    let kept = (sent.iter()).any(|word| word.kind == HOLD && word.input == input.id);
     let listed = begun.unwrap_or_else(|| grants.open_ids());
-    let path = dir.join("answers.md");
-    let answers = if !kept && !listed.is_empty() && !mid_session(dir).map_err(unread)? {
-        Some(read_ledger(&path).map_err(unread)?)
-    } else {
-        None
-    };
     if !retried {
         put_hold(&mut taken, input, Some(&listed));
         write_inputs(dir, &taken).map_err(refused)?;
@@ -281,14 +247,8 @@ pub fn end_all_from(
         format!("ended: {}", listed.join(", "))
     };
     if !kept {
-        answers
-            .map_or_else(
-                || add_word(dir, "hold", &input.id, words).map(|_| ()),
-                |answers| {
-                    let entry = hold_entry(&input.id, words);
-                    write_atomic(&path, &format!("{answers}{entry}"))
-                },
-            )
+        // It stops each merge until a session has read it (#10708).
+        add_word(dir, HOLD, &input.id, words)
             .map_err(|why| cut(why, &format!("{state}; the words are not kept")))?;
     }
     put_hold(&mut taken, input, None);

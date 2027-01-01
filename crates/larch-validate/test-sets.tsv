@@ -642,6 +642,12 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugg
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::debugged::debugged_tests::a_bug_that_cannot_be_told_is_in_the_hand_back_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::decided::decided_tests::an_epic_that_decides_often_closes_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::decided::decided_tests::an_epic_that_decides_often_closes_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::a_question_during_a_landing_stops_it_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::a_question_during_a_landing_stops_it_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::the_operators_hold_stops_a_landing_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::the_operators_hold_stops_a_landing_on_gitlab	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::the_operators_hold_stops_a_lift_on_github	github	a whole epic from its first child to its closing
+larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::held::held_tests::the_operators_hold_stops_a_lift_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_github	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_clean_epic_closes_on_gitlab	github	a whole epic from its first child to its closing
 larch-cli/larch_cli	implement_epic_commands::tests::whole_epic::whole_epic_tests::a_defect_found_again_is_repaired_anew_on_github	github	a whole epic from its first child to its closing

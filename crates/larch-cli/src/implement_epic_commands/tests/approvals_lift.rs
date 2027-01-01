@@ -126,6 +126,7 @@ mod approvals_lift_tests {
             head: &head,
             authorization,
             still_authorized: still,
+            may_send: &|| Ok(()),
             merge: &merge,
             settings: &settings,
         }))

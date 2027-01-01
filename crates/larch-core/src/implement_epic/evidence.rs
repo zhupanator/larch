@@ -424,6 +424,13 @@ impl Evidence<Answered> {
             .map(|index| self.checked(index))
     }
 
+    /// Whether the newest answer about `pr` is a hold that no settle has used yet.
+    #[must_use]
+    pub fn is_held(&self, pr: &str) -> bool {
+        let last = self.rows().iter().rfind(|row| row.pr == pr);
+        last.is_some_and(|row| row.grant == "hold" && row.open())
+    }
+
     /// Whether an answer has this ref, and this wording or one the epic shows
     /// so, whichever asking it was to.
     #[must_use]

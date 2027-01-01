@@ -34,6 +34,7 @@ use crate::{
         work::usage_rows,
     },
 };
+use larch_adapters::remove_file_if_present;
 use larch_core::{
     HeldFile, RegistryEntry, entry_epic_verb,
     implement_epic::{
@@ -245,14 +246,16 @@ fn job_number(name: &str, round: u32) -> Option<u32> {
 }
 
 /// The newest job of round `round` that [`start`] put on record and that left files,
-/// and the number of the next. An owner's own job may have such a name too, and only
-/// takes its number (#10646).
+/// and the number of the next. An owner's own job may have such a name too, even that
+/// of an ended one, and only takes its number (#10646).
 pub(super) fn newest_job(dir: &Path, round: u32) -> Result<(Option<u32>, u32), String> {
     let files = job_files(dir)?;
     let names = files.iter().filter_map(|name| name.split('.').next());
     let taken: Vec<u32> = names.filter_map(|name| job_number(name, round)).collect();
+    let own = job_number(&own_job(dir), round);
     let record = read_optional_file(&dir.join(STARTED))?;
-    let newest = job_number(record.trim_end(), round).filter(|number| taken.contains(number));
+    let newest = job_number(record.trim_end(), round)
+        .filter(|number| taken.contains(number) && Some(*number) != own);
     let next = taken.iter().max().map_or(1, |number| number + 1);
     Ok((newest, next))
 }
@@ -314,7 +317,9 @@ pub(super) fn go_on_with(args: &ReviewFirstArgs, waits: &mut [String]) -> Result
     Ok(())
 }
 
-/// Start a job of the review, its name on record: its `STARTED` line.
+/// Start a job of the review, its name on record first, so that no end of one is lost:
+/// its `STARTED` line. A look that starts none ([`Effects::start`] gives no line) leaves
+/// the record as it was.
 ///
 /// # Errors
 /// It could not be started or put on record.
@@ -323,8 +328,16 @@ pub(super) fn start(
     effects: &Effects<'_>,
     (job, words, budget): (&str, &[String], u32),
 ) -> Result<String, String> {
-    let line = (effects.start)(dir, job, words, budget)?;
+    let before = read_optional_file(&dir.join(STARTED))?;
     write_durable(dir, STARTED, format!("{job}\n").as_bytes(), None)?;
+    let line = (effects.start)(dir, job, words, budget)?;
+    if line.is_empty() {
+        if before.is_empty() {
+            remove_file_if_present(&dir.join(STARTED))?;
+        } else {
+            write_durable(dir, STARTED, before.as_bytes(), None)?;
+        }
+    }
     Ok(line.trim_end().to_owned())
 }
 

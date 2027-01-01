@@ -334,6 +334,12 @@ mod review_first_tests {
         let again = replayed(&call(&args, &effects));
         assert_eq!((&again.prs, &again.add), (&given, &args.add));
         assert_eq!(round(&call(&again, &NO_JOB)), 1);
+        // A record that can't be read is not taken for none.
+        let damaged = dir(&world).join("inputs-1.md");
+        let record = fs::read_to_string(&damaged).expect("record");
+        fs::write(&damaged, "").expect("damage");
+        review_first_at(&args, root().to_str(), &effects).expect_err("a damaged record");
+        fs::write(&damaged, record).expect("repair");
         // The round knows them now.
         assert_eq!(replayed(&call(&args, &effects)).prs, [""; 0]);
     }

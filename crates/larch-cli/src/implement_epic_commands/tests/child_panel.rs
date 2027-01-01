@@ -794,6 +794,30 @@ pub mod child_panel_tests {
         assert!(has(&told, "ended first-1-2 -"), "{:?}", told.lines);
     }
 
+    /// The end of a job is told though the call that started it was cut off, and a call
+    /// in a job that took an ended one's name doesn't tell itself (#10654).
+    #[test]
+    fn a_job_is_told_by_who_started_it() {
+        let child = Child::new();
+        let dir = child.step_dir();
+        let effects = Effects {
+            start: &|_, job, _, _| {
+                write(&dir, &format!("bgjob/{job}.stdout.log"), "");
+                Err("cut off".to_owned())
+            },
+            ..NO_JOB
+        };
+        review_first_at(&child.args(), Some("/larch"), &effects).expect_err("cut off");
+        set_test_var(ENV_JOB, &dir.join("first-1-1").display().to_string());
+        let starts = child.first();
+        assert!(has(&starts, "STARTED first-1-2"), "{:?}", starts.lines);
+
+        fs::write(dir.join(STARTED), "first-1-1\n").expect("record");
+        set_test_var(ENV_JOB, "");
+        let told = child.first();
+        assert!(has(&told, "ended first-1-1 -"), "{:?}", told.lines);
+    }
+
     /// A PR from a fork is its clone's, and no branch of the same name in the
     /// project that it goes to.
     #[test]

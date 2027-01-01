@@ -1872,6 +1872,19 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.after(&["--done", "a:chore-2"]), "start b.1");
     }
 
+    /// A step may be called as the action begins that hands over a bug of larch (#10663).
+    #[test]
+    fn a_step_called_notice_has_its_answers() {
+        let host = Host::new(ForgeKind::GitHub, &[("notice", ""), ("b", "notice")]);
+        host.row("notice", |step| step.kind = StepKind::Chore);
+        let host = host.begun();
+        assert_eq!(host.next(), "wait -");
+        host.end_job("notice:chore-1", 0);
+        assert_eq!(host.next(), "judge notice:chore-1");
+        host.finish("notice");
+        assert_eq!(host.after(&["--done", "notice:chore-1"]), "start b.1");
+    }
+
     /// Nothing starts before the continuation was read, not only asked for.
     #[test]
     fn a_continuation_that_was_not_read_is_asked_for_again() {

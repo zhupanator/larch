@@ -74,6 +74,7 @@ mod lifts_landing;
 mod limited_run;
 mod loop_driver;
 mod loop_ledger;
+mod lost_private;
 mod machine_places;
 mod merge_in;
 mod merge_target;

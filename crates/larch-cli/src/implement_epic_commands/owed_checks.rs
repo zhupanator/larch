@@ -144,7 +144,9 @@ impl Drop for Hold {
 
 impl<'a> Place<'a> {
     fn of(run: &Run, project: &'a str, commit: &'a str) -> Self {
-        let name = hex_lower(&Sha256::digest(project.as_bytes()));
+        // Projects that share these digits share the file, which costs a check made again.
+        let mut name = hex_lower(&Sha256::digest(project.as_bytes()));
+        name.truncate(8);
         let name = format!("{}-{name}.json", commit.to_ascii_lowercase());
         Self {
             file: checks_dir(run).join(name),

@@ -24,6 +24,7 @@ mod owed_checks_tests {
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::FakeChange;
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -663,10 +664,12 @@ mod owed_checks_tests {
                 for (project, number, head, commit) in merges {
                     let pr = format!("{project}{}{number}", n.change);
                     forge.add_change(&pr, "b", &sha(head));
-                    let mut state = forge.state();
-                    let change = state.changes.get_mut(&pr).expect("change");
-                    change.state = ChangeState::Merged;
-                    change.merge_commit = (number == 7).then(|| sha(commit));
+                    let merge_commit = (number == 7).then(|| sha(commit));
+                    let change = |change: &mut FakeChange| {
+                        change.state = ChangeState::Merged;
+                        change.merge_commit = merge_commit;
+                    };
+                    forge.state().changes.entry(pr).and_modify(change);
                 }
                 let step = || {
                     let forge = fixture.looped.world.dyn_forge();

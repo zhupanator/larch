@@ -345,6 +345,23 @@ mod settling_merged_tests {
         }
     }
 
+    /// What its owner left says nothing of the check of the merge (#10465).
+    #[test]
+    fn what_its_owner_left_ends_no_check() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        for dir in [&fixture.run.dir, &fixture.looped.dir()] {
+            fs::write(dir.join("protocol"), "3\n").expect("protocol 3");
+        }
+        let at = format!("{} {}", fixture.app, sha('9'));
+        let left = format!("the docs ; post-merge unknown {at} checked\n");
+        fixture.file("rest.md", &left);
+        lines(fixture.settle());
+        let note = fixture.row("s1").note;
+        assert!(note.contains(&format!("post-merge owed {at}")), "{note}");
+        assert!(!note.contains("post-merge unknown"), "{note}");
+    }
+
     /// #10625: what the owner left of the issue keeps it open and is given to a step,
     /// once, and what they took back does not.
     #[test]

@@ -110,7 +110,7 @@ struct Read {
     /// What the step's files showed.
     reading: LastReading,
     /// The project and merge commit of each PR.
-    merged: Vec<(String, String)>,
+    landed: Vec<(String, String)>,
     /// The comments the fetch skipped, one line each.
     skipped: Vec<String>,
 }
@@ -169,16 +169,13 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
         ));
     };
     let reading = reviewing::last_reading(run, step)?;
-    let (mut merges, mut merged) = (Vec::new(), Vec::new());
+    let (mut merges, mut landed) = (Vec::new(), Vec::new());
     for (at, change) in changes.iter().enumerate() {
         let read = reading.heads[at].as_deref();
         let whole = reading.bases[at].as_deref().zip(read);
         let unread = unread(forge, change, whole).await?;
         merges.push(Merge::new(&change.reference, &change.head, read, &unread));
-        merged.push(merged_as(
-            &change.reference,
-            change.merge_commit.as_deref(),
-        )?);
+        landed.push(merged_as(change)?);
     }
     let mut facts = Facts {
         issue,
@@ -192,7 +189,7 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
     Ok(Read {
         facts,
         reading,
-        merged,
+        landed,
         skipped,
     })
 }
@@ -340,10 +337,12 @@ fn answered(
             }
             let op = Op::SettleMerged(read.facts.accepted(reference, answer.is_none()));
             apply(&mut table, &mut lists, name, &op)?;
-            for (project, commit) in &read.merged {
-                let step = table.get_mut(name)?;
-                step.note = owed_check::owe(&step.note, project, commit);
+            let ended = table.get_mut(name)?;
+            for (project, commit) in &read.landed {
+                ended.note = owed_check::owe(&ended.note, project, commit);
             }
+            // The write below takes the note as it is, with the owner's words in it.
+            ended.note = owed_check::kept(&step.note, &ended.note);
         } else {
             add(&mut lists.finished, name);
             remove(&mut lists.running, name);

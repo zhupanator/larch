@@ -1519,6 +1519,41 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
+    /// The same before the session has a run: it gets none, and one that was being made
+    /// meanwhile is cancelled too (#10465).
+    #[test]
+    fn a_session_cancelled_before_its_run_gets_none() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let started = looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("1"));
+        let started = started.expect("loop-start");
+        let (id, limit) = (value(&started, "id"), value(&started, "limit"));
+        let down = |_: &str| Err(ledger::Unread::Failed("the forge is down".to_owned()));
+        let end = |cancel, epic: ledger::EpicNow<'_>| {
+            ledger::conclude(&looped.dir(), epic, &Pace::fake(0), None, cancel, None)
+        };
+        end(true, &down).expect_err("no resume line");
+        let refused = start_run(&StartRunArgs {
+            scratch: looped.scratch(),
+            epic: looped.epic.to_owned(),
+            session: 1,
+            protocol: 2,
+            transcript: Some(looped.transcript.clone()),
+            session_id: Some(id.to_owned()),
+            loop_dir: Some(looped.dir()),
+            limit: Some(limit.to_owned()),
+        });
+        assert!(refused.is_err(), "a run of a cancelled session");
+        // One that `start-run` began before.
+        let record = looped.dir().join("cancelled");
+        let kept = fs::read_to_string(&record).expect("the record");
+        fs::remove_file(&record).expect("not yet");
+        let (run, _) = looped.run_limited(1, id, Some(limit));
+        fs::write(&record, kept).expect("the record");
+        assert_eq!(ledger::is_cancelled(&Run { dir: run }), Ok(true));
+        let (ended, _) = end(false, &ledger::read_epic).expect("loop-end");
+        assert!(ended[0].starts_with("stop\tcancelled\t"), "{ended:?}");
+    }
+
     /// A repository that moved never keeps a session open: its verdict is
     /// recorded, the loop stops with the new place and the command to go on,
     /// no question is asked, and a `done` whose epic is unread is no `done`

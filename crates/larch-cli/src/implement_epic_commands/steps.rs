@@ -23,7 +23,7 @@ use super::{
 use larch_core::implement_epic::{
     already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
     elsewhere, ended_by_word,
-    forge::{ChangeState, Parent, RunForge},
+    forge::{ChangeRequest, ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
         Verdict, WorkerClaim, check_worker as check_counts,
@@ -401,15 +401,16 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     Ok(Outcome::ok(lines))
 }
 
-/// The project of the merged `pr`, and its merge `commit`, which owes a check (#9792).
+/// The project of the merged `change`, and its merge commit, which owes a check (#9792).
 ///
 /// # Errors
 /// Refuses a merge whose full commit the forge doesn't name yet.
-pub(super) fn merged_as(pr: &str, commit: Option<&str>) -> Result<(String, String), String> {
-    let commit = commit.filter(|sha| is_full_sha(sha));
+pub(super) fn merged_as(change: &ChangeRequest) -> Result<(String, String), String> {
+    let pr = change.reference.as_str();
+    let commit = change.merge_commit.clone().filter(|sha| is_full_sha(sha));
     let commit =
         commit.ok_or_else(|| format!("the forge names no full merge commit of {pr} yet"))?;
-    Ok((project_of(pr).unwrap_or(pr).to_owned(), commit.to_owned()))
+    Ok((project_of(pr).unwrap_or(pr).to_owned(), commit))
 }
 
 /// Refuse `step merged`, and `step close` of an agreed step, unless the forge
@@ -443,7 +444,7 @@ async fn merged_now(
                 elsewhere::merged_at(pr, &change.head, agreed)
             ));
         }
-        merged.push(merged_as(pr, change.merge_commit.as_deref())?);
+        merged.push(merged_as(&change)?);
     }
     Ok(merged)
 }

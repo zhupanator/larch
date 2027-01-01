@@ -3,17 +3,19 @@
 #[cfg(test)]
 pub mod child_panel_tests {
     use super::super::{
+        left_jobs::left_jobs_tests::{leave_verb, processes},
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         whole_run::panel::{Call, FakePanel},
     };
+    use crate::bgjob_commands::ENV_JOB;
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
-        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_processes, set_test_var},
         programs::set_test_programs,
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
-            dispatch::{Effects, LiveJob, NO_JOB},
+            dispatch::{EFFECTS, Effects, LiveJob, NO_JOB},
             review_first_at,
         },
     };
@@ -609,6 +611,40 @@ pub mod child_panel_tests {
         // The copy of the commits is one of the step's clones, and no record.
         assert!(!child.step_dir().join("review-1/commits").exists());
         assert!(child.step_dir().join("clones/review-commits-1").is_dir());
+    }
+
+    /// An owner may run the command as a background job of its own, which is then one of
+    /// the step's live jobs (#10646). Another such job is still waited for.
+    #[test]
+    fn a_call_in_a_job_waits_for_another_and_never_for_itself() {
+        let child = Child::new();
+        let (dir, registry) = (child.step_dir(), child.looped.world.scratch().join("jobs"));
+        fs::create_dir_all(&registry).expect("registry");
+        let root = registry.display().to_string();
+        set_test_var(larch_core::ENV_BGJOB_REGISTRY_ROOT, &root);
+        let leave = |job: &str| leave_verb(&dir, &registry, job, "review-first");
+        let (other, _own) = (leave("review-first-1"), leave("review-first-2"));
+        let own = fs::canonicalize(&dir).expect("dir").join("review-first-2");
+        set_test_var(ENV_JOB, &own.display().to_string());
+
+        let jobs = processes();
+        let first = || {
+            // The jobs run in the fake processes alone, and the step's locks don't.
+            set_test_processes(Some(jobs.clone()));
+            let live = (EFFECTS.live)(&dir).expect("the step's jobs");
+            set_test_processes(None);
+            child.first_by(&child.args(), &live).expect("review-first")
+        };
+        let waits = first();
+        assert!(has(&waits, "wait review-first-1\t"), "{:?}", waits.lines);
+        let itself = |line: &String| line.contains("review-first-2");
+        assert!(!waits.lines.iter().any(itself), "{:?}", waits.lines);
+        assert!(child.jobs.borrow().is_empty());
+
+        drop(other);
+        let starts = first();
+        assert!(has(&starts, "STARTED first-1-1"), "{:?}", starts.lines);
+        assert!(!starts.lines.iter().any(itself), "{:?}", starts.lines);
     }
 
     /// A PR from a fork is its clone's, and no branch of the same name in the

@@ -11,7 +11,7 @@
 
 use super::{OWNED, Outcome, ReviewFirstArgs, Run, Verb, brief, no_panel, not_lacking};
 use crate::{
-    bgjob_commands::{entries_left_under, start_output},
+    bgjob_commands::{ENV_JOB, entries_left_under, is_job, start_output},
     implement_epic_commands::{
         CloneArgs, ReviewPanelArgs, all_file_names,
         binding::with_forge,
@@ -75,7 +75,7 @@ type Start<'a> = &'a dyn Fn(&Path, &str, &[String], u32) -> Result<String, Strin
 pub struct Effects<'a> {
     /// Start the job `name` with the command's words: its `STARTED` line.
     pub start: Start<'a>,
-    /// The step's jobs that may still run.
+    /// The step's jobs that may still run, without the one that the call is in.
     pub live: &'a dyn Fn(&Path) -> Result<Vec<LiveJob>, String>,
     pub clone: &'a dyn Fn(&CloneArgs) -> Verb,
     /// Run the panel, calling none of the reviewers named.
@@ -155,7 +155,11 @@ pub(in crate::implement_epic_commands) fn start_step_job(
 
 fn live_jobs(dir: &Path) -> Result<Vec<LiveJob>, String> {
     let (jobs, unread) = entries_left_under(dir, &bindings::bgjob_registry_root());
-    let live = jobs.into_iter().map(|entry| LiveJob {
+    // A call that waited for the job it runs in would wait for itself (#10646).
+    let own = bindings::env_os(ENV_JOB).map(PathBuf::from);
+    let others =
+        (jobs.into_iter()).filter(|entry| own.as_ref().is_none_or(|own| !is_job(entry, own)));
+    let live = others.map(|entry| LiveJob {
         verb: entry_epic_verb(&entry).map(str::to_owned),
         name: entry.step,
     });

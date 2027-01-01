@@ -2789,7 +2789,12 @@ fn left_under(tmpdir: &Path, registry_root: &Path) -> RegisteredJobs {
 
 /// Whether this process runs in the job of `entry`.
 pub fn is_own_job(entry: &RegistryEntry) -> bool {
-    env::var_os(ENV_JOB).is_some_and(|job| Path::new(&job) == entry.tmpdir.join(&entry.step))
+    env::var_os(ENV_JOB).is_some_and(|job| is_job(entry, Path::new(&job)))
+}
+
+/// Whether `entry` is the job that [`ENV_JOB`] names as `job`.
+pub fn is_job(entry: &RegistryEntry, job: &Path) -> bool {
+    job == entry.tmpdir.join(&entry.step)
 }
 
 /// Each job left under `tmpdir`, by its bgjob step and pid, and why there may

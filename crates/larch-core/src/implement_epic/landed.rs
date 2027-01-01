@@ -789,6 +789,17 @@ impl Landed {
         self.landings.iter().find(|landing| landing.pr == pr)
     }
 
+    /// The landing that brought `pr` onto the epic's target: its own, or that of the PR
+    /// that it came in with.
+    #[must_use]
+    pub fn outermost(&self, pr: &str) -> Option<&Landing> {
+        let mut landing = self.get(pr)?;
+        while let Some(outer) = &landing.within {
+            landing = self.get(outer)?;
+        }
+        Some(landing)
+    }
+
     #[must_use]
     pub fn target(&self, project: &str, branch: &str) -> Option<&Target> {
         self.targets

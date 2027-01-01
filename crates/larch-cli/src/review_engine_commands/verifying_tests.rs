@@ -179,6 +179,7 @@ pub mod review_engine_verifying_tests {
                 owed: vec![Owed {
                     finding: "a/app C1-R1-F1".parse().expect("a name"),
                     step: "s2".to_owned(),
+                    disputed: None,
                 }],
                 prs: Vec::new(),
                 left: Vec::new(),

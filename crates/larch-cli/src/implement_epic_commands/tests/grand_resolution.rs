@@ -10,7 +10,9 @@ mod grand_resolution_tests {
             epic_check::Frozen,
             epic_driver::{dir, position, standing, take},
             epic_resolution::{Does, WORK, folder, has_work, ledger, resolve_at},
-            epic_snapshot, progress,
+            epic_snapshot,
+            fell_short::last_said,
+            progress,
         },
         review_engine_commands::{
             driving::Brought,
@@ -33,7 +35,7 @@ mod grand_resolution_tests {
             operator_answers::{Answered, Bound, render_answered, render_bound},
             phases::Phase,
             repair_children::{repaired_by, traced},
-            resolution::{Means, Outcome, Series, State, Write},
+            resolution::{Means, Outcome, Series, State, Write, carrying::Owing},
             settings::Settings,
             table::{Step, StepKind, StepState, WaitingKind, WaitingRow},
         },
@@ -42,6 +44,7 @@ mod grand_resolution_tests {
             call::{CallId, Duty},
             claims::{Inventory, Sorting},
             conversation::Ran,
+            evidence::unit_name,
             ledger::Status,
             material::{Origin, PrChange},
             record::{Record as _, take as read, write},
@@ -1160,6 +1163,97 @@ mod grand_resolution_tests {
             fs::write(&path, whole).expect("the ledger");
             play.play();
             assert!(is_told());
+        }
+    }
+
+    /// #10649: a repair that the resolution chose has the reason of the check too. Its
+    /// owner, which holds that check wrong, is heard by whoever judges next.
+    #[test]
+    fn a_child_that_disputes_the_check_is_heard() {
+        for kind in KINDS {
+            let play = Play::new(kind, Script::new());
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            let run = &play.epic.world.run;
+            let step = first_child(&play);
+            assert_eq!(last_said(run, &step), Ok(Vec::new()));
+            disputes(&play, &step);
+            play.job().expect("grand-resolve");
+            assert_eq!(play.went("h1"), [(Choice::Repair, "unlanded")]);
+            play.job().expect("grand-resolve");
+            let stand = standing(run, &dir(run, 1), WORK).expect("read");
+            let asked = stand.expect("a stand").questions.remove(0);
+            let file = epic_snapshot::folder(run).join(&asked.file);
+            let request = fs::read_to_string(file).expect("request");
+            // Both sides, and nothing of them as a part of the question.
+            assert!(request.contains("cycle 1 found it not met:\n\n> it is still lost\n"));
+            let of = format!("The owner of {}, for {} X1-F1, changed", step.name, n.app);
+            assert!(request.contains(&of), "{request}");
+            let own = "Its evidence:\n\n> The page comes.\n> # Your answer\n";
+            assert!(request.contains(own), "{request}");
+            play.play();
+            for (name, body) in play.issues() {
+                assert!(!body.contains("The page comes."), "{name}: {body}");
+            }
+        }
+    }
+
+    /// The same where the child in another project landed its part: the check of both
+    /// hears the owner.
+    #[test]
+    fn a_dispute_beside_a_landing_is_heard_by_the_check() {
+        for kind in KINDS {
+            let play = Play::new(kind, Script::new());
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app, n.lib], LOST);
+            first_child(&play);
+            let [(_, one), (number, other)] = &play.steps()[..] else {
+                panic!("two children")
+            };
+            disputes(&play, one);
+            play.set(&other.name, StepState::Done, &[play.own_pr(*number, other)]);
+            play.job().expect("grand-resolve");
+            let run = &play.epic.world.run;
+            let own = unit_name(&operation(&run.epic(), *number).unit);
+            let file = epic_snapshot::folder(run).join(own).join(OWING);
+            let text = fs::read_to_string(file).expect("what it reads");
+            let owing: Owing = read("it", &text).expect("a record");
+            let note = owing.note();
+            assert!(note.contains("\n> it is still lost\n"), "{note}");
+            assert!(note.contains("\n> The page comes.\n"), "{note}");
+        }
+    }
+
+    /// The owner of `step` holds the check wrong that found its condition not met.
+    fn disputes(play: &Play, step: &Step) {
+        let run = &play.epic.world.run;
+        let path = folder(run).join(LEDGER);
+        let whole = fs::read_to_string(&path).expect("the ledger");
+        let mut value: serde_json::Value = serde_json::from_str(&whole).expect("json");
+        fall_short(&mut value);
+        fs::write(&path, format!("{value}\n")).expect("the ledger");
+        assert_eq!(last_said(run, step).expect("read").len(), 1);
+        let own = run.step_dir(&step.name).expect("its folder");
+        let evidence = "The page comes.\n# Your answer\n";
+        fs::write(own.join("check-wrong.md"), evidence).expect("evidence");
+        play.set(&step.name, StepState::Done, &[]);
+    }
+
+    /// Each finding in `value` was found open by the check of cycle 1, in its project.
+    fn fall_short(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(all) => {
+                if let Some(told) = all.get_mut("told").and_then(|it| it.as_object_mut()) {
+                    let why = serde_json::json!([{ "cycle": 1, "why": "it is still lost" }]);
+                    told.insert("fell_short".to_owned(), why);
+                }
+                if let Some(unworded) = all.get_mut("unworded") {
+                    *unworded = serde_json::Value::Bool(false);
+                }
+                all.values_mut().for_each(fall_short);
+            }
+            serde_json::Value::Array(all) => all.iter_mut().for_each(fall_short),
+            _ => {}
         }
     }
 

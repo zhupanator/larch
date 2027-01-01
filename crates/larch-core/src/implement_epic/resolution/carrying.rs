@@ -9,6 +9,7 @@ use crate::{
             Confirmed, cause, is_shown, landed_as, left_due, left_harms, note_left, told,
         },
         epic_snapshot::Carried,
+        fell_short::FellShort,
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Repair, Told, operation},
         sorting::record::is_private,
@@ -86,6 +87,26 @@ impl Operation {
             });
             let private = own.any(|it| it.finding.private) || is_private(&texts, []);
             all.push((one.project.clone(), private));
+        }
+        all
+    }
+
+    /// What the checks said that found the targets in `project` still open, for the child
+    /// that changes something there.
+    #[must_use]
+    pub fn fell_short(&self, project: &str) -> Vec<FellShort> {
+        let mut all: Vec<FellShort> = Vec::new();
+        // A note in the docs meets no condition.
+        if self.choice == Choice::Document {
+            return all;
+        }
+        let own = self.targets.iter().filter(|it| it.project == project);
+        let own = own.filter(|it| !it.unworded);
+        let told = own.filter_map(|it| it.finding.told.as_ref());
+        for one in told.flat_map(|it| &it.fell_short) {
+            if !all.contains(one) {
+                all.push(one.clone());
+            }
         }
         all
     }
@@ -188,6 +209,7 @@ impl Operation {
                     repair: Repair::Agreed {
                         text: part.what.clone(),
                     },
+                    fell_short: self.fell_short(part.project),
                 })),
             };
             let is_own = |it: &&Revision| project_in(&it.of).as_deref() == Some(part.project);
@@ -379,6 +401,9 @@ pub struct Owing {
     /// The title and description of each of `prs`, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
+    /// What those of its children say that changed nothing and hold a check wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disputed: Vec<String>,
 }
 
 impl Record for Owing {
@@ -469,6 +494,9 @@ impl Owing {
                 "\nThese PRs landed for other harms, and each has a check of its own: {}. Raise no defect that one of them alone brought. The history of each tree in `trees/` tells their changes apart.",
                 self.beside.join(", ")
             );
+        }
+        for one in &self.disputed {
+            let _ = writeln!(text, "\n{one}");
         }
         note_left(&self.left, &mut text);
         text
@@ -614,6 +642,7 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
                 repair: Repair::Open {
                     why: "no repair was settled".to_owned(),
                 },
+                fell_short: Vec::new(),
             })),
         },
     });

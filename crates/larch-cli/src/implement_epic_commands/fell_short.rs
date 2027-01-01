@@ -1,0 +1,156 @@
+//! What may end a repair child without a change of its own, where a check found its
+//! finding still open after the last repair (#10649).
+//!
+//! A PR that had landed before that check is what the check found insufficient. So it
+//! ends no such child. An owner that holds that the check is wrong says so with its
+//! evidence, and the next check judges the condition with both sides' words.
+
+use super::{
+    Run,
+    binding::with_forge,
+    epic_check::{FROZEN, had_landed},
+    epic_resolution::ledger,
+    epic_snapshot::{folder, with_records},
+    read_optional_file,
+    recovering::earlier_dirs,
+};
+use larch_core::{
+    implement_epic::{
+        already_done,
+        fell_short::{CHECK_WRONG, EVIDENCE, FellShort},
+        forge::{ChangeRequest, ChangeState, RunForge},
+        going_on::check_place,
+        grand_review::{Reference, named},
+        handback::{Verdict, v2::parse_owner_v2},
+        landed::merged_prs,
+        repair_children::repaired_by,
+        table::{Step, StepState},
+    },
+    review_engine::evidence::unit_name,
+};
+
+/// What is to have ended a step without a change of its own.
+#[derive(Clone, Copy)]
+pub(super) enum By<'a> {
+    /// This PR, which merged.
+    Change(&'a ChangeRequest),
+    /// Nothing that had to change, for this reason.
+    Words(&'a str),
+}
+
+/// What the last check said that found open what `step` repairs, by the review's records
+/// and the resolution's ledger.
+pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String> {
+    let (remedied, found): (Vec<Reference>, Vec<Reference>) =
+        (repaired_by(step).into_iter()).partition(Reference::is_remedied);
+    let mut all: Vec<FellShort> = if found.is_empty() {
+        Vec::new()
+    } else {
+        with_records(run, |records| {
+            let read = records.read()?;
+            let told = found
+                .iter()
+                .filter_map(|it| named(&read.findings, it)?.told.as_ref());
+            Ok(told.flat_map(|it| it.fell_short.clone()).collect())
+        })?
+    };
+    if !remedied.is_empty() {
+        let state = ledger(run)?.state()?;
+        for one in state.series.iter().flatten().flat_map(|it| &it.operations) {
+            let own = remedied.iter().filter(|it| it.round == one.number);
+            all.extend(own.flat_map(|it| one.fell_short(&it.project)));
+        }
+    }
+    let last = all.iter().map(|it| it.cycle).max();
+    all.retain(|it| Some(it.cycle) == last);
+    Ok(all)
+}
+
+/// Why `step` isn't done `by` that, in words for its owner. `None` where it may be.
+///
+/// # Errors
+/// A record, a branch or a commit that can't be read: nobody knows.
+pub(super) async fn refusal(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    by: By<'_>,
+) -> Result<Option<String>, String> {
+    // Made again, it only finishes what failed.
+    if step.state == StepState::Done {
+        return Ok(None);
+    }
+    let Some(cycle) = last_said(run, step)?.first().map(|it| it.cycle) else {
+        return Ok(None);
+    };
+    let file = run.step_dir(&step.name)?.join(EVIDENCE);
+    let found = match by {
+        By::Words(CHECK_WRONG) => {
+            if !read_optional_file(&file)?.trim().is_empty() {
+                return Ok(None);
+            }
+            format!("{CHECK_WRONG}: {} has no evidence", file.display())
+        }
+        By::Words(_) => "no PR is named".to_owned(),
+        By::Change(change) => {
+            let place = check_place(&run.epic(), cycle);
+            let frozen = folder(run).join(unit_name(&place.unit)).join(FROZEN);
+            match had_landed(forge, run, &frozen, change).await? {
+                Some(false) => return Ok(None),
+                Some(true) => format!("{} had landed before that check", change.reference),
+                None => format!("that check read no branch of {}", change.reference),
+            }
+        }
+    };
+    Ok(Some(format!(
+        "{found}: the check of the repairs of cycle {cycle} found this still open, and the issue or its private file says why. Repair what it names. Where that check is wrong, write your evidence to {} and hand back `done_by: {CHECK_WRONG}`",
+        file.display()
+    )))
+}
+
+/// Tell the owner of `step` in its own turn why its hand-back `text` will be refused.
+/// What can't be read now is left to the record, which looks again.
+///
+/// # Errors
+/// As [`refusal`] says.
+pub(super) fn tell_owner(run: &Run, step: &Step, text: &str) -> Result<(), String> {
+    let Ok(handback) = parse_owner_v2(text, &step.name) else {
+        return Ok(());
+    };
+    if handback.owner.verdict != Verdict::AlreadyDone || repaired_by(step).is_empty() {
+        return Ok(());
+    }
+    let why = with_forge(&run.epic(), async |forge, _| {
+        let change = match &handback.owner.done_by {
+            Some(pr) => Some(forge.read_change(pr).await.map_err(|it| it.to_string())?),
+            None => None,
+        };
+        let by = match &change {
+            Some(change) if change.state != ChangeState::Merged => return Ok(None),
+            Some(change) => By::Change(change),
+            None => By::Words(handback.done_why.as_deref().unwrap_or_default()),
+        };
+        refusal(forge, run, step, by).await
+    });
+    why.ok().flatten().map_or(Ok(()), Err)
+}
+
+/// The evidence of the owner of `step`, which changed nothing since it holds that the
+/// last check is wrong.
+///
+/// # Errors
+/// A file or the loop's runs can't be read.
+pub(super) fn disputed(run: &Run, step: &Step) -> Result<Option<String>, String> {
+    if merged_prs(step).next().is_some() || already_done::of(&step.note).is_some() {
+        return Ok(None);
+    }
+    let mut dirs = earlier_dirs(run, &step.name)?;
+    dirs.push(run.dir.join("steps").join(&step.name));
+    for dir in dirs.iter().rev() {
+        let text = read_optional_file(&dir.join(EVIDENCE))?;
+        if !text.trim().is_empty() {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}

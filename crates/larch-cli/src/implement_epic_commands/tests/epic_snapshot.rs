@@ -4,14 +4,14 @@
 pub(super) mod epic_snapshot_tests {
     use super::super::{landed::landed_tests::Epic, names};
     use crate::implement_epic_commands::{
-        epic_snapshot::{self, folder},
+        epic_snapshot::{self, and_left, folder},
         programs::set_test_programs,
     };
     use crate::review_engine_commands::grand::judged_map;
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
-                Role, Snapshot,
+                Carried, Handed, Role, Snapshot,
                 map::{Answer, Interface, Judged, Kind, Map},
                 place, renamed, tree_name,
             },
@@ -742,5 +742,20 @@ pub(super) mod epic_snapshot_tests {
         assert_eq!(head(&second).start, head(&first).head);
         let map = review.judge(2, none());
         assert_eq!(map.areas[0].interfaces, ["letters"]);
+    }
+
+    /// An item that nobody could examine comes back by its own name, also when the
+    /// review that left it is read again.
+    #[test]
+    fn an_item_that_is_read_again_is_there_once() {
+        let item = |id: &str| Carried {
+            id: ItemId::new(id).expect("an item"),
+            step: None,
+            what: Handed::Named(id.to_owned()),
+            demands: None,
+        };
+        let mut all = vec![item("s1.gap.1")];
+        and_left(&mut all, &[item("s1.gap.1"), item("cycle-1.open.1a-1")]);
+        assert_eq!(all, [item("s1.gap.1"), item("cycle-1.open.1a-1")]);
     }
 }

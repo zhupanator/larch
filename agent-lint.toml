@@ -962,11 +962,11 @@ roots = [
   "skills/implement-epic/references/v3/owner.md",
 ]
 root-max-lines = 183
-root-max-tokens = 4026
-root-max-content-tokens = 4013
+root-max-tokens = 4082
+root-max-content-tokens = 4069
 closure-max-lines = 183
-closure-max-tokens = 4026
-closure-max-content-tokens = 4013
+closure-max-tokens = 4082
+closure-max-content-tokens = 4069
 
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"

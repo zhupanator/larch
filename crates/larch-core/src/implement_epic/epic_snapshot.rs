@@ -910,6 +910,22 @@ pub struct Carried {
     pub demands: Option<Vec<Demand>>,
 }
 
+impl Carried {
+    /// Whether it speaks of what a pull request or a commit says of itself. Only the
+    /// words of an earlier review tell that, and never those of a pull request.
+    #[must_use]
+    pub fn is_about_words(&self) -> bool {
+        let facts = self.what.facts().join("\n").to_lowercase();
+        let words: BTreeSet<&str> = facts.split(|it: char| !it.is_alphanumeric()).collect();
+        let any = |all: &[&str]| all.iter().any(|it| words.contains(it));
+        let is_request = ["pull request", "merge request"]
+            .iter()
+            .any(|it| facts.contains(it));
+        facts.contains("commit message")
+            || ((is_request || any(&["pr", "mr"])) && any(&["description", "title"]))
+    }
+}
+
 /// A criterion by what it says, wherever it stands in its source.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1034,6 +1050,15 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) {
             });
         }
     }
+}
+
+/// Whether `item`, which a cycle after `cycle` was handed, is the harm `defect` that the
+/// check of the repairs of `cycle` left: by the harm's own name, as [`found_wrong`]
+/// gives it, or by that of [`carried_from`].
+#[must_use]
+pub fn is_harm(item: &ItemId, defect: &ItemId, cycle: u8) -> bool {
+    let handed = item_id(&[&format!("cycle-{cycle}"), "open", defect.as_str()]);
+    item == defect || handed.is_ok_and(|it| it == *item)
 }
 
 /// A direct child of the epic, or a step without an issue.

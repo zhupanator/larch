@@ -15,7 +15,7 @@ use super::{
         count_lost, in_turn, keep, lost, standing, stands, stops, through_outages, unread, waiting,
         with_calls,
     },
-    epic_snapshot,
+    epic_snapshot, fell_short,
     finding::marked_issue,
     landed::{self, in_git},
     lifting, one_owner, progress, relocating,
@@ -39,6 +39,7 @@ use larch_core::{
     implement_epic::{
         already_done,
         epic_snapshot::{Criterion, Pinned, Snapshot, TreePath, map::Map, renamed, tree_name},
+        fell_short::{disputed, said},
         forge::{ChangeState, Failure, FailureKind, RunForge},
         found::{FoundKind, labels_for},
         going_on::{Action, Harm as Left, LateChecked},
@@ -760,8 +761,16 @@ impl Job<'_> {
             (inputs, self.freeze(&place, &[])?)
         } else {
             let frozen = self.freeze_anew(&place, &self.reviewed())?;
+            let mut before = series.history();
+            for one in &series.operations {
+                if matches!(one.outcome, Some(Ended::Unlanded(_))) {
+                    for both in self.disputed(&steps_of(self.run, one.number)?)? {
+                        let _ = writeln!(before, "\n{both}");
+                    }
+                }
+            }
             let inputs = Inputs {
-                before: series.history(),
+                before,
                 landed: (self.landed(&frozen)?.into_iter())
                     .map(|(it, _)| it)
                     .collect(),
@@ -949,6 +958,23 @@ impl Job<'_> {
 
     // ---- the check of a remedy ------------------------------------------
 
+    /// What the last check said and what the owners of those of `steps` say that hold it
+    /// wrong. It can be private, so only whoever judges next is told.
+    fn disputed(&self, steps: &[Step]) -> Result<Vec<String>, String> {
+        let mut all = Vec::new();
+        for step in steps {
+            let check = fell_short::last_said(self.run, step)?;
+            if !check.is_empty()
+                && let Some(evidence) = fell_short::disputed(self.run, step)?
+            {
+                let of = repaired_by(step).into_iter().map(|it| it.to_string());
+                let of = format!("{}, for {},", step.name, of.collect::<Vec<_>>().join(", "));
+                all.push(said(&check) + &disputed(&of, &evidence));
+            }
+        }
+        Ok(all)
+    }
+
     /// What the check of operation `number` reads. It is fixed once.
     fn owing(
         &self,
@@ -995,8 +1021,10 @@ impl Job<'_> {
             }
         };
         let beside = beside.into_iter().map(commits).collect();
+        let mut described = epic_check::described(self.run, &prs)?;
+        epic_check::with_messages(&mut described, Some(&self.snapshot), (&landed, &frozen))?;
         let owing = Owing {
-            described: epic_check::described(self.run, &prs)?,
+            described,
             place,
             revisions: frozen.revisions.clone(),
             prs,
@@ -1004,6 +1032,7 @@ impl Job<'_> {
             criteria: self.criteria(),
             left,
             beside,
+            disputed: self.disputed(&steps)?,
         };
         save(&dir, OWING, &owing)?;
         Ok((owing, frozen))

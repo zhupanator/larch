@@ -565,7 +565,7 @@ impl Assigned {
 pub(super) fn facts_of(snapshot: &Snapshot, id: &ItemId) -> Vec<String> {
     let mut all = snapshot.gathered.carried.iter();
     let item = all.find(|it| it.id == *id);
-    item.map(|it| it.what.facts()).unwrap_or_default()
+    item.map_or_default(|it| it.what.facts())
 }
 
 /// The file `epic/earlier.md` for the round `place`: the claims of the review's

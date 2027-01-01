@@ -238,8 +238,10 @@ pub fn with_unseen(
     raised(of, inventory, &texts, before).map(Ok)
 }
 
-/// The claims of what nobody has seen after the last of `rounds`, which are all of a
-/// review so far: each with what it is about. One that a discussion refuted was seen,
+/// The claims of what nobody has seen after the last of `rounds`, each with what it is
+/// about.
+///
+/// The rounds are all of a review so far. One that a discussion refuted was seen,
 /// and one that it has repaired is a defect.
 #[must_use]
 pub fn still_unseen<'a>(

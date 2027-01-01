@@ -346,7 +346,11 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
         };
         for group in groups {
             let rank = group.outcome.rank();
-            for claim in group.claims.iter().filter_map(|id| inventory.claim(id)) {
+            let claims = group.claims.iter().filter_map(|id| inventory.claim(id));
+            // What nobody saw of one cycle's trees says nothing of another's.
+            let claims =
+                claims.filter(|it| it.unseen.is_none() || inventory.place.same_unit(place));
+            for claim in claims {
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
                     if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {

@@ -2,7 +2,7 @@
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
         ChangeNow, Checked, Entered, Entry, FailedJob, KnownIssue, PushRun, Reach, RepairForge,
-        Retry, enter,
+        Retry, enter, is_green,
     };
     use crate::{
         WorkflowRun,
@@ -900,6 +900,28 @@ pub(in crate::red_main) mod enter_tests {
             assert!(title.starts_with("Emergency main fix"), "{title}");
             assert!(own.open && !own.body.contains("wait"), "{}", own.body);
         }
+    }
+
+    /// The look that claims nothing (#10634).
+    #[test]
+    fn a_look_says_whether_main_is_green_and_changes_nothing() {
+        let fake = Fake::default();
+        assert_eq!(block_on(is_green(&fake)), Ok(false));
+        fake.red(2, "x::bin one");
+        assert_eq!(block_on(is_green(&fake)), Ok(false));
+        fake.green(3);
+        assert_eq!(block_on(is_green(&fake)), Ok(true));
+        // One older than the failure on record isn't.
+        fake.red(4, "x::bin one");
+        fake.enter(&session("a").at(0));
+        fake.state(|state| state.runs.retain(|own| own.run.database_id != 4));
+        assert_eq!(block_on(is_green(&fake)), Ok(false));
+        let before = (fake.claim(), fake.issues().len());
+        fake.run(5, 1, "completed", Some("failure"));
+        fake.fail(5, 1, &[("tests", true, "")]);
+        assert_eq!(block_on(is_green(&fake)), Ok(false));
+        assert!(fake.state(|state| state.retries.is_empty()));
+        assert_eq!((fake.claim(), fake.issues().len()), before);
     }
 
     #[test]

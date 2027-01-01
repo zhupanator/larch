@@ -4,6 +4,8 @@
 mod told_tests {
     use super::super::*;
     use crate::implement_epic::epic_snapshot::{Role, Source};
+    use crate::implement_epic::fell_short::tell;
+    use crate::implement_epic::going_on::{self, Harm, Repaired, Verified};
     use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
@@ -796,6 +798,114 @@ mod told_tests {
             let mut withheld = empty(&at);
             keep_open(&mut withheld, &before, back);
             assert!(withheld[0].findings[0].private);
+        }
+    }
+
+    /// #10649: a finding has what the check said of it: of its own condition, and of what
+    /// a child's review had left, by both names that the next cycle can have for it.
+    #[test]
+    fn a_finding_is_told_why_the_last_repair_fell_short() {
+        let (first, next) = (place(1, 1), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow", "it is late"]);
+        let known = one.findings(None).expect("findings");
+        let mut check = first;
+        check.unit = Unit::Repairs {
+            cycle: 1,
+            check: "repairs".to_owned(),
+        };
+        let condition = |number: usize, step: &str, done, why: &str| going_on::Condition {
+            finding: format!("{APP} C1-R1-F{number}").parse().expect("a name"),
+            step: step.to_owned(),
+            done,
+            why: why.to_owned(),
+        };
+        let left = ItemId::new("b1.repair.R1-B005").expect("item");
+        let verified = Verified {
+            noted: Vec::new(),
+            place: check.clone(),
+            revisions: one.inventory.revisions.clone(),
+            repairs: vec![Repaired {
+                step: "b1".to_owned(),
+                prs: vec![format!("{APP}#12")],
+                boundaries: Vec::new(),
+            }],
+            conditions: vec![
+                condition(1, "b1", false, "an empty page is lost"),
+                condition(2, "b2", true, "it holds"),
+            ],
+            new: New::default(),
+            left: vec![Harm {
+                defect: left,
+                severity: Severity::Blocking,
+                private: false,
+                findings: Vec::new(),
+                why: "the tail is lost at 64 bytes".to_owned(),
+                older: false,
+            }],
+        };
+        let told = |own: &[Findings], round: &Round, known: &[Findings], check: &Verified| {
+            let mut own = own.to_vec();
+            tell(
+                &mut own,
+                (&round.settlement, &round.inventory),
+                known,
+                &[check],
+            );
+            own.remove(0).findings
+        };
+        let why = |it: &Finding| {
+            let all = &it.told.as_ref().expect("told").fell_short;
+            all.iter().map(|it| it.why.clone()).collect::<Vec<_>>()
+        };
+        let mut of_check = known.clone();
+        of_check[0].place = check;
+        let own = told(&of_check, &one, &known, &verified);
+        assert_eq!(why(&own[0]), ["an empty page is lost"]);
+        assert_eq!(why(&own[1]), [""; 0], "its condition is met");
+        assert!(own.iter().all(|it| !it.private));
+        let mut posted = of_check[0].clone();
+        posted.findings = own;
+        assert_eq!(posted.public(), of_check[0].public(), "no post changes");
+
+        for name in ["b1.repair.R1-B005", "cycle-1.open.b1.repair.R1-B005"] {
+            let mut two = Round::new(&next, &[APP], &["the tail", "other"]);
+            let name = ItemId::new(name).expect("item");
+            two.inventory.claims[0].carried.insert(name);
+            let fresh = two.findings(None).expect("findings");
+            let own = told(&fresh, &two, &known, &verified);
+            assert_eq!(why(&own[0]), ["the tail is lost at 64 bytes"]);
+            assert_eq!(why(&own[1]), [""; 0]);
+            assert!(!own[0].private);
+            // Its words may tell of the private finding that its step repaired.
+            let mut secret = known.clone();
+            secret[0].findings[0].private = true;
+            assert!(told(&fresh, &two, &secret, &verified)[0].private);
+            // Another project isn't told them, and where nobody knows whose they are,
+            // they stay private.
+            let mut other = fresh.clone();
+            other[0].project = WEB.to_owned();
+            let own = told(&other, &two, &known, &verified);
+            assert_eq!(why(&own[0]), [""; 0]);
+            assert!(!own[0].private);
+            let mut unknown = verified.clone();
+            unknown.repairs.clear();
+            for of in [&fresh, &other] {
+                let own = told(of, &two, &known, &unknown);
+                assert_eq!(why(&own[0]).len(), 1);
+                assert!(own[0].private);
+            }
+        }
+        // So may those of another finding of that step, or about an attack or a project.
+        for text in [
+            "anybody reads the access token without authentication",
+            "acme/app-web fails too",
+        ] {
+            let mut verified = verified.clone();
+            verified.revisions.push(revision(WEB));
+            assert!(!told(&of_check, &one, &known, &verified)[0].private);
+            verified.conditions[0].why = text.to_owned();
+            let own = told(&of_check, &one, &known, &verified);
+            assert!(own[0].private, "{text}");
         }
     }
 

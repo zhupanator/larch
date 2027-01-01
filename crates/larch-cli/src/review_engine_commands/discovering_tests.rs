@@ -4,7 +4,7 @@ mod review_engine_discovering_tests {
     use super::super::{
         discovering::discover,
         driving::{Brought, CONVERSATION, Ledger, Out},
-        grand::{Calls, Discovered, Discovering, Held, material},
+        grand::{Calls, Discovered, Discovering, Held, description_file, material},
         grand_tests::review_engine_grand_tests::{Epic, TREE, assignment, brought, party, runs_on},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
@@ -406,13 +406,13 @@ mod review_engine_discovering_tests {
             panic!("the round is not held");
         };
         assert!(why.contains(&change), "{why}");
-        assert!(panel.launched().is_empty());
+        assert_eq!(panel.launched(), Vec::<String>::new());
         fs::write(&patch, was).expect("the patch");
         searched(panel.goes(&all_well));
-        assert!(!panel.launched().is_empty());
+        assert_ne!(panel.launched(), Vec::<String>::new());
         fs::remove_file(&patch).expect("gone");
         searched(panel.goes(&all_well));
-        assert!(panel.launched().is_empty());
+        assert_eq!(panel.launched(), Vec::<String>::new());
     }
 
     /// Acceptance 3: an interface that the answer skips is asked again of the same
@@ -771,5 +771,49 @@ mod review_engine_discovering_tests {
         let second = panel.round((&[first], ledger()), &runs_on, &all_well);
         searched(second.expect("a round"));
         assert!(panel.asked.lock().expect("asked").is_empty());
+    }
+
+    /// What a PR says of itself shows an item that asks for those words, and shows
+    /// nothing of an unchecked repair (I-Gate-1).
+    #[test]
+    fn a_prs_own_words_show_nothing_of_its_code() {
+        for (fact, is_seen) in [
+            ("the description of the pull request names no order", true),
+            ("the repair of the lost order was not checked", false),
+        ] {
+            let item = Obligation::Carried(ItemId::new("s1.q3").expect("id"));
+            let mut panel = Panel::new(
+                200,
+                vec![Carried {
+                    id: ItemId::new("s1.q3").expect("id"),
+                    step: Some("s1".to_owned()),
+                    demands: None,
+                    what: Handed::Named(fact.to_owned()),
+                }],
+            );
+            let change = &mut panel.epic.snapshot.gathered.changes[0];
+            change.description = "It is repaired".to_owned();
+            let pr = description_file(&change.pr);
+            panel.tell("specialists", "s1.q3: state\n");
+            let says = |_: &CallId, _: &Launch, stage: &Path| {
+                let mut said = finds(stage, 0, &|line| !line.contains("The item `"));
+                let assigned = file(stage, "assigned.md");
+                let own = assigned.lines().find(|it| it.contains("The item `"));
+                if let Some((number, _)) = own.and_then(|it| it.split_once(": ")) {
+                    let more = format!("{number}: holds\ncontract {pr}:1: it says so\nread: ");
+                    said.answer = said.answer.replace("read: ", &more);
+                }
+                said
+            };
+            let found = searched(panel.goes(&says));
+            let own = found.coverage.iter().filter(|it| it.what == item);
+            let own: Vec<bool> = own
+                .map(|it| matches!(it.result, Examined::Yes { .. }))
+                .collect();
+            assert!(
+                own.contains(&is_seen) && !own.contains(&!is_seen),
+                "{fact}: {own:?}"
+            );
+        }
     }
 }

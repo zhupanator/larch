@@ -6,6 +6,7 @@
 //! names: it tells an issue that was filed and that no step records yet.
 
 use super::{
+    fell_short::FellShort,
     forge::Issue,
     going_on::Verified,
     grand_review::{Finding, Findings, Reference, Repair, repaired_in},
@@ -517,6 +518,13 @@ fn block(reference: &Reference, finding: &Finding, withheld: bool) -> String {
         cited(&due.failure),
         cited(&due.required)
     );
+    for FellShort { cycle, why } in &told.fell_short {
+        let _ = write!(
+            text,
+            "\nWhy it isn't met yet, by the check of the repairs of cycle {cycle}. What had landed before that check isn't enough:\n\n{}",
+            cited(why)
+        );
+    }
     for case in &due.cases {
         let _ = write!(text, "\nA case to cover:\n\n{}", cited(case));
     }

@@ -193,9 +193,9 @@ fn searched(
         )
     });
     // Nobody is asked to review what the brief would leave out without a word.
-    let begin = |calls: &[CallId]| match &lacks {
-        Some(why) => Ok(Some(why.clone())),
-        None => (given.calls.begin)(calls),
+    let begin = |calls: &[CallId]| {
+        let why = lacks.clone();
+        why.map_or_else(|| (given.calls.begin)(calls), |why| Ok(Some(why)))
     };
     if !due.is_empty()
         && let Some(why) = begin(&due)?
@@ -458,6 +458,22 @@ fn looked(given: &Discovering<'_>, answers: &[Findings]) -> Vec<Vec<Looked>> {
                 let (file, _) = it.reference.split_once(':').unwrap_or((&it.reference, ""));
                 given.material.iter().any(|(name, _)| name == file)
             };
+            // Its author's words show nothing of what the code does.
+            let has = |kind| evidence.iter().any(|it| it.kind == kind);
+            let of_words = || {
+                let mut carried = given.snapshot.gathered.carried.iter();
+                let own = carried.find(|it| looked.what == Obligation::Carried(it.id.clone()));
+                own.is_some_and(Carried::is_about_words)
+            };
+            let is_told = (evidence.iter()).any(|it| {
+                it.kind == EvidenceKind::Contract && it.reference.starts_with(DESCRIPTIONS)
+            });
+            if is_told && !(has(EvidenceKind::Code) && has(EvidenceKind::Test)) && !of_words() {
+                looked.result = Examined::No {
+                    why: "it asks for more than what a pull request or a commit says, so it needs a `code` and a `test` line".to_owned(),
+                };
+                return looked;
+            }
             let mut wrong = evidence.iter().filter(|it| match it.kind {
                 EvidenceKind::Code | EvidenceKind::Test => {
                     it.reference != NONE && !is_there(given.trees, &it.reference)

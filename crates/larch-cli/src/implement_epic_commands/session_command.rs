@@ -21,6 +21,7 @@ use super::{
     outcomes, progress,
     recording::{RecordLock, StateLock},
     recovering::{self, loop_of, may_act},
+    red_main::{MOST_TRIES, forget_try, note_try, tries_of},
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -489,6 +490,10 @@ impl Driver<'_> {
         }
         self.off_the_list(&request.step)?;
         request.end(self.pace.now(), how, &one_line(why));
+        if how == How::Withdrawn && request.step == RED {
+            // First: a stop in between withdraws it again.
+            forget_try(self.run, request.number)?;
+        }
         save(dir, request)?;
         larch_adapters::remove_file_if_present(&dir.join("deadline"))
     }
@@ -1519,17 +1524,13 @@ impl Driver<'_> {
             if held.contains(&key) {
                 continue;
             }
-            let ended = requests
-                .iter()
-                .filter(|request| red_project(request) == key);
-            let ended = ended.filter_map(|request| request.ended.as_ref());
-            let made = ended.filter(|end| end.how != How::Withdrawn).count();
+            let failed = tries_of(self.run, &key)?;
             held.push(key);
             if self.stopping() {
                 continue;
             }
-            if made >= FAILED_STARTS {
-                view.acts.push(self.red_given_up((project, issues), made));
+            if failed >= MOST_TRIES {
+                view.acts.push(self.red_given_up((project, issues), failed));
                 continue;
             }
             let of = (RED, "red-main agent");
@@ -1539,7 +1540,11 @@ impl Driver<'_> {
                 evidence: vec![project.to_owned(), issues.to_owned()],
                 head: None,
             }];
-            request.launch = Some(red_launch(self.ports.root, project, made));
+            let earlier = requests.iter().map(red_project);
+            let earlier = earlier
+                .filter(|of| of.eq_ignore_ascii_case(project))
+                .count();
+            request.launch = Some(red_launch(self.ports.root, project, earlier));
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_act(&request));
@@ -1592,7 +1597,7 @@ impl Driver<'_> {
         let (root, run) = (self.ports.root, self.run_dir());
         let lines = vec![
             format!(
-                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there in this session"
+                "why the default branch of {project} is red ({issues}), after {made} repairs: repair no more there until its emergency issues are closed or, once in a loop, the branch is green"
             ),
             format!("command \"{root}/scripts/larch.sh\" red-main give-up --repo {project}"),
             format!("write {project} on a line of its own at the end of {run}/red-main-left"),
@@ -2219,6 +2224,12 @@ impl Driver<'_> {
         }
         // What is on record as given goes out, so it isn't for a cancelled session.
         self.is_the_newest()?;
+        if request.step == RED {
+            let due = request.due.first();
+            if let Some([project, issues]) = due.map(|due| &due.evidence[..]) {
+                note_try(self.run, (project, issues), request.number)?;
+            }
+        }
         request.given = Some(self.pace.now().max(last));
         save(&dir, &request)?;
         count(

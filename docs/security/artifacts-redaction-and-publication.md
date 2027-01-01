@@ -987,6 +987,16 @@ to `private-<finding>.md` in the step's directory on the machine of the run, for
 the step's owner alone, before the step can start. If it is missing there and
 the text is on another machine, a line says so.
 
+What a check said of a repair that wasn't enough (#10649) goes into the next
+child's issue, or only into the private file. Nobody judged those words, so the
+finding becomes private when they may be about security, name another project of
+the epic, or are of a step that also repaired a private finding or whose
+project nobody knows. A project gets only the words on its own repairs
+(`crates/larch-core/src/implement_epic/fell_short.rs`). The posted findings never
+have them. An owner's evidence against a check stays in `check-wrong.md` in the
+step's directory and in the check's own record. The issue says only that the owner
+disagrees.
+
 An issue counts as filed by the run only when the run's own account wrote it and
 it has the marker. An issue that the driver names is used only when its author
 can write to the project. Every text goes through the shared redaction.

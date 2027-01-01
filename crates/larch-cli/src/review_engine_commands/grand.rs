@@ -1028,7 +1028,7 @@ fn told(snapshot: &Snapshot, described: &BTreeMap<String, String>) -> Files {
 }
 
 /// The file with what `pr` says of itself.
-fn description_file(pr: &str) -> String {
+pub(super) fn description_file(pr: &str) -> String {
     format!("{DESCRIPTIONS}{}.md", file_name(pr))
 }
 

@@ -2423,6 +2423,7 @@ mod tests {
         // Protocol 3's, which no run fills before #9577.
         filled.extend(
             [
+                "v3/debugged.md",
                 "v3/grand-driver.md",
                 "v3/owner.md",
                 "v3/scope-child.md",

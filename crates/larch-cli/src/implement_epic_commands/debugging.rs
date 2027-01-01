@@ -6,22 +6,28 @@
 //! notice of each to pass on. An entry stays open until it names its issue,
 //! and the hand-back repeats the open and the unsent ones. What a session
 //! that broke off left goes to the next one.
+//! Where a command drives the session, it hands each notice over by itself
+//! (#10663).
 //! A run with no debugger never comes here.
 
 use super::{
     AnomalyArgs, Outcome, Run, Verb,
     binding::Pace,
+    bindings,
     granting::read_ledger,
     ledger::{RUN_TSV, ledger, read_pairs, refuse_unread, run_root_dirs},
     operator_answers::{LedgerLock, hold_ledger},
     steps, write_atomic,
 };
+use larch_core::env::CLAUDE_PLUGIN_ROOT;
 use larch_core::implement_epic::{
     found::anomaly_entry,
     ledger::BROKEN,
     looping::NOTICE_LINES,
+    protocol,
     records::{Anomaly, parse_anomalies},
     reread::forget,
+    start_texts::DEBUGGED_RULES,
     table::{is_issue_ref, one_line},
 };
 use std::{
@@ -95,13 +101,25 @@ pub fn debugged(run: &Run) -> Result<bool, String> {
 }
 
 /// `start-run`'s lines past the run's own: what an earlier session left, and
-/// `debugged` when a debugger started this one.
+/// `debugged` when a debugger started this one. Where a command drives the
+/// session, whose text knows of no debugger, the line names the rules.
 ///
 /// # Errors
-/// As [`debugged`].
+/// As [`debugged`], and without the plugin's root.
 pub fn start_lines(run: &Run) -> Result<Vec<String>, String> {
     let mut lines = super::recovering::start_lines(run);
-    lines.extend(debugged(run)?.then(|| "debugged".to_owned()));
+    if !debugged(run)? {
+        return Ok(lines);
+    }
+    if !protocol::drives_session(run.protocol()?) {
+        lines.push("debugged".to_owned());
+        return Ok(lines);
+    }
+    let root = bindings::env(CLAUDE_PLUGIN_ROOT)
+        .ok_or_else(|| format!("{CLAUDE_PLUGIN_ROOT} is unset"))?;
+    lines.push(format!(
+        "debugged: read {root}/{DEBUGGED_RULES} whole before anything else"
+    ));
     Ok(lines)
 }
 
@@ -213,10 +231,11 @@ impl Home {
         }
     }
 
-    /// Whether [`Self::name`] of one of its entries is `name`: that entry.
+    /// The entry that `name` means, if it is one of these: [`Self::name`], or
+    /// `<session>.<entry>`, which means the same in every session.
     fn entry(&self, name: &str) -> Result<Option<String>, String> {
         let entry = name.rsplit('.').next().unwrap_or(name);
-        let known = self.name(entry) == name
+        let known = (self.name(entry) == name || format!("{}.{entry}", self.session) == name)
             && named(&self.run, file_of(entry))?
                 .iter()
                 .any(|known| known.entry == entry);
@@ -523,20 +542,52 @@ pub const fn reports(args: &AnomalyArgs) -> bool {
 /// hand-back, in at most [`NOTICE_LINES`] lines. Past that many, notices
 /// share a line. One that an earlier session's hand-back held is not in it.
 fn open_lines(run: &Run) -> Result<Vec<String>, String> {
-    let left: Vec<Notice> = notices(run)?
-        .into_iter()
-        .filter(|notice| !notice.handed && (notice.filed == OPEN || !notice.passed))
-        .collect();
-    if left.is_empty() {
-        return Ok(vec!["open none".to_owned()]);
+    let left = left(run)?;
+    left.listed(run)?;
+    let lines = left.lines();
+    Ok(if lines.is_empty() {
+        vec!["open none".to_owned()]
+    } else {
+        lines
+    })
+}
+
+/// The notices that a hand-back must have.
+#[derive(Default)]
+pub struct Left(Vec<Notice>);
+
+/// Each notice with no issue or not sent, without those that an earlier
+/// session's hand-back held.
+///
+/// # Errors
+/// Fails on a record that can't be read.
+pub fn left(run: &Run) -> Result<Left, String> {
+    let mut found = notices(run)?;
+    found.retain(|notice| !notice.handed && (notice.filed == OPEN || !notice.passed));
+    Ok(Left(found))
+}
+
+impl Left {
+    /// Their lines, at most [`NOTICE_LINES`], none where nothing is open.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![Vec::new(); self.0.len().min(NOTICE_LINES)];
+        let shared = lines.len();
+        for (index, notice) in self.0.iter().enumerate() {
+            lines[index * shared / self.0.len()].push(notice.text.as_str());
+        }
+        lines.iter().map(|texts| texts.join(" || ")).collect()
     }
-    let mut lines = vec![Vec::new(); left.len().min(NOTICE_LINES)];
-    let shared = lines.len();
-    for (index, notice) in left.iter().enumerate() {
-        note(run, notice, LISTED)?;
-        lines[index * shared / left.len()].push(notice.text.as_str());
+
+    /// Note that the hand-back of `run`'s session has them.
+    ///
+    /// # Errors
+    /// Fails at the first that can't be noted, so that a held lock is waited
+    /// for once. The next session tells it and those after it again.
+    pub fn listed(&self, run: &Run) -> Result<(), String> {
+        self.0
+            .iter()
+            .try_for_each(|notice| note(run, notice, LISTED))
     }
-    Ok(lines.iter().map(|texts| texts.join(" || ")).collect())
 }
 
 /// Name what became of `entry`: its issue, the entry it repeats, or `none:`
@@ -561,7 +612,9 @@ fn settle(run: &Run, entry: &str, filed: &str) -> Result<String, String> {
         filed.to_owned()
     } else if why {
         format!("- {}", one_line(filed))
-    } else if let Some((other, repeated)) = find(filed)?.filter(|_| filed != entry) {
+    } else if let Some((other, repeated)) =
+        find(filed)?.filter(|(other, repeated)| other.session != home.session || *repeated != own)
+    {
         if other.session == home.session {
             format!("- {repeated}")
         } else {
@@ -603,11 +656,38 @@ pub fn watched(run: &Run) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// `inbox`'s lines: each waiting notice, whole.
+/// The notices that the `session` command has yet to hand over, each with its
+/// name, what tells it from the same one before it came to block, and its text.
+///
+/// # Errors
+/// Fails on a record that can't be read.
+pub fn due(run: &Run) -> Result<Vec<[String; 3]>, String> {
+    let waiting = waiting(run)?.into_iter().filter(|notice| !notice.shown);
+    Ok(waiting
+        .map(|notice| [notice.name, notice.mark, notice.text])
+        .collect())
+}
+
+/// Note that the `session` command hands over the notice `name`: it does so
+/// once, whatever becomes of it.
+///
+/// # Errors
+/// Fails on a record that can't be read or written.
+pub fn handed_over(run: &Run, name: &str) -> Result<(), String> {
+    let waiting = waiting(run)?;
+    let notice = waiting.iter().find(|notice| notice.name == name);
+    notice.map_or(Ok(()), |notice| note(run, notice, SHOWN))
+}
+
+/// `inbox`'s lines: each waiting notice, whole. None where the `session`
+/// command hands them over.
 ///
 /// # Errors
 /// Fails on a record that can't be read or written.
 pub fn inbox_lines(run: &Run) -> Result<Vec<String>, String> {
+    if protocol::drives_session(run.protocol()?) {
+        return Ok(Vec::new());
+    }
     let waiting = waiting(run)?;
     for notice in waiting.iter().filter(|notice| !notice.shown) {
         note(run, notice, SHOWN)?;
@@ -618,14 +698,22 @@ pub fn inbox_lines(run: &Run) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Whether `id` names an entry, as [`Home::name`] gives it, and no word, report
+/// or job.
+pub fn is_entry(id: &str) -> bool {
+    let entry = id.rsplit('.').next().unwrap_or(id);
+    let number = entry.strip_prefix(['A', 'P']);
+    number.is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
 /// Mark the notices among `done` as sent, and return the other ids. One that
 /// came to block since `inbox` printed it stays, and is printed again.
 ///
 /// # Errors
 /// Refuses an entry the run does not have, and a failed write.
 pub fn pass_on(run: &Run, done: &[String]) -> Result<Vec<String>, String> {
-    let entry = |id: &str| id.rsplit('.').next().unwrap_or(id).starts_with(['A', 'P']);
-    let (ours, rest): (Vec<String>, Vec<String>) = done.iter().cloned().partition(|id| entry(id));
+    let (ours, rest): (Vec<String>, Vec<String>) =
+        done.iter().cloned().partition(|id| is_entry(id));
     if ours.is_empty() {
         return Ok(rest);
     }
@@ -717,6 +805,7 @@ mod tests {
         note_session(&looped, id).expect("noted");
         let run = Run { dir };
         run.write("epic", "o/r#1\n").expect("epic");
+        run.write("protocol", "2\n").expect("protocol");
         run.write("session", "4 key-4\n").expect("session");
         run.write(RUN_TSV, &format!("loop\t{}\n", looped.display()))
             .expect("run.tsv");
@@ -867,6 +956,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("run");
         let made = Run { dir };
         made.write("epic", "o/r#1\n").expect("epic");
+        made.write("protocol", "2\n").expect("protocol");
         made.write("session", &format!("{n} key-{n}\n"))
             .expect("session");
         made.write(
@@ -923,6 +1013,52 @@ mod tests {
         assert_eq!(open(&three), ["open none"]);
         bug(&two, "a straggler", "s2 own", false);
         assert_eq!(watched(&three), Ok(vec!["notice 2.A2".to_owned()]));
+    }
+
+    /// #10663: an entry with its session's number is the same one in every session, so
+    /// what comes back for an earlier one never lands on this session's own.
+    #[test]
+    fn an_entry_with_its_session_is_no_other_sessions() {
+        let (_temp, base) = run("key-9");
+        let one = session(&base, 1, &["-"]);
+        let two = session(&base, 2, &["next", "-"]);
+        for run in [&one, &two] {
+            bug(run, "it fails", "s1 own", false);
+        }
+        settle(&two, "1.A1", "o/r#7").expect("the earlier one");
+        assert!(one.read(PUBLIC).contains("Filed as: o/r#7"));
+        assert!(!two.read(PUBLIC).contains("o/r#7"));
+        settle(&two, "A1", "2.A1").expect_err("itself");
+        settle(&two, "2.A1", "o/r#8").expect("its own");
+        assert!(two.read(PUBLIC).contains("Filed as: o/r#8"));
+    }
+
+    /// #10663: where one notice can't be marked as listed, all are in the hand-back,
+    /// and the next session is told that one again.
+    #[test]
+    fn a_notice_that_cannot_be_marked_is_listed_and_told_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_temp, base) = run("key-9");
+        let one = session(&base, 1, &["-"]);
+        let two = session(&base, 2, &["broken", "-"]);
+        for (run, what) in [(&two, "the second"), (&one, "the first")] {
+            bug(run, what, "s1 own", false);
+        }
+        let mode = |mode| {
+            fs::set_permissions(&two.dir, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        // After the earlier one was marked.
+        mode(0o555);
+        let shut = fs::write(two.dir.join("probe"), "").is_err();
+        let left = left(&two).expect("read");
+        let noted = left.listed(&two);
+        mode(0o755);
+        assert_eq!(left.lines().len(), 2);
+        assert_eq!(noted.is_err(), shut);
+        let three = session(&base, 3, &["broken", "next", "-"]);
+        // The mode stops nobody who may write everything.
+        let again: &[&str] = if shut { &["notice 2.A1"] } else { &[] };
+        assert_eq!(watched(&three).expect("read"), again);
     }
 
     /// #10081: the reports of an earlier session whose directory can't be read

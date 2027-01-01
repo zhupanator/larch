@@ -52,9 +52,14 @@ const TABLES: [Text; 2] = shipped![
     "skills/implement-epic/panel-prices.tsv",
 ];
 
+/// What the session of a debugged run reads besides.
+const DEBUGGED: [Text; 1] = shipped!["skills/implement-epic/references/v3/debugged.md"];
+/// Its path below the installation's root.
+pub const DEBUGGED_RULES: &str = DEBUGGED[0].0;
+
 /// Every file with what the executable was built with.
 pub fn shipped() -> impl Iterator<Item = Text> {
-    BRIEFS.into_iter().chain(TABLES)
+    BRIEFS.into_iter().chain(DEBUGGED).chain(TABLES)
 }
 
 /// Everything that the installation read by `read`, which takes a path below its

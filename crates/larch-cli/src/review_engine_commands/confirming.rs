@@ -17,6 +17,7 @@ use larch_core::{
         checks::Demand,
         confirmed::{ASKED, Confirmed, Demands, LeftToCi, OwnersWord},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        posted::tells_private,
         subject::{Place, Revision},
     },
 };
@@ -30,6 +31,8 @@ const DEMANDED: &str = "demanded.json";
 /// That of what is due only before the merge. A step may have none.
 const DEMANDED_MERGE: &str = "demanded-merge.json";
 const CONFIRMED: &str = "confirmed.json";
+/// The newest one of the round that tells of security.
+pub const IN_PRIVATE: &str = "confirmed-private.json";
 
 /// What a confirmation is asked with.
 pub struct Asked<'a> {
@@ -229,7 +232,32 @@ pub fn joined(dir: &Path, call: &CallId, demands: &Demands) -> Result<Option<Con
 pub fn keep_confirmed(step_dir: &Path, confirmed: &Confirmed) -> Result<(), String> {
     let dir = begin(&folder(step_dir, confirmed.call.place.round))?;
     let _held = held_in_turn(&dir)?;
+    // A later part takes this one's place, and not what it told.
+    if tells_private(confirmed) {
+        save(&dir, IN_PRIVATE, confirmed)?;
+    }
     save(&dir, CONFIRMED, confirmed)
+}
+
+/// Whether a confirmation of the review in `step_dir`, which ended at `last`, tells of
+/// security: what came after it can tell of that in other words.
+///
+/// # Errors
+/// One that can't be read.
+pub fn told_in_private(step_dir: &Path, last: &Place) -> Result<bool, String> {
+    for round in 1..=last.round {
+        let place = Place {
+            round,
+            ..last.clone()
+        };
+        for name in [CONFIRMED, IN_PRIVATE] {
+            let found = kept::<Confirmed>(&folder(step_dir, round), name, &place)?;
+            if found.is_some_and(|it| tells_private(&it)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the reviewer confirmed `demands` after the review's last round, `place`.

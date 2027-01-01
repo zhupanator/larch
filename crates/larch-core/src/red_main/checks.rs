@@ -3,7 +3,9 @@
 //! beside the runs of its workflows.
 
 use crate::implement_epic::{
-    ci::{Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer, missing_check},
+    ci::{
+        Check, CheckState, Conclusion, NEEDS_FAILED, NO_RUNNER, Optional, Producer, missing_check,
+    },
     forge::{DefaultCi, Failure, RunForge},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,6 +114,27 @@ pub(super) fn ended(check: &Check) -> u64 {
     end.and_then(|end| u64::try_from(end).ok()).unwrap_or(0)
 }
 
+/// The jobs of `commits`, the newest first, that the forge itself failed and may
+/// run again, where that is the newest result of their check.
+#[must_use]
+pub fn broken(commits: &[(String, Vec<Check>)]) -> Vec<&Check> {
+    let mut seen = BTreeSet::new();
+    let checks = commits.iter().flat_map(|own| &own.1);
+    let newest = checks.filter(|check| {
+        let has_result = check.infra.is_some() || check.running() || passed(check).is_some();
+        has_result && seen.insert(name_of(check))
+    });
+    let is_broken = |check: &&Check| {
+        // It can't run without the job it needs, or a runner.
+        let may_run = !matches!(
+            check.infra.as_deref(),
+            None | Some(NEEDS_FAILED | NO_RUNNER)
+        );
+        may_run && check.required && check.failed()
+    };
+    newest.filter(is_broken).collect()
+}
+
 /// Judge the branch by the checks of its `commits`, the newest first. One whose
 /// checks came at several times has an entry for each, the newest first.
 ///
@@ -208,7 +231,7 @@ pub fn judge(commits: &[(String, Vec<Check>)]) -> BranchState {
 /// The log of the job behind `check`, by which its failed tests are named.
 ///
 /// # Errors
-/// None: a log too large, or one that can't be read now, is none.
+/// The log can't be read now.
 pub async fn log_of(
     forge: &dyn RunForge,
     project: &str,
@@ -219,8 +242,7 @@ pub async fn log_of(
     if check.job.parse::<u64>().is_err() {
         return Ok(None);
     }
-    let log = forge.job_log(project, &check.job).await;
-    Ok(log.unwrap_or_default())
+    forge.job_log(project, &check.job).await
 }
 
 /// The end of a GitLab pipeline as a check, which fails only for what no job

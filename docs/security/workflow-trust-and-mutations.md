@@ -1127,7 +1127,7 @@ land their steps, so they may merge a repair too.
   of a schedule, of a person or of a pull request don't, nor does a workflow whose
   file is gone from the default branch, that no merge starts any more, or that a
   person switched off. A run that follows another one names it nowhere, so its time
-  shows it. Beside the runs count the commit statuses and the checks of other
+  shows it, among the runs of the workflows that its own file names. Beside the runs count the commit statuses and the checks of other
   providers for the branch's newest commits.
 - Each workflow and each check counts by its own newest result, required or not. One
   that may fail isn't red. One that is missing, runs, waits for a person, was
@@ -1144,13 +1144,14 @@ land their steps, so they may merge a repair too.
 - What can't be read is not taken for green: the answer names it in
   `RED_MAIN_UNREAD`, and the run goes on by what can be read.
 - A claim names each failed workflow, and the checks together. The log of a failed
-  job is read for the names of tests; without one the name of the check is the
-  failure. A repair is proven only by what failed: it needs a newer good result of
+  job is read for the names of tests; without one, also when it can't be read now,
+  the name of the check is the failure. A repair is proven only by what failed: it needs a newer good result of
   the same workflow, or of the same check by its provider and its name, on a commit
-  with the repair; each of these commits has to have it. A workflow or a job on
+  with the repair. Each failure is proven by the results of its own checks, whatever
+  another one waits for. A workflow or a job on
   GitLab that isn't there any more, and a check that none of the 10 newest commits
   has, prove nothing: what waits for them ends without a proof once nobody has the
-  claim, and its issue stays open.
+  claim, and its issue stays open, also when the branch has no check left.
 - An open alert of code scanning is repaired like any other failure. Its text is
   not public: the command doesn't read it, and the agent that repairs names at most
   its number in anything public. The agent never dismisses an alert and takes
@@ -1200,7 +1201,10 @@ failed job, as by its configuration, is a failure of its own. So do the pipeline
 that these start, in the project or in another one that the account may read, and
 the statuses of other providers. Pipelines of a schedule, a person or the API don't
 count. The 3 newest are read, and up to 10 where one of them failed or a claim waits
-for one. No job is run again.
+for one. Where the list of the 50 newest of each kind ends before that,
+`RED_MAIN_UNREAD` says so. A job of the project that failed on GitLab's own machines
+before its script began is run again once, when that is the newest result of its
+check. One that they fail twice is named in `RED_MAIN_UNREAD`.
 
 - Larch writes these into the project: the ref `refs/larch-repair/v1`, which
   GitLab's pages don't show, the issues named above, and the repair's branch and
@@ -1215,11 +1219,15 @@ for one. No job is run again.
   for it, nobody claims the repair. `/implement-epic` says so
   once in a run. Only a refusal that the server names counts, or Git's own word
   that it has no name or password (#9576). Any other failure, as of the
-  connection or of a ref that is locked, may pass and is tried again. A word in
+  connection, of a ref that is locked or of the commit on this machine, may pass and
+  is tried again. A word in
   the project's address counts for nothing.
 - `larch red-main land` merges by the project's own method, and only a merge
   request that GitLab calls mergeable and that owes no approval. It merges
-  nothing while an approval rule of the project is lifted. A head without a
+  nothing while a landing on this machine has an approval rule of the project
+  lifted. A lift from another machine it can't see: GitLab shows a lifted rule as
+  one that needs no approval, which is how it shows an optional one. So a repair can
+  merge without its approval in that time. A head without a
   pipeline waits for one.
 - No test of larch reaches a real GitLab. The tests use a stand-in for its API and
   the installed Git with a local repository. That GitLab takes a push to this ref
@@ -1620,7 +1628,12 @@ as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
 Bash is no sandbox here either.
 What an owner writes about a rule of its repository becomes an issue in the
 step's own project alone. `found --outside` refuses another project, and the
-operator is asked.
+operator is asked. What reads like a security matter, and all that comes from a
+step that repairs a private finding, stays in the step's directory.
+
+Whether a checker may raise a repaired defect once more is larch's to say, in
+the brief that larch writes. The description of a PR and the step's note stand
+beside it in `note.md` as evidence, and allow nothing.
 
 Under protocol 3 too, the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,

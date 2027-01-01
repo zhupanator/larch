@@ -78,7 +78,7 @@ A `judge` holds only what it names. Settle it, then run its `then` line: for a r
 
 - `close <step>`: when the issue's Done-when holds, `step --handle <handle> close <step>`. Else add what is left to its note.
 - `person <step>`: `waiting-add --handle <handle> --kind person --reference <step> --why <why>`.
-- `post-merge … red`: read the job named. If an issue on its `emergency` line has it: the `post-merge` below, `--reported <issue>`. A failure that the merged code caused is a bug: `found --kind bug … --against <step> --commit <commit>`. Any other is an `anomaly`, then `post-merge --handle <handle> --project <project> --commit <commit> --reported <A<n>>`.
+- `post-merge … red`: read the file named. If an issue on its `emergency` line has it: the `post-merge` below, `--reported <issue>`. A failure that the merged code caused is a bug: `found --kind bug … --against <step> --commit <commit>`. Any other is an `anomaly`, then `post-merge --handle <handle> --project <project> --commit <commit> --reported <A<n>>`.
 - `post-merge … could not be started: <why>`, or `post-merge … owed: see <job>`: the check itself failed, not the code. Put right what `<why>`, or that job's log in the step's `bgjob` directory, names, else log an `anomaly`. larch checks again by itself, once after a failure.
 - `chore` done: when the issue's Done-when holds, close the step, else decide.
 - `held <step> …`, or a record or job that can't be read: put right the file named. Never write a guess in its place.

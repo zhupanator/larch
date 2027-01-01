@@ -16,7 +16,7 @@ use larch_core::{
     issue_places::{Asker, Work},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -70,8 +70,8 @@ pub(super) fn work_of(run: &Run, step: &Step) -> Work {
 }
 
 /// The work that a request to an agent, or a job, shows in `run`: on its steps, on
-/// those of `left`, which an earlier session may still work on, and on the red
-/// default branches of `repaired`. What can't be read counts for a step whose work
+/// those of `left`, which an earlier session may still work on (`true` where that is
+/// known of this step), and on the red default branches of `repaired`. What can't be read counts for a step whose work
 /// began, and not for one that only waits for its start.
 ///
 /// # Errors
@@ -79,7 +79,7 @@ pub(super) fn work_of(run: &Run, step: &Step) -> Work {
 pub(super) fn at_work(
     run: &Run,
     table: &StateTable,
-    left: &BTreeSet<String>,
+    left: &BTreeMap<String, bool>,
     repaired: &[String],
 ) -> Result<Vec<Work>, String> {
     let mut all = Vec::new();
@@ -88,12 +88,15 @@ pub(super) fn at_work(
         let requests = requests_of(&work.jobs[0]);
         let is_open = requests.map(|requests| requests.iter().any(Request::is_open));
         let mut works = is_open.unwrap_or(work.begun);
-        work.left = left.contains(&step.name);
-        if !step.state.is_finished() {
+        let left = left.get(&step.name);
+        work.left = left.is_some();
+        works |= left.is_some_and(|is_known| *is_known || work.begun);
+        // One that was dropped may have a job still.
+        if step.state != StepState::Done {
             // Jobs outlive the run that started them.
             work.jobs.extend(earlier_dirs(run, &step.name)?);
             let mut jobs = work.jobs.iter().filter_map(|dir| jobs_at_work(dir));
-            works |= work.left && work.begun || jobs.any(|(is_seen, _)| is_seen || work.begun);
+            works |= jobs.any(|(is_seen, _)| is_seen || work.begun);
         }
         if works {
             all.push(work);

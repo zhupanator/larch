@@ -303,6 +303,23 @@ mod machine_places_tests {
         assert_eq!(run.lines()[0], "action start b.1");
     }
 
+    /// Dropping a step ends no job.
+    #[test]
+    fn a_job_of_a_dropped_step_keeps_its_place() {
+        let machine = Machine::new();
+        let first = machine.run(ForgeKind::GitHub, &["a"], 1);
+        let second = machine.run(ForgeKind::GitHub, &["b"], 1);
+        assert_eq!(first.starts().0, ["a"]);
+        let job = leave(&first.host.step_dir("a"), &machine.registry(), "build-1");
+        first.ends("a");
+        first.host.row("a", |step| step.state = StepState::Dropped);
+        first.lines();
+        assert_eq!(second.lines()[0], "action wait -");
+        drop(job);
+        first.lines();
+        assert_eq!(second.lines()[0], "action start b.1");
+    }
+
     /// What nobody can tell counts for the step that was under way alone, and for a
     /// repair of some project.
     #[test]
@@ -310,13 +327,16 @@ mod machine_places_tests {
         let machine = Machine::new();
         let run = machine.run(ForgeKind::GitHub, &["a", "b"], 1);
         run.host.row("a", |step| step.state = StepState::Doing);
-        let counted = || {
-            let left = ["a", "b"].map(str::to_owned).into();
+        let of_both = |is_known| {
+            let left = ["a", "b"].map(|step| (step.to_owned(), is_known)).into();
             let table = run.host.run.table().expect("table");
             let all = at_work(&run.host.run, &table, &left, &[]).expect("the work");
             all.into_iter().map(|work| work.name).collect::<Vec<_>>()
         };
+        let counted = || of_both(false);
         assert_eq!(counted(), ["a"]);
+        // An agent known to be at work counts, though the epic doesn't show its start.
+        assert_eq!(of_both(true), ["a", "b"]);
         let red = run.host.run.dir.join("red-main");
         fs::create_dir_all(&red).expect("folder");
         fs::write(red.join("request-1.json"), "{").expect("a damaged request");

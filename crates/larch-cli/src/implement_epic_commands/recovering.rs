@@ -102,6 +102,8 @@ struct Hold {
     steps: Vec<String>,
     /// The finished ones, held against `clean` alone.
     finished: Vec<String>,
+    /// It is known to be of its step: else it may be of any.
+    is_of_step: bool,
     /// The project, or [`ANY_PROJECT`], whose red default branch it may repair.
     repairs: Option<String>,
     /// The agent's file stem, or the job's name.
@@ -558,6 +560,7 @@ impl<'a> Broken<'a> {
             kind,
             steps,
             finished,
+            is_of_step: name.is_some(),
             repairs: None,
             who: who.to_owned(),
             what: one_line(what),
@@ -998,6 +1001,7 @@ fn taken_before(run: &Run, dir: &Path) -> Result<Vec<Hold>, String> {
             }
             if let Some(what) = not_carried(&old.join("steps").join(step)) {
                 holds.push(Hold {
+                    is_of_step: true,
                     session,
                     id: id.clone(),
                     kind: Kind::Files,
@@ -1247,8 +1251,9 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
 pub(super) struct Earlier {
     /// The steps, as [`held`] gives them.
     pub steps: BTreeSet<String>,
-    /// Those of them that an agent or a job may still work on.
-    pub at_work: BTreeSet<String>,
+    /// Those of them that an agent or a job may still work on, each with whether one
+    /// is known to be of this step.
+    pub at_work: BTreeMap<String, bool>,
     /// The projects, or [`ANY_PROJECT`], whose red default branch an agent may still
     /// repair, each with whether it is surely at work.
     pub repairs: BTreeMap<String, bool>,
@@ -1268,8 +1273,12 @@ pub(super) fn of_earlier(run: &Run) -> Result<Earlier, String> {
         Kind::Job => !is_idle(&hold.who),
         kind => !kind.left_behind(),
     };
-    let at_work = holds.iter().filter(works);
-    let at_work = at_work.flat_map(|hold| hold.steps.clone()).collect();
+    let mut at_work = BTreeMap::new();
+    for hold in holds.iter().filter(works) {
+        for step in &hold.steps {
+            *at_work.entry(step.clone()).or_default() |= hold.is_of_step;
+        }
+    }
     let steps = holds.into_iter().flat_map(|hold| hold.steps).collect();
     Ok(Earlier {
         steps,

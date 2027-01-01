@@ -172,10 +172,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             let registry = looped.scratch().join("registry");
             set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
             set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
-            // As Claude Code does for each command. Every default branch is green.
+            // As Claude Code does for each command. No default branch has a run.
             set_test_var(ENV_CLAUDE_PID, &FAKE_DAEMON_PID.to_string());
-            let green = |_: &str, _: &str| Entered {
-                entry: Entry::Green,
+            let none = |_: &str, _: &str| Entered {
+                entry: Entry::NoRuns,
                 run: None,
                 commit: None,
                 red_commits: Vec::new(),
@@ -184,7 +184,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 claim: None,
                 problem: None,
             };
-            TEST_ENTER.set(Some(Rc::new(green)));
+            TEST_ENTER.set(Some(Rc::new(none)));
         }
 
         /// The host of `run`, a session of `looped`.
@@ -1430,7 +1430,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let forge = &host.looped.world.forge;
         forge.add_issue("a/other#3", "b", "A leaf.\n");
         host.row("b", |step| step.issue = Some("a/other#3".to_owned()));
-        *host.first.borrow_mut() = vec![format!("red-main {app} mine {app}#90")];
+        *host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
         (host, format!("red-main {app}"))
     }
 
@@ -1499,6 +1499,36 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         ] {
             assert!(lines.contains(&line), "{line}: {lines:?}");
         }
+    }
+
+    /// The tries of the loop's earlier sessions count, and one that was never given
+    /// doesn't (#10634).
+    #[test]
+    fn the_tries_of_earlier_sessions_count() {
+        let (host, repair) = red();
+        host.finish("b");
+        let app = names(ForgeKind::GitHub).app;
+        let tries = host.looped.dir().join("red-main-tries");
+        let before = format!("{app} 80 old/1 over\n{app} 90 old/2 failed\n");
+        fs::write(&tries, &before).expect("tries");
+        assert_eq!(host.next(), "start @red-main.1");
+        let dir = host.run.dir.join("red-main");
+        let mut kept = requests_of(&dir).expect("requests").remove(0);
+        kept.given = None;
+        save(&dir, &kept).expect("not given");
+        host.first.borrow_mut().clear();
+        host.next();
+        assert_eq!(fs::read_to_string(&tries).expect("tries"), before);
+        host.agent("id-a", "a own", Says::Working);
+        host.started("a.1", "id-a", "a own");
+        *host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
+        assert_eq!(host.next(), "start @red-main.2");
+        let again = format!("{repair} 2");
+        host.started("@red-main.2", "id-r", &again);
+        host.agent("id-r", &again, Says::Ended);
+        let lines = host.call(&[]);
+        assert_eq!(lines[0], "action judge red-main", "{lines:?}");
+        assert!(lines[1].contains("after 2 repairs"), "{lines:?}");
     }
 
     /// Without the session's process nobody could claim a repair: the session is told,

@@ -668,7 +668,7 @@ fn a_new_rule_is_an_owners(kind: ForgeKind) {
         advance(&owner);
         assert_eq!(
             handback(&owner, "next"),
-            "first review: the step's note changed since the owner's push",
+            "first review: the step's note changed since the owner's push: new: a new rule",
             "{when}"
         );
         assert_eq!(owner.cli_calls(), calls, "{when}");

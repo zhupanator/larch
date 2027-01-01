@@ -301,7 +301,7 @@ mod holds_landing_tests {
     #[test]
     fn a_landing_leaves_no_pr_in_the_queue() {
         for kind in KINDS {
-            for failures in [1, 9, 0] {
+            for failures in [4, 5, 0] {
                 let (world, pr, _) = queued(kind);
                 let forge = world.forge.clone();
                 at(&world, ("merge", 0), move || {
@@ -312,16 +312,51 @@ mod holds_landing_tests {
                 });
                 let clones = FakeWorkspace::default();
                 let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
-                let lines = block_on(landing);
-                if failures == 9 {
-                    assert!(lines.is_err(), "{lines:?}");
+                let lines = block_on(landing).expect("landed");
+                let end = if failures == 5 {
+                    format!("blocked {pr} can't be read: ")
                 } else {
-                    let lines = lines.expect("landed");
-                    let timeout = format!("red {pr} timeout");
-                    assert!(lines.last().expect("a line").starts_with(&timeout));
-                }
+                    format!("red {pr} timeout")
+                };
+                assert!(lines.last().expect("a line").starts_with(&end), "{lines:?}");
                 assert!(!world.forge.state().queued.contains(&pr));
             }
+        }
+    }
+
+    /// One that the forge keeps, and that can't be read either, is named, and the next
+    /// landing goes on from it.
+    #[test]
+    fn a_kept_pr_that_cannot_be_read_is_named() {
+        for kind in KINDS {
+            let (world, pr, dir) = queued(kind);
+            let (run, forge) = (world.run.clone(), world.forge.clone());
+            at(&world, ("merge", 0), move || {
+                Hold::Word.begin(&run, &dir);
+                let failure = Failure::new(FailureKind::Timeout, "no answer");
+                let mut state = forge.state();
+                for (operation, times) in [("dequeue", 9), ("read_change", 5)] {
+                    let all = std::iter::repeat_n(failure.clone(), times).collect();
+                    state.refusals.insert(operation.to_owned(), all);
+                }
+                drop(state);
+            });
+            let lines = landed(&world);
+            let told = format!("too-late {pr}: it is held: ");
+            assert!(
+                lines.iter().any(|line| line.starts_with(&told)),
+                "{lines:?}"
+            );
+            let sent = world
+                .run
+                .step_dir("s1")
+                .expect("dir")
+                .join("merge-sent.tsv");
+            assert!(sent.exists());
+
+            world.forge.state().refusals.clear();
+            landed(&world);
+            assert!(!world.forge.state().queued.contains(&pr));
         }
     }
 

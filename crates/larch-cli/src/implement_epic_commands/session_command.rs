@@ -15,8 +15,7 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, deciding_alone, declined, dispatch, handles, holding,
-    landing::MERGE_SENT,
+    cleaning, debugging, deciding_alone, declined, dispatch, handles,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -2613,14 +2612,6 @@ impl Driver<'_> {
         }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
-        // Its landing would end at once, and the inbox tells of the hold. One that sent a
-        // merge before says what became of it.
-        if line == "land"
-            && holding::holds(self.run, &table, row)?.is_some()
-            && !dir.join(MERGE_SENT).exists()
-        {
-            return Ok(false);
-        }
         let verb = match line {
             // Its PR is on record once `reformat-do` succeeded.
             "reformat" if row.state != StepState::Todo && !row.mr.is_empty() => "reformat-check",

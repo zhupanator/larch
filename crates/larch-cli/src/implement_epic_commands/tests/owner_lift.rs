@@ -25,7 +25,7 @@ mod owner_lift_tests {
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        forge::{ChangeState, ForgeKind},
+        forge::{ChangeState, ForgeKind, Mergeability},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::FakePipeline;
@@ -292,6 +292,52 @@ mod owner_lift_tests {
         let question = added[0].strip_prefix("waiting ");
         let question = question.and_then(|rest| rest.strip_suffix(" added"));
         question.expect("question").to_owned()
+    }
+
+    /// A hold given between two sessions, while a grant is open, stops each landing of the
+    /// next one, a lift by an answer too, until that session has read it (#10708).
+    #[test]
+    fn a_hold_between_sessions_stops_the_next_ones_landing() {
+        for kind in KINDS {
+            for lifted in [true, false] {
+                let (looped, first, pr) = freed(kind, By::Answer);
+                let app = names(kind).app;
+                let words = format!("lift approvals for {app}");
+                give(&looped.dir(), app, &words, &Pace::fake(0)).expect("granted");
+                looped.end();
+                let ended = end_all(&looped.dir(), "Wait.", &Pace::fake(0));
+                assert_eq!(ended, Ok(vec!["ended g1".to_owned()]));
+                if !lifted {
+                    let mut state = looped.world.forge.state();
+                    state.owed.insert(pr.clone(), false);
+                    state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Clean;
+                    drop(state);
+                }
+
+                let id = value(&looped.start(), "id").to_owned();
+                let run = Run::open(&looped.run(2, &id)).expect("run");
+                run.save_table(&first.table().expect("table"))
+                    .expect("table");
+                // What the epic carries of the step to the next session.
+                fs::copy(first.dir.join("lifts"), run.dir.join("lifts")).expect("lifts");
+                let to = run.step_dir("s1").expect("dir");
+                for file in fs::read_dir(first.step_dir("s1").expect("dir")).expect("files") {
+                    let file = file.expect("a file");
+                    if file.file_type().expect("its type").is_file() {
+                        fs::copy(file.path(), to.join(file.file_name())).expect("copied");
+                    }
+                }
+                let landed = land_s1(&looped, &run);
+                let why = "blocked it is held: the session hasn't read the operator's hold ";
+                let end = landed.last().expect("an end");
+                assert!(end.starts_with(why), "{kind:?} {lifted}: {end}");
+                let word = end.replace(why, "");
+                read_inbox(&run, &[word], &Pace::fake(0)).expect("read");
+                let landed = land_s1(&looped, &run);
+                let end = landed.last().map(String::as_str);
+                assert_eq!(end, Some("merged s1"), "{kind:?} {lifted}");
+            }
+        }
     }
 
     /// The operator holds every lift after the grant that freed the step: the

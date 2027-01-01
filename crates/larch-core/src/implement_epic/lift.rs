@@ -530,9 +530,9 @@ pub async fn admin_merge(
     let answer = if signalled() {
         Err(INTERRUPTED.to_owned())
     } else {
-        count_lift(&count, head)
+        // The count is of merges sent.
+        (request.may_send)().and_then(|()| count_lift(&count, head))
     };
-    let answer = answer.and_then(|()| (request.may_send)());
     let answer = match answer {
         Ok(()) => {
             let sent = forge

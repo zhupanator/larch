@@ -516,7 +516,24 @@ pub(super) mod landed_tests {
             epic.merged(app, 16, &commit);
             epic.save(stack(&[14, 15, 16]));
             let landed = epic.record();
-            assert_eq!(of(&landed).within, Some(pr));
+            assert_eq!(of(&landed).within, Some(pr.clone()));
+
+            // So it is for a dropped step too, whose target is gone since.
+            let mut state = epic.looped.world.forge.state();
+            state.branches.remove(&format!("{app}:b14"));
+            drop(state);
+            let mut old = epic.step("old", StepKind::Issue, &[15]);
+            old.state = StepState::Dropped;
+            let mut steps = stack(&[14, 16]);
+            steps.push(old);
+            epic.save(steps);
+            let (forge, table) = (
+                epic.looped.world.dyn_forge(),
+                epic.run.table().expect("table"),
+            );
+            let none = Landed::default();
+            let look = landed::look(forge, &epic.run, &table, &none);
+            assert_eq!(of(&block_on(look).expect("a look").landed).within, Some(pr));
         }
     }
 

@@ -20,11 +20,14 @@ use super::{
     forge::ForgeKind,
     going_on::Harm,
     grand_review::{Findings, Reference},
-    landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
+    landed::{
+        FileChange, LEFT_ALONE, LEFT_CAPPED, LEFT_DISPUTED, LEFT_REMAINDER, LEFT_TARGET,
+        LEFT_UNREAD, Landed, LandedGit, Landing, Sure, identity, patch_of,
+    },
     relocation::rename_project,
     repair_children::repaired_before,
     staging::issues_named,
-    table::{StateTable, Step},
+    table::{StateTable, Step, project_of},
 };
 use crate::{
     gitlab::GitLabHost,
@@ -989,26 +992,35 @@ pub fn is_kept_private(id: &ItemId) -> bool {
 /// `id` without the mark that [`kept_private`] puts before it.
 #[must_use]
 pub fn bare_name(id: &ItemId) -> &str {
-    let rest = id.as_str().strip_prefix(KEPT_PRIVATE);
-    rest.and_then(|it| it.strip_prefix('.'))
-        .unwrap_or_else(|| id.as_str())
+    unmarked_name(id.as_str())
 }
 
-/// What the landing record names of `landing`, whose step has this `row`, but for the file
+fn unmarked_name(name: &str) -> &str {
+    let rest = name.strip_prefix(KEPT_PRIVATE);
+    rest.and_then(|it| it.strip_prefix('.')).unwrap_or(name)
+}
+
+/// What the landing record names of `landing`, whose step is in `table`, but for the file
 /// of what its review left: [`carried_from`] has the items of that one, and with them
 /// what was capped or disputed.
 ///
 /// # Errors
 /// A step without a name.
-pub fn carried_by(landing: &Landing, row: Option<&Step>) -> Result<Vec<Carried>, String> {
+pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>, String> {
+    let row = table.get(&landing.step);
     let one = |name: &String| {
         // The name alone tells nobody what to look at.
-        let is_unread = name.starts_with("unread:");
+        let is_unread = name.starts_with(LEFT_UNREAD);
         // Each PR of the step has an item of its own then: one can hold where another doesn't.
         let id = if is_unread {
             item_id(&[&landing.step, name, &landing.pr])?
         } else {
             item_id(&[&landing.step, name])?
+        };
+        let id = if name.starts_with(LEFT_ALONE) && is_of_others(row, table) {
+            kept_private(&id)?
+        } else {
+            id
         };
         let told = if is_unread {
             let at = |commit: &Option<String>| commit.clone().unwrap_or_else(|| "-".to_owned());
@@ -1018,7 +1030,7 @@ pub fn carried_by(landing: &Landing, row: Option<&Step>) -> Result<Vec<Carried>,
                 at(&landing.head),
                 at(&landing.last)
             )
-        } else if name.starts_with("alone:") {
+        } else if name.starts_with(LEFT_ALONE) {
             alone(name, landing, row)
         } else {
             name.clone()
@@ -1031,13 +1043,28 @@ pub fn carried_by(landing: &Landing, row: Option<&Step>) -> Result<Vec<Carried>,
         })
     };
     let starts = |name: &String, all: &[&str]| all.iter().any(|it| name.starts_with(it));
-    let is_listed = landing.left.iter().any(|it| starts(it, &["remainder:"]));
+    let is_listed = landing.left.iter().any(|it| starts(it, &[LEFT_REMAINDER]));
     let names = landing.left.iter();
     names
-        .filter(|it| !starts(it, &["remainder:"]))
-        .filter(|it| !(is_listed && starts(it, &["capped:", "disputed:"])))
+        .filter(|it| !starts(it, &[LEFT_REMAINDER]))
+        .filter(|it| !(is_listed && starts(it, &[LEFT_CAPPED, LEFT_DISPUTED])))
         .map(one)
         .collect()
+}
+
+/// Whether a decision in the note of `row` was one for a step of another project too: its
+/// words can be of that one, which fewer may read.
+fn is_of_others(row: Option<&Step>, table: &StateTable) -> bool {
+    let project = |step: &Step| {
+        step.issue
+            .as_deref()
+            .and_then(project_of)
+            .map(str::to_owned)
+    };
+    row.is_some_and(|row| {
+        let mut steps = deciding::entries(&row.note).flat_map(deciding::steps_of);
+        steps.any(|name| table.get(name).is_none_or(|it| project(it) != project(row)))
+    })
 }
 
 /// What the step of `landing` settled without a reviewer or the operator, `name` in the
@@ -1200,8 +1227,9 @@ pub fn shown_before(
     Ok(all)
 }
 
-/// Let `carried` say what a check found wrong there, by the names in its `harms`. An item
-/// with a private harm is private from then on. The check was of the repairs of `cycle`, and
+/// Let `carried` say what a check found wrong there, by the names in its `harms`.
+///
+/// An item with a private harm is private from then on. The check was of the repairs of `cycle`, and
 /// what that cycle hands on may have the same harm already, by its other name.
 ///
 /// # Errors
@@ -1242,11 +1270,12 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
 /// check of the repairs of `cycle` left.
 ///
 /// It goes by the harm's own name, as [`found_wrong`] gives it, or by that of
-/// [`carried_from`]. Either can be marked as private.
+/// [`carried_from`]. Either can be marked as private, and the second in its middle too.
 #[must_use]
 pub fn is_harm(item: &ItemId, defect: &ItemId, cycle: u8) -> bool {
-    let handed = item_id(&[&format!("cycle-{cycle}"), "open", defect.as_str()]);
-    bare_name(item) == bare_name(defect) || handed.is_ok_and(|it| it.as_str() == bare_name(item))
+    let (item, defect) = (bare_name(item), bare_name(defect));
+    let handed = item.strip_prefix(&format!("cycle-{cycle}.open."));
+    item == defect || handed.is_some_and(|it| unmarked_name(it) == defect)
 }
 
 /// A direct child of the epic, or a step without an issue.

@@ -268,8 +268,7 @@ pub(super) async fn left_by(
 /// # Errors
 /// As [`carried_by`] and [`has_private`].
 pub(super) fn named_by(run: &Run, landing: &Landing) -> Result<Vec<Carried>, String> {
-    let table = run.table()?;
-    let mut all = carried_by(landing, table.get(&landing.step))?;
+    let mut all = carried_by(landing, &run.table()?)?;
     if !all.is_empty() && has_private(run, &landing.step)? {
         for one in &mut all {
             one.id = kept_private(&one.id)?;

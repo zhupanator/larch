@@ -122,7 +122,7 @@ mod epic_snapshot_tests {
         let mut landed = landing("a/app#12", "s2", 5);
         landed.head = Some(commit(8).as_str().to_owned());
         landed.left = vec!["unread:q3".to_owned(), "capped:2".to_owned()];
-        let items = carried_by(&landed, None).expect("items");
+        let items = carried_by(&landed, &StateTable::default()).expect("items");
         let facts = |at: usize| items[at].what.facts().join("\n");
         assert_eq!(
             items[0].id,
@@ -140,7 +140,7 @@ mod epic_snapshot_tests {
         assert_eq!(facts(1), "capped:2");
         // Another PR of the step has an item of its own.
         landed.pr = "a/app#13".to_owned();
-        let other = carried_by(&landed, None).expect("items");
+        let other = carried_by(&landed, &StateTable::default()).expect("items");
         assert_ne!(items[0].id, other[0].id);
         assert_eq!(items[1].id, other[1].id);
     }
@@ -158,7 +158,11 @@ mod epic_snapshot_tests {
         let asked = ("Is the cache in scope?", "No", "the issue leaves it out");
         let of = deciding::of_question("q5", &[]);
         row.note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
-        let items = carried_by(&landed, Some(&row)).expect("items");
+        let mut table = StateTable {
+            steps: vec![row.clone()],
+            ..StateTable::default()
+        };
+        let items = carried_by(&landed, &table).expect("items");
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].id, item_id(&["s2", "alone:1"]).expect("id"));
         let told = items[0].what.facts().join("\n");
@@ -171,12 +175,21 @@ mod epic_snapshot_tests {
         ] {
             assert!(told.contains(word), "{word}: {told}");
         }
-        row.note.clear();
-        let items = carried_by(&landed, Some(&row)).expect("items");
+        // A question that a step of another project had too can have its words.
+        for (issue, private) in [("a/app#4", false), ("a/lib#4", true)] {
+            let of = deciding::of_question("q5", &["s2".to_owned(), "s3".to_owned()]);
+            let note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
+            row.note = note;
+            table.steps = vec![row.clone(), Step::new("s3", StepKind::Issue, Some(issue))];
+            let items = carried_by(&landed, &table).expect("items");
+            assert_eq!(is_kept_private(&items[0].id), private, "{issue}");
+        }
+        table.steps[0].note.clear();
+        let items = carried_by(&landed, &table).expect("items");
         assert!(items[0].what.facts()[0].contains("no record tells which"));
         // Without that record the numbers are all there is.
         landed.left.pop();
-        let items = carried_by(&landed, Some(&row)).expect("items");
+        let items = carried_by(&landed, &table).expect("items");
         assert_eq!(items.len(), 3);
     }
 
@@ -221,7 +234,7 @@ mod epic_snapshot_tests {
                     &[("lib.go", 3)],
                 ),
             ],
-            carried: carried_by(&second, None).expect("items"),
+            carried: carried_by(&second, &StateTable::default()).expect("items"),
         }
     }
 
@@ -1232,7 +1245,7 @@ After the list.
                 "s3.no-remainder",
             ),
             (
-                &["kept-private.cycle-1.open.s3.no-remainder"],
+                &["cycle-1.open.kept-private.s3.no-remainder"],
                 false,
                 "kept-private.s3.no-remainder",
             ),

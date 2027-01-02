@@ -29,7 +29,11 @@ use larch_core::implement_epic::{
     table::{StateTable, Step, StepKind, project_of},
     withheld_words,
 };
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 /// The run's copy of the record, in the state block's own tables.
 const LANDED: &str = "landed";
@@ -823,6 +827,8 @@ pub(super) async fn look(
     landed: &Landed,
 ) -> Result<Look, String> {
     let mut works: Vec<Work> = Vec::new();
+    // Nobody waits for these: one without a landing is no fault.
+    let mut unowed: BTreeSet<String> = BTreeSet::new();
     let mut unread: Vec<(String, String)> = Vec::new();
     for step in &table.steps {
         for pr in &step.mr {
@@ -843,9 +849,10 @@ pub(super) async fn look(
                     continue;
                 }
             };
-            if known || merged || found.unknown.is_none() {
-                works.push(found);
+            if !(known || merged) {
+                unowed.insert(pr.clone());
             }
+            works.push(found);
         }
     }
     let gone = |landing: &&Landing| {
@@ -861,6 +868,7 @@ pub(super) async fn look(
     let (again, changed, failed) = in_git(|| {
         let (mut again, mut places) = (landed.clone(), Places::default());
         settle(&mut places, &mut works);
+        works.retain(|it| it.unknown.is_none() || !unowed.contains(&it.merged.pr));
         let works: Vec<&Work> = works.iter().collect();
         let (changed, failed) = add(&mut again, &mut places, &works);
         let failed: Vec<_> = failed

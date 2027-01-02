@@ -4,7 +4,7 @@
 mod late_search_tests {
     use super::super::{
         child_panel::child_panel_tests::{Child, commit, has, write},
-        child_review::child_review_tests::{ITEM, REPAIR, agreed, repaired, request},
+        child_review::child_review_tests::{ITEM, REPAIR, agreed, moves_away, repaired, request},
         names,
         whole_run::panel::{Call, LATE},
     };
@@ -36,22 +36,16 @@ mod late_search_tests {
         PathBuf::from(read.rsplit(' ').next().expect("a stage"))
     }
 
-    fn texts(stage: &Path) -> String {
-        let names = fs::read_dir(stage).expect("the stage");
-        let names = names.map(|it| it.expect("a file").path());
-        let texts = names.filter_map(|it| fs::read_to_string(it).ok());
-        texts.collect()
-    }
-
     /// Of what came since the first round only the change's own part is searched, whatever
-    /// the target brought. What that finds is settled and repaired once, and an ordinary
+    /// the target brought, also in a file that both changed. What that finds is settled and repaired once, and an ordinary
     /// repair ends the review.
     #[test]
     fn what_a_repair_breaks_is_found_beside_its_check() {
         let (child, pr, asked) = graded("moderate");
         let read = git(&child.own, &["rev-parse", "origin/main"]);
         let source = child.own.with_file_name("source");
-        write(&source, "src/other.rs", "fn other() {}\n");
+        let long = "fn other() {}\n".repeat(1_600);
+        write(&source, "src/other.rs", &long);
         commit(&source, "Something else");
         let served = child.own.with_file_name("served.git").display().to_string();
         git(&source, &["push", "-q", &served, "main"]);
@@ -68,6 +62,8 @@ mod late_search_tests {
             &child.own,
             &["merge", "-q", "-m", "Merge main", "origin/main"],
         );
+        let edited = long.replacen("other", "another", 1);
+        write(&child.own, "src/other.rs", &edited);
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         // The target goes on from where the first round read the change.
         let now = git(&child.own, &["rev-parse", "origin/main"]);
@@ -101,9 +97,10 @@ mod late_search_tests {
         );
         let own = fs::read_to_string(late(&child).join("own-1.patch")).expect("the change");
         assert!(
-            own.contains("keep_both") && !own.contains("other.rs"),
+            own.contains("keep_both") && own.contains("another"),
             "{own}"
         );
+        assert!(own.lines().count() < 40, "{own}");
 
         let second = request(&child.first());
         let text = fs::read_to_string(&second.evidence).expect("the request");
@@ -162,14 +159,27 @@ mod late_search_tests {
             child
                 .answers(&asked, &repaired(ITEM, &head))
                 .expect("taken");
-            let not_done =
-                format!("heads: {head}\n## {ITEM}. not done: a third one is lost\nnew: 0");
-            child.says("codex", &not_done);
+            let open = format!("heads: {head}\n## {ITEM}. not done: a third one is lost\n");
+            let not_done = format!("{open}new: 0");
+            // What the check finds besides is settled by its words, whatever is disputed.
+            child.says(
+                "codex",
+                &format!("{open}## new 1. the lock stays\nat: src/auth.rs:1\nNobody can log in.\nAssumption: none\nRepair: let it go\nnew: 1"),
+            );
+            child.both_say(REPAIR);
             assert_eq!(child.job().code, 0);
-            let held = request(&child.first());
+            if gives_way {
+                // Another machine knows of the check what the comments say.
+                moves_away(&child);
+            }
+            let wanted = request(&child.first());
+            let told = |of: &Path| fs::read_to_string(of).expect("the request");
+            let text = told(&wanted.evidence);
+            assert!(text.contains("a third one is lost"), "{text}");
+            assert!(!text.contains("can't be contested again"), "{text}");
             let contest = |fact: &str| {
                 let text = format!("## {ITEM}. contested: {fact}\n");
-                child.answers(&held.id, &text)
+                child.answers(&wanted.id, &text)
             };
             contest("it is fine").expect_err("no fact");
             let fact = "AGENTS.md:1 wants no third one";
@@ -177,11 +187,19 @@ mod late_search_tests {
             let calls = child.machine.panel.reads().len();
             if gives_way {
                 child.checked(&head, ITEM);
+                let rest = request(&child.first());
+                let text = told(&rest.evidence);
+                assert!(text.contains("R2-B001") && !text.contains(ITEM), "{text}");
+                let head = child.pushes(&pr, "fn login() { keep_both(); }\n");
+                let last = child.answers(&rest.id, &repaired("R2-B001", &head));
+                last.expect("taken");
                 agreed(&child.first(), 2);
             } else {
                 child.says("codex", &not_done);
                 assert_eq!(child.job().code, 0);
                 let again = request(&child.first());
+                let text = told(&again.evidence);
+                assert!(text.contains("can't be contested again"), "{text}");
                 let text = format!("## {ITEM}. contested: {fact} at all\n");
                 let twice = child.answers(&again.id, &text).expect_err("twice");
                 assert!(twice.contains("once"), "{twice}");
@@ -189,7 +207,10 @@ mod late_search_tests {
             let reads = child.machine.panel.reads();
             assert_eq!(reads.len(), calls + 1);
             let stage = reads[calls].rsplit(' ').next().expect("a stage");
-            assert!(texts(Path::new(stage)).contains(fact));
+            let brief = told(&Path::new(stage).join("brief.md"));
+            assert!(!brief.contains(fact), "{brief}");
+            let disputed = told(&Path::new(stage).join("review/disputed.md"));
+            assert!(disputed.contains(fact), "{disputed}");
             assert_eq!(child.machine.panel.late_reads().len(), 1);
         }
     }

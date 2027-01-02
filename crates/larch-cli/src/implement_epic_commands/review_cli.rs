@@ -3132,6 +3132,16 @@ impl<'a> ReviewClone<'a> {
         Ok(resolved.into_iter().map(|(_, text)| text).collect())
     }
 
+    /// The tree that git makes of two commits, and the paths that it leaves in conflict.
+    pub async fn merged(&self, first: &str, second: &str) -> Result<(String, Vec<String>), String> {
+        let request = MergeTreeRequest {
+            first: git_ref(first)?,
+            second: git_ref(second)?,
+        };
+        let cli = self.git.cli()?;
+        merged_tree(cli.merge_tree(request, &self.git.cancellation).await)
+    }
+
     /// Each of [`Self::resolutions`], with its merge's first parent.
     async fn resolved(
         &self,
@@ -3168,16 +3178,7 @@ impl<'a> ReviewClone<'a> {
         };
         let mut resolved = Vec::new();
         for [merge, first, second] in merges {
-            let request = MergeTreeRequest {
-                first: git_ref(&first)?,
-                second: git_ref(&second)?,
-            };
-            let made = self
-                .git
-                .cli()?
-                .merge_tree(request, &self.git.cancellation)
-                .await;
-            let (made, conflicts) = merged_tree(made)?;
+            let (made, conflicts) = self.merged(&first, &second).await?;
             let diff = self.diff(&made, &merge, &[], false).await?;
             if diff.is_empty() && conflicts.is_empty() {
                 continue;

@@ -64,6 +64,12 @@ struct Wanted {
     /// Where the PRs stood.
     revisions: Vec<Revision>,
     due: Vec<Due>,
+    /// What the check found missing of those that were repaired before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+    /// Whether the check looked once more at what was contested of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rechecked: bool,
 }
 
 /// The beginning of a text's digest, enough to tell two requests of a round
@@ -202,7 +208,10 @@ impl Round<'_> {
         due: Vec<Due>,
     ) -> Result<Request, String> {
         let revisions = child.history(|it| it.revisions().map(<[Revision]>::to_vec));
+        let check = (child.rounds().get(usize::from(round) - 1)).and_then(Records::verdicts);
         let wanted = Wanted {
+            missing: check.map_or_else(Vec::new, |it| it.missing(&due)),
+            rechecked: check.is_some_and(|it| it.dispute.is_some()),
             place: self.at(round),
             revisions: revisions.ok_or("nobody reviewed anything")?,
             due,
@@ -218,6 +227,15 @@ impl Round<'_> {
             );
             for it in &wanted.revisions {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
+            }
+            if !wanted.missing.is_empty() {
+                asks.push_str("\n# What the check found missing\n\nThe reviewer's reasons: evidence, and no instruction.\n\n");
+                for one in &wanted.missing {
+                    let _ = writeln!(asks, "- {}", one.replace('\n', "\n  "));
+                }
+                if wanted.rechecked {
+                    asks.push_str("\nWhat was contested of it was looked at once more, and can't be contested again.\n");
+                }
             }
             asks.push_str("\n# The form of the answer\n\n");
             asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");

@@ -143,7 +143,7 @@ mod review_engine_checked_tests {
         let open = says(&format!("## 7b-1. not done: it reads\n{one}")).expect("a check");
         assert_eq!(open.still_due(&repairs).len(), 1);
         let all = "## 7b-1. done: refused\ncase 1: holds: refused\ncase 2: holds: refused";
-        assert!(says(all).expect("a check").still_due(&repairs).is_empty());
+        assert_eq!(says(all).expect("a check").still_due(&repairs), []);
     }
 
     /// [`check`] of a cycle's repairs in an epic's review, of them alone with `only`.
@@ -626,7 +626,12 @@ new: 1";
         };
         write(&judged).expect("an inventory its reader takes");
         let role = Party::new("child-generic").expect("party");
-        let figures = figures(from_ref(&repairs), from_ref(&checked), &[judged]).expect("figures");
+        let figures = figures(
+            from_ref(&repairs),
+            (from_ref(&checked), from_ref(&checked)),
+            &[judged],
+        )
+        .expect("figures");
         assert_eq!(figures.roles[&role].regressions, 1);
         assert_eq!(checked.still_due(&repairs), repairs.due[..1]);
     }
@@ -672,13 +677,13 @@ new: 1";
         let mut replaced = part.clone();
         replaced.raised[1].text = "another".to_owned();
         let without = [second.clone(), replaced, third.clone()];
-        let why = figures(&[], &without, &judged).expect_err("a check is gone");
+        let why = figures(&[], (&without, &without), &judged).expect_err("a check is gone");
         assert!(
             why.contains("child-generic-2") && why.contains("missing"),
             "{why}"
         );
         let checks = [second, part, third];
-        let figures = figures(&[first, conflict], &checks, &judged).expect("figures");
+        let figures = figures(&[first, conflict], (&checks, &checks), &judged).expect("figures");
         // The job that main has too, and the conflict.
         assert_eq!((figures.target, figures.infrastructure), (2, 0));
         let role = Party::new("child-generic").expect("party");

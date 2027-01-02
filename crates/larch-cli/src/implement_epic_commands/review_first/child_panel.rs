@@ -24,7 +24,7 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
-        epic_driver::{self, log_once},
+        epic_driver,
         evidence_gate::{demands_at, put_on_record},
         lasting,
         ledger::not_cancelled,
@@ -64,11 +64,12 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        division::Scope,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
-        rounds::{ROUNDS, Round as Records},
+        rounds::Round as Records,
         searching::{A_CLONE, Material},
-        subject::{Assignment, Party, Place, Revision, Unit, WHOLE},
+        subject::{Assignment, Party, Place, Revision, Unit},
     },
 };
 use std::{
@@ -363,7 +364,7 @@ impl<'a> Round<'a> {
         for one in self.panel.finders(Level::Child) {
             let finder = Party::new(one.role.id)?;
             let assignments = if one.role.may(Right::Check) {
-                inputs.fixed.division.assignments(WHOLE)?
+                inputs.fixed.division.assignments(Scope::Whole)?
             } else {
                 vec![Assignment::whole()]
             };
@@ -550,17 +551,14 @@ impl<'a> Round<'a> {
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
         let checks: Vec<_> = (rounds.iter())
+            .filter_map(|it| it.checked.clone())
+            .collect();
+        let stand: Vec<_> = (rounds.iter())
             .filter_map(|it| it.verdicts().cloned())
             .collect();
         let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
-        let line = figures(&repairs, &checks, &judged)?.line();
-        if let Some(line) = line {
-            note_once(self.run, self.step, &line)?;
-        }
-        let third = child.history(|it| it.opened(ROUNDS));
-        third.map_or(Ok(()), |why| {
-            log_once(self.run, self.step, &format!("third check, since {why}"))
-        })
+        let line = figures(&repairs, (&checks, &stand), &judged)?.line();
+        line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }
 
     /// Whether the review came back from the comments of one of the step's PRs, on a

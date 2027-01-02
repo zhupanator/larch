@@ -192,9 +192,9 @@ impl FakePanel {
     }
 
     fn reads_of(&self, late: bool) -> Vec<String> {
-        let told = self.told();
-        let of = told.reads.iter().filter(|it| it.starts_with(LATE) == late);
-        of.cloned().collect()
+        let mut reads = self.told().reads.clone();
+        reads.retain(|it| it.starts_with(LATE) == late);
+        reads
     }
 
     fn dir(&self, name: &str) -> PathBuf {

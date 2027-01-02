@@ -1195,11 +1195,13 @@ After the list.
     fn a_private_harm_marks_its_item() {
         let named = |name: &str| ItemId::new(name).expect("an item");
         let harm = |name: &str, private| super::super::Harm {
+            unshown: false,
             defect: named(name),
             severity: Severity::Blocking,
             private,
             findings: Vec::new(),
             why: "it is slow".to_owned(),
+            prs: Vec::new(),
             older: false,
         };
         let mut carried = vec![unknown_rest("s1").expect("an item")];
@@ -1222,12 +1224,15 @@ After the list.
     fn a_harm_that_a_check_left_is_carried_once() {
         let named = |name: &str| ItemId::new(name).expect("an item");
         let open = |id: &str| Carried {
+            prs: Vec::new(),
             id: named(id),
             step: None,
             what: Handed::Named("before".to_owned()),
             demands: None,
         };
         let harm = |private| super::super::Harm {
+            prs: Vec::new(),
+            unshown: false,
             defect: named("s3.no-remainder"),
             severity: Severity::Blocking,
             private,
@@ -1314,6 +1319,7 @@ After the list.
             ]
         );
         let disagreement = Carried {
+            prs: Vec::new(),
             id: item(),
             step: None,
             what: disagreement,
@@ -1381,6 +1387,7 @@ After the list.
         let of = |it: LastRepair| Carried {
             id: ItemId::new("s1.q3").expect("an item"),
             step: None,
+            prs: Vec::new(),
             what: Handed::Repair(it),
             demands: None,
         };
@@ -1536,6 +1543,7 @@ After the list.
                     kind.word()
                 );
                 let item = Carried {
+                    prs: Vec::new(),
                     id: ItemId::new("s1.q3").expect("an item"),
                     step: None,
                     what: Handed::Open(Open {
@@ -1567,6 +1575,7 @@ After the list.
             let item = Carried {
                 id: ItemId::new("s1.q3").expect("an item"),
                 step: None,
+                prs: Vec::new(),
                 what: Handed::Named(fact.to_owned()),
                 demands: None,
             };

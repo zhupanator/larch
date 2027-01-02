@@ -5,6 +5,7 @@
 //! step: it says nothing of the step's Done-when, and a finding stays open.
 
 use super::{
+    fell_short::is_check,
     lift::{note_parts, note_without, with_note},
     operator_answers::END_STEP,
     table::{Step, WaitingRow},
@@ -14,17 +15,17 @@ use super::{
 
 const ASKS: &str = "end-step ";
 const OF_ISSUE: &str = ": its issue is ";
-const CHECKED: &str = "The check of the repairs of cycle ";
+const INSUFFICIENT: &str = " found it insufficient";
 const ENTRY: &str = "ended by the operator ";
 const OF: &str = " of ";
 
-/// The question whether to end `step` of `issue`, which the check of the repairs of
-/// cycle `check` found insufficient, if one did.
+/// The question whether to end `step` of `issue`, which `check` found insufficient, if one
+/// did: [`FellShort::check`](super::fell_short::FellShort::check).
 #[must_use]
-pub fn question(step: &str, issue: &str, check: Option<u8>) -> String {
+pub fn question(step: &str, issue: &str, check: Option<&str>) -> String {
     let found = check.map_or_else(
-        || "No check found it insufficient".to_owned(),
-        |cycle| format!("{CHECKED}{cycle} found it insufficient"),
+        || format!("No check{INSUFFICIENT}"),
+        |check| format!("The {check}{INSUFFICIENT}"),
     );
     format!(
         "{ASKS}{step}{OF_ISSUE}{issue}. {found}. End this step as it is, with no pull request? \"{END_STEP}\" ends it, and a finding that it was to repair stays open until a check reads what is there; \"hold\" or any other answer leaves the step as it is."
@@ -36,12 +37,10 @@ pub fn question(step: &str, issue: &str, check: Option<u8>) -> String {
 pub fn asks_of(why: &str) -> Option<&str> {
     let (step, rest) = why.strip_prefix(ASKS)?.split_once(OF_ISSUE)?;
     let (issue, rest) = rest.split_once(". ")?;
-    let cycle = rest
-        .strip_prefix(CHECKED)
-        .and_then(|rest| rest.split_once(' '))
-        .and_then(|(cycle, _)| cycle.parse().ok());
+    let (check, _) = rest.split_once(INSUFFICIENT)?;
+    let check = check.strip_prefix("The ").filter(|it| is_check(it));
     let plain = |it: &str| !it.contains(char::is_whitespace);
-    (plain(step) && plain(issue) && question(step, issue, cycle) == why).then_some(step)
+    (plain(step) && plain(issue) && question(step, issue, check) == why).then_some(step)
 }
 
 /// The step that the listed `row` asks about: only a question does.
@@ -113,7 +112,11 @@ mod tests {
 
     #[test]
     fn only_the_whole_question_is_one() {
-        for check in [None, Some(2)] {
+        let checks = [
+            "check of the repairs of cycle 2",
+            "check of operation 2 of the resolution",
+        ];
+        for check in [None, Some(checks[0]), Some(checks[1])] {
             let asked = question("b23", "a/app#7", check);
             assert_eq!(asks_of(&asked), Some("b23"));
             assert_eq!(asks_of(&format!("{asked} And?")), None);
@@ -124,8 +127,10 @@ mod tests {
             assert_eq!(asks_of(&asked.replace("insufficient", "lacking")), None);
         }
         assert_ne!(
-            question("b23", "a/app#7", Some(1)),
-            question("b23", "a/app#7", Some(2))
+            question("b23", "a/app#7", Some(checks[0])),
+            question("b23", "a/app#7", Some(checks[1]))
         );
+        let other = question("b23", "a/app#7", Some("check of its words"));
+        assert_eq!(asks_of(&other), None);
     }
 }

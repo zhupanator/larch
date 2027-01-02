@@ -19,6 +19,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     ended_by_word::{Ended, asked, of, question, told},
+    fell_short::FellShort,
     forge::{ChangeState, RunForge},
     operator_answers::{END_STEP, says_end_step},
     ops::{Op, add, apply, remove, settled_effect},
@@ -112,8 +113,8 @@ fn question_of(run: &Run, step: &Step) -> Result<(String, String), String> {
     }
     let issue = step.issue.clone();
     let issue = issue.ok_or_else(|| format!("`{name}` has no issue"))?;
-    let check = surely_said(run, step)?.first().map(|it| it.cycle);
-    let asks = question(name, &issue, check);
+    let check = surely_said(run, step)?.first().map(FellShort::check);
+    let asks = question(name, &issue, check.as_deref());
     Ok((issue, asks))
 }
 

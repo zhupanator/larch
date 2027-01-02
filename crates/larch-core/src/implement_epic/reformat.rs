@@ -132,6 +132,13 @@ pub fn parse_block(issue_body: &str) -> Result<Vec<Command>, String> {
     }
 }
 
+/// Whether `line` opens a fenced block of `info`, as [`fenced_blocks`] reads it.
+pub(super) fn opens_fence(line: &str, info: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line.trim_start_matches(['`', '~']);
+    line.len() - rest.len() >= 3 && rest.trim() == info
+}
+
 /// Every fenced block of `info` in `text`, by content.
 #[must_use]
 pub fn fenced_blocks(text: &str, info: &str) -> Vec<String> {

@@ -16,6 +16,7 @@
 //! old text stays as `<name>@<n>` for the finished steps that name it.
 
 use super::lift::{note_parts, note_without, with_note};
+use super::reformat::opens_fence;
 use super::table::{StateTable, Step, StepKind, one_line};
 use super::{is_token, note_entries::is_like_one, withheld_words::marks_in};
 use crate::redact_issue_description_outbound;
@@ -130,7 +131,7 @@ pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
                 Line::Broken { .. } => line.to_owned(),
             };
         }
-        ahead = own == "```state.tsv" || ahead && own.trim().is_empty();
+        ahead = opens_fence(own, "state.tsv") || ahead && own.trim().is_empty();
         change(line)
     });
     lines.collect()

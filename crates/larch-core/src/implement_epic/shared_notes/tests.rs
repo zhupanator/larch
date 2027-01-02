@@ -98,9 +98,13 @@ mod shared_notes_tests {
                 define(&mut named, "rules", "Read acme/app#7 first.").expect("defined");
                 join(&mut named, "rules", &names(&["shared"])).expect("joined");
             }
-            let block = |text: &str| format!("Protocol: 2\n\n```state.tsv\n{text}```\n");
             let file = rewritten(&named.render(), moved);
-            assert_eq!(rewritten(&block(&named.render()), moved), block(&file));
+            // A note with a fence of its own gets the table a longer one.
+            for fence in ["```", "````", "``````"] {
+                let block =
+                    |text: &str| format!("Protocol: 2\n\n{fence}state.tsv\n{text}{fence}\n");
+                assert_eq!(rewritten(&block(&named.render()), moved), block(&file));
+            }
             let now = StateTable::parse_for(&file, 2).expect("a table");
             assert_eq!(now.steps[0].issue.as_deref(), Some("new/r#1"));
             assert_eq!(notes(&now), ["Read new/r#7 first."]);

@@ -272,7 +272,8 @@ impl Driver<'_> {
             self.run.epic()
         );
         let brief = dir.join(format!("brief-{ROLE}-{number}.md"));
-        write_atomic(&brief, &(title + &body))?;
+        let binding = super::declined::brief_part(self.run, false)?;
+        write_atomic(&brief, &(title + &body + &binding))?;
         let brief = brief.display().to_string();
         let [agent, model, effort] = ASSIGNED.map(str::to_owned);
         Ok(Launch {

@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
     lift_carry::CarryGit as _,
     protocol,
     table::{StateTable, Step, StepKind, project_of},
+    timeline::is_full_sha,
     withheld_words,
 };
 use std::{
@@ -612,9 +613,13 @@ fn settle(places: &mut Places, works: &mut [Work]) {
 }
 
 /// Read the target branch of each of `works` that is gone at the last commit known of it:
-/// what `landed` saw there, or what landed there since. It holds all the others.
+/// what `landed` saw there, or what landed there since. It holds all the others. One whose
+/// commits are on record isn't read again.
 fn at_last(places: &mut Places, landed: &Landed, works: &mut [Work]) {
-    let is_gone = |it: &Work| it.unknown.as_deref() == Some(GONE) && it.unread.is_none();
+    let is_known = |pr: &str| landed.get(pr).and_then(Landing::range).is_some();
+    let is_gone = |it: &Work| {
+        it.unknown.as_deref() == Some(GONE) && it.unread.is_none() && !is_known(&it.merged.pr)
+    };
     let gone = works.iter().filter(|it| is_gone(it));
     let gone: BTreeSet<(String, String, String)> = gone
         .filter_map(|it| {
@@ -799,14 +804,17 @@ impl Places {
     }
 }
 
-/// The `works` whose commits can be told now, those of one ref together.
+/// The `works` whose commits can be told now, those of one ref together. Two branches
+/// that are gone can have ended at one commit.
 fn by_ref<'a>(works: &[&'a Work]) -> Vec<Vec<&'a Work>> {
-    let mut groups: BTreeMap<(&str, &str), Vec<&Work>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, &str), Vec<&Work>> = BTreeMap::new();
     for work in works
         .iter()
         .filter(|work| work.unknown.is_none() && work.unread.is_none())
     {
-        let group = groups.entry((&work.url, &work.on)).or_default();
+        let gone = is_full_sha(&work.on).then_some(&*work.merged.branch);
+        let group = groups.entry((&work.url, &work.on, gone.unwrap_or_default()));
+        let group = group.or_default();
         group.push(work);
     }
     groups.into_values().collect()

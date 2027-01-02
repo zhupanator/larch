@@ -1596,7 +1596,16 @@ pub(super) mod epic_check_tests {
         let text = landed.render();
         epic.run.write("landed", &text).expect("landings");
         let why = of_app(&review, "two", &before).expect_err("no commit");
-        assert!(why.contains("nobody knows its commit there"), "{why}");
+        assert!(why.contains("nobody knows which commits"), "{why}");
+        // Nor is one left out of which a branch without a record has the commit.
+        let one = landed.landings.last_mut().expect("the landing");
+        one.sure = Sure::Unknown("the forge names no commit that it began at".to_owned());
+        one.branch = "next".to_owned();
+        (one.before, one.last) = (None, Some(commit));
+        let text = landed.render();
+        epic.run.write("landed", &text).expect("landings");
+        let why = of_app(&review, "three", &before).expect_err("no branch");
+        assert!(why.contains("landed in next"), "{why}");
     }
 
     /// A branch that was deleted after the epic landed in it is read at the last commit
@@ -1627,6 +1636,25 @@ pub(super) mod epic_check_tests {
         assert_eq!(head("none", &[]), seen);
         assert_eq!(head("before", &old), seen);
         assert_eq!(head("after", &[read_later]), later);
+        // The branch was put back and went on without what was read.
+        let apart = review.epic.squashed(app, 18, &[("d.txt", "d\n")]);
+        let apart = Revision {
+            head: Commit::new(&apart).expect("a commit"),
+            ..old[0].clone()
+        };
+        review.epic.git(app, &["reset", "-q", "--hard", &seen]);
+        let on = review.epic.on_main(app, "on", &[("f.txt", "f\n")]);
+        let mut landed = review.epic.landed();
+        let target = landed.targets.iter_mut().find(|it| it.project == app);
+        target.expect("the branch").seen = on;
+        let mut state = review.epic.looped.world.forge.state();
+        state.branches.remove(&format!("{app}:main"));
+        drop(state);
+        run.write("landed", &landed.render()).expect("landings");
+        let forge = review.epic.looped.world.dyn_forge();
+        let why = block_on(freeze(forge, run, &run.dir.join("apart"), &[apart]));
+        let why = why.err().expect("two histories");
+        assert!(why.contains("don't hold each other"), "{why}");
     }
 
     #[test]

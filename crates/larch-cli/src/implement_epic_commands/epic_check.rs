@@ -257,11 +257,19 @@ async fn targets(
     let mut all = Vec::new();
     let landed = landings(run)?;
     let lost = landed.landings.iter().filter(|it| it.within.is_none());
-    let mut lost = lost.filter(|it| matches!(&it.sure, Sure::Unknown(why) if why == landed::GONE));
+    let is_unseen = |it: &Landing| {
+        // The forge never told the branch of some.
+        let is_named = !matches!(it.branch.as_str(), "" | "-");
+        is_named && landed.target(it.project(), &it.branch).is_none()
+    };
+    let mut lost = lost.filter(|it| match &it.sure {
+        Sure::Unknown(why) => why == landed::GONE || is_unseen(it),
+        _ => false,
+    });
     if let Some(lost) = lost.next() {
         // No tree that is known has it, so nobody can check it.
         return Err(format!(
-            "{} landed in {}, which is gone, and nobody knows its commit there: restore that branch and run `landed`, which reads it again",
+            "nobody knows which commits {} landed in {}, so no check can read them: see that the forge shows that branch and run `landed`, which reads it again",
             lost.pr, lost.branch
         ));
     }
@@ -278,7 +286,7 @@ async fn targets(
         let known = before.iter().find(|it| it.of == pinned.tree());
         if let Some(known) = known {
             pinned.start = known.base.clone();
-            if found.is_none() && !is_later(forge, trees, &pinned, &known.head).await? {
+            if found.is_none() && !is_later(forge, trees, (&pinned, &landed), &known.head).await? {
                 pinned.head = known.head.clone();
             }
         }
@@ -293,18 +301,33 @@ async fn targets(
 }
 
 /// Whether the commit that is `pinned` of a branch that is gone came after `read`.
+///
+/// # Errors
+/// Neither holds the other: what `landed` there since isn't in what was read.
 async fn is_later(
     forge: &dyn RunForge,
     trees: &Path,
-    pinned: &Pinned,
+    (pinned, landed): (&Pinned, &Landed),
     read: &Commit,
 ) -> Result<bool, String> {
     let clones = clones(forge, std::iter::once(pinned.project.as_str()), &[]).await;
     in_git(|| {
         let bare = tree(trees, pinned, &clones)?;
+        let (of, head) = (pinned.tree(), pinned.head.as_str());
         let read = (bare.find(read.as_str())?)
-            .ok_or_else(|| format!("the commit {read} of {} can't be read", pinned.tree()))?;
-        BareGit::open(&bare)?.is_ancestor(&read, pinned.head.as_str())
+            .ok_or_else(|| format!("the commit {read} of {of} can't be read"))?;
+        let git = BareGit::open(&bare)?;
+        let is_later = git.is_ancestor(&read, head)?;
+        if !is_later && !git.is_ancestor(head, &read)? {
+            let own = on_branch(landed, &pinned.project, &pinned.branch);
+            let own = own.filter(|it| it.last.as_deref() == Some(head));
+            let own: Vec<&str> = own.map(|it| it.pr.as_str()).collect();
+            return Err(format!(
+                "{of} is gone, and its commits {read}, which was read before, and {head} ({}) don't hold each other",
+                own.join(", ")
+            ));
+        }
+        Ok(is_later)
     })
 }
 

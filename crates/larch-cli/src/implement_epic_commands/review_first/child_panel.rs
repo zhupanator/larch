@@ -340,7 +340,7 @@ pub(in super::super) async fn restored(
     Ok(round.brought_back(forge, &[]).await?.map(drop))
 }
 
-/// Bring the review of `step` back from `prs` into `dir`, which is made anew: what is in
+/// Bring the review of `step` back from `pr` into `dir`, which is made anew: what is in
 /// the step's own directory may be a part of it that goes on no more. As
 /// [`Round::brought_back`] otherwise.
 ///
@@ -350,7 +350,7 @@ pub async fn brought_into(
     dir: &Path,
     forge: &dyn RunForge,
     (run, step): (&Run, &str),
-    prs: &[&String],
+    pr: &String,
 ) -> Result<Result<bool, String>, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let mut round = Round::of(run, step)?;
@@ -364,7 +364,7 @@ pub async fn brought_into(
     }
     fs::create_dir_all(&new).map_err(failed)?;
     new.clone_into(&mut round.dir);
-    let there = round.from(forge, prs, &new.join(REVIEWS)).await?;
+    let there = round.from(forge, &[pr], &new.join(REVIEWS)).await?;
     if there == Ok(true) {
         fs::rename(&new, dir).map_err(failed)?;
     }

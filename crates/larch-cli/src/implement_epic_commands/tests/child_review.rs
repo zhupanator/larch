@@ -2725,13 +2725,11 @@ pub mod child_review_tests {
         let (child, _) = done_and_unfiled(ForgeKind::GitHub);
         fs::remove_dir_all(child.step_dir()).expect("the folder");
         let forge = &child.looped.world.forge;
-        // The project can't be read at all, which may pass.
-        let all = std::mem::take(&mut forge.state().settings);
-        forge.script_refusal("read_change", FailureKind::NotFound, "404 Not Found");
+        // Whether its PR was deleted, or can't be read now, the forge doesn't say.
+        forge.script_refusal("comments", FailureKind::NotFound, "404 Not Found");
         let told = file_older(&child, &[]);
         assert!(told[0].starts_with("s1 failed "), "{told:?}");
         assert_eq!(unfiled(&child), LOST_REVIEW);
-        forge.state().settings = all;
         forge.state().failing.insert("comments".to_owned());
         let told = file_older(&child, &[]);
         assert!(told[0].starts_with("s1 failed "), "{told:?}");
@@ -2746,27 +2744,32 @@ pub mod child_review_tests {
     /// A review that ended and is whole nowhere holds nothing up, and the end says so.
     #[test]
     fn a_review_that_is_lost_is_told() {
-        for is_gone in [false, true] {
-            let (child, pr) = done_and_unfiled(ForgeKind::GitHub);
-            fs::remove_dir_all(child.step_dir()).expect("the folder");
-            let forge = &child.looped.world.forge;
-            if is_gone {
-                forge.state().changes.remove(&pr);
-            } else if let Some(there) = forge.state().changes.get_mut(&pr) {
-                there.comments.clear();
-            }
-            assert_eq!(file_older(&child, &[]), [""; 0]);
-            assert_eq!(unfiled(&child), [""; 0]);
-            let why = if is_gone {
-                "its PR was deleted"
-            } else {
-                "it is whole neither here nor on its PR"
-            };
-            assert_eq!(
-                of_epic::withheld(&child.run),
-                Ok(vec![format!("what the review of step s1 sent ({why})")])
-            );
+        let (child, pr) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let forge = &child.looped.world.forge;
+        if let Some(there) = forge.state().changes.get_mut(&pr) {
+            there.comments.clear();
         }
+        assert_eq!(file_older(&child, &[]), [""; 0]);
+        assert_eq!(unfiled(&child), [""; 0]);
+        let told = "what the review of step s1 sent (it is whole neither here nor on its PR)";
+        assert_eq!(of_epic::withheld(&child.run), Ok(vec![told.to_owned()]));
+    }
+
+    /// A step that was dropped before its review ended: neither a PR that is gone nor what
+    /// a stop left of the review holds the end.
+    #[test]
+    fn a_dropped_review_holds_nothing() {
+        let (child, pr) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        fs::create_dir_all(child.step_dir().join("review-2")).expect("a round");
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("s1").note = "-".to_owned();
+        child.run.save_table(&table).expect("table");
+        child.looped.world.forge.state().changes.remove(&pr);
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        assert_eq!(file_older(&child, &[]), [""; 0]);
+        assert_eq!(unfiled(&child), [""; 0]);
     }
 
     /// An issue that somebody deleted isn't counted as filed: the end names it.

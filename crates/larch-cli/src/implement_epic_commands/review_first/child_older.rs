@@ -33,7 +33,6 @@ use larch_core::{
         relocation::rename_project,
         remainder_record::{self, Named},
         sorting::record::is_private,
-        table::project_of,
     },
     read_optional_text,
     review_engine::{
@@ -130,32 +129,29 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
     }
     let table = run.table()?;
     let row = named_step(&table, step)?;
-    let mut there = Vec::new();
+    let has_ended = remainder_record::of(row).is_some();
+    let dir = run.step_dir(step)?.join(BROUGHT);
+    let (mut why, mut unread) = ("", None);
     for pr in &row.mr {
-        match forge.read_change(pr).await {
-            Ok(_) => there.push(pr),
-            // A project that can't be read now says the same of a PR that is there.
-            Err(why)
-                if why.kind == FailureKind::NotFound
-                    && let Some(project) = project_of(pr)
-                    && forge.settings(project).await.is_ok() => {}
-            Err(why) => return Err(format!("{pr}: {why}")),
+        match child_panel::brought_into(&dir, forge, (run, step), pr).await {
+            Ok(Ok(_)) if !is_lost(run, step)? => return Ok(()),
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => why = "it is only on the machine that ran the review",
+            // A review that didn't end owes no filing, so a PR that is gone holds nothing.
+            Err(_)
+                if !has_ended
+                    && let Err(gone) = forge.read_change(pr).await
+                    && gone.kind == FailureKind::NotFound => {}
+            Err(error) => unread = Some(format!("{pr}: {error}")),
         }
     }
-    let dir = run.step_dir(step)?.join(BROUGHT);
-    let why = if there.is_empty() {
-        "its PR was deleted"
-    } else {
-        match child_panel::brought_into(&dir, forge, (run, step), &there).await? {
-            Err(_) => "it is only on the machine that ran the review",
-            Ok(_) if !is_lost(run, step)? => return Ok(()),
-            // It ended, as the step's row says.
-            Ok(_) if remainder_record::of(row).is_some() => {
-                "it is whole neither here nor on its PR"
-            }
-            Ok(_) => "",
-        }
-    };
+    // It may be there. Nobody can tell a deleted PR from one that this account can't read.
+    if let Some(error) = unread {
+        return Err(error);
+    }
+    if why.is_empty() && has_ended {
+        why = "it is whole neither here nor on its PR";
+    }
     write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)
 }
 
@@ -180,8 +176,9 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
     for dir in &all {
         let child = match loaded(dir, &run.epic(), step, &moves) {
             Ok(child) => child,
-            // It is asked from the PR, which has all of it.
-            Err(_) if named.is_some() => continue,
+            // It is asked from the PR, which has all of it. Without its first round it is
+            // only what a stop left of a review that was coming back.
+            Err(_) if named.is_some() || !folder(dir, 1).is_dir() => continue,
             Err(why) => return Err(why),
         };
         // Where that can't be read, nobody knows it.

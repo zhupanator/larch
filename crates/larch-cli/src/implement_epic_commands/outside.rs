@@ -84,7 +84,7 @@ pub(super) struct Kept {
     pub line: String,
 }
 
-/// The steps that `lines` would start for the first time, and that something
+/// The steps that `lines` would start, or ask a person for, for the first time, and that something
 /// outside the epic blocks, or may. `looked` has the steps this call read before.
 pub(super) fn kept_back(
     run: &Run,
@@ -95,7 +95,8 @@ pub(super) fn kept_back(
     let mut starting: Vec<(&Step, &str)> = Vec::new();
     for line in lines {
         let mut words = line.split(' ');
-        let (Some("start" | "chore" | "reformat"), Some(name)) = (words.next(), words.next())
+        let (Some("start" | "chore" | "reformat" | "person"), Some(name)) =
+            (words.next(), words.next())
         else {
             continue;
         };

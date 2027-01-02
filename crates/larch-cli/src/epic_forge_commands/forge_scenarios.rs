@@ -1182,16 +1182,19 @@ mod epic_forge_scenarios {
         );
         let source = prepared(&no_links, None).expect("prepared");
         assert!(!source.blocking_links);
-        let refused = block_on(create(&no_links, &source, BATCH, DEPS, |_, _| {
-            panic!("nothing is persisted before the refusal")
-        }));
-        assert_eq!(
-            refused.map(drop).map_err(|refusal| refusal.reason),
-            Err("blocking-links-unavailable")
-        );
-        // Nothing was created: the next epic the forge makes is its first.
-        let created = block_on(create(&no_links, &source, BATCH, "", |_, _| Ok(())))
-            .expect("a batch without edges files");
+        // Rows that are wrong are refused there too, before anything is created.
+        for rows in ["1\t9\n", "1\t2\n2\t1\n"] {
+            let refused = block_on(create(&no_links, &source, BATCH, rows, |_, _| {
+                panic!("nothing is persisted before the refusal")
+            }));
+            assert!(refused.is_err(), "{rows}");
+        }
+        // The others are not filed: the epic is the forge's first, and its record has no edge.
+        let created = block_on(create(&no_links, &source, BATCH, DEPS, |record, _| {
+            assert_eq!(record.dependency_edges, []);
+            Ok(())
+        }))
+        .expect("the batch files without its edges");
         assert!(matches!(created.epic, EpicRef::GitLab { iid: 101, .. }));
     }
 

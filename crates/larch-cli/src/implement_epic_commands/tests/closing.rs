@@ -16,6 +16,7 @@ mod closing_tests {
         lifting::loop_dir,
         progress::advance,
         urgent,
+        waitlist::add_row,
     };
     use larch_core::{
         implement_epic::{
@@ -25,7 +26,7 @@ mod closing_tests {
             going_on::{Action, Course},
             phases::{Phase, Position},
             resolution::{Account, LeftHarm},
-            table::{StateTable, Step, StepKind, StepState},
+            table::{StateTable, Step, StepKind, StepState, WaitingKind},
         },
         review_engine::subject::{Place, Severity, Unit},
     };
@@ -194,6 +195,24 @@ mod closing_tests {
             assert_eq!(again.lines[0], format!("already-closed {epic}"));
             assert_eq!(ended.run.read("summary.md"), summary);
             assert_eq!(ended.closes(), 1);
+        }
+    }
+
+    /// The approval of a red default branch's repair is asked for and holds no step, so the
+    /// epic closes before it comes.
+    #[test]
+    fn an_approval_that_holds_no_step_keeps_no_epic_open() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
+            let change = format!("{}{separator}5", names(kind).app);
+            add_row(&ended.run, WaitingKind::Approval, &change, &[], "a repair").expect("asked");
+            checkpoint(&ended.looped, &ended.run).expect("checkpoint");
+            let outcome = ended.finish().expect("finish");
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            assert!(!ended.is_open());
+            let again = ended.finish().expect("again").lines;
+            assert!(again[0].starts_with("already-closed "), "{again:?}");
         }
     }
 

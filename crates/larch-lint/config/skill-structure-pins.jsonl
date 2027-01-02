@@ -68,6 +68,7 @@
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"CODER_SUMMARY=<one line>","id":"ported _structure_implement_specialized.py:98 [8976b75bd9]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"MODE=step2-plan","id":"ported _structure_implement_specialized.py:98 [bdbf85ef17]"}
 {"path":"agents/claude-implementer.md","kind":"contains","needle":"name: claude-implementer","id":"ported _structure_implement_specialized.py:98 [de62a5594e]"}
+{"path":"agents/claude-implementer.md","kind":"absent","needle":"commit and push exactly once","id":"claude-implementer: only the ship driver pushes a step8-fix repair (#10465)"}
 {"path":"agents/claude-self-reviewer.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:965 [b8233626bb]"}
 {"path":"agents/claude-self-reviewer.md","kind":"contains","needle":"name: claude-self-reviewer","id":"ported _structure_implement_specialized.py:98 [12a1c26c03]"}
 {"path":"agents/claude-self-reviewer.md","kind":"contains","needle":"SELF_REVIEW_SUMMARY=<one line>","id":"ported _structure_implement_specialized.py:98 [450d891beb]"}

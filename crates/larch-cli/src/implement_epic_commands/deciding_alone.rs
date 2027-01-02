@@ -173,7 +173,7 @@ fn of_no_step(run: &Run) -> Result<String, String> {
 }
 
 /// [`tell`] `line`, which is of no step, and keep it for the loop's later sessions.
-fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
+pub(super) fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
     let line = one_line(line);
     if let Some(dir) = loop_of(run) {
         let mut text = of_no_step(run)?;
@@ -201,11 +201,15 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
     });
     lines.extend(before.chain(own.lines()).map(str::to_owned));
     let failed = run.read_kept(UNSETTLED)?;
-    lines.extend(untold(run, &run.waiting()?)?.iter().map(|step| {
+    let waiting = run.waiting()?;
+    // An approval that no step waits for, so nothing else tells of it.
+    let asked = waiting.iter().filter(|row| !row.is_open_work());
+    lines.extend(asked.map(|row| format!("waits for a person {}: {}", row.reference, row.why)));
+    lines.extend(untold(run, &waiting)?.iter().map(|step| {
         let why = unsettled(&failed, step).map_or("it wasn't tried yet", |fails| fails.why);
         format!("{step}: nobody read its merge, and its issue doesn't say so yet: {why}")
     }));
-    let red = run.read_kept("red-main-left")?;
+    let red = super::red_main::left(run)?;
     let red = red.lines().filter(|project| !project.trim().is_empty());
     lines.extend(red.map(|project| format!("given up the red default branch of {project}")));
     Ok(lines)

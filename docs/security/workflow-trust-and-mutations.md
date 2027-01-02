@@ -1155,13 +1155,16 @@ land their steps, so they may merge a repair too.
 - An open alert of code scanning is repaired like any other failure. Its text is
   not public: the command doesn't read it, and the agent that repairs names at most
   its number in anything public. The agent never dismisses an alert and takes
-  nothing out of the scan. For a false alarm it gives up, and asks the person in its
-  own session.
+  nothing out of the scan. For a false alarm it gives up, and tells the person why in
+  its own session. Under protocol 3 of `/implement-epic` it names the reason with
+  `give-up --why`, which writes it into a file of the loop that only this user of the
+  machine can read. No issue, log or comment shows it.
 - After it is given up, the claim is free. After two failed
   repairs, `/implement-epic` leaves the branch to the person until a person starts or
-  resumes the loop. Under protocol 3 these are two in all sessions of the loop, and
-  closing their emergency issues, or once a green branch, has it repaired again too.
-  Nothing waits for that.
+  resumes the loop. Under protocol 3 it goes on by itself: after two failed repairs, or
+  one that was given up, each next one begins after a pause that grows up to a day, in
+  all sessions of the loop. Nothing waits meanwhile. A repair that owes a person's
+  approval is asked for once, and no other begins.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.

@@ -6,7 +6,7 @@ use super::{
     subject::{Assignment, Digest, FindingRef, Party, Place},
 };
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 /// What a call is asked for. A reviewer may be asked for several in one round,
 /// in the one conversation of its assignment.
@@ -100,6 +100,18 @@ impl CallId {
             record: Digest::of(&write(record)?),
         })
     }
+}
+
+/// How many `calls` there are, in all and of each reviewer.
+#[must_use]
+pub fn tally(calls: &[CallId]) -> String {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for call in calls {
+        *by.entry(call.reviewer.as_str()).or_default() += 1;
+    }
+    let by: Vec<String> = by.iter().map(|(who, it)| format!("{who} {it}")).collect();
+    let noun = if calls.len() == 1 { "call" } else { "calls" };
+    format!("{} {noun} ({})", calls.len(), by.join(", "))
 }
 
 impl fmt::Display for CallId {

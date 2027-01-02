@@ -1057,7 +1057,10 @@ fn git_outcome(result: Result<GitCliResult, GitCliError>) -> GitOutcome {
         Err(GitCliError::Failed(value)) => output_outcome(false, value.output()),
         Err(GitCliError::Process(error)) => error.output().map_or_else(
             || GitOutcome::error("Git process failed"),
-            |output| output_outcome(false, output),
+            |output| GitOutcome {
+                stderr: crate::push_network::interrupted(&error),
+                ..output_outcome(false, output)
+            },
         ),
         Err(error) => GitOutcome::error(error.to_string()),
     }

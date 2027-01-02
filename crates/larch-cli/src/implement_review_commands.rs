@@ -37,7 +37,7 @@ use crate::{
         publish_identity_child, publish_rows, rehydrate_session, resolve_repo_root_output,
         run_bgjob_adapt, safe_merge_env, tmpdir_from_env, unlink_safe, worker_deadline,
     },
-    ship_checks::{owe_check, settle_check},
+    ship_checks::owe_check,
 };
 
 const STEP5_REVIEW_STEP: &str = "implement-step5-review";
@@ -593,11 +593,7 @@ fn step6_entry_worker(forked_target: &str, force_checks: &str, tmpdir: &Path) ->
         .append(true)
         .open(tmpdir.join(".review-boundary-passed"));
     if force_checks == "true" {
-        let (rc, text) = run_step6_composite(forked_target, false);
-        if parse_line_anchored(&text, "NEXT_ACTION") == ["continue"] {
-            settle_check(tmpdir);
-        }
-        return (rc, text);
+        return run_step6_composite(forked_target, false);
     }
     let mut out = String::new();
     let (cc_rc, cc_stdout) = forward_worker(larch(&[
@@ -2710,11 +2706,7 @@ mod tests {
     fn step6_leaves_its_check_to_the_ship_driver_unless_it_is_forced() {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        for (force, checks, owed) in [
-            ("false", "continue", true),
-            ("true", "checks-failed", true),
-            ("true", "continue", false),
-        ] {
+        for (force, checks) in [("false", "continue"), ("true", "checks-failed")] {
             install_test_larch(move |_c, _r, args| {
                 if arg_at(args, 0) == "review-and-fix" {
                     return Ok(out(0, "FILES_CHANGED=true\n"));
@@ -2724,11 +2716,8 @@ mod tests {
                 Ok(out(0, &format!("NEXT_ACTION={checks}\n")))
             });
             step6_entry_worker("false", force, tmp.path());
-            assert_eq!(
-                crate::ship_checks::check_is_owed(tmp.path()),
-                owed,
-                "{force} {checks}"
-            );
+            let due = fs::read_to_string(tmp.path().join(".step6-check-due"));
+            assert_eq!(due.unwrap(), "", "{force} {checks}: it passed on no commit");
         }
     }
 

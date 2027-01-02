@@ -859,6 +859,15 @@ pub struct WaitingRow {
     pub why: String,
 }
 
+impl WaitingRow {
+    /// Whether the run's end waits for it. An approval that holds no step, as of the
+    /// repair of a red default branch, is only asked for.
+    #[must_use]
+    pub fn is_open_work(&self) -> bool {
+        self.kind != WaitingKind::Approval || !self.holds.is_empty()
+    }
+}
+
 /// One found row: an issue the run filed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FoundRow {

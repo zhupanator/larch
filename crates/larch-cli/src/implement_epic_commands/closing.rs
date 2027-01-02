@@ -76,7 +76,7 @@ fn place(run: &Run) -> PathBuf {
 fn end_of(table: &StateTable, waiting: &[WaitingRow], progress: &Progress) -> Option<String> {
     let over = progress.position.phase == Phase::Closing
         && progress.outstanding.is_empty()
-        && waiting.is_empty()
+        && !waiting.iter().any(WaitingRow::is_open_work)
         && table.steps.iter().all(|step| step.state.is_finished());
     over.then(|| {
         let mut text = progress.position.to_string();

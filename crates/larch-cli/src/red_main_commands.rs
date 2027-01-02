@@ -163,13 +163,27 @@ fn wait(
     }
 }
 
-/// `enter` for a run of `/implement-epic`, whose landings may merge.
+/// `enter` for a run of `/implement-epic`, whose landings may merge. A repair that is
+/// ready needs no agent while the merge queue has it, or while a person has to approve it.
 ///
 /// # Errors
 /// Why nothing is known.
 pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
     let place = Place::for_epic(project, is_gitlab)?;
-    enter_at(&place, SkillArgument::ImplementEpic, true)
+    let mut entered = enter_at(&place, SkillArgument::ImplementEpic, true)?;
+    let change = entered.change().map(|change| change.number);
+    if let Some(number) = change.filter(|_| entered.entry == Entry::Mine) {
+        let now = jiff::Timestamp::now().as_second();
+        let look = place.ask(now, async |forge| forge.look(number, Some(0)).await)?;
+        if look.is_queued {
+            entered.entry = Entry::Verifying;
+        } else if !look.needs_work()
+            && place.ask(now, async |forge| forge.owes_approval(number).await)?
+        {
+            entered.entry = Entry::Waiting;
+        }
+    }
+    Ok(entered)
 }
 
 /// Give the repair of `project` to the agent of the run in `run` that names itself
@@ -655,9 +669,14 @@ impl Sessions {
         if repair.is_none() {
             return Ok(None);
         }
-        let run = fs::read_to_string(self.run_file(token))
-            .map_err(|error| format!("the run of the repair can't be read: {error}"))?;
-        holding::stops(Path::new(&run))
+        holding::stops(&self.run(token)?)
+    }
+
+    /// The directory of the run whose agent has the repair.
+    fn run(&self, token: &str) -> Result<PathBuf, String> {
+        fs::read_to_string(self.run_file(token))
+            .map(PathBuf::from)
+            .map_err(|error| format!("the run of the repair can't be read: {error}"))
     }
 
     /// Take the repair from `repair`, if it has it.

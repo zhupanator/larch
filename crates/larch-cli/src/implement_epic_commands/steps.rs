@@ -835,7 +835,7 @@ pub fn next(run: &Run) -> Verb {
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut unstartable = super::session_requests::unstartable(run, &table)?;
-    let repaired = super::session_requests::repaired(run, &table);
+    let repaired = super::session_requests::repaired(run, &table)?;
     let looks_outside = protocol::drives_session(table.protocol);
     let (mut looked, mut outside) = (BTreeSet::new(), Vec::new());
     let (mut lines, held_back) = loop {

@@ -2,7 +2,10 @@
 //! with its repair.
 
 use super::{Sessions, opened};
-use crate::runtime_entrypoint::run_verified_larch_with_options_in;
+use crate::{
+    implement_epic_commands::red_main::note_given_up,
+    runtime_entrypoint::run_verified_larch_with_options_in,
+};
 use clap::{Args, ValueEnum};
 use larch_core::{
     ChildEnvironment, RepositoryRead as _, Revision, private_atomic_write,
@@ -77,6 +80,9 @@ pub struct GiveUpArguments {
     /// The agent that repairs, by the name that `/implement-epic` gave it.
     #[arg(long)]
     pub(super) repair: Option<String>,
+    /// Why, for the person who runs the epic. Nothing public shows it.
+    #[arg(long, requires = "repair")]
+    why: Option<String>,
 }
 
 /// The last review of this session's repair. Only this machine has it, so what
@@ -105,13 +111,18 @@ pub fn give_up_command(arguments: &GiveUpArguments) -> Result<String, String> {
         waited: 0,
     };
     let left = sessions.as_agent(&token, arguments.repair.as_deref(), || {
+        // First: once the claim is free, a second try is told that it isn't its own.
+        if let Some(repair) = &arguments.repair {
+            let why = arguments
+                .why
+                .as_deref()
+                .unwrap_or("its agent gave no reason");
+            note_given_up(&sessions.run(&token)?, repair, why)?;
+        }
         place.ask(own.now, async |repair| give_up(repair, own).await)
     })?;
-    let word = if left.flatten().is_some() {
-        "given-up"
-    } else {
-        "not-mine"
-    };
+    let is_left = left.flatten().is_some();
+    let word = if is_left { "given-up" } else { "not-mine" };
     Ok(format!("RED_MAIN_CLAIM={word}\n"))
 }
 

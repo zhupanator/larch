@@ -49,4 +49,8 @@ Give each number its place in the part `## Examined` of your answer, with eviden
 - `void`: nothing of it is demanded any more. Say which text shows that.
 - `unseen`: you couldn't tell. Say where you looked and what was missing. That is better than a guess. What nobody can see never counts as met.
 
-A number without its evidence counts as not examined, and somebody has to look again.
+A number without its evidence counts as not examined.
+
+## A selection
+
+What `assigned.md` numbers is a selection. The epic has more that belongs to your focus, and the generic reviewer examines all of it. So the list is no limit to your search: search by your focus over all areas, also in what isn't listed.

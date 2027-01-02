@@ -331,6 +331,13 @@ impl LandForge for GitLabRepair<'_> {
     fn leave_queue(&self, number: u64) -> RunFuture<'_, ()> {
         Box::pin(async move { leave_queue(self.run_forge(), &self.change_name(number)).await })
     }
+
+    fn owes_approval(&self, number: u64) -> RunFuture<'_, bool> {
+        Box::pin(async move {
+            let name = self.change_name(number);
+            self.run_forge().approval_owed(&name).await
+        })
+    }
 }
 
 #[cfg(test)]

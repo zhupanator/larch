@@ -221,8 +221,15 @@ impl Demands {
     /// # Errors
     /// It can't be written.
     pub fn digest(&self) -> Result<Digest, String> {
-        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
-        Ok(Digest::of(&text))
+        Ok(Digest::of(&self.text()?))
+    }
+
+    /// The text that [`Self::digest`] is of.
+    ///
+    /// # Errors
+    /// They can't be written.
+    pub fn text(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|error| error.to_string())
     }
 
     /// The files of a call launched as `launch`, without secrets. `refused` says why

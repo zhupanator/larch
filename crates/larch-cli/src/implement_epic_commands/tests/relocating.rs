@@ -43,7 +43,7 @@ mod relocating_tests {
         last_line,
         ledger::{ledger_running, loop_key, state_name},
         lift::disk,
-        relocation::rename_project,
+        relocation::{RELOCATIONS, Relocation, rename_project},
         rounds::compose_protocol_two_comment,
         shared_notes,
         table::{StateTable, Step, StepKind, StepState},
@@ -693,6 +693,15 @@ mod relocating_tests {
                 file.modified().expect("time")
             };
             let before = written();
+            // Its repository had moved once before: both places tell.
+            let earlier = Relocation {
+                dir: stopped.old.display().to_string(),
+                from: "z/app".to_owned(),
+                to: "a/app".to_owned(),
+                id: 7,
+                done: true,
+            };
+            fs::write(stopped.old.join(RELOCATIONS), earlier.line()).expect("an earlier move");
             lasting::begin(&stopped.old, &key(old)).expect("a lasting place");
             let words = lasting::all_words(&stopped.old).expect("the words' place");
             fs::create_dir_all(words.join("a-run")).expect("words");
@@ -1094,6 +1103,23 @@ mod relocating_tests {
         assert_eq!(setting.value, "2");
         stopped.relocate("new/r", false).expect("relocated");
         stopped.goes_on();
+    }
+
+    /// Records under the new name that no relocation put there are another run's: they stay
+    /// so, and the loop goes on naming its own.
+    #[test]
+    fn records_of_another_run_are_not_taken() {
+        let stopped = stopped();
+        lasting::begin(&stopped.old, &key(stopped.looped.epic)).expect("a lasting place");
+        let named = || fs::read_to_string(stopped.old.join("lasting")).expect("the name");
+        let was = named();
+        fs::remove_dir_all(was.trim()).expect("gone");
+        let other = epic_dir(&format!("new/r#{}", stopped.number)).join("records");
+        fs::create_dir_all(&other).expect("another's");
+        let why = stopped.relocate("new/r", false).expect_err("another's");
+        assert!(why.contains("holds records already"), "{why}");
+        assert_eq!(named(), was);
+        assert_eq!(fs::read_dir(&other).expect("another's").count(), 0);
     }
 
     /// A step's repository moved, and the epic's did not: the loop keeps its

@@ -97,6 +97,17 @@ fn bound(place: &Place, revisions: &[Revision], ours: bool) -> Result<(), String
     place.check()
 }
 
+/// The steps of `table` that do the work of `repair`: itself, and those that hold what it
+/// left of its issue.
+#[must_use]
+pub fn parts<'a>(table: &'a StateTable, repair: &'a Step) -> Vec<&'a Step> {
+    let issue = repair.issue.as_deref();
+    let shared = issue.map_or_else(Vec::new, |it| table.sharing(it));
+    let rest = shared.into_iter();
+    let rest = rest.filter(|it| it.name != repair.name && repaired_by(it).is_empty());
+    std::iter::once(repair).chain(rest).collect()
+}
+
 /// What a repair that changed `paths` changed of the shared `interfaces` in the
 /// epic's map, and what its checkers `saw` beside that.
 ///
@@ -457,6 +468,7 @@ impl Review<'_> {
         let repairs = at(Phase::Repairs, round);
         if !self.is_over(cycle) {
             let open = self.repairs(cycle).into_iter();
+            let open = open.flat_map(|it| parts(self.table, it));
             let open = open.filter(|it| !it.state.is_finished());
             let open: Vec<String> = open.map(|it| it.name.clone()).collect();
             if !open.is_empty() {
@@ -504,7 +516,9 @@ impl Review<'_> {
     fn unread(&self, coming: bool) -> Vec<String> {
         let own: Vec<&str> = if coming {
             let own = self.repairs(self.cycle).into_iter();
-            own.map(|it| it.name.as_str()).collect()
+            own.flat_map(|it| parts(self.table, it))
+                .map(|it| it.name.as_str())
+                .collect()
         } else {
             Vec::new()
         };

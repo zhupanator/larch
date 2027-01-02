@@ -378,6 +378,17 @@ impl Landing {
         self.before.as_deref().zip(self.last.as_deref())
     }
 
+    /// Whether [`Self::range`] has all that it landed. Commits of a rebase that were not
+    /// found can lie before it, and one of which none was found looks like a squash.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        match self.sure {
+            Sure::Attributed => true,
+            Sure::Partly(_) => self.how == How::Merge,
+            Sure::Unknown(_) => false,
+        }
+    }
+
     fn on(&self, target: (&str, &str)) -> bool {
         (self.project(), self.branch.as_str()) == target
     }
@@ -2043,6 +2054,21 @@ mod tests {
             );
             assert_eq!(found.sure, sure, "{number}");
         }
+        // Each commit was changed on its way, so nothing tells this from a squash.
+        let by = ["owner at 1", "forge"];
+        let one = repo.on(&base, "first anew", by, &[("a", "3")]);
+        let tip = repo.on(&one, "second anew", ["owner at 2", "forge"], &[("b", "3")]);
+        let mut landed = Landed::default();
+        let pr = merged(1, &head, &tip, &tip);
+        landed.add(&repo, &[&pr]).expect("its landing");
+        let [found] = &landed.landings[..] else {
+            panic!("one landing");
+        };
+        assert_eq!(
+            (found.how, found.before.as_ref()),
+            (How::Squash, Some(&one))
+        );
+        assert!(!found.is_whole());
     }
 
     /// What is recorded later about earlier commits leaves nothing behind, and

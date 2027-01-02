@@ -863,11 +863,14 @@ pub(super) mod epic_snapshot_tests {
             revisions: vec![main],
             repairs: Vec::new(),
             disagreements: Vec::new(),
-            open: vec![Open {
-                item: ItemId::new("1a-1").expect("an item"),
-                severity: Severity::Blocking,
-                why: "nobody repaired it".to_owned(),
-            }],
+            // The second is what the check below left: a cycle hands on all its harms.
+            open: ["1a-1", "s3-15.no-remainder"]
+                .map(|item| Open {
+                    item: ItemId::new(item).expect("an item"),
+                    severity: Severity::Blocking,
+                    why: "nobody repaired it".to_owned(),
+                })
+                .to_vec(),
             gaps: Vec::new(),
         };
         let file = review.dir(1).join("left.json");

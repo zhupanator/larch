@@ -45,7 +45,7 @@ pub(super) mod epic_check_tests {
             deciding,
             ended_by_word::question,
             epic_snapshot::{
-                Missing, Pinned, Snapshot, is_kept_private,
+                Missing, Pinned, Snapshot, is_harm, is_kept_private,
                 map::{Answer, Judged},
                 tree_name,
             },
@@ -695,6 +695,19 @@ pub(super) mod epic_check_tests {
                 .collect();
             // The defect, what the child's review left, and the new claim.
             assert_eq!(marks, [private; 3], "{:?}", left.open);
+            // The next cycle has each of them once.
+            let frozen = epic.epic.verb("epic-snapshot --cycle 2");
+            frozen.expect("the next snapshot");
+            let (next, _) = of_cycle(&run, 2).expect("read").expect("a snapshot");
+            for one in &left.open {
+                let carried = next.gathered.carried.iter();
+                let of_it: Vec<&str> = carried
+                    .filter(|it| is_harm(&it.id, &one.item, 1))
+                    .map(|it| it.id.as_str())
+                    .collect();
+                assert_eq!(of_it.len(), 1, "{}: {of_it:?}", one.item);
+                assert_eq!(of_it[0].contains("kept-private"), private, "{of_it:?}");
+            }
         }
     }
 

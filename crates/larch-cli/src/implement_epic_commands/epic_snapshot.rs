@@ -31,11 +31,12 @@ use crate::review_engine_commands::{
 use clap::Args;
 use larch_core::{
     implement_epic::{
+        authority::check_every_writer,
         blocks::without_blocks,
         epic_snapshot::{
-            Carried, Change, Child, Collected, Criterion, Gathered, Grown, Handed, LaterEdit,
-            LeftOut, Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from,
-            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
+            Carried, Change, Child, Collected, Gathered, Grown, Handed, LaterEdit, LeftOut,
+            Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from, criteria,
+            found_wrong, is_elsewhere, is_group_epic, is_larchs, is_source, kept_private,
             later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, shown_before, tree_name, unknown_rest,
@@ -323,6 +324,27 @@ fn of_epic(role: Role, reference: &str, view: &EpicView) -> Source {
     Source::new(role, reference, &view.url, &view.title, body)
 }
 
+/// `source` with its comments as they are now, and a line for those that don't count
+/// because their authors can't write there.
+///
+/// # Errors
+/// They can't be read, or what an author may do there.
+async fn commented(
+    forge: &dyn RunForge,
+    source: Source,
+) -> Result<(Source, Option<String>), String> {
+    let comments = forge.comments(&source.reference).await;
+    let mut comments = comments.map_err(|error| format!("its comments: {error}"))?;
+    comments.retain(|it| !is_larchs(it));
+    check_every_writer(forge, &source.reference, &mut comments).await?;
+    let others = comments.iter().filter(|it| !it.trusted).count();
+    let line = (others > 0).then(|| {
+        let name = &source.reference;
+        format!("outside {name}: {others} comment(s) of accounts that aren't known to write there don't count")
+    });
+    Ok((source.commented(comments), line))
+}
+
 /// The group whose epics a text of `reference` names by their number alone, on
 /// GitLab.
 fn group_of<'a>(forge: &dyn RunForge, reference: &'a str) -> Option<&'a str> {
@@ -356,16 +378,24 @@ pub(super) async fn grow(
     };
     for name in names {
         if project_of(&name).is_some() {
-            match forge.read_issue(&name).await {
-                Ok(issue) => brought.sources.push(source(Role::Child, &name, &issue)),
-                Err(error) => unread(&name, error.to_string()),
+            let read = match forge.read_issue(&name).await {
+                Ok(issue) => commented(forge, source(Role::Child, &name, &issue)).await,
+                Err(error) => Err(error.to_string()),
+            };
+            match read {
+                Ok((source, _)) => brought.sources.push(source),
+                Err(why) => unread(&name, why),
             }
         }
         brought.children.push(child(&table, &name));
     }
-    match forge.read_epic(&epic).await {
-        Ok(view) => brought.sources.push(of_epic(Role::Epic, &epic, &view)),
-        Err(error) => unread(&epic, error.to_string()),
+    let read = match forge.read_epic(&epic).await {
+        Ok(view) => commented(forge, of_epic(Role::Epic, &epic, &view)).await,
+        Err(error) => Err(error.to_string()),
+    };
+    match read {
+        Ok((source, _)) => brought.sources.push(source),
+        Err(why) => unread(&epic, why),
     }
 
     let _lock = StateLock::take(run, "grown")?;
@@ -686,7 +716,8 @@ fn patches(
 /// Write the sources and their inventories as a reader wants them.
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
-        let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
+        let (url, title) = (&source.url, &source.title);
+        let text = format!("{url}\n\n# {title}\n\n{}\n{}", source.body, source.said());
         write_atomic(&dir.join("sources").join(source.file()), &text)?;
     }
     let inventory = inventory(snapshot, "");
@@ -716,12 +747,6 @@ pub(super) fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
         }
         Err(why) => format!("\n\n# Its commits can't be read: {why}\n"),
     }
-}
-
-pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
-    let [first, last] = criterion.lines;
-    let lines = body.lines().skip(first - 1).take(last + 1 - first);
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Add to `carried` what the last cycle `left`. An item of it can be there already:
@@ -777,6 +802,31 @@ struct Read {
     lines: Vec<String>,
 }
 
+/// The commits of others on what the epic landed. The changes in `all` take their landing order.
+fn later(read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<Vec<LaterEdit>, String> {
+    let mut later = Vec::new();
+    for pinned in &read.revisions {
+        let name = pinned.tree();
+        let Some(bare) = trees.get(&name) else {
+            continue;
+        };
+        let git = BareGit::open(bare)?;
+        match git.line(pinned.start.as_str(), pinned.head.as_str()) {
+            Ok(line) => all.order(&name, &line),
+            Err(why) => read.missing.push(missing(target_name(pinned), why)),
+        }
+        match later_edits(&git, &read.look.landed, pinned, &all.changes) {
+            Ok(edits) => later.extend(edits),
+            Err(why) => read.missing.push(missing(target_name(pinned), why)),
+        }
+    }
+    Ok(later)
+}
+
+/// Why an issue is left out that nobody decided about. The next cycle looks again.
+const OUTSIDE: &str =
+    "it is outside the epic's projects, and the forge doesn't say that everyone can read it";
+
 /// Whether `name`, an issue or a group's epic, is of the epic `subject` or of one of the
 /// `projects`. A group's epics are for who reads the group, and its projects lie within.
 fn is_within(name: &str, subject: &str, projects: &BTreeSet<String>) -> bool {
@@ -794,18 +844,18 @@ fn is_within(name: &str, subject: &str, projects: &BTreeSet<String>) -> bool {
 }
 
 impl Freeze<'_> {
-    /// Whether an earlier cycle read `child` with the text that it has now.
-    fn was_read(&self, child: &Source) -> bool {
+    /// Whether an earlier cycle read `source`, as what it is now, with the text that it has
+    /// now.
+    fn was_read(&self, source: &Source) -> bool {
+        let is_child = |it: &Source| matches!(it.role, Role::Child | Role::Earlier);
         let mut all = self
             .earlier
             .iter()
             .rev()
             .flat_map(|it| &it.gathered.sources);
         // The newest look counts.
-        all.find(|it| {
-            it.reference == child.reference && matches!(it.role, Role::Child | Role::Earlier)
-        })
-        .is_some_and(|it| it.digest == child.digest)
+        all.find(|it| it.reference == source.reference && is_child(it) == is_child(source))
+            .is_some_and(|it| it.digest == source.digest)
     }
 
     /// Read the forge: the issues, how each PR stands, and the target branches.
@@ -831,8 +881,11 @@ impl Freeze<'_> {
             host: epic_host(&self.at.subject)?,
         };
         self.requirements(forge, &mut read).await;
+        self.comments(forge, &mut read, 0).await;
+        let own = read.sources.len();
         let mut readers = Readers::new(forge, &self.at.subject);
         self.references(forge, &mut read, &mut readers).await;
+        self.comments(forge, &mut read, own).await;
         self.targets(forge, &mut read).await?;
         let landed: BTreeSet<&str> = read.revisions.iter().map(|it| &*it.project).collect();
         for source in &read.sources {
@@ -893,11 +946,25 @@ impl Freeze<'_> {
             }
         }
         children.sort_by(|one, other| one.reference.cmp(&other.reference));
-        for mut child in children {
-            if self.was_read(&child) {
-                child.role = Role::Earlier;
+        read.sources.extend(children);
+    }
+
+    /// The comments of each source after the first `known` ones. With them a text is whole,
+    /// and shows whether an earlier cycle read it.
+    async fn comments(&self, forge: &dyn RunForge, read: &mut Read, known: usize) {
+        for source in read.sources.iter_mut().skip(known) {
+            match commented(forge, source.clone()).await {
+                Ok((whole, line)) => {
+                    *source = whole;
+                    read.lines.extend(line);
+                }
+                Err(why) => read.missing.push(missing(&source.reference, why)),
             }
-            read.sources.push(child);
+            match source.role {
+                Role::Child if self.was_read(source) => source.role = Role::Earlier,
+                Role::Control | Role::Reference => source.is_settled = self.was_read(source),
+                _ => {}
+            }
         }
     }
 
@@ -909,14 +976,14 @@ impl Freeze<'_> {
         let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
         let mut names: Vec<String> = Vec::new();
         for source in &read.sources {
-            if source.role == Role::Earlier {
-                continue;
-            }
             let own = project_of(&source.reference).into_iter();
             let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
             let text = format!("{}\n\n{}", source.title, source.body);
+            let comments = source.comments.iter().map(|it| it.body.as_str());
             let group = group_of(forge, &source.reference);
-            for name in named_in(&text, &projects, group, &read.host) {
+            // Each is a text by itself: a fence that one leaves open hides nothing of the next.
+            let all = std::iter::once(text.as_str()).chain(comments);
+            for name in all.flat_map(|it| named_in(it, &projects, group, &read.host)) {
                 let there = read.sources.iter().map(|it| &it.reference).chain(&names);
                 let mut there = there.chain(read.missing.iter().map(|it| &it.what));
                 if !there.any(|it| it.eq_ignore_ascii_case(&name)) {
@@ -942,7 +1009,10 @@ impl Freeze<'_> {
             .map(str::to_owned)
             .collect();
         for name in names {
-            let mut without = self.without.iter();
+            // What somebody left out in an earlier cycle stays out.
+            let before = self.earlier.iter().flat_map(|it| &it.left_out);
+            let before = before.filter(|it| it.why != OUTSIDE);
+            let mut without = self.without.iter().chain(before);
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
                 read.left_out.push(one.clone());
                 continue;
@@ -967,7 +1037,7 @@ impl Freeze<'_> {
             {
                 read.left_out.push(LeftOut {
                     reference: name,
-                    why: "it is outside the epic's projects, and the forge doesn't say that everyone can read it".to_owned(),
+                    why: OUTSIDE.to_owned(),
                 });
                 continue;
             }
@@ -1078,15 +1148,10 @@ impl Freeze<'_> {
                     }
                 }
             };
-            let last = self.earlier.last();
-            let start = match last.and_then(|it| it.revision(project, branch)) {
-                Some(last) => last.head.clone(),
-                None => Commit::new(&target.start)?,
-            };
             read.revisions.push(Pinned {
                 project: project.to_owned(),
                 branch: branch.to_owned(),
-                start,
+                start: Commit::new(&target.start)?,
                 head: Commit::new(&head)?,
             });
         }
@@ -1140,7 +1205,7 @@ impl Freeze<'_> {
                 earlier.push(child(&self.table, &name.name));
             }
         }
-        let later = self.later(&mut read, &trees, &mut all)?;
+        let later = later(&mut read, &trees, &mut all)?;
         let mut snapshot = Snapshot {
             place: self.at.clone(),
             forge: read.forge.to_owned(),
@@ -1196,8 +1261,9 @@ impl Freeze<'_> {
         Ok((snapshot, lines, gone))
     }
 
-    /// Add to `all` each landing that no earlier cycle read, as the `trees` show
-    /// it. Gives what every landed PR says of itself, those of earlier cycles too.
+    /// Add to `all` each landing as the `trees` show it, also one that an earlier cycle
+    /// read: each cycle searches the whole epic. What its review left is carried once.
+    /// Gives what every landed PR says of itself.
     fn changes(
         &self,
         read: &mut Read,
@@ -1227,9 +1293,6 @@ impl Freeze<'_> {
                     .unwrap_or_default(),
                 messages: messages(landing, trees.get(&tree)),
             });
-            if !is_new {
-                continue;
-            }
             let child = child_of(&self.table, &landing.step);
             let text = read.look.texts.get(&landing.pr).map_or("", String::as_str);
             let on = (landing.project(), landing.branch.as_str());
@@ -1243,57 +1306,26 @@ impl Freeze<'_> {
                 }
                 None => Change::with(of, &child, text, &[]),
             };
-            let change = change.or_else(|why| {
+            let mut change = change.or_else(|why| {
                 if !read.missing.iter().any(|it| it.what == landing.pr) {
                     read.missing.push(missing(&landing.pr, why));
                 }
                 Change::with(of, &child, text, &[])
             })?;
+            let carried = if is_new {
+                named_by(self.run, landing)?
+            } else {
+                // The earlier map has an answer to each of these words.
+                change.said.clear();
+                Vec::new()
+            };
             all.take(Gathered {
                 changes: vec![change],
-                carried: named_by(self.run, landing)?,
+                carried,
                 ..Gathered::default()
             });
         }
         Ok(said)
-    }
-
-    /// The commits of others on what the epic landed, that no earlier cycle read.
-    /// The changes in `all` take their landing order.
-    fn later(
-        &self,
-        read: &mut Read,
-        trees: &Trees,
-        all: &mut Gathered,
-    ) -> Result<Vec<LaterEdit>, String> {
-        let mut later = Vec::new();
-        for pinned in &read.revisions {
-            let name = pinned.tree();
-            let Some(bare) = trees.get(&name) else {
-                continue;
-            };
-            let git = BareGit::open(bare)?;
-            match git.line(pinned.start.as_str(), pinned.head.as_str()) {
-                Ok(line) => all.order(&name, &line),
-                Err(why) => read.missing.push(missing(target_name(pinned), why)),
-            }
-            // What an earlier cycle read can be edited since too.
-            let before = self.earlier.iter().flat_map(|it| &it.gathered.changes);
-            let changes: Vec<Change> = before.chain(&all.changes).cloned().collect();
-            let known = self.earlier.iter().flat_map(|it| &it.later);
-            let known: BTreeSet<(&String, &Commit)> =
-                known.map(|it| (&it.tree, &it.commit)).collect();
-            let edits = match later_edits(&git, &read.look.landed, pinned, &changes) {
-                Ok(edits) => edits,
-                Err(why) => {
-                    read.missing.push(missing(target_name(pinned), why));
-                    continue;
-                }
-            };
-            let is_new = |edit: &LaterEdit| !known.contains(&(&edit.tree, &edit.commit));
-            later.extend(edits.into_iter().filter(is_new));
-        }
-        Ok(later)
     }
 
     /// The PRs that landed after the commits that the cycle has already.

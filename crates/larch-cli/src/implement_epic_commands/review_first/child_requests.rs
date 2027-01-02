@@ -35,7 +35,7 @@ use larch_core::{
         left::Cause,
         panel::{Level, Right},
         record::{RecordRef, write},
-        repairs::{Answer, Due, Repairs, answered, asked, form, refusal},
+        repairs::{Answer, Because, Due, Repairs, answered, asked, form, refusal},
         rounds::{Next, Round as Records},
         subject::{Commit, Digest, Evidence, EvidenceKind, Party, Place, Revision, Severity},
     },
@@ -470,6 +470,36 @@ fn seen(one: &Fault) -> String {
 /// Whether `due` told its owner of this failure, by its head and its record.
 fn tells(due: &Due, one: &Fault) -> bool {
     due.cause == Cause::job(&one.name) && due.failure.contains(&seen(one))
+}
+
+/// Whether the owner left all that fails at `heads` to others: its target fails the same.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(in super::super) fn left_to_target(
+    dir: &Path,
+    child: &Child,
+    heads: &[&str],
+) -> Result<bool, String> {
+    let found = failures(dir, heads)?;
+    let pushes: Vec<_> = (child.rounds().iter())
+        .flat_map(|round| &round.repairs)
+        .collect();
+    let left = |one: &Fault| {
+        let mut answers = { pushes.iter().rev() }
+            .flat_map(|push| push.repairs.due.iter().zip(&push.repairs.answers));
+        let last = answers.find(|(due, _)| tells(due, one));
+        last.is_some_and(|(_, answer)| {
+            matches!(
+                answer,
+                Answer::Left {
+                    because: Because::Target,
+                    ..
+                }
+            )
+        })
+    };
+    Ok(!found.is_empty() && found.iter().all(left))
 }
 
 /// The commits of the review.

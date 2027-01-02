@@ -151,6 +151,19 @@
         "-z",
         "-M50%",
         "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "24164b5684b72e537aab0d1d0638947f1b6ace28"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tb.txt\u00001\t1\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
         "7ccaad0c7f131becbc9b6cebe26414ced7a3344b"
       ],
       "code": 0,
@@ -350,6 +363,19 @@
       ],
       "code": 0,
       "stdout": "1\t0\td.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "7ccaad0c7f131becbc9b6cebe26414ced7a3344b",
+        "24164b5684b72e537aab0d1d0638947f1b6ace28"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tb.txt\u0000"
     },
     {
       "arguments": [
@@ -714,6 +740,19 @@
         "diff",
         "--no-ext-diff",
         "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "24164b5684b72e537aab0d1d0638947f1b6ace28",
+        "--",
+        ":(top,literal)b.txt",
+        ":(top,literal)src/a.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/b.txt b/b.txt\nnew file mode 100644\nindex 0000000..6178079\n--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+b\ndiff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..dcfb2c6 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+late\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
         "7ccaad0c7f131becbc9b6cebe26414ced7a3344b"
       ],
       "code": 0,
@@ -971,6 +1010,19 @@
       "files": {
         "a.txt": "100644 7dfd8eaf0d4f4928ab9cd186969ea409c2109d58",
         "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "24164b5684b72e537aab0d1d0638947f1b6ace28": {
+      "parents": [
+        "7ccaad0c7f131becbc9b6cebe26414ced7a3344b"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 14\n",
+      "files": {
+        "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
+        "b.txt": "100644 61780798228d17af2d34fce4cfbdf35556832472",
+        "src/a.rs": "100644 dcfb2c64c34ddb0a1b9a9b79a8662ca1f5962b45"
       }
     },
     "26b87159d4f3a9864f37509031d14fec02cfb0a2": {

@@ -772,10 +772,10 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
         } else {
             one.told()
         };
-        let cycle = one.cycle;
         let _ = write!(
             text,
-            "\nWhy it isn't met yet, by the check of the repairs of cycle {cycle}. What had landed before that check isn't enough:\n\n{}",
+            "\nWhy it isn't met yet, by the {}. What had landed before that check isn't enough:\n\n{}",
+            one.check(),
             cited(why)
         );
     }

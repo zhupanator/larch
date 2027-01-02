@@ -9,6 +9,7 @@ mod resolution_tests {
         implement_epic::{
             epic_check::Confirmed,
             epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
+            fell_short::said,
             grand_review::{Finding, Findings, Reference, Told},
         },
         review_engine::{
@@ -53,6 +54,8 @@ mod resolution_tests {
 
     fn epic_harm(name: &str, why: &str) -> crate::implement_epic::going_on::Harm {
         crate::implement_epic::going_on::Harm {
+            prs: Vec::new(),
+            unshown: false,
             defect: ItemId::new(name).expect("item"),
             severity: Severity::Critical,
             private: false,
@@ -216,6 +219,7 @@ mod resolution_tests {
                 prs: vec![format!("acme/app#{}", 100 + number)],
                 conditions: (own.targets.iter())
                     .map(|it| Held {
+                        untold: false,
                         defect: it.key().0.clone(),
                         project: it.project.clone(),
                         done,
@@ -301,6 +305,7 @@ mod resolution_tests {
         let mut renamed = harm("NEW", &["a"]);
         renamed.open[0].finding.first = Some(ItemId::new("H").expect("item"));
         let found = Event::Found {
+            of: None,
             harm: renamed,
             change: Some("acme/app#1".to_owned()),
         };
@@ -309,6 +314,82 @@ mod resolution_tests {
         run.add(run.check(number, true, &[]));
         assert!(run.state().is_over());
         assert!(run.series("h1").history().contains("landed and failed"));
+    }
+
+    fn branches() -> Vec<Revision> {
+        let commit = |it: &str| Commit::new(&it.repeat(40)).expect("commit");
+        vec![Revision {
+            of: "acme~app@main".to_owned(),
+            base: commit("a"),
+            head: commit("b"),
+        }]
+    }
+
+    /// #10476: whoever makes the next remedy reads what the check of the last one said, and
+    /// so does whoever chooses it.
+    #[test]
+    fn what_a_check_of_a_remedy_said_goes_to_the_next_one() {
+        let word = |why: &str| {
+            let mut run = Run::new(&[harm("H", &["a"])]);
+            for choice in [Choice::Repair, Choice::Smaller] {
+                let number = run.choose("h1", Some(choice));
+                let mut checked = run.check(number, false, &[]);
+                if let Event::Checked { conditions, .. } = &mut checked {
+                    conditions[0].why = format!("{why} {number}");
+                }
+                run.add(checked);
+            }
+            run
+        };
+        let mut run = word("the page is still lost");
+        let why = "The check of operation 2 of the resolution found it not met:\n\n> the page is still lost 2\n";
+        let state = run.state();
+        let [Due::Ask { open, .. }] = &state.due()[..] else {
+            panic!("a choice is due");
+        };
+        let told = open[0].finding.told.as_ref().expect("its text");
+        assert!(said(&told.fell_short).contains(why));
+        run.choose("h1", Some(Choice::Off));
+        let own = run.series("h1").operations.pop().expect("the third");
+        let handed = own
+            .children(&run.series("h1"), "acme/app#7", &branches())
+            .expect("children");
+        let handed = handed.expect("a change");
+        let told = handed.findings[0].findings[0]
+            .told
+            .as_ref()
+            .expect("its text");
+        assert!(said(&told.fell_short).contains(why), "{told:?}");
+        assert!(!handed.findings[0].findings[0].private);
+    }
+
+    /// #10476: a child of a remedy is told the cases that its condition covers.
+    #[test]
+    fn a_remedy_covers_the_cases_of_its_harm() {
+        let mut one = harm("H", &["a"]);
+        one.open.push(open("I"));
+        let told = one.open[0].finding.told.as_mut().expect("its text");
+        told.due.cases = vec!["a stop in the middle".to_owned()];
+        for (best, want) in [
+            (
+                Some(Choice::Repair),
+                &["a stop in the middle", "it fails"][..],
+            ),
+            (None, &[][..]),
+        ] {
+            let mut run = Run::new(std::slice::from_ref(&one));
+            run.choose("h1", best);
+            let own = run.series("h1").operations.pop().expect("the first");
+            let handed = own
+                .children(&run.series("h1"), "acme/app#7", &branches())
+                .expect("children");
+            let handed = handed.expect("a change");
+            let told = handed.findings[0].findings[0]
+                .told
+                .as_ref()
+                .expect("its text");
+            assert_eq!(told.due.cases, want);
+        }
     }
 
     #[test]
@@ -414,6 +495,7 @@ mod resolution_tests {
 
     fn later(name: &str, change: Option<&str>) -> Event {
         Event::Found {
+            of: None,
             harm: harm(name, &["a"]),
             change: change.map(str::to_owned),
         }
@@ -568,7 +650,11 @@ mod resolution_tests {
             let mut harm = harm("A", &["a"]);
             harm.open[0].finding.private = true;
             project.clone_into(&mut harm.open[0].project);
-            Event::Found { harm, change: None }
+            Event::Found {
+                of: None,
+                harm,
+                change: None,
+            }
         };
         // It is back, and is about security now.
         let mut both = harm("A", &["a"]);
@@ -747,6 +833,7 @@ mod resolution_tests {
         let number = run.choose("h1", Some(Choice::Repair));
         run.add(run.check(number, true, &[]));
         run.add(Event::Found {
+            of: None,
             harm: elsewhere("H"),
             change: Some("acme/web#5".to_owned()),
         });
@@ -792,6 +879,7 @@ mod resolution_tests {
         let mut other = harm("L", &["b"]);
         "acme/web".clone_into(&mut other.open[0].project);
         run.add(Event::Found {
+            of: None,
             harm: other,
             change: Some(format!("acme/app#{}", 100 + number)),
         });
@@ -1039,6 +1127,7 @@ mod resolution_tests {
         let left = Carried {
             id: ItemId::new("s1.no-remainder").expect("item"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Named("nobody knows".to_owned()),
             demands: None,
         };
@@ -1126,6 +1215,7 @@ mod resolution_tests {
             title: "it is back".to_owned(),
             due: due[0].clone(),
             older: false,
+            at: Vec::new(),
         };
         let told = |project: &str, name: &str| Findings {
             review: None,
@@ -1165,11 +1255,14 @@ mod resolution_tests {
         assert_eq!(regressions[0].key().0.as_str(), "s1.no-remainder");
         let events = events.expect("events");
         let [
-            Event::Found { harm, change: None },
+            Event::Found {
+                harm, change: None, ..
+            },
             Event::Checked { regressions, .. },
             Event::Found {
                 harm: unknown,
                 change: None,
+                ..
             },
         ] = &events[..]
         else {
@@ -1193,6 +1286,41 @@ mod resolution_tests {
         assert_eq!(run.state().news(series.did), []);
     }
 
+    /// What a check says of a target can name a project that the epic went into only after
+    /// its operation was chosen.
+    #[test]
+    fn a_check_keeps_the_words_on_another_project_here() {
+        let due = owing(1).repairs().expect("repairs").due;
+        for (why, projects, private, untold) in [
+            ("the page is lost", &[APP][..], false, false),
+            ("the page is lost", &[APP, "acme/web"], false, true),
+            ("acme/web loses the page", &[APP, "acme/web"], true, true),
+            ("an attacker gets the token", &[APP], true, false),
+        ] {
+            let mut run = Run::new(&[harm("H", &["a"])]);
+            let number = run.choose("h1", Some(Choice::Repair));
+            let verdict = |at: usize, done| Verdict {
+                cause: due[at].cause.clone(),
+                done,
+                why: why.to_owned(),
+            };
+            let projects: Vec<String> = projects.iter().map(ToString::to_string).collect();
+            let given = (&[verdict(0, false), verdict(1, true)][..], &[][..], &[][..]);
+            let events =
+                owing(number).events(number, given, &[], (&run.state(), open_to(&projects)));
+            for event in events.expect("events") {
+                run.add(event);
+            }
+            let finding = run.series("h1").harm.open.remove(0).finding;
+            assert_eq!(finding.private, private, "{why}");
+            let told = finding.told.expect("its text");
+            let [one] = &told.fell_short[..] else {
+                panic!("{told:?}");
+            };
+            assert_eq!((one.why.as_str(), one.untold), (why, untold));
+        }
+    }
+
     #[test]
     fn an_open_harm_becomes_private_and_nothing_else() {
         let mut run = Run::new(&[harm("H", &["a"])]);
@@ -1201,6 +1329,7 @@ mod resolution_tests {
         found.open[0].finding.private = true;
         let before = run.series("h1");
         run.add(Event::Found {
+            of: None,
             harm: found.clone(),
             change: None,
         });
@@ -1211,6 +1340,7 @@ mod resolution_tests {
         }
         assert_eq!(after, before);
         run.refused(Event::Found {
+            of: None,
             harm: found,
             change: None,
         });

@@ -239,6 +239,9 @@ impl Open {
             "\n\nfailure: {}\nrequired: {}\nproof: {}\n",
             told.due.failure, told.due.required, told.due.proof
         );
+        for case in &told.due.cases {
+            let _ = writeln!(text, "case: {case}");
+        }
         for one in &told.due.evidence {
             let _ = writeln!(text, "evidence: {}: {}", one.reference, one.shows);
         }

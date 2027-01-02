@@ -31,6 +31,7 @@ use larch_core::implement_epic::{
     timeline::{self, Form as _},
     unreviewed, utc_now, withheld_words,
 };
+use larch_core::redact_issue_description_outbound;
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The run's file of what it decided or gave up without a step's note: its hand-back
@@ -539,8 +540,16 @@ pub(super) fn earlier(run: &Run, holds: &[String], asked: &str) -> Result<Vec<St
     let steps = holds.iter().filter_map(|step| table.get(step));
     let notes = steps.flat_map(|step| deciding::entries(&step.note));
     let own = told.lines().filter(|_| holds.is_empty());
-    let all = deciding::earlier(notes.chain(own), asked);
+    let asked = shown(asked);
+    let all = deciding::earlier(notes.chain(own), &asked);
     Ok(all.map(str::to_owned).collect())
+}
+
+/// What was `asked`, as a note can quote it: a question of larch's own can have a local path
+/// in it, which keeps nobody from deciding it.
+fn shown(asked: &str) -> String {
+    redact_issue_description_outbound(asked)
+        .unwrap_or_else(|_| "a question whose words aren't shown".to_owned())
 }
 
 /// Try the steps that were given up once more: each once at the start of a run that a
@@ -767,7 +776,7 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
         }
     };
     let (holds, asked) = match (&row, &args.step, &args.asked) {
-        (Some(row), None, None) => (row.holds.clone(), row.why.clone()),
+        (Some(row), None, None) => (row.holds.clone(), shown(&row.why)),
         (None, Some(step), Some(asked)) if step == "-" => (Vec::new(), asked.clone()),
         (None, Some(step), Some(asked)) => {
             super::named_step(&run.table()?, step)?;

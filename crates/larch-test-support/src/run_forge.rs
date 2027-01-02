@@ -29,9 +29,9 @@ use larch_core::implement_epic::{
         BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer, Comment, Commit,
         CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
         IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-        Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
-        RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy,
-        StartResult, UpdateResult,
+        Mergeability, Moved, OpenChanges, Parent, Pipeline, QueueRed, RebaseResult, RebaseWait,
+        Recovery, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
+        SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, LiftMr, Review, ReviewKind},
     holder,
@@ -310,6 +310,8 @@ pub struct FakeState {
     pub lost_merges: BTreeSet<String>,
     /// Changes in the merge queue or set to auto-merge.
     pub queued: BTreeSet<String>,
+    /// What failed in the queue that took a change out, per change.
+    pub queue_reds: BTreeMap<String, QueueRed>,
     /// Scripted GitLab rebase results per change; empty means `Rebased`.
     pub rebases: BTreeMap<String, VecDeque<RebaseResult>>,
     /// Scripted merge statuses per change, with whether GitLab is still
@@ -2639,6 +2641,13 @@ impl RunForge for FakeRunForge {
         boxed(
             self.check("queued")
                 .map(|()| self.state().queued.contains(change)),
+        )
+    }
+
+    fn queue_red<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<QueueRed>> {
+        boxed(
+            self.check("queue_red")
+                .map(|()| self.state().queue_reds.get(change).cloned()),
         )
     }
 

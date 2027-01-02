@@ -243,6 +243,7 @@ mod attempts_tests {
                 head: sha(11),
                 agreed: sha(11),
                 queue,
+                taken: false,
                 at: 0,
             };
             fs::write(step.join("merge-sent.tsv"), sent.line()).expect("sent");

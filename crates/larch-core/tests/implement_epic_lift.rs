@@ -61,6 +61,8 @@ struct World {
     forge: Arc<FakeRunForge>,
     _dir: tempfile::TempDir,
     settings: LiftSettings,
+    /// The PRs of the landing's step.
+    own: Vec<String>,
     clock: Arc<AtomicU64>,
     term: Arc<AtomicBool>,
 }
@@ -152,6 +154,7 @@ fn world() -> World {
             lift_seconds: 30,
         },
         _dir: dir,
+        own: vec![PR.to_owned()],
         clock,
         term,
     }
@@ -203,6 +206,7 @@ impl World {
         let head = head();
         block_on(self.forge.merge_lifting_approval(LiftRequest {
             change: PR,
+            own: &self.own,
             head: &head,
             authorization,
             still_authorized: still,
@@ -430,6 +434,47 @@ fn other_mrs_are_paused_and_set_again_with_their_options() {
     )));
     assert!(!calls.iter().any(|call| call.contains("!14")));
     assert!(world.notes("g/p!13")[0].contains("paused this MR's auto-merge"));
+}
+
+/// Its landing merges it, and a hold that came meanwhile could not stop a merge of the
+/// forge's own.
+#[test]
+fn another_mr_of_the_step_is_not_set_to_auto_merge_again() {
+    for restore_fails in [false, true] {
+        let mut world = world();
+        world.own.push("g/p!13".to_owned());
+        world.add_other(13, "main");
+        world.add_other(14, "main");
+        if restore_fails {
+            let failure = Failure::new(FailureKind::Denied, "403");
+            world.project(|project| {
+                project.cancel_answers.insert(14, (false, failure));
+            });
+        }
+        let report = world.lift();
+        assert_eq!(merged(&report), !restore_fails, "{report:?}");
+        let calls = world.calls();
+        assert!(calls.contains(&"cancel auto-merge !13".to_owned()));
+        let set = |iid: u32| {
+            let start = format!("set auto-merge !{iid}");
+            calls.iter().any(|call| call.starts_with(&start))
+        };
+        assert!(!set(13), "{calls:?}");
+        assert_eq!(set(14), !restore_fails, "{calls:?}");
+        let notes = world.notes("g/p!13");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("It isn't set again: larch merges this MR itself"));
+        let told = "auto-merge not set again\t!13";
+        assert_eq!(
+            lines(&report).iter().filter(|line| line.contains(told)).count(),
+            1,
+            "{report:?}"
+        );
+        for path in world.unrestored() {
+            world.restore_later(&path);
+        }
+        assert!(!world.calls().iter().any(|call| call.starts_with("set auto-merge !13")));
+    }
 }
 
 #[test]

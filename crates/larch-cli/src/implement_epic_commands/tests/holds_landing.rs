@@ -4,17 +4,20 @@
 #[cfg(test)]
 mod holds_landing_tests {
     use super::super::{
-        FakeWorkspace, World, block_on,
+        FakeWorkspace, World, block_on, check,
         landing_rules::landing_rules_tests::{agreed, landed},
         lifts_landing::lifts_landing_tests::at_call,
+        reviewed_at,
     };
     use crate::implement_epic_commands::{
         landing::{land, record_landing},
+        landing_left::leave_held,
         origins::add_word,
         waitlist::add_row,
     };
     use larch_core::implement_epic::{
-        forge::{ChangeState, Failure, FailureKind, ForgeKind, MergeResult},
+        ci::Conclusion,
+        forge::{ChangeState, Failure, FailureKind, ForgeKind, MergeResult, QueueRed},
         operator_answers::{Answered, lift_suffix, render_answered},
         origins::HOLD,
         table::WaitingKind,
@@ -357,6 +360,153 @@ mod holds_landing_tests {
             world.forge.state().refusals.clear();
             landed(&world);
             assert!(!world.forge.state().queued.contains(&pr));
+        }
+    }
+
+    /// Cut off while the queue has its PR, a landing leaves a record of that, and the session
+    /// takes the PR out at a hold; what the forge doesn't do is told once.
+    #[test]
+    fn what_a_lost_landing_left_in_the_queue_is_taken_out_at_a_hold() {
+        for kind in KINDS {
+            for hold in [Hold::Row, Hold::Word] {
+                let (world, pr, dir) = queued(kind);
+                let forge = world.forge.clone();
+                // It breaks off at its next look: its repository moved.
+                at(&world, ("merge", 0), move || {
+                    let mut state = forge.state();
+                    for operation in ["read_change", "dequeue", "queued"] {
+                        let moved = Failure::new(FailureKind::Moved, "moved");
+                        state.refusals.insert(operation.to_owned(), [moved].into());
+                    }
+                });
+                let clones = FakeWorkspace::default();
+                let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
+                assert!(block_on(landing).is_err());
+                assert!(world.forge.state().queued.contains(&pr));
+                world.forge.state().refusals.clear();
+
+                let leave = || {
+                    let table = world.run.table().expect("table");
+                    let step = table.get("s1").expect("step");
+                    leave_held(&world.run, &table, step).expect("looked");
+                    world.forge.state().queued.contains(&pr)
+                };
+                assert!(leave(), "nothing holds it");
+                hold.begin(&world.run, &dir);
+                let refused = Failure::new(FailureKind::Denied, "no right to");
+                let refusals = std::iter::repeat_n(refused, 2).collect();
+                let mut state = world.forge.state();
+                state.refusals.insert("dequeue".to_owned(), refusals);
+                drop(state);
+                assert!(leave() && leave(), "refused twice");
+                assert!(!leave());
+                assert!(!leave());
+                let told = told(&world);
+                let told: Vec<_> = told.lines().filter(|it| it.contains(&pr)).collect();
+                assert_eq!(told.len(), 1, "{told:?}");
+                assert!(told[0].starts_with(&format!("too-late {pr}: it is held: ")));
+
+                // The next landing knows that it is out, and doesn't wait for its merge.
+                hold.end(&world, &dir);
+                let lines = landed(&world);
+                assert_eq!(lines.last().map(String::as_str), Some("merged s1"));
+            }
+        }
+    }
+
+    /// What the queue's own checks failed on ends the landing at once, each job named, also
+    /// for a landing that finds the PR out of the queue that an earlier one left it in.
+    #[test]
+    fn a_red_merge_queue_names_its_failed_jobs() {
+        for lost in [false, true] {
+            let (world, pr, _) = queued(ForgeKind::GitHub);
+            let (forge, of) = (world.forge.clone(), pr.clone());
+            let fails = move || {
+                let mut state = forge.state();
+                state.queued.remove(&of);
+                let red = QueueRed {
+                    url: "https://ci/test".to_owned(),
+                    checks: vec![check("test", Conclusion::Failure)],
+                };
+                state.queue_reds.insert(of, red);
+            };
+            if lost {
+                let forge = world.forge.clone();
+                at(&world, ("merge", 0), move || {
+                    let moved = Failure::new(FailureKind::Moved, "moved");
+                    let refusals = &mut forge.state().refusals;
+                    refusals.insert("read_change".to_owned(), [moved].into());
+                });
+                let clones = FakeWorkspace::default();
+                let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
+                assert!(block_on(landing).is_err());
+                fails();
+            } else {
+                at(&world, ("queued", 1), fails);
+            }
+            let began = world.pace.now();
+            let lines = landed(&world);
+            assert_eq!(
+                lines.last(),
+                Some(&format!("red {pr} failed https://ci/test"))
+            );
+            let failed = lines.iter().find(|line| line.starts_with("failed "));
+            let failed = failed.expect("the job");
+            assert!(failed.contains("test failure"), "{failed}");
+            assert!(world.pace.now() - began < 600, "it waited");
+            let sent = world
+                .run
+                .step_dir("s1")
+                .expect("dir")
+                .join("merge-sent.tsv");
+            assert!(!sent.exists());
+        }
+    }
+
+    /// What the run tells the operator at its hand-back.
+    fn told(world: &World) -> String {
+        world.run.read_kept("alone").expect("told")
+    }
+
+    /// One of several PRs that fails keeps no other one in the queue, and a landing that
+    /// breaks off tells what it could not stop.
+    #[test]
+    fn one_failure_leaves_no_other_pr_in_the_queue() {
+        for kind in KINDS {
+            for breaks in [false, true] {
+                let (world, pr, dir) = queued(kind);
+                let other = format!("{pr}0");
+                world.forge.add_change(&other, "other", &"b".repeat(40));
+                let mut table = world.run.table().expect("table");
+                table.steps[0].mr.push(other.clone());
+                table.steps[0].head.push("b".repeat(40));
+                world.run.save_table(&table).expect("table");
+                let heads = format!("{},{}", table.steps[0].head[0], "b".repeat(40));
+                reviewed_at(&world.run.step_dir("s1").expect("dir"), &heads);
+                world.forge.state().queued.insert(other.clone());
+                let (run, forge) = (world.run.clone(), world.forge.clone());
+                at(&world, ("read_change", 1), move || {
+                    if breaks {
+                        fs::write(run.dir.join("waiting.tsv"), "no list\n").expect("damaged");
+                    } else {
+                        Hold::Word.begin(&run, &dir);
+                    }
+                    let moved = Failure::new(FailureKind::Moved, "its repository moved");
+                    let mut state = forge.state();
+                    state.refusals.insert("queued".to_owned(), [moved].into());
+                });
+                let clones = FakeWorkspace::default();
+                let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
+                let (lines, text) = block_on(landing)
+                    .map_or_else(|_| (false, told(&world)), |lines| (true, lines.join("\n")));
+                assert_eq!(lines, !breaks, "{text}");
+                assert!(!world.forge.state().queued.contains(&other), "{text}");
+                let late: Vec<_> = (text.lines())
+                    .filter(|line| line.starts_with(&format!("too-late {pr}: ")))
+                    .collect();
+                assert_eq!(late.len(), 1, "{text}");
+                assert!(late[0].contains("its merge isn't known to be stopped: "));
+            }
         }
     }
 

@@ -2,12 +2,18 @@
 //! what the forge shows of a landing that ended with no result.
 
 use super::{
-    Run, bindings,
+    Run,
+    advancing::live_jobs,
+    binding::with_forge,
+    bindings,
     checkpoint::under_way,
+    deciding_alone::tell,
+    holding,
     landing::{
-        MERGE_SENT, PR_UNREAD, landed_lines, note_lifts, proven_landed, reviewed_gate,
+        MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, note_lifts, proven_landed, reviewed_gate,
         unchanged_since_asked, unstarted,
     },
+    ledger::{CANCELLATION, is_cancelled},
     locks::lock_dir,
     recording::modified,
     steps::parked,
@@ -25,13 +31,14 @@ use larch_core::implement_epic::{
     },
     holder,
     identity::step_prs,
-    landing::{Outcome as Landing, SentMerge},
+    landing::{Outcome as Landing, SentMerge, leave_queue},
     last_line,
     lift::{disk, lift_settings},
     read_dir_optional, read_evidence, read_optional,
     rounds::round_of_any,
-    table::{Step, StepState, WaitingKind, one_line},
+    table::{StateTable, Step, StepState, WaitingKind, one_line},
     timeline::{Holder, is_full_sha},
+    utc_now, waiting,
 };
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -457,6 +464,62 @@ pub(super) async fn reconciled(
     output.push_str(&Landing::AlreadyMerged.line(name));
     let unproven = unproven(forge, run, (step, &landed)).await?;
     Ok(unproven.map_or(Ok((output, None)), Err))
+}
+
+/// Take out of the merge queue what a landing that ended, or was cut off, left there of
+/// `step`, once something holds the step: no landing starts under a hold. What the forge
+/// doesn't do is told once, and asked again at the next look.
+///
+/// # Errors
+/// The run's own files that can't be read or written.
+pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(), String> {
+    // One that didn't start has none, and gets none here.
+    let dir = run.path("steps").join(&step.name);
+    let sent = read_optional(&dir.join(MERGE_SENT))?.and_then(|text| SentMerge::parse(&text));
+    let Some(sent) = sent.filter(|sent| sent.queue) else {
+        return Ok(());
+    };
+    let (Ok(Some(why)) | Err(why)) = stopped(run, table, step) else {
+        return Ok(());
+    };
+    // A landing that is there does it itself.
+    let (jobs, unread) = live_jobs(&dir);
+    let lands = |job: &String| AttemptVerb::of_job(job) == Some(AttemptVerb::Land);
+    if unread.is_some() || jobs.iter().any(lands) {
+        return Ok(());
+    }
+    let pr = &sent.pr;
+    let left = with_forge(&run.epic(), async |forge, _| {
+        if forge.queued(pr).await == Ok(false) {
+            return Ok(Ok(false));
+        }
+        Ok(leave_queue(forge, pr).await.map(|()| true))
+    })?;
+    match left {
+        Ok(false) => Ok(()),
+        Ok(true) => run.log(
+            &step.name,
+            &waiting::log_line(
+                &utc_now(),
+                "note",
+                &one_line(&format!("{pr} taken out of the merge queue: {why}")),
+            ),
+        ),
+        Err(failure) => tell(
+            run,
+            &format!(
+                "{TOO_LATE}{pr}: {why}, but it may still be in the forge's merge queue: {failure}"
+            ),
+        ),
+    }
+}
+
+/// Why `step` may not merge now.
+fn stopped(run: &Run, table: &StateTable, step: &Step) -> Result<Option<String>, String> {
+    if is_cancelled(run)? {
+        return Ok(Some(CANCELLATION.to_owned()));
+    }
+    holding::holds(run, table, step)
 }
 
 /// Whether what was `sent` merged at the head that it was sent for, by `landed`, the step at

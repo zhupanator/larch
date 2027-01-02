@@ -526,6 +526,8 @@ pub struct SentMerge {
     pub head: String,
     pub agreed: String,
     pub queue: bool,
+    /// The queue has taken it: until it is known to be out, it can still merge.
+    pub taken: bool,
     /// Unix seconds.
     pub at: i64,
 }
@@ -534,7 +536,11 @@ impl SentMerge {
     /// The file's one line.
     #[must_use]
     pub fn line(&self) -> String {
-        let kind = if self.queue { "queue" } else { "merge" };
+        let kind = match (self.queue, self.taken) {
+            (true, true) => "queued",
+            (true, false) => "queue",
+            (false, _) => "merge",
+        };
         format!(
             "{}\t{}\t{}\t{kind}\t{}\n",
             self.pr, self.head, self.agreed, self.at
@@ -544,14 +550,15 @@ impl SentMerge {
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
-        let [pr, head, agreed, kind @ ("merge" | "queue"), at] = fields[..] else {
+        let [pr, head, agreed, kind @ ("merge" | "queue" | "queued"), at] = fields[..] else {
             return None;
         };
         Some(Self {
             pr: pr.to_owned(),
             head: head.to_owned(),
             agreed: agreed.to_owned(),
-            queue: kind == "queue",
+            queue: kind != "merge",
+            taken: kind == "queued",
             at: at.parse().ok()?,
         })
     }

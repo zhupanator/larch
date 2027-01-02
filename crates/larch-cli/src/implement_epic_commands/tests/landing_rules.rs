@@ -667,6 +667,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
                     head: head.clone(),
                     agreed: head,
                     queue,
+                    taken: false,
                     at: world.pace.now() - SENT_SECONDS,
                 };
                 std::fs::write(&path, sent.line()).expect("write");
@@ -707,6 +708,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
                     head: head.clone(),
                     agreed: head,
                     queue: false,
+                    taken: false,
                     at: world.pace.now() - age,
                 };
                 let path = sent_file(&world);

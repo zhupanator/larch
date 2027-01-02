@@ -991,6 +991,7 @@ mod relocating_tests {
             head: head.clone(),
             agreed: head,
             queue: false,
+            taken: false,
             at: 0,
         };
         let sent = rename_project(&sent.line(), "a/app", "new/r");

@@ -1419,6 +1419,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 head: sha('a'),
                 agreed: sha('a'),
                 queue: false,
+                taken: false,
                 at: 0,
             };
             fs::write(step.dir().join(MERGE_SENT), sent.line()).expect("sent");

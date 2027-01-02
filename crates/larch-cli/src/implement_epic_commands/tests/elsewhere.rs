@@ -968,6 +968,7 @@ mod elsewhere_tests {
                 head: sha('b'),
                 agreed: sha('b'),
                 queue: false,
+                taken: false,
                 at: fixture.looped.world.pace.now(),
             };
             let file = fixture.dir("s1").join("merge-sent.tsv");

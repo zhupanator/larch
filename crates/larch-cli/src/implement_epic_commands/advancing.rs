@@ -822,9 +822,10 @@ fn again(why: &str) -> Ending {
 }
 
 /// The operator's question in `why`, about a post that nobody knows the end of:
-/// alone, or after the `pending` and the names that a command puts before it.
-fn asked(why: &str) -> Option<Ending> {
-    let from = if why.starts_with("pending ") {
+/// alone, or after the `blocked`, the `pending` and the names that a command puts before it.
+pub(super) fn asked(why: &str) -> Option<Ending> {
+    let why = why.strip_prefix("blocked ").unwrap_or(why);
+    let from = if why.starts_with("pending ") || why.starts_with("pending: ") {
         why.find("Whether ")?
     } else {
         0

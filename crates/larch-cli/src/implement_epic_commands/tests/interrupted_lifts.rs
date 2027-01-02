@@ -432,6 +432,7 @@ mod interrupted_lifts_tests {
             head: sha('b'),
             agreed: sha('b'),
             queue: true,
+            taken: false,
             at: world.pace.now(),
         };
         world.forge.state().queued.insert(sent.pr.clone());

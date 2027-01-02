@@ -6,6 +6,7 @@ mod divided_child_tests {
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
         child_review::child_review_tests::{FINDING, ITEM, REPAIR, agreed, repaired, request},
         names,
+        whole_run::panel::LATE,
     };
     use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
     use larch_core::implement_epic::{
@@ -46,13 +47,13 @@ mod divided_child_tests {
         let (read, head) = (briefs.clone(), head.to_owned());
         child.machine.panel.answer_by(move |program, stage| {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
-            let fails = fails(program, &brief);
+            let (fails, own) = (fails(program, &brief), own_file(&brief));
             let called = (program.to_owned(), brief);
             read.lock().expect("the briefs").push(called);
             Some(if fails {
                 "I can't.".to_owned()
             } else {
-                format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: src/one.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
+                format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: {own}\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
             })
         });
         briefs
@@ -60,6 +61,44 @@ mod divided_child_tests {
 
     fn is_part(brief: &str, file: &str) -> bool {
         brief.contains("## Your part") && brief.contains(&format!("\n- `{file}`"))
+    }
+
+    /// The file of `brief`'s part, or the first one.
+    fn own_file(brief: &str) -> &'static str {
+        LARGE[usize::from(is_part(brief, LARGE[1].0))].0
+    }
+
+    /// A part counts as searched only by an answer that names a file of it. One that names
+    /// another part's is asked for again, and told why.
+    #[test]
+    fn a_part_isnt_searched_by_who_read_another() {
+        for corrects in [true, false] {
+            let (child, _, head) = of(&LARGE);
+            let briefs = Arc::new(Mutex::new(Vec::new()));
+            let read = briefs.clone();
+            child.machine.panel.answer_by(move |_, stage| {
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+                let is_told = brief.contains("names no file of your part");
+                let own = if is_told && corrects { LARGE[1].0 } else { LARGE[0].0 };
+                // That it couldn't be opened is no search of it either.
+                let more = if is_told { "" } else { ", src/two.rs could not be opened" };
+                read.lock().expect("the briefs").push(brief);
+                Some(format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: AGENTS.md, {own}{more}\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>"))
+            });
+            let job = child.job();
+            let end = if corrects { "empty" } else { "failed " };
+            let line = format!("reviewer child-generic part-2-of-2 {end}");
+            assert!(has(&job, &line), "{:?}", job.lines);
+            // With both parts searched the one for what they missed follows.
+            let missed = has(&job, "reviewer child-generic missed empty");
+            assert_eq!(missed, corrects, "{:?}", job.lines);
+            let briefs = briefs.lock().expect("the briefs").clone();
+            let told = briefs
+                .iter()
+                .filter(|it| it.contains("names no file of your part"));
+            // Without a right answer it is asked again, and so is its stand-in.
+            assert_eq!(told.count() == 1, corrects);
+        }
     }
 
     /// Each part has one search of the reviewer that checks later, and the other reviewer
@@ -137,7 +176,9 @@ mod divided_child_tests {
                 } else if program == "sonnet" {
                     format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{FINDING}\nIMPLEMENT-EPIC-ANSWER>>>")
                 } else {
-                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: src/one.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
+                    let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+                    let own = own_file(&brief);
+                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: {own}\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
                 })
             });
             let job = child.job();
@@ -163,9 +204,14 @@ mod divided_child_tests {
         commit(&child.own, "More of it");
         let (child, pr) = child.opened(TEXT);
         let head = child.head();
-        child.finds();
-        child.finds_nothing("codex", &head);
-        child.finds_nothing("codex", &head);
+        // Whichever part gets it, it has read both files.
+        let both = FINDING.replace("read: ", "read: src/one.rs, src/two.rs, ");
+        child.says("codex", &format!("heads: {head}\n{both}"));
+        child.finds_nothing("sonnet", &head);
+        let none = "result: none\nread: src/one.rs, src/two.rs\nfindings: 0";
+        for _ in 0..2 {
+            child.says("codex", &format!("heads: {head}\n{none}"));
+        }
         child.both_say(REPAIR);
         assert_eq!(child.fixed().division.parts.len(), 2);
         assert_eq!(child.job().code, 0);
@@ -179,6 +225,9 @@ mod divided_child_tests {
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         let taken = child.answers(&repair.id, &repaired(ITEM, &head));
         taken.expect("taken");
+        for _ in 0..2 {
+            child.says(LATE, &format!("heads: {head}\n{none}"));
+        }
         child.checked(&head, ITEM);
         agreed(&child.first(), 2);
         let late = child.machine.panel.late_reads();

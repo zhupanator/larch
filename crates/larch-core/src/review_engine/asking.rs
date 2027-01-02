@@ -8,6 +8,7 @@ use super::{
     conversation::Launch,
     material::{AFRESH, Read, session},
     repairs::piece,
+    searching::is_unread,
     settled::Condition,
     subject::{Digest, Evidence, ItemId, Party, Severity},
 };
@@ -104,13 +105,9 @@ pub(crate) fn shown(evidence: &Evidence) -> String {
 /// A heading and the lines below it.
 pub(super) type Section<'a> = (&'a str, Fields);
 
-/// Refuse an answer whose `lines` say, above every heading, that something needed could
-/// not be read.
+/// Refuse an answer whose `lines` say that something needed could not be read.
 pub(super) fn was_read(lines: &[&str]) -> Result<(), Fault> {
-    let fenced = balanced_fence_line_indices(lines);
-    let plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
-    let mut above = plain.take_while(|(_, line)| !line.starts_with("## "));
-    if above.any(|(_, line)| line.starts_with("unread:")) {
+    if is_unread(lines) {
         return Err(Fault::new(
             "you could not read what you need to judge".to_owned(),
         ));

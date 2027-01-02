@@ -2,11 +2,14 @@
 mod review_engine_searching_tests {
     use super::super::{
         call::{CallId, Duty},
+        claims::{Group, Outcome, Sorting},
         conversation::{Began, Launch, RunsOn},
         evidence::Findings,
         panel::{Panel, ROLES, Right, Setup, Specialty},
         searching::{A_CLONE, Material, Search, Task, Texts, collect, form, read_answer},
+        settled::Said,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
+        verdict::{Grade, Side, Verdict},
     };
 
     use crate::implement_epic::{brief::child_scope, cost::prices::Billing};
@@ -294,6 +297,22 @@ mod review_engine_searching_tests {
             "`none`",
             "nothing",
             "n/a",
+            "none, checkout unavailable",
+            "None of the files, src/a.rs was locked",
+            "0 files",
+            "0 of 3 files, src/a.rs",
+            "checkout unavailable",
+            "unavailable",
+            "I could not open src/a.rs",
+            "src/a.rs can\u{2019}t be opened",
+            "src/a.rs: No such file or directory",
+            "src/a.rs (permission denied)",
+            "src/a.rs wasn't opened",
+            "could not open src/a.rs, src/b.rs",
+            "checkout unavailable (sandbox, EPERM)",
+            "rules/AGENTS.md, checkout unavailable",
+            "\n  unread: src/a.rs",
+            "src/a.rs (unreadable), src/b.rs can't be opened",
         ] {
             let why = read(
                 &generic,
@@ -309,6 +328,32 @@ mod review_engine_searching_tests {
             "unread: the clone is empty\nresult: none\nread: a.rs\nfindings: 0",
         );
         assert!(why.expect_err("unread").contains("could not read"));
+        for body in [
+            "result: none\nread: a.rs\nunread: src/b.rs, the clone is cut\nfindings: 0",
+            "result: none\nread:\n- a.rs\n- **unread:** the rest\nfindings: 0",
+        ] {
+            let why = read(&generic, 0, body).expect_err(body);
+            assert!(why.contains("could not read"), "{body}: {why}");
+        }
+        for some in [
+            "Makefile",
+            "the supplied diff, ../since.patch",
+            "src/a.rs (lines 1-90), src/b.rs could not be opened",
+            "src/not found/a.rs, src/b.rs",
+            "src/a.rs (not needed whole)",
+            "src/a.rs (not read whole)",
+            "src/a.rs (error handling)",
+            "src/a.rs, src/b.rs, the rest of the repository was not read",
+            "Makefile (deleted)",
+            "src/a.rs, CI logs unavailable, used no network",
+        ] {
+            let found = read(
+                &generic,
+                0,
+                &format!("result: none\nread: {some}\nfindings: 0"),
+            );
+            assert!(found.is_ok(), "{some}: {found:?}");
+        }
         let some = read(
             &generic,
             0,
@@ -413,6 +458,58 @@ mod review_engine_searching_tests {
             read_answer((&call, &setup(), "v"), (&revisions(), &[]), 0, &shown).expect("read");
         assert_eq!(read.findings.len(), 1);
         assert!(brief(&call, &[], "x").contains(&shown));
+    }
+
+    /// A finder may give the parts in another order. What fails is told from them by their
+    /// names, so another failure at the same place is no known claim, and no part of the
+    /// repair that is named.
+    #[test]
+    fn the_parts_of_a_finding_have_one_order() {
+        let finder = call("child-generic");
+        let of = |title: &str, fails: &str| {
+            format!(
+                "### 1. {title}\nat: src/a.rs:3\nRepair: refuse it\nin both\nAssumption: none\nRules: none\nActual: {fails}\n\nSituation: a cut file\nExpected: a refusal\nread: src/a.rs\nfindings: 1"
+            )
+        };
+        let one = read(&finder, 0, &of("a leak", "it reads as empty")).expect("one");
+        assert_eq!(
+            one.findings[0].text,
+            "Situation: a cut file\nExpected: a refusal\nActual: it reads as empty\n\nRules: none\nAssumption: none\nRepair: refuse it\nin both"
+        );
+        let place = finder.place.clone();
+        let mut first = collect((&place, &revisions()), &[one], Vec::new(), &[]).expect("claims");
+        let said = |voice: &str| Said {
+            by: Party::new(voice).expect("party"),
+            exchange: 0,
+            verdict: Verdict {
+                claim: first.claims[0].id.clone(),
+                side: Side::Leave,
+                grade: Grade::Slight,
+                why: "src/a.rs:2 stops it".to_owned(),
+                changed: None,
+            },
+        };
+        let outcome = Outcome {
+            side: Side::Leave,
+            said: vec![said("child-generic"), said("child-peer")],
+            joined: Vec::new(),
+            private: false,
+        };
+        let claims = vec![first.claims[0].id.clone()];
+        first.sorting = Sorting::Ended {
+            calls: Vec::new(),
+            groups: vec![Group { claims, outcome }],
+        };
+        let mut later = finder;
+        later.place.round = 2;
+        for (fails, known) in [("it reads as empty", 1), ("it is deleted", 0)] {
+            let two = read(&later, 1, &of("another", fails)).expect("two");
+            let of = (&later.place, &revisions()[..]);
+            let before = std::slice::from_ref(&first);
+            let second = collect(of, &[two], Vec::new(), before).expect("claims");
+            let counts = (second.known.len(), second.claims.len());
+            assert_eq!(counts, (known, 1 - known), "{fails}");
+        }
     }
 
     /// Acceptance 4: the same words from two finders are one claim with both,

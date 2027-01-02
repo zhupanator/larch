@@ -17,6 +17,7 @@ use crate::{
         recovering::earlier_dirs,
         relocating,
         repair_children::has_private,
+        review_first::child_inputs,
         round_files::write_durable,
     },
     review_engine_commands::{
@@ -47,8 +48,10 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
     let moves = relocating::moves(run)?;
     // What lies beside a private finding can tell of it.
     let private = has_private(run, step)?;
+    let issue = run.table()?.get(step).and_then(|it| it.issue.clone());
     for dir in dirs.iter().rev() {
         let child = loaded(dir, &run.epic(), step, &moves)?;
+        let given = child_inputs::given(dir)?;
         let rounds = child.rounds().iter();
         let judged = rounds.filter_map(|of| {
             let contest = of.contest.as_ref();
@@ -66,8 +69,14 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
                     let own = facts.filter(|it| it.item.as_str() == one.older.claim.id);
                     one.private |= private || own.into_iter().any(|it| is_private(&it.fact, []));
                 }
+                let prs = claims.revisions.iter().map(|it| &it.of);
+                let read = given.as_ref().map(|named| {
+                    let own = named.iter().chain(&issue).chain([&claims.place.subject]);
+                    own.chain(prs).cloned().collect()
+                });
                 let one = Sent {
                     filings,
+                    read,
                     claims: claims.clone(),
                     report: talk.join(SORTED),
                     talk,

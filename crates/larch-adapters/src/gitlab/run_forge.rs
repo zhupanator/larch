@@ -1254,6 +1254,7 @@ impl<'a> GitLabRunForge<'a> {
             return Ok(notes
                 .into_iter()
                 .map(|note| Comment {
+                    internal: note.members_only,
                     trusted: note.author_id == me.id,
                     id: note.id,
                     author: note.author,
@@ -1289,6 +1290,7 @@ impl<'a> GitLabRunForge<'a> {
             .into_iter()
             .filter(|note| !note.system)
             .map(|note| Comment {
+                internal: note.members_only(),
                 id: note.id.to_string(),
                 author: note.author.username,
                 author_id: note.author.id.to_string(),

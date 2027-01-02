@@ -67,7 +67,7 @@ use larch_core::{
         conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
         cost::prices::Billing,
-        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge, for_review},
         inputs,
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
@@ -2449,6 +2449,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         .comments(&issue_ref)
         .await
         .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let (comments, _) = for_review(comments);
     let context = context::of_round(
         forge,
         run,

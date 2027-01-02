@@ -29,6 +29,7 @@ mod comment_writers_tests {
             body: body.to_owned(),
             created_at: String::new(),
             system: false,
+            internal: false,
         };
         world
             .forge

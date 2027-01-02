@@ -104,6 +104,7 @@ mod decisions_verb_tests {
                 body: body.to_owned(),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             let mut state = self.forge.state();
             let item = state.issues.get_mut(&self.item(number)).expect("item");

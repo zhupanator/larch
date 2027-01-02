@@ -13,7 +13,7 @@ use super::{
     discovering::add_architecture,
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
-    local_findings::{Past, Told, known, past},
+    local_findings::{Past, Told, known, marked, past},
     records::Records,
     settling::{self, Begin, CLAIMS, Held as Round, Launcher, Settled, Trees, again},
 };
@@ -217,7 +217,7 @@ impl Review<'_> {
         self.hold_map(&map)?;
         let earlier = past(&self.kept().before(Some(&self.place()))?)?;
         let material = material(self.snapshot, &map, &BTreeMap::new())?;
-        let inventories: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
+        let inventories = marked(&earlier)?;
         let found = match self.found(&map, (&inventories, &material), calls, discover)? {
             Ok(found) => found,
             Err(stand) => return Ok(stand),

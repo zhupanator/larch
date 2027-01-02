@@ -510,6 +510,7 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
             },
             severity: harm.severity,
             why: harm.why,
+            changed: Vec::new(),
         })
     });
     Ok(Left {

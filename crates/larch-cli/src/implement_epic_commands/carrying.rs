@@ -616,7 +616,7 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
     lines.extend(unrecorded);
     if waits && protocol::drives_session(run.protocol()?) {
         lines.push(format!(
-            "first session --run {}: it records each hand-back that is `ahead`, which may settle an entry. It may have to ask something before. Run this again after it, and act on the entries once no line here begins with `ahead`",
+            "first session --run {}: it records each hand-back that is `ahead`, which may settle an entry. It may have to ask something before. Then run this again, until no line begins with `ahead`, and act on the entries before you start an owner",
             argument(&run.dir)
         ));
     }

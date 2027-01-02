@@ -949,7 +949,7 @@ pub mod child_panel_tests {
             ..child.args()
         };
         // One target for two, or a pair too many, could be meant for either change.
-        for (texts, targets) in [(2, 1), (3, 3)] {
+        for (texts, targets) in [(2, 0), (2, 1), (3, 3)] {
             let unclear = ReviewFirstArgs {
                 pr_text: vec![at.join("pr.md"); texts],
                 target: vec!["main".to_owned(); targets],

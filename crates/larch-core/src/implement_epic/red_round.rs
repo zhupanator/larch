@@ -9,6 +9,7 @@
 use super::{
     ci::{self, Check, CheckState, Conclusion, NEEDS_FAILED, Optional, word},
     forge::{JobStep, StepEnd},
+    landed::digest,
     settings::limits,
     settle,
     table::project_of,
@@ -85,6 +86,16 @@ pub struct Unread {
     /// Where all of it is. `None` where there is no log, and in an older record.
     #[serde(default)]
     pub whole: Option<Whole>,
+    /// The round before that it was left in.
+    #[serde(default)]
+    pub left: Option<u32>,
+}
+
+impl Unread {
+    /// How it stands to the rounds before, where its job does so as `job` says.
+    fn said(&self, job: Option<Before>) -> String {
+        said(self.left.map(Before::Left).or(job))
+    }
 }
 
 /// The whole output of a part that isn't read in full.
@@ -174,6 +185,10 @@ pub struct RedRound {
     pub repeats: Vec<Unchecked>,
     /// The jobs that have yet to end.
     pub running: Vec<Unchecked>,
+    /// The id and the page of each failed check of the run, by which it is known again.
+    /// An older record has none, and is that of no run.
+    #[serde(default)]
+    pub failed: BTreeSet<(String, String)>,
     pub unchecked: Vec<Unchecked>,
     /// The jobs that nobody had seen end when a push replaced the head.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -272,6 +287,23 @@ pub fn wanted<'a>(
     })
 }
 
+/// The id and the page of each of `checks` that failed. One that looks like a secret is
+/// kept as its digest, so two of them stay two.
+fn failed_in(checks: &[Check]) -> BTreeSet<(String, String)> {
+    let kept = |text: &str| {
+        let cleaned = clean(text);
+        if cleaned == text {
+            cleaned
+        } else {
+            digest(text)
+        }
+    };
+    let failed = checks.iter().filter(|check| check.failed());
+    failed
+        .map(|check| (kept(&check.job), kept(&check.url)))
+        .collect()
+}
+
 fn repeats(check: &Check) -> bool {
     check.infra.as_deref() == Some(NEEDS_FAILED)
 }
@@ -300,6 +332,13 @@ pub fn name_of(check: &Check) -> String {
         format!("{}/{}", check.workflow, check.name)
     };
     one_line(&clean(&name))
+}
+
+/// Whether `label`, a job's name in one word as [`Check::label`] has it, is that of the
+/// job `name`.
+#[must_use]
+pub fn is_label(label: &str, name: &str) -> bool {
+    word(name) == label
 }
 
 impl Steps {
@@ -365,6 +404,7 @@ impl Job {
                         why: part.why.clone(),
                         end: part.end.clone(),
                         whole,
+                        left: None,
                     })
                     .collect();
             }
@@ -387,6 +427,7 @@ impl Job {
             why: why.to_owned(),
             end: Vec::new(),
             whole: None,
+            left: None,
         });
     }
 
@@ -440,6 +481,16 @@ impl Job {
         } else {
             later.steps.failed.iter().all(hidden)
         }
+    }
+
+    /// Whether `fault` of `later` is of a step that the forge says never ran here, so that
+    /// no fault of this job is the same one. A log mostly doesn't name the step.
+    fn never_ran(&self, later: &Self, fault: &Fault) -> bool {
+        let (failed, unrun) = (&later.steps.failed, &self.steps.unrun);
+        if failed.contains(&fault.step) {
+            return unrun.contains(&fault.step);
+        }
+        !failed.is_empty() && failed.iter().all(|step| unrun.contains(step))
     }
 }
 
@@ -510,6 +561,7 @@ impl RedRound {
             stopped: Vec::new(),
             repeats: Vec::new(),
             running: Vec::new(),
+            failed: failed_in(look.checks),
             unchecked: Vec::new(),
             early: last.map_or_else(BTreeSet::new, |last| last.early.clone()),
             repair: None,
@@ -644,7 +696,10 @@ impl RedRound {
 
     /// Say of each fault how it stands to the rounds before. That the last one didn't
     /// check it goes before what an older one says, and its own job before another.
+    /// A round at the same head is of another run there, which no push repaired.
     fn compare(&mut self, earlier: &[Self]) {
+        let is_before = |it: &&Self| !it.head.eq_ignore_ascii_case(&self.head);
+        let earlier: Vec<&Self> = earlier.iter().filter(is_before).collect();
         let Some(last) = earlier.last() else {
             return;
         };
@@ -656,6 +711,9 @@ impl RedRound {
             let before = |(at, fault): (usize, &Fault)| {
                 let held = |of| earlier.iter().rev().find_map(|it| it.held(job, at, of));
                 let hidden = missed || old.is_some_and(|old| old.hid(job, fault));
+                if old.is_some_and(|old| old.never_ran(job, fault)) {
+                    return Some(first);
+                }
                 last.held(job, at, own)
                     .or_else(|| hidden.then_some(first))
                     .or_else(|| held(own))
@@ -666,7 +724,27 @@ impl RedRound {
                 fault.before = before;
             }
             job.before = missed.then_some(first);
+            // GitHub's logs mostly name no step, and then nobody can tell which part it was.
+            let steps: Vec<String> = job.unread.iter().map(|part| part.step.clone()).collect();
+            let is_one = |step: &String| steps.iter().filter(|own| *own == step).count() == 1;
+            for part in &mut job.unread {
+                let is_left = is_one(&part.step) && last.left_unread(&job.name, &part.step);
+                part.left = is_left.then_some(last.round);
+            }
         }
+    }
+
+    /// Whether the answer to this round left the only part at `step` of the log of `job`
+    /// that isn't read in full.
+    fn left_unread(&self, job: &str, step: &str) -> bool {
+        let Some(repair) = &self.repair else {
+            return false;
+        };
+        let groups = self.groups();
+        let is = |(of, part): (&Job, &Unread)| of.name == job && part.step == step;
+        let mut parts = groups.iter().filter(|group| group.unread.is_some_and(is));
+        let only = parts.next().filter(|_| parts.next().is_none());
+        only.is_some_and(|group| repair.left.contains_key(&group.name))
     }
 
     /// What became of the fault `at` of `later` where this round had it too, in the job
@@ -742,19 +820,11 @@ impl RedRound {
         ))
     }
 
-    /// Whether each of `failed`, a job's id and page, is one of this round. A rerun at
-    /// the same head has jobs of its own. A wait prints an id as one word, so two that
-    /// differ in white space alone are told apart by their pages.
+    /// Whether the failed ones of `checks` are those of this round, each and no other. A
+    /// rerun at the same head may repeat some of them alone.
     #[must_use]
-    pub fn has(&self, failed: &[(String, String)]) -> bool {
-        let others = self.repeats.iter().chain(&self.unchecked);
-        let pages: Vec<&str> = others.map(|it| it.url.as_str()).collect();
-        failed.iter().all(|(id, url)| {
-            let url = clean(url);
-            let is =
-                |job: &Job| word(&job.id) == word(id) && (job.url.is_empty() || job.url == url);
-            self.logged().any(is) || pages.contains(&url.as_str())
-        })
+    pub fn is_of_run(&self, checks: &[Check]) -> bool {
+        self.failed == failed_in(checks)
     }
 
     /// The faults by what one repair may end, the largest group first, behind the
@@ -887,8 +957,11 @@ impl RedRound {
         for round in rounds {
             let mut own: BTreeSet<(String, usize)> = BTreeSet::new();
             for group in round.groups() {
-                let faults = (1..).zip(&group.faults);
-                let of = faults.filter(|(_, (job, _))| Cause::job(&job.name) == *cause);
+                // A log that isn't read in full is the one fault of its group.
+                let unread = group.unread.iter().map(|(job, _)| *job);
+                let jobs = group.faults.iter().map(|(job, _)| *job).chain(unread);
+                let of = (1..).zip(jobs);
+                let of = of.filter(|(_, job)| Cause::job(&job.name) == *cause);
                 own.extend(of.map(|(number, _)| (group.name.clone(), number)));
             }
             let Some(repair) = &mut round.repair else {
@@ -1008,7 +1081,7 @@ impl RedRound {
                 }
             }
             if let Some((job, part)) = group.unread {
-                let _ = writeln!(text, "- {}{}", one_line(&job.url), said(job.before));
+                let _ = writeln!(text, "- f1 {}{}", one_line(&job.url), part.said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }
@@ -1050,7 +1123,7 @@ impl RedRound {
             }
             if let Some((job, part)) = group.unread {
                 let url = shortened(&one_line(&job.url), SHOWN_URL);
-                let _ = writeln!(text, "- {url}{}", said(job.before));
+                let _ = writeln!(text, "- f1 {url}{}", part.said(job.before));
                 if let Some(whole) = &part.whole {
                     let _ = writeln!(text, "- {}", whole.said());
                 }

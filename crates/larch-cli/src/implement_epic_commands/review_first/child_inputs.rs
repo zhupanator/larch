@@ -283,9 +283,12 @@ async fn changes(
         }
     }
     // Any other number leaves open which change each is for. With every PR open none is read.
-    let unopened = all.iter().filter(|own| own.pr.is_none()).count();
+    let new: Vec<&Own> = all.iter().filter(|own| own.pr.is_none()).collect();
+    let unopened = new.len();
     let given = (args.pr_text.len(), args.target.len());
-    let is_short = unopened > 1 && given.1 < unopened;
+    // Without any, each goes to the default branch: two of one repository are a stack.
+    let sources: BTreeSet<&String> = new.iter().map(|own| &own.source).collect();
+    let is_short = given.1 < unopened && (given.1 > 0 || sources.len() < unopened);
     if unopened > 0 && (given.0 > unopened || given.1 > unopened || is_short) {
         return Err(format!(
             "{unopened} of the clones have no PR: give each of these, in the order of --clone, one --pr-text and one --target, and none for a clone whose PR is open. Given were {} and {}",

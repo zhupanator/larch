@@ -673,10 +673,11 @@ fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>
     Ok((texts, lines.join("\n")))
 }
 
-/// Whether anything that `inventory` has on one of the `claims` is about security, or may
-/// be, or came of something that is kept on this machine: their finders' words, and all
-/// that the voices said of them, also before they changed their side, and why they took
-/// them for one defect. Then nothing of them goes to a forge.
+/// Whether nothing of `claims` may go to a forge, by what `inventory` has on any of them.
+///
+/// It is so when something is about security, or may be, or came of something that is kept
+/// on this machine: their finders' words, and all that the voices said of them, also before
+/// they changed their side, and why they took them for one defect.
 pub fn told_in_private<'a>(
     inventory: &claims::Inventory,
     claims: impl IntoIterator<Item = &'a ClaimId>,

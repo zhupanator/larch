@@ -16,7 +16,7 @@ use super::{
     phases::mark_of,
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
-    table::{StateTable, Step, StepState, project_of},
+    table::{StateTable, Step, StepState, epic_for, project_of},
 };
 use crate::{
     redact_issue_text_outbound,
@@ -560,11 +560,12 @@ impl Repaired<'_> {
         let title = if private {
             format!("Repair {}", names(&self.group.findings))
         } else {
-            self.group.title.chars().take(TITLE).collect()
+            // Whole first: a part of a secret isn't known as one.
+            redacted(&self.group.title)?.chars().take(TITLE).collect()
         };
         let mut text = format!(
-            "This is a child of epic {}. It repairs what the epic's final review found.\n\n{COUNT}{}\n",
-            self.epic,
+            "This is a child of {}. It repairs what the epic's final review found.\n\n{COUNT}{}\n",
+            epic_for(self.epic, &self.group.project),
             self.findings.len()
         );
         if !private {
@@ -623,8 +624,8 @@ impl Repaired<'_> {
     /// A text whose secrets can't be taken out.
     pub fn comment(&self) -> Result<String, String> {
         redacted(&format!(
-            "This issue repairs what the final review of epic {} found.\n\n## Findings\n\n{}",
-            self.epic,
+            "This issue repairs what the final review of {} found.\n\n## Findings\n\n{}",
+            epic_for(self.epic, &self.group.project),
             self.told(ROOM)?
         ))
     }

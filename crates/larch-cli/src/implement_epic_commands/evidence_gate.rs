@@ -767,11 +767,15 @@ async fn for_readers<'a>(
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
     let settings = forge.settings(project).await;
     let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-    Ok(Cow::Borrowed(if settings.public_files {
-        &agreed.shown
+    if !settings.public_files {
+        return Ok(Cow::Borrowed(&agreed.left));
+    }
+    let dir = run.step_dir(&step.name)?;
+    Ok(if confirming::told_in_private(&dir, agreed.place())? {
+        Cow::Owned(agreed.left.without_words())
     } else {
-        &agreed.left
-    }))
+        Cow::Borrowed(&agreed.shown)
+    })
 }
 
 /// Name what the ended review of `step` left again, where a session that broke off

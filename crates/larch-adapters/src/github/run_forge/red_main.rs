@@ -1082,6 +1082,44 @@ mod tests {
         }
     }
 
+    /// A run that follows another workflow than the one which a merge started at
+    /// about that time is of a schedule.
+    #[tokio::test]
+    async fn a_follower_is_of_the_workflows_that_its_file_names() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        let after = (".github/workflows/after.yml", "After");
+        let titled = [("display_title", "Ship it")];
+        let of_night = "on:\n  workflow_run:\n    workflows: [Night]\n";
+        for (file, cause, all) in [
+            (AFTER, run(9, ship, "push", "success"), vec![3, 9]),
+            (of_night, run(9, ship, "push", "success"), vec![9]),
+            // Its name isn't known, or not what the file follows.
+            (
+                of_night,
+                with(run(9, ship, "push", "success"), &titled),
+                vec![3, 9],
+            ),
+            ("on: &odd\n", run(9, ship, "push", "success"), vec![3, 9]),
+        ] {
+            let followed = with(
+                run(3, after, "workflow_run", "failure"),
+                &[("created_at", "2026-12-01T10:10:04Z")],
+            );
+            let active = json!({"state": "active"});
+            let answers = vec![
+                repo(),
+                branch(&[("ship.yml", ON_PUSH), ("after.yml", file)], &[]),
+                ("GET", RUNS, 200, runs(&[cause], 1)),
+                ("GET", RUNS, 200, runs(&[], 0)),
+                ("GET", RUNS, 200, runs(&[followed], 1)),
+                ("GET", "/repos/o/r/actions/workflows/40", 200, active),
+            ];
+            let (own, log) = ask!(answers, |own| own.runs());
+            let own = found(own.expect("runs")).into_iter().map(|own| own.1);
+            assert_eq!(own.collect::<Vec<_>>(), all, "{file} {log:#?}");
+        }
+    }
+
     /// One that failed after a run that isn't listed is told, also where the list
     /// of all followers is whole and an older run of another kind is listed.
     #[tokio::test]

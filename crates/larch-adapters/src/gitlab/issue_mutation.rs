@@ -23,8 +23,8 @@ use larch_core::{
     IssueMutationSnapshot, ProcessCancellation, VerifiedIssueMutation,
     gitlab::{
         GitLabError, GitLabErrorKind, GitLabLabelId, GitLabLifecycle, GitLabLifecycleConfig,
-        GitLabNamespacePath, GitLabWorkItem, GitLabWorkItemUpdate, select_status,
-        unfenced_quick_action_line,
+        GitLabLifecycleError, GitLabNamespacePath, GitLabWorkItem, GitLabWorkItemUpdate,
+        select_status, unfenced_quick_action_line,
     },
     has_designed_prefix, has_managed_prefix, mutation_postcondition, mutation_would_change,
     redact_issue_mutation_request, same_mutation_identity, snapshot_is_strictly_newer,
@@ -93,12 +93,6 @@ impl<'client> GitLabIssueMutationOwner<'client> {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabLifecycle, IssueMutationError> {
         let (_, item) = self.read(namespace, iid, cancellation).await?;
-        // Without a status the labels name the lifecycle: labels that GitLab gave in
-        // part, or not at all, name none (#10703).
-        let unread = item.labels.is_none() || item.evidence_gap.is_some();
-        if !item.has_status_widget && unread {
-            return Err(IssueMutationError::new("invalid-read-back"));
-        }
         self.lifecycle_of(&item)
     }
 
@@ -327,9 +321,12 @@ impl<'client> GitLabIssueMutationOwner<'client> {
     }
 
     fn lifecycle_of(&self, item: &GitLabWorkItem) -> Result<GitLabLifecycle, IssueMutationError> {
-        self.lifecycle
-            .lifecycle_of(item)
-            .map_err(|_| IssueMutationError::new("invalid-lifecycle"))
+        self.lifecycle.lifecycle_of(item).map_err(|error| {
+            IssueMutationError::new(match error {
+                GitLabLifecycleError::UnreadLabels => "invalid-read-back",
+                _ => "invalid-lifecycle",
+            })
+        })
     }
 
     /// Resolve the label ids that turn `current` into `wanted`, before any write.

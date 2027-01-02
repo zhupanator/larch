@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const PIPELINES: usize = 3;
 /// How many pipelines that others started one look follows.
 const STARTED: usize = 50;
+/// How many of the newest pipelines of each source are listed.
+const LISTED: usize = 50;
 /// What starts a pipeline of its own for a push.
 const SOURCES: [&str; 2] = ["push", EXTERNAL];
 /// The pipeline that holds what another provider reports.
@@ -134,6 +136,8 @@ struct Found {
     started: usize,
     /// By the name of a check, the job of the first pipeline that it is of.
     owners: BTreeMap<String, Job>,
+    /// The pipelines of this project's jobs that GitLab itself failed, by job.
+    broken: BTreeMap<String, u64>,
     unread: Option<String>,
 }
 
@@ -151,20 +155,25 @@ impl Found {
 
 impl GitLabRepair<'_> {
     /// The newest pipelines that a push to `branch` or another provider started,
-    /// the newest first.
-    async fn pushed(&self, branch: &str) -> Result<Vec<GitLabPipeline>, Failure> {
+    /// the newest first, and the oldest one behind which some aren't listed.
+    async fn pushed(&self, branch: &str) -> Result<(Vec<GitLabPipeline>, Option<u64>), Failure> {
         let own = project(self.project)?;
         let path = ["projects", own.as_str(), "pipelines"];
         let (client, stop) = (self.forge.client, self.forge.cancellation);
         let mut all: Vec<GitLabPipeline> = Vec::new();
+        let mut cut = None;
+        let listed = LISTED.to_string();
         for source in SOURCES {
-            let query = [("ref", branch), ("source", source), ("per_page", "50")];
+            let query = [("ref", branch), ("source", source), ("per_page", &*listed)];
             let own: Vec<GitLabPipeline> =
                 (client.get_json(&path, &query, stop).await).map_err(|error| failure(&error))?;
+            if own.len() >= LISTED {
+                cut = cut.max(own.iter().map(|own| own.id).min());
+            }
             all.extend(own);
         }
         all.sort_by_key(|own| std::cmp::Reverse(own.id));
-        Ok(all)
+        Ok((all, cut))
     }
 
     /// `pipeline` and all that it started. What of that can't be read is told.
@@ -276,6 +285,9 @@ impl GitLabRepair<'_> {
                     // Its log is not in this project.
                     check.job = format!("of-{}", check.job);
                 }
+                if is_job && check.infra.is_some() && pipe.home == self.project {
+                    found.broken.insert(check.job.clone(), pipe.id);
+                }
                 if let Some(job) = pipe.from.clone().or_else(|| is_job.then_some(job)) {
                     found.owners.insert(name_of(&check), job);
                 }
@@ -378,15 +390,23 @@ impl GitLabRepair<'_> {
         let mut found = Found::default();
         let mut all = Vec::new();
         let mut shas: Vec<String> = Vec::new();
-        for pipeline in self.pushed(&branch).await? {
+        let (pushed, cut) = self.pushed(&branch).await?;
+        let mut is_whole = cut.is_none();
+        for pipeline in pushed {
             if !shas.contains(&pipeline.sha) {
                 if shas.len() == MOST_COMMITS {
+                    // All of these commits that wasn't listed is older.
+                    is_whole |= cut < Some(pipeline.id);
                     break;
                 }
                 shas.push(pipeline.sha.clone());
             }
             let started = self.started(&pipeline, &mut found).await?;
             all.push((pipeline, started));
+        }
+        if !is_whole {
+            let why = format!("only the {LISTED} newest pipelines of the default branch are read");
+            found.unread.get_or_insert(why);
         }
         let mut commits: Vec<(String, Vec<Check>)> = Vec::new();
         let mut state = BranchState::Nothing;
@@ -414,9 +434,41 @@ impl GitLabRepair<'_> {
         }
         Ok(Checked {
             state,
+            broken: self.broken(&commits, &mut found).await?,
             unread: found.unread,
             names: checks::names(&commits),
         })
+    }
+
+    /// The jobs that GitLab itself failed and that nobody ran again yet. One that
+    /// it failed twice is told.
+    async fn broken(
+        &self,
+        commits: &[(String, Vec<Check>)],
+        found: &mut Found,
+    ) -> Result<Vec<String>, Failure> {
+        let own = project(self.project)?;
+        let (client, stop) = (self.forge.client, self.forge.cancellation);
+        let mut again = Vec::new();
+        for check in checks::broken(commits) {
+            let Some(pipeline) = found.broken.get(&check.job) else {
+                continue;
+            };
+            let jobs = client.pipeline_jobs(&own, *pipeline, true, stop).await;
+            let jobs = jobs.map_err(|error| failure(&error))?;
+            let this = jobs.iter().find(|job| job.id.to_string() == check.job);
+            let tries = jobs.iter().filter(|job| {
+                this.is_some_and(|this| (&this.name, &this.stage) == (&job.name, &job.stage))
+            });
+            if tries.count() > 1 {
+                let name = name_of(check);
+                let why = format!("GitLab itself failed `{name}` twice");
+                found.unread.get_or_insert(why);
+            } else {
+                again.push(check.job.clone());
+            }
+        }
+        Ok(again)
     }
 
     /// Those of the checks `failed` whose job the default branch has no more.

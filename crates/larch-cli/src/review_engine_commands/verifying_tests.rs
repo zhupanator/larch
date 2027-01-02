@@ -615,10 +615,18 @@ pub mod review_engine_verifying_tests {
             let harms = cycle.late_to_the_end(&says).harms;
             assert_eq!(harms[0].prs, expected);
         }
-        // A defect of both is of neither, whichever it names first.
+        // A defect of both is of neither, whichever it names first. So is one in a file
+        // whose name could be that of two.
         let both = ["a~app@main/src/a.rs", "a~lib@main/src/b.rs"];
-        for (one, other) in [(0, 1), (1, 0)] {
-            let places = format!("{}:1, `{}:2-3`", both[one], both[other]);
+        let [long, short] = ["a~app@main/docs/In, Out.md", "a~app@main/docs/In"];
+        let other = "a~app@main/src/z.rs";
+        for (places, changed, expected) in [
+            (format!("{}:1, `{}:2-3`", both[0], both[1]), both, &[][..]),
+            (format!("{}:1, `{}:2-3`", both[1], both[0]), both, &[]),
+            (format!("{long}:12"), [long, short], &[]),
+            (format!("{long}:12"), [long, other], &[app.clone()]),
+            (format!("{short}:12"), [long, short], &[lib.clone()]),
+        ] {
             let found = Confirmed {
                 defect: ItemId::new("late-1-R1-B001").expect("item"),
                 known: false,
@@ -638,8 +646,12 @@ pub mod review_engine_verifying_tests {
             };
             let path = |it: &str| [TreePath::new(it).expect("a path")].into();
             let mut cycle = Cycle::new();
-            cycle.late = [(app.clone(), path(both[0])), (lib.clone(), path(both[1]))].into();
-            assert_eq!(cycle.late().late_harm(found).prs, Vec::<String>::new());
+            cycle.late = [
+                (app.clone(), path(changed[0])),
+                (lib.clone(), path(changed[1])),
+            ]
+            .into();
+            assert_eq!(cycle.late().late_harm(found).prs, expected);
         }
     }
 

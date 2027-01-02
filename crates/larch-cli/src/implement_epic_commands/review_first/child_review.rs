@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round, WHOLE},
+    child_panel::{Calls, Round},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -192,7 +192,7 @@ impl Round<'_> {
 
     fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
         let ends = self.search(inputs, hands)?;
-        let lines = ended(&self.finders, &ends);
+        let lines = ended(&self.finders(inputs)?, &ends);
         let found = match together(ends) {
             Ok(found) => found,
             // The line of its reviewer has the reason.
@@ -365,7 +365,7 @@ impl Round<'_> {
             place: self.at(round),
             reviewer: self.frontier(Right::Check)?,
             stands_for: None,
-            assignment: whole()?,
+            assignment: Assignment::whole(),
             duty,
             part: 1,
             attempt: 1,
@@ -665,10 +665,6 @@ impl Round<'_> {
         let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
         Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))
     }
-}
-
-fn whole() -> Result<Assignment, String> {
-    Assignment::new(WHOLE)
 }
 
 /// The answer, or where its lack leaves the review.

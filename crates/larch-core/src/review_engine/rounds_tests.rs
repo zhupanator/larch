@@ -685,6 +685,11 @@ pub mod review_engine_rounds_tests {
         let claims = alone.last().claims.as_mut().expect("claims");
         claims.answered.remove(0);
         alone.next().expect_err("the proposer alone is no review");
+        let mut divided = Child::searched('a', 0);
+        let claims = divided.last().claims.as_mut().expect("claims");
+        claims.answered[0].assignment = Assignment::new("part-1-of-2").expect("assignment");
+        let fault = divided.next().expect_err("one part alone is no review");
+        assert!(fault.contains("part 2"), "{fault}");
     }
 
     /// Behavior 5: the file says all of it, and nothing changed is taken.

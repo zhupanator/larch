@@ -63,6 +63,7 @@ pub mod costs;
 #[cfg(test)]
 mod costs_tests;
 pub mod decision;
+pub mod division;
 pub mod evidence;
 #[cfg(test)]
 mod evidence_tests;

@@ -8,10 +8,11 @@
 //! discarded opens none, and neither does a retry, a stand-in or a wait.
 
 use super::{
-    call::CallId,
+    call::{CallId, Duty},
     checked::Checked,
     claims::{Inventory, Sorting},
     conversation::role,
+    division::unsearched,
     left::{Carried, Cause, Gap, LastRepair, Left},
     panel::{Level, ROLES, Right},
     record::{Record, RecordRef, write},
@@ -357,6 +358,10 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     // Without it there is no review, whatever a proposer found.
     if !claims.answered.iter().any(is_frontier) {
         return Err("no frontier reviewer answered".to_owned());
+    }
+    let parts = (claims.answered.iter()).filter(|it| it.duty == Duty::Search && is_frontier(it));
+    if let Some(part) = unsearched(parts.map(|it| &it.assignment)).first() {
+        return Err(format!("nobody searched part {part} of the change"));
     }
     // Another finder may be out, which is then on record.
     let finders = ROLES

@@ -17,6 +17,7 @@ use larch_core::{
         call::{CallId, Duty},
         confirmed::{Demands, own},
         conversation::{Launched, Missed, RunsOn},
+        division::Division,
         evidence::{AnswerFile, Findings},
         left::Gap,
         panel::{Panel, Reviewer, Right},
@@ -36,6 +37,8 @@ pub struct Asked<'a> {
     pub place: &'a Place,
     /// Each finder with what it is assigned.
     pub finders: &'a [(Party, Assignment)],
+    /// How what is searched is divided among those of them that have a part.
+    pub division: Option<&'a Division>,
     pub material: &'a Material<'a>,
     pub panel: &'a Panel,
     /// What a reviewer runs on, or why it can't be called.
@@ -94,9 +97,13 @@ pub fn nobody(missed: &[Missed]) -> String {
 }
 
 /// One line for each of `finders`, as its search ended in `ends`: `answered`
-/// with the number of findings, `empty`, or `failed` with the reason.
+/// with the number of findings, `empty`, or `failed` with the reason. The search of a part
+/// has its name behind the finder's.
 pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
-    let one = |((finder, _), end): (&(Party, Assignment), &Result<Covered<Findings>, String>)| {
+    let one = |((finder, assignment), end): (
+        &(Party, Assignment),
+        &Result<Covered<Findings>, String>,
+    )| {
         let failed = |why: &str| format!("failed {}", one_line(why));
         let end = match end {
             Err(why) | Ok(Covered::NotLaunched(why)) => failed(why),
@@ -117,7 +124,11 @@ pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
             Ok(Covered::Stopped) => failed("it was stopped"),
             Ok(Covered::Uncertain(open)) => failed(&format!("nobody knows whether {open} ran")),
         };
-        format!("reviewer {finder} {end}")
+        if *assignment == Assignment::whole() {
+            format!("reviewer {finder} {end}")
+        } else {
+            format!("reviewer {finder} {assignment} {end}")
+        }
     };
     finders.iter().zip(ends).map(one).collect()
 }
@@ -206,6 +217,14 @@ pub fn one(
     let bound = bound(revisions)?;
     let checks = asked.panel.reviewer(finder)?.role.may(Right::Check);
     let demands = asked.demands.filter(|_| checks);
+    let part = asked
+        .division
+        .map_or_else(String::new, |it| it.told(assignment));
+    let scope = [asked.material.scope, &part].join("\n\n");
+    let material = Material {
+        scope: &scope,
+        ..*asked.material
+    };
     let texts = Texts::of(&call)?;
     let version = texts.version();
     let with = Cover {
@@ -240,7 +259,7 @@ pub fn one(
                 runs_on,
                 bound: &bound,
                 files: &|chosen, refused| {
-                    let mut files = texts.files(asked.material, chosen, refused);
+                    let mut files = texts.files(&material, chosen, refused);
                     if let Some(demands) = demands {
                         demands.join(&mut files);
                     }

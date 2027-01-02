@@ -12,7 +12,9 @@ use crate::review_engine::{
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
     settled::Settlement,
-    subject::{Assignment, Digest, FindingRef, Obligation, Party, Place, Severity, distinct},
+    subject::{
+        Assignment, Digest, FindingRef, ItemId, Obligation, Party, Place, Severity, distinct,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -108,31 +110,60 @@ pub fn unseen<'a>(inventory: &'a Inventory, generic: &[Party]) -> Vec<(&'a Oblig
     open.collect()
 }
 
+/// The handed-on items that the search of `inventory` has an answer on.
+///
+/// One that it examined and found in order, and one that a claim is about that is repaired,
+/// as `settlement` says. A claim that was turned down closes nothing.
+#[must_use]
+pub fn answered(
+    inventory: &Inventory,
+    settlement: &Settlement,
+    generic: &[Party],
+) -> BTreeSet<ItemId> {
+    let open = unseen(inventory, generic);
+    let claimed: BTreeSet<&ItemId> = inventory.claims.iter().flat_map(|it| &it.carried).collect();
+    let seen = inventory.coverage.iter().filter_map(|it| match &it.what {
+        Obligation::Carried(item) if open.iter().all(|(what, _)| **what != it.what) => Some(item),
+        _ => None,
+    });
+    let in_order = seen.filter(|it| !claimed.contains(it));
+    let repaired = defects(settlement).flat_map(|it| &it.item.claims);
+    let repaired = repaired.filter(|it| it.place == inventory.place);
+    let repaired = repaired.filter_map(|it| inventory.claim(&it.claim));
+    let repaired = repaired.flat_map(|it| &it.carried);
+    in_order.chain(repaired).cloned().collect()
+}
+
 /// What nobody has examined by the end of the last search, whose claims are `inventory`:
 /// what it left [`unseen`], and what an earlier search left so and this one had on no list.
 ///
 /// `carried` is what this search was handed, and `before` what the one before it was. An
-/// item is in both only when nobody could examine it then.
+/// item is in both only when nobody could examine it then. `is_same` says whether what a
+/// gap names still has that name.
 #[must_use]
 pub fn still_unseen(
     inventory: &Inventory,
     generic: &[Party],
     (carried, before): (&[Carried], &[Carried]),
+    is_same: &dyn Fn(&Carried) -> bool,
 ) -> Vec<(Obligation, String)> {
     let all = unseen(inventory, generic).into_iter();
     let mut all: Vec<_> = all.map(|(what, why)| (what.clone(), why)).collect();
     for item in carried {
-        // It can also be examined by its own name.
+        let what = Obligation::Carried(item.id.clone());
         let of_a_search = match &item.what {
             Handed::Gap(Gap {
                 what: Some(own), ..
             }) if item.step.is_none() => {
-                let mut seen = inventory.coverage.iter();
-                !seen.any(|it| it.what == *own && matches!(it.result, Examined::Yes { .. }))
+                // On a list by its own name too, it is examined there or counts there.
+                if inventory.coverage.iter().any(|it| it.what == *own) && is_same(item) {
+                    all.retain(|it| it.0 != what);
+                    continue;
+                }
+                true
             }
             _ => false,
         };
-        let what = Obligation::Carried(item.id.clone());
         if (of_a_search || before.iter().any(|it| it.id == item.id))
             && !inventory.coverage.iter().any(|it| it.what == what)
         {
@@ -281,10 +312,7 @@ impl Record for GrandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review_engine::{
-        claims::Sorting,
-        subject::{ItemId, Unit},
-    };
+    use crate::review_engine::{claims::Sorting, subject::Unit};
 
     /// #10751: what one search couldn't examine stays open by name in the next one, unless
     /// somebody examines it there. What an earlier review alone handed on, and what is on no
@@ -344,9 +372,26 @@ mod tests {
             known: Vec::new(),
             sorting: Sorting::Pending,
         };
-        let open = still_unseen(&inventory, &[], (&carried, &before));
-        let open: Vec<_> = open.into_iter().map(|it| it.0).collect();
-        let expected = [&carried[0], &carried[2]].map(|it| Obligation::Carried(it.id.clone()));
-        assert_eq!(open, expected);
+        let open = |inventory: &Inventory, is_same: bool| -> Vec<_> {
+            let open = still_unseen(inventory, &[], (&carried, &before), &|_| is_same);
+            open.into_iter().map(|it| it.0).collect()
+        };
+        let item = |at: usize| Obligation::Carried(carried[at].id.clone());
+        assert_eq!(open(&inventory, true), [item(0), item(2)]);
+        // A gap that is on a list beside what it is about counts once, and not at all when
+        // that was examined.
+        let missed = |what| Coverage {
+            result: Examined::No {
+                why: "no file shows it".to_owned(),
+            },
+            ..seen(what)
+        };
+        let mut both = inventory;
+        let more = [item(2), item(3), requirement("r1")];
+        both.coverage.extend(more.map(missed));
+        assert_eq!(open(&both, true), [requirement("r1"), item(0)]);
+        // What has that name by now can be something else.
+        let apart = [requirement("r1"), item(2), item(3), item(0)];
+        assert_eq!(open(&both, false), apart);
     }
 }

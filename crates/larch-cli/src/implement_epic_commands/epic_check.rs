@@ -503,13 +503,13 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     }
     let open = known.review().harms().into_iter().map(|harm| {
         Ok(Open {
+            why: harm.told(),
             item: if harm.private {
                 kept_private(&harm.defect)?
             } else {
                 harm.defect
             },
             severity: harm.severity,
-            why: harm.why,
             changed: Vec::new(),
         })
     });
@@ -535,12 +535,17 @@ fn unseen(run: &Run, rounds: &[Past]) -> Result<Vec<(Obligation, String)>, Strin
         let frozen = epic_snapshot::of_cycle(run, cycle)?;
         Ok::<_, String>(frozen.map_or_else(Vec::new, |it| it.0.gathered.carried))
     };
-    let handed = match last.place.unit {
-        Unit::Epic { cycle } if cycle > 1 => (carried(cycle)?, carried(cycle - 1)?),
-        _ => (Vec::new(), Vec::new()),
+    let (handed, before, read) = match last.place.unit {
+        Unit::Epic { cycle } if cycle > 1 => {
+            let read = epic_snapshot::mapped(run, cycle, &relocating::moves(run)?);
+            (carried(cycle)?, carried(cycle - 1)?, read.ok())
+        }
+        _ => (Vec::new(), Vec::new(), None),
     };
+    // Where nobody can tell, both names stay.
+    let is_same = |it: &Carried| (read.as_ref()).is_some_and(|(of, map)| it.names_same(of, map));
     let generic = generic(&Panel::shipped()?)?;
-    Ok(still_unseen(last, &generic, (&handed.0, &handed.1)))
+    Ok(still_unseen(last, &generic, (&handed, &before), &is_same))
 }
 
 /// A line for each thing of `run`'s epic that a search should have examined and nobody

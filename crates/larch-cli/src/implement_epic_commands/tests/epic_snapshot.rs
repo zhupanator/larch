@@ -192,6 +192,7 @@ pub(super) mod epic_snapshot_tests {
                     prs: Vec::new(),
                     older: false,
                     unshown: false,
+                    due: None,
                 }],
             };
             let dir = folder(run).join(unit_name(&checked.place.unit));

@@ -351,24 +351,49 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
     Ok(all)
 }
 
-/// The defects of the rounds and checks `earlier`, but for those of `confirmed`,
-/// that `claims` repeat in the same words, each as it was settled first. Nobody
+/// What each of the `focused` checks came to. Nobody worded that for a project, so none has
+/// findings.
+///
+/// # Errors
+/// One isn't settled.
+pub fn past_focused(focused: &[Before<'_>]) -> Result<Vec<Past>, String> {
+    let each = focused.iter().map(|before| {
+        let (held, moves) = (before.held()?, before.moves);
+        Ok(Past {
+            settlement: renamed(&held.settlement, moves)?,
+            claims: renamed(&held.claims, moves)?,
+            is_closed: !held.closed.is_empty(),
+            shown: renamed(&held.earlier, moves)?,
+            verified: None,
+            back: BTreeMap::new(),
+            findings: Vec::new(),
+        })
+    });
+    each.collect()
+}
+
+/// The defects of the rounds and checks `earlier` and of the `focused` ones, but for those of
+/// `confirmed_now`, that `claims` repeat in the same words, each as it was settled first. Nobody
 /// judges such a repeat, so only this tells that the defect is there again.
 ///
 /// # Errors
 /// As [`known`].
 pub fn repeated(
-    earlier: &[Past],
+    (earlier, focused): (&[Past], &[Past]),
     claims: &Inventory,
     confirmed_now: &[Confirmed],
 ) -> Result<Vec<Confirmed>, String> {
     let shown = known(earlier)?;
-    let settled: Vec<&Settlement> = earlier.iter().map(|it| &it.settlement).collect();
+    let of_rounds = earlier.iter().map(|it| (it, &shown));
+    let rounds: Vec<_> = of_rounds
+        .chain(focused.iter().map(|it| (it, &it.shown)))
+        .collect();
+    let settled: Vec<&Settlement> = rounds.iter().map(|(it, _)| &it.settlement).collect();
     let mut again = back(claims, None, &settled);
     again.retain(|id, _| confirmed_now.iter().all(|it| it.defect != *id));
     let mut all = Vec::new();
-    for one in earlier {
-        for mut defect in confirmed(&one.settlement, &one.claims, &shown)? {
+    for (one, known) in rounds {
+        for mut defect in confirmed(&one.settlement, &one.claims, known)? {
             if defect.known {
                 continue;
             }

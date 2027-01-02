@@ -300,7 +300,7 @@ impl History<'_> {
         fits_dispute(place, of)?;
         if let Some(claims) = &of.claims {
             let before: Vec<Inventory> = (self.rounds[..usize::from(round) - 1].iter())
-                .filter_map(|it| it.claims.clone())
+                .filter_map(Round::as_settled)
                 .collect();
             let raised = of.checked.as_ref().map(|it| it.inventory(&before));
             let own = raised.transpose()?.is_none_or(|raised| {

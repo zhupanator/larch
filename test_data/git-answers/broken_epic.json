@@ -21,6 +21,19 @@
         "-z",
         "-M50%",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b113.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "48d187b5b3049875f7c0442ee557cdbdfc4fbbdd"
       ],
       "code": 0,
@@ -440,6 +453,16 @@
         "diff",
         "--no-ext-diff",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b113.ex b/lib/b113.ex\nnew file mode 100644\nindex 0000000..46ae5ee\n--- /dev/null\n+++ b/lib/b113.ex\n@@ -0,0 +1,3 @@\n+defmodule b113 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "48d187b5b3049875f7c0442ee557cdbdfc4fbbdd"
       ],
       "code": 0,
@@ -780,6 +803,16 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "a2c75f1d3ce5166c0022d34955dc94451f8feb1c",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "c418a29336acc5af648d2524e1772b059c4d3d1e",
         "07639a5f8b662de57c895b86f111f299e03dce89"
       ],
@@ -834,6 +867,19 @@
       ],
       "code": 0,
       "stdout": "2f6e05e8304db1e75db8280a74526c23aa878140\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "code": 0,
+      "stdout": "a2c75f1d3ce5166c0022d34955dc94451f8feb1c\u0000"
     },
     {
       "arguments": [
@@ -993,6 +1039,21 @@
       "files": {
         "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
         "lib/b110.ex": "100644 4a975c951f206868a0c5c6a4bbcb3042277d02e4",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "458d94023bd3b01c409671566a9ab2bca433ff03": {
+      "parents": [
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b113.ex": "100644 46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81",
         "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
         "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
       }
@@ -1278,6 +1339,12 @@
     "94f21e914224c79062369f39a8d154b0772dfb1d": {
       "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
       "lib/b110.ex": "100644 4a975c951f206868a0c5c6a4bbcb3042277d02e4",
+      "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+      "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+    },
+    "a2c75f1d3ce5166c0022d34955dc94451f8feb1c": {
+      "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+      "lib/b113.ex": "100644 46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81",
       "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
       "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
     },

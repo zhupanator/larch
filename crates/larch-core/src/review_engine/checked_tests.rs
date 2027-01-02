@@ -117,6 +117,35 @@ mod review_engine_checked_tests {
             .map_err(|fault| fault.to_string())
     }
 
+    /// #10762: where two finders gave an example each, the repair of one alone isn't done,
+    /// and the checker can't pass over the other.
+    #[test]
+    fn a_repair_of_one_example_alone_is_not_done() {
+        let mut both = due(Cause::Item(ItemId::new("7b-1").expect("item id")));
+        both.cases = vec!["a cut file".to_owned(), "an empty file".to_owned()];
+        let text = format!(
+            "## 7b-1. fixed in {}\nchange: it asks for the length\nfailed: run checks/1: it fails\ncase 1: test cut: refused\ncase 2: test empty: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n",
+            commit('c')
+        );
+        let repairs = answered((&place(1), &revisions()), &[both], &text, &|_| true);
+        let repairs = repairs.expect("answers");
+        let named = RecordRef::of(&repairs, &write(&repairs).expect("written"));
+        let says = |body: &str| {
+            let text = answer(&format!("{body}\nnew: 0"));
+            read_answer(&call(), (&repairs, &named), &revisions(), &text)
+                .map_err(|fault| fault.to_string())
+        };
+        let one = "case 1: holds: refused\ncase 2: fails: it reads";
+        let error = says(&format!("## 7b-1. done: refused\n{one}")).expect_err("one fails");
+        assert!(error.contains("its case 2 fails"), "{error}");
+        let error = says("## 7b-1. done: refused\ncase 1: holds: refused").expect_err("one lacks");
+        assert!(error.contains("2 cases, and 1 of them"), "{error}");
+        let open = says(&format!("## 7b-1. not done: it reads\n{one}")).expect("a check");
+        assert_eq!(open.still_due(&repairs).len(), 1);
+        let all = "## 7b-1. done: refused\ncase 1: holds: refused\ncase 2: holds: refused";
+        assert!(says(all).expect("a check").still_due(&repairs).is_empty());
+    }
+
     /// [`check`] of a cycle's repairs in an epic's review, of them alone with `only`.
     fn check_with(only: bool, body: &str) -> Result<Checked, String> {
         let (mut repairs, _) = repairs();

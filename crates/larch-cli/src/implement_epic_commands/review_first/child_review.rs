@@ -28,7 +28,7 @@ use crate::{
         keeping::DESCRIBED,
         repair_check::{self, since},
         searching::{Ends, Searched, lines as ended, nobody, together},
-        settling::{self, Settled, Trees},
+        settling::{self, PLAN, Settled, Trees},
     },
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -199,6 +199,7 @@ impl Round<'_> {
                 self.posted(inputs)?;
             }
             let child = Child::load(&self.dir, &self.place)?;
+            self.replayed(&child)?;
             let outside = self.outside(&child)?;
             if hands.works {
                 self.log_settled(&child)?;
@@ -644,16 +645,40 @@ impl Round<'_> {
         then(&material, &|name| trees.lines(name))
     }
 
+    /// Hold that each settled round is what its answers give: nobody else can write that
+    /// nothing is to be repaired.
+    fn replayed(&self, child: &Child) -> Result<(), String> {
+        let root = self.root();
+        let keeper = self.keeper(&root);
+        for round in child.rounds() {
+            let Some(claims) = &round.claims else {
+                continue;
+            };
+            let dir = folder(&self.dir, claims.place.round);
+            // With claims and no settlement the round isn't settled yet.
+            let was_asked = claims.claims.is_empty() && dir.join(PLAN).is_file();
+            if round.settlement.is_some() || was_asked {
+                settling::again(&keeper, &dir, &claims.place)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Log how each settled round was settled, once: also one without a claim, and one
     /// after which the command was stopped.
-    fn log_settled(&self, child: &Child) -> Result<(), String> {
+    pub(super) fn log_settled(&self, child: &Child) -> Result<(), String> {
         for round in child.rounds() {
             let claims = round.claims.as_ref();
             let Some(claims) = claims.filter(|it| it.sorting != Sorting::Pending) else {
                 continue;
             };
+            if !claims.claims.is_empty() && round.settlement.is_none() {
+                continue;
+            }
             let line = settling::line(claims, round.settlement.as_ref());
-            log_once(self.run, self.step, &format!("{}: {line}", claims.place))?;
+            // The log itself names the step, and rewords a "round <n>" by protocol 2's kinds.
+            let line = format!("review {}: {line}", claims.place.round);
+            log_once(self.run, self.step, &line)?;
         }
         Ok(())
     }

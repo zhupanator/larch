@@ -193,7 +193,7 @@ mod lasting_tests {
         whole.did(&[
             ("search s1 ", 2),
             ("search 1-1 ", 7),
-            ("sort 1-1 ", 1),
+            ("verdict 1-1 ", 2),
             ("check @repairs-1 ", 2),
             ("search 2-1 ", 7),
             ("check @repairs-2 ", 2),

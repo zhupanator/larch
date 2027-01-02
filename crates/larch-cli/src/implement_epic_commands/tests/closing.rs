@@ -29,7 +29,7 @@ mod closing_tests {
         },
         review_engine::subject::{Place, Severity, Unit},
     };
-    use std::{collections::BTreeSet, fs};
+    use std::{collections::BTreeSet, fs, path::PathBuf};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const WORDS: &str = "The settings have a page.";
@@ -470,6 +470,17 @@ mod closing_tests {
         }
     }
 
+    /// Another run of the loop of `run`.
+    fn beside(run: &Run) -> PathBuf {
+        let name = run.dir.file_name().expect("a name").to_string_lossy();
+        let other = run.dir.with_file_name(format!("{name}-earlier"));
+        fs::create_dir(&other).expect("folder");
+        for file in ["epic", "session", ledger::RUN_TSV] {
+            fs::copy(run.path(file), other.join(file)).expect("copied");
+        }
+        other
+    }
+
     #[test]
     fn what_is_missing_keeps_the_epic_open_and_is_named() {
         for kind in KINDS {
@@ -547,13 +558,7 @@ mod closing_tests {
             let session = ended.run.dir.join("steps/@session");
             fs::create_dir_all(&session).expect("folder");
             fs::write(session.join("private-1.md"), "").expect("text");
-            let name = ended.run.dir.file_name().expect("a name").to_string_lossy();
-            let earlier = ended.run.dir.with_file_name(format!("{name}-earlier"));
-            fs::create_dir(&earlier).expect("folder");
-            for file in ["epic", "session", ledger::RUN_TSV] {
-                fs::copy(ended.run.path(file), earlier.join(file)).expect("copied");
-            }
-            let of_earlier = earlier.join("steps/@session");
+            let of_earlier = beside(&ended.run).join("steps/@session");
             fs::create_dir_all(&of_earlier).expect("folder");
             fs::write(of_earlier.join("private-1.md"), "").expect("text");
             let kept = kept_private(&ended.run).expect("read");

@@ -78,6 +78,7 @@ pub mod review_engine_verifying_tests {
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
             .expect("a form")
             .1;
+        let mut is_done = true;
         let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
         for line in form.lines() {
             if line.starts_with("heads: ") {
@@ -87,6 +88,11 @@ pub mod review_engine_verifying_tests {
             if let Some((name, _)) = name.filter(|(name, _)| !name.starts_with("new")) {
                 let word = if done(name) { "done" } else { "not done" };
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                is_done = done(name);
+            }
+            if let Some((case, _)) = line.split_once(": <holds or fails>") {
+                let word = if is_done { "holds" } else { "fails" };
+                let _ = writeln!(answer, "{case}: {word}: line 1");
             }
         }
         let mut count = 0;

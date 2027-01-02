@@ -582,6 +582,37 @@ mod review_engine_settling_tests {
         assert_eq!(groups(["2~1 3~2", "3~1"]), ["B001+B003", "B002", "B004"]);
     }
 
+    /// #10762: a repair of two claims for one defect has to hold for the example of each
+    /// finder, and not for what the voices say of them alone.
+    #[test]
+    fn a_joined_claim_keeps_every_finders_example() {
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:3", "Situation: a cut file"),
+            proposal(
+                "child-proposer",
+                1,
+                "src/a.rs:9",
+                "Situation: an empty file",
+            ),
+        ]);
+        let played = play(&inventory, None, Vec::new(), &|_, question| {
+            let all = question.items.iter();
+            let words = all.map(|(claim, _)| format!("{claim} | {REPAIR}\n"));
+            let same = "B002 | SAME | B001 | one cause\n".to_owned();
+            Some(words.chain([same]).collect())
+        });
+        let [item] = &done(&played).items[..] else {
+            panic!("they aren't one");
+        };
+        let Settled::Repair { condition, .. } = &item.outcome else {
+            panic!("it isn't repaired");
+        };
+        for one in ["a cut file", "an empty file"] {
+            let own = condition.cases.iter().filter(|it| it.contains(one));
+            assert_eq!(own.count(), 1, "{:?}", condition.cases);
+        }
+    }
+
     /// The same: one voice alone joins nothing, so neither verdict falls on a claim that
     /// its voice didn't judge.
     #[test]

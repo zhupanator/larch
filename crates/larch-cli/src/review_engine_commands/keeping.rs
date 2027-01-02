@@ -7,7 +7,7 @@
 //! no harm, so a post whose outcome nobody knows is simply made again.
 
 use super::{
-    child_rounds::{GAPS, folder, keep_checked, names},
+    child_rounds::{DISPUTE, GAPS, RECHECKED, folder, keep_checked, names},
     confirming::{IN_PRIVATE, keep_confirmed},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
@@ -76,10 +76,12 @@ pub struct Cut {
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 10] = [
+const OF_ROUND: [&str; 12] = [
     INPUTS,
     DESCRIBED,
     GAPS,
+    DISPUTE,
+    RECHECKED,
     CLAIMS,
     PLAN,
     SORTED,
@@ -559,7 +561,8 @@ impl Keeper<'_> {
             )));
         }
         self.take_over(&comments, &account)?;
-        for checked in restored.checks.values() {
+        // What one says after a dispute is in the round's own files.
+        for checked in (restored.checks.values()).filter(|it| it.dispute.is_none()) {
             keep_checked(step_dir, checked)?;
         }
         for confirmed in restored.confirmed.values() {

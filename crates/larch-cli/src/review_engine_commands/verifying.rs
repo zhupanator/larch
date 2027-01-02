@@ -370,6 +370,7 @@ impl Merged<'_> {
                     runs_on,
                     material: &material,
                     repairs: &repairs,
+                    dispute: None,
                     holds: &|session| (calls.holds)(session),
                     ledger: calls.ledger,
                     lost,

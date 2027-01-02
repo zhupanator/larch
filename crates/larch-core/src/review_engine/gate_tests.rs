@@ -36,6 +36,8 @@ mod review_engine_gate_tests {
             child.checked(true, 1);
             child.sorted(&[KEEP]);
             child.settled(true, false);
+            // Only what is severe is checked once more.
+            child.severe();
         }
         child
     }

@@ -1443,6 +1443,7 @@ After the list.
             cause: Cause::Item(ItemId::new("left-1").expect("an item")),
             done: false,
             why: "it is still wrong".to_owned(),
+            cases: Vec::new(),
         };
         let mut carried = vec![of(code)];
         let harms = left_harms(&carried, &[verdict]).expect("harms");

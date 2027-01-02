@@ -9,10 +9,10 @@ pub(super) mod lift_carry_tests {
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
+        phases::phases_tests,
     };
-    use crate::implement_epic_commands::Verb;
     use crate::implement_epic_commands::{
-        Run, WaitingAddArgs,
+        Run, Verb, WaitingAddArgs,
         lift_carry::{Bare, LiftCarryArgs, lift_carry},
         programs::set_test_programs,
         steps::waiting_add,
@@ -386,10 +386,12 @@ pub(super) mod lift_carry_tests {
             let (world, repos, to, pr) = conflicted(kind);
             let dir = world.run.step_dir("s1").expect("dir");
             fs::create_dir_all(&dir).expect("folder");
+            phases_tests::larch_runs(3);
             fs::write(world.run.path("protocol"), "3\n").expect("protocol");
             // Nobody knows yet what a review that hasn't ended comes to, and nothing is
             // kept that would say no later.
-            carried(&world.run.dir, &pr, &repos.from, &to).expect_err("no review");
+            let why = carried(&world.run.dir, &pr, &repos.from, &to).expect_err("no review");
+            assert!(why.to_string().contains("nobody has reviewed it"), "{why}");
             assert!(!dir.join("carry-1.txt").exists());
             let read = if is_read { &to } else { &repos.from };
             reviewed_clean(&world, "s1", &[(&pr, read)]);

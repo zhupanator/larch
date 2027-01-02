@@ -174,7 +174,7 @@ evidence: <test|contract|code|run> <where>: <what it shows>
 
 - **`look`**: read the issues in its `maybe` lines and give `at` and `same`, without `same` when none is it.
 - **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone, `<where>` like `acme~app@main/src/a.rs:12`.
-- **`failed`**: run the command without `--looked`. Where it names a question, do so once that is answered, before you settle it.
+- **`failed`**: run the command without `--looked`.
 
 `judge children`: add the open child as a step. `judge child-status`: it has one; larch retries. On denied access, ask (`--wall access`).
 

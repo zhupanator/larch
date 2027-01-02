@@ -5,7 +5,9 @@
 //! operation follows the other here: nobody is woken to collect or to sort.
 
 use super::{
-    child_inputs::{Described, Inputs, Stays, by_name, description, lost, rules_since},
+    child_inputs::{
+        Described, Inputs, Stays, by_name, described_after, description, lost, rules_since,
+    },
     child_panel::{Calls, Round, third},
     child_requests::{Commits, Request, stands},
 };
@@ -49,19 +51,14 @@ use larch_core::{
         material::{Material as CheckMaterial, Origin, PrChange, of_child, of_repairs, revisions},
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
-        repairs::{Answer, Push, Repairs, asked},
+        repairs::{Answer, Repairs, asked},
         rounds::{LAST_SEARCH, Next, ROUNDS, Round as Records},
         searching::{KNOWN, collect, collect_late, informed, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{
-    collections::BTreeMap,
-    fmt::Write as _,
-    path::{Path, PathBuf},
-    thread,
-};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path, thread};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -997,18 +994,6 @@ pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, Strin
     (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
 }
 
-/// The record of what had to stay in the PRs' texts before the check of round `round`, and
-/// the pushes since: the one of the last repair, else of what the check before it read.
-fn stayed<'a>(dir: &Path, child: &'a Child, round: u8) -> Result<(PathBuf, &'a [Push]), String> {
-    let pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
-    let last = folder(dir, round - 1).join(DESCRIBED_LAST);
-    Ok(if text(&last)?.is_some() {
-        (last, pushes.get(1..).unwrap_or_default())
-    } else {
-        (folder(dir, round - 2).join(DESCRIBED), pushes)
-    })
-}
-
 /// What has to stay in `told`, the text of the PR `number` as the check of round `round`
 /// reads it: what stayed until now, and what it got for the findings that the round's
 /// pushes repair without a change of the code.
@@ -1022,7 +1007,7 @@ fn staying(
     let mut pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
     let mut stays = Vec::new();
     let before = if round > 2 {
-        let (file, since) = stayed(dir, child, round)?;
+        let (file, since) = described_after(dir, round - 1, pushes)?;
         pushes = since;
         let read: BTreeMap<String, Described> = by_name(&file)?;
         let dir = file.parent().unwrap_or(dir);
@@ -1093,7 +1078,8 @@ fn loosened(
     if round < 3 {
         return Ok(told);
     }
-    let (file, pushes) = stayed(dir, child, round)?;
+    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let (file, pushes) = described_after(dir, round - 1, pushes)?;
     let read: BTreeMap<String, Described> = by_name(&file)?;
     for (number, change) in (1..).zip(&inputs.fixed.changes) {
         let name = format!("pr-{number}.md");

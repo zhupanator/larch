@@ -59,7 +59,7 @@ use larch_core::{
         left::{Cause, Left, Touched},
         record::Record as _,
         remainder::remainder,
-        repairs::{Failed, Push},
+        repairs::{Failed, OwnRun, Push},
         subject::{Commit, Digest, Place, Revision, Unit},
     },
 };
@@ -608,8 +608,10 @@ async fn accounted(
             let demanded = confirming::listed(dir)?;
             let named = |it: &Failed| {
                 // The same words in another directory are another check.
-                let mut all = demanded.iter();
-                all.any(|one| failed_run(&one.words, &one.directory) == it.said)
+                it.run.as_ref().is_some_and(|ran| {
+                    let ran = (&ran.words, &ran.directory);
+                    demanded.iter().any(|it| (&it.words, &it.directory) == ran)
+                })
             };
             before.retain(|it| it.of.is_some() || !listed || named(it));
             for it in before {
@@ -1231,6 +1233,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         head,
         said: format!("the red CI ({})", names.join(", ")),
         names,
+        run: None,
     };
     let mut failed = Vec::new();
     for round in rounds_in(&names, "red-") {
@@ -1493,25 +1496,24 @@ fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
             record.verdict,
             CheckVerdict::Failed | CheckVerdict::Contradictory
         );
-        let place = start.subject.as_ref().map(|it| it.directory.as_str());
+        let words = start.command.join(" ");
+        let directory = start.subject.map_or_else(String::new, |it| it.directory);
         (failed && counts).then(|| Failed {
             of: None,
             head: start.head,
-            said: failed_run(&start.command, place.unwrap_or_default()),
-            names: vec![start.command.join(" ")],
+            said: if directory.is_empty() {
+                format!("the failed check `{words}`")
+            } else {
+                format!("the failed check `{words}` in `{directory}`")
+            },
+            names: vec![words],
+            run: Some(OwnRun {
+                words: start.command,
+                directory,
+            }),
         })
     });
     Ok(failed.collect())
-}
-
-/// The failure of a check in words, which also tell it from other checks.
-fn failed_run(words: &[String], directory: &str) -> String {
-    let words = words.join(" ");
-    if directory.is_empty() {
-        format!("the failed check `{words}`")
-    } else {
-        format!("the failed check `{words}` in `{directory}`")
-    }
 }
 
 /// Refuse a last repair of what larch didn't see fail, before it goes on record, and give

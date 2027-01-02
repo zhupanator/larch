@@ -311,7 +311,7 @@ async fn moved(
     let undone = if paths.is_empty() {
         None
     } else {
-        let (merged, _) = clone.merged(from, now.base.as_str()).await?;
+        let (merged, _) = clone.merged_plainly(from, now.base.as_str()).await?;
         let differs = changed(clone, &merged, to).await?;
         paths.retain(|it| differs.contains(it));
         all.extend(paths.iter().cloned());

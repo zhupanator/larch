@@ -1031,6 +1031,41 @@ mod review_engine_repair_check_tests {
         assert!(plain.paths.is_empty() && plain.equivalent, "{plain:?}");
     }
 
+    /// A landing reads a bare clone, where git has no attributes. So a merge that only they
+    /// made clean counts as the PR's own here too, where its author can still name it.
+    #[test]
+    fn a_merge_by_an_attribute_is_the_prs_own() {
+        let folder = RunFolder::new();
+        let dir = folder.path();
+        git(dir, &["init", "--quiet", "-b", "main"]);
+        commit_file(dir, "log.txt", "one\n", "base");
+        git(dir, &["checkout", "--quiet", "-b", "pr"]);
+        let reviewed = commit_file(dir, "ours.txt", "ours\n", "the change");
+        git(dir, &["checkout", "--quiet", "main"]);
+        let target = commit_file(dir, "log.txt", "one\ntheirs\n", "the target");
+        git(dir, &["checkout", "--quiet", "pr"]);
+        git(dir, &["merge", "--quiet", "--no-edit", "main"]);
+        let merged = head(dir);
+        // What git says inside the repository's folder of a file with `merge=union`.
+        let tree = git(dir, &["rev-parse", "HEAD:"]);
+        let runner = AnsweringRunner::new(move |asked| {
+            let plain = asked.line()[1] == "merge-tree" && asked.directory.ends_with(".git");
+            plain.then(|| {
+                let said = format!("{tree}\0log.txt\0");
+                ProcessOutputBuilder::failure(1).stdout(said).build()
+            })
+        });
+        let clone = ReviewClone::new(dir, &runner);
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let made = |before: &Commit, now: &Commit| {
+            runtime.block_on(clone.made(target.as_str(), before.as_str(), now.as_str()))
+        };
+        assert_eq!(made(&reviewed, &merged), Ok(vec![merged.to_string()]));
+        // A head without what was read is no repair of it.
+        let why = made(&merged, &reviewed).expect_err("left behind");
+        assert!(why.contains("doesn't go on from"), "{why}");
+    }
+
     /// More paths than one program may be given are asked for in parts, and none is lost.
     #[test]
     fn a_diff_of_many_paths_is_read_in_parts() {

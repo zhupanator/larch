@@ -249,10 +249,13 @@ damaged or contradictory blocks, and so do comments that can't be read. Each PR'
 target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
-said on the PR. Each PR has to end at a commit that an answer names, or at one
-that makes the same change, so a commit after the repair blocks. It judges no
-commit within a push, and takes the author's word for the name, so what an author
-adds to the repair of a real failure is shown there by its paths. A description
+said on the PR. An answer has to name each commit of the push that changes
+something itself, so an unnamed one blocks, before the repair or after it. The
+target's commits and a merge that is exactly what git makes of its parents need
+no name, and a head that left the reviewed one behind is refused. The gate takes
+the author's word for a name, so what an author adds to the repair of a real
+failure is shown there by its paths. Among these is a file in which the PR undid
+what a merge of its target brought. A description
 has to keep the repair of a finding that is in it alone and that a check read. The
 checks that the
 repository demands must have passed on what the review left. The owner writes the

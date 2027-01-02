@@ -283,7 +283,7 @@ pub const FORMS: &[(&[Role], &str)] = &[
     (&[Session], "file-older --run <run>"),
     (
         &[Session],
-        "file-older --run <run> --step <step> [--looked <file>]",
+        "file-older --run <run> --step <step> [--looked <file>] [--gone <PR>]...",
     ),
     (&[Session], "move --run <run> --step <step> [--to <epic>]"),
     (&[Session], "reopen --run <run> --person <step>"),

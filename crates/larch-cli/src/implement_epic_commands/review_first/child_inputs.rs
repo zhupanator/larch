@@ -353,8 +353,12 @@ async fn changes(
     let unopened = all.iter().filter(|own| own.pr.is_none()).count();
     let given = (args.pr_text.len(), args.target.len());
     // Without any, each goes to the default branch: two of one repository are a stack, also
-    // where the PR of one is open.
-    let is_stacked = |own: &Own| all.iter().filter(|it| it.source == own.source).count() > 1;
+    // where the PR of one is open. Once PRs were reviewed, one without may be merged.
+    let may_be_below = |it: &&Own| it.pr.is_none() || known.is_empty();
+    let is_stacked = |own: &Own| {
+        let all = all.iter().filter(may_be_below);
+        all.filter(|it| it.source == own.source).count() > 1
+    };
     let may_stack = all.iter().any(|own| own.pr.is_none() && is_stacked(own));
     let is_short = given.1 < unopened && (given.1 > 0 || may_stack);
     if unopened > 0 && (given.0 > unopened || given.1 > unopened || is_short) {

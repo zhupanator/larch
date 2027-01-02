@@ -648,7 +648,7 @@ fn go_on(
     let rounds = round_files::review_rounds(context)?.len();
     let transfer = &operation.kept.transfer;
     let rest = if protocol::keeps_owner(run.protocol()?) {
-        super::one_owner::rest(dir)?
+        super::one_owner::rest(run, step)?
     } else {
         Some(transfer.left())
     };

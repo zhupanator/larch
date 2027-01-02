@@ -14,7 +14,7 @@ use super::{
     recording::StateLock,
     review_first::child_panel,
     reviewing,
-    settling_merged::{free, keep_rest, rest_asked},
+    settling_merged::{ask_lost_rest, free, keep_rest, rest_asked},
     steps::note_once,
 };
 use larch_core::implement_epic::{
@@ -67,7 +67,8 @@ pub(super) fn is_done_by(run: &Run, step: &Step, pr: &str) -> Result<bool, Strin
 }
 
 /// End the step `name` when its PRs merged and no record says so. Whether it did: then no
-/// owner and no landing is due for it.
+/// owner and no landing is due for it. Nor is one while the session has yet to hear of a
+/// rest that a lost loop left.
 ///
 /// # Errors
 /// What can't be read or written, so nobody knows yet.
@@ -75,6 +76,10 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     let step = super::named_step(&run.table()?, name)?.clone();
     if !may_have_merged(run, &step)? || free(run, name).is_err() {
         return Ok(false);
+    }
+    let (dir, told_as) = (run.step_dir(name)?, format!("{name}:merged"));
+    if step.state == StepState::Agreed && ask_lost_rest(run, &step, &told_as)? {
+        return Ok(true);
     }
     let found = with_forge(&run.epic(), async |forge, _| {
         let Some(heads) = merged(forge, &step).await? else {
@@ -98,6 +103,8 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
         if step.state == StepState::Review {
             to(run, name, &Op::Agreed, Some(heads))?;
         }
+        // Before the merge is on record: after that nothing looks at the step again.
+        outcomes::add(&dir, &told_as, &rest_asked(run, name)?)?;
         let recorded = attempts::record_merge(forge, pace, run, name).await?;
         Ok(match recorded {
             Ok(lines) => Found::Read(lines),
@@ -111,14 +118,10 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
             }
         })
     })?;
-    let (dir, merged) = (run.step_dir(name)?, format!("{name}:merged"));
     match found {
         Found::Other => return Ok(false),
-        Found::Agreed => outcomes::add(&dir, &merged, &rest_asked(run, name)?)?,
-        Found::Read(mut lines) => {
-            lines.extend(rest_asked(run, name)?);
-            outcomes::add(&dir, &merged, &lines)?;
-        }
+        Found::Agreed => {}
+        Found::Read(lines) => outcomes::add(&dir, &told_as, &lines)?,
         Found::Unread => {
             if step.state == StepState::Agreed {
                 to(run, name, &Op::Review, None)?;
@@ -128,7 +131,7 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     }
     // A result, also one that asks nothing, has the next checkpoint write the state.
     if !outcomes::waits(&dir)? {
-        outcomes::keep(&dir, &merged, &[])?;
+        outcomes::keep(&dir, &told_as, &[])?;
     }
     Ok(true)
 }

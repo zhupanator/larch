@@ -14,6 +14,7 @@ use super::{
     binding::Pace,
     cleaning, fell_short,
     handles::{self, Holder},
+    lasting,
     ledger::ledger,
     named_step, read_file, read_optional_file,
     recovering::{GIT_LEFT, loop_of},
@@ -383,39 +384,45 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
     turn_ended(dir)
 }
 
-/// Keep in `dir` what a hand-back of the step's owner says is `left` of the issue,
-/// where it says something: that nothing is, too.
+/// Keep what a hand-back of the owner of `step` says is `left` of the issue, where it says
+/// something: that nothing is, too. A loop whose folder is lost leaves it to the next one.
 ///
 /// # Errors
 /// Names the file that can't be written.
-pub(super) fn keep_rest(dir: &Path, left: &Left) -> Result<(), String> {
+pub(super) fn keep_rest(run: &Run, step: &str, left: &Left) -> Result<(), String> {
     let text = match left {
         Left::Unsaid => return Ok(()),
         Left::Nothing => NOTHING,
         Left::Rest(text) => text,
     };
-    write_atomic(&dir.join(REST), &format!("{text}\n"))
+    let text = format!("{text}\n");
+    lasting::keep(run, step, (REST, &text))?;
+    write_atomic(&run.step_dir(step)?.join(REST), &text)
 }
 
-/// What of the step's issue its pull requests don't do, as its owner named it last.
+/// What of the issue of `step` its pull requests don't do, as its owner named it last.
 ///
 /// # Errors
 /// Names the file that can't be read.
-pub(super) fn rest(dir: &Path) -> Result<Option<String>, String> {
-    let kept = read_optional_text(&dir.join(REST))?;
+pub(super) fn rest(run: &Run, step: &str) -> Result<Option<String>, String> {
+    let mut kept = read_optional_text(&run.step_dir(step)?.join(REST))?;
+    if kept.is_none() {
+        let files = lasting::kept(run, step)?;
+        let file = files.iter().find(|it| it.ends_with(REST));
+        kept = file.map(|it| read_file(it)).transpose()?;
+    }
     Ok(kept
         .map(|text| one_line(&text))
         .filter(|text| text != NOTHING))
 }
 
-/// [`rest`] of the step of `run` in `dir`, which only a protocol that keeps a step's
-/// owner has.
+/// [`rest`] of `step`, which only a protocol that keeps a step's owner has.
 ///
 /// # Errors
 /// As [`rest`], or names a pin that can't be read.
-pub(super) fn standing(run: &Run, dir: &Path) -> Result<Option<String>, String> {
+pub(super) fn standing(run: &Run, step: &str) -> Result<Option<String>, String> {
     if protocol::keeps_owner(run.protocol()?) {
-        rest(dir)
+        rest(run, step)
     } else {
         Ok(None)
     }
@@ -426,8 +433,8 @@ pub(super) fn standing(run: &Run, dir: &Path) -> Result<Option<String>, String> 
 ///
 /// # Errors
 /// Names what still stands.
-pub(super) fn hold_to_rest(dir: &Path, left: &Left) -> Result<(), String> {
-    match rest(dir)? {
+pub(super) fn hold_to_rest(run: &Run, step: &str, left: &Left) -> Result<(), String> {
+    match rest(run, step)? {
         Some(rest) if *left == Left::Unsaid => Err(format!(
             "what you left of the issue still stands: {rest}: give `left: none` with `already-done` if that is done too, else do it and hand back `more`"
         )),
@@ -804,13 +811,15 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
     if dir.join(ACCOUNT).exists() {
         lines.push(format!("account {}", dir.join(ACCOUNT).display()));
     }
-    lines.extend(rest(dir)?.map(|rest| format!("left {rest}")));
+    lines.extend(rest(run, step)?.map(|rest| format!("left {rest}")));
     let before = requests.iter().rev().skip(1).find_map(|request| {
         let end = request.ended.as_ref()?;
         (end.how != How::Result)
             .then(|| format!("before {} {}", request.name(), one_line(&end.why)))
     });
-    if before.is_some() {
+    // A successor has no clone, also where the last hand-back was as it should be.
+    let is_successor = open.due.iter().any(|one| one.cause == Cause::Stale);
+    if before.is_some() || is_successor {
         if heads_known && now.mr.is_empty() {
             lines.push(format!("note {LOOK}"));
         }

@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round, whole},
+    child_panel::{Calls, Round},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -48,7 +48,7 @@ use larch_core::{
         rounds::Next,
         searching::{collect, staged},
         sorting::{Material as SortMaterial, PART_TOKENS},
-        subject::{Commit, Digest, Party, Place, Revision},
+        subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
 use std::{collections::BTreeMap, fs};
@@ -396,7 +396,7 @@ impl Round<'_> {
             place: self.at(round),
             reviewer: self.frontier(Right::Check)?,
             stands_for: None,
-            assignment: whole()?,
+            assignment: Assignment::whole(),
             duty,
             part: 1,
             attempt: 1,
@@ -597,7 +597,7 @@ impl Round<'_> {
         review: &[(String, String)],
         hands: &Hands<'_>,
     ) -> Went {
-        let assignment = whole()?;
+        let assignment = Assignment::whole();
         let root = self.root();
         let conversation = self.keeper(&root).conversation(role, &assignment);
         let own = (hands.runs_on)(self.panel.reviewer(role)?);

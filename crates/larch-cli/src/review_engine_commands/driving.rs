@@ -221,6 +221,8 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
     if work.call.attempt != 1 {
         return Err(format!("{} is no first attempt", work.call));
     }
+    // A role that only searched parts so far has no conversation on the whole yet.
+    fs::create_dir_all(work.dir).map_err(|error| format!("{}: {error}", work.dir.display()))?;
     let _held = held(work.dir)?;
     let mut kept = Kept::open(work)?;
     is_bound(work)?;

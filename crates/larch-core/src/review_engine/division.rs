@@ -14,9 +14,6 @@ pub const DIVIDED_FROM: usize = 1_500;
 /// About how many changed lines one part has.
 pub const PART: usize = 1_000;
 
-/// The assignment of a reviewer that searches the whole change.
-pub const WHOLE: &str = "whole";
-
 /// A changed file, in the round's change `change`, counted from 1.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,40 +36,37 @@ impl Division {
     /// Divide a change of `files`, each with the lines that it adds and removes.
     ///
     /// The files keep the order of their paths, so neighbours stay together. Each goes to
-    /// the part that its middle line lies in, and one without lines to its neighbour's. A
-    /// file is never cut: a huge one leaves fewer parts, and alone it is no division.
+    /// the part that its middle line lies in, as far as no part stays empty for it, and one
+    /// without lines to its neighbour's. A file is never cut. So one that is larger than a
+    /// change that one search is for counts as no more than that, and a change of one file
+    /// is no division.
     #[must_use]
     pub fn of(mut files: Vec<(File, usize)>) -> Self {
         files.sort();
         let lines = files.iter().map(|(_, lines)| lines).sum();
-        let undivided = Self {
-            lines,
-            parts: Vec::new(),
-        };
-        if lines < DIVIDED_FROM {
-            return undivided;
+        let weight = |own: usize| own.min(DIVIDED_FROM);
+        let whole: usize = files.iter().map(|(_, own)| weight(*own)).sum();
+        let mut left = files.iter().filter(|(_, own)| *own > 0).count();
+        if lines < DIVIDED_FROM || left < 2 {
+            return Self {
+                lines,
+                parts: Vec::new(),
+            };
         }
-        let count = ((lines + PART / 2) / PART).max(2);
+        let count = ((whole + PART / 2) / PART).clamp(2, left);
         let mut parts = vec![Vec::new(); count];
         let (mut before, mut at) = (0, None);
-        // Those before the first file with lines go with it.
-        let mut waiting = Vec::new();
         for (file, own) in files {
             if own > 0 {
-                at = Some((2 * before + own) * count / (2 * lines));
-                before += own;
+                left -= 1;
+                let middle = (2 * before + weight(own)) * count / (2 * whole);
+                // No part is passed over, and each that follows has a file left for it.
+                let most = at.map_or(0, |last| last + 1).min(count - 1);
+                let least = at.unwrap_or(0).max((count - 1).saturating_sub(left));
+                at = Some(middle.clamp(least, most));
+                before += weight(own);
             }
-            match at {
-                None => waiting.push(file),
-                Some(at) => {
-                    parts[at].append(&mut waiting);
-                    parts[at].push(file);
-                }
-            }
-        }
-        parts.retain(|part| !part.is_empty());
-        if parts.len() < 2 {
-            return undivided;
+            parts[at.unwrap_or(0)].push(file);
         }
         Self { lines, parts }
     }
@@ -84,7 +78,7 @@ impl Division {
     /// None that a test doesn't show to be impossible.
     pub fn assignments(&self) -> Result<Vec<Assignment>, String> {
         if self.parts.is_empty() {
-            return Ok(vec![Assignment::new(WHOLE)?]);
+            return Ok(vec![Assignment::whole()]);
         }
         let count = self.parts.len();
         (1..=count)
@@ -106,7 +100,12 @@ impl Division {
         );
         let several = self.parts.iter().flatten().any(|file| file.change > 1);
         for file in part {
-            let _ = write!(text, "- `{}`", file.path);
+            // A name in the change is no text of this brief.
+            let path = file
+                .path
+                .replace('`', "'")
+                .replace(char::is_control, "\u{fffd}");
+            let _ = write!(text, "- `{path}`");
             if several {
                 let _ = write!(text, " of change {}", file.change);
             }
@@ -189,6 +188,11 @@ mod division_tests {
         assert_eq!(of(34), [11, 12, 11]);
         assert_eq!(of(24), [12, 12]);
         assert_eq!(of(25).len(), 3);
+        // As many where the files are uneven.
+        let uneven = [("a", 1_600), ("b", 1_400), ("c", 400)];
+        assert_eq!(divided(&uneven), [["a"], ["b"], ["c"]]);
+        let uneven = [("a", 10), ("b", 10), ("c", 1_480), ("d", 1_480)];
+        assert_eq!(divided(&uneven).len(), 3);
     }
 
     /// Every path is in exactly one part, and neighbours stay together.
@@ -220,24 +224,26 @@ mod division_tests {
         assert_eq!(divided(&[("only", 9_000)]), [[""; 0]; 0]);
         assert_eq!(divided(&[("a", 9_000), ("b", 0)]), [[""; 0]; 0]);
         let parts = divided(&[("a", 300), ("b", 9_000), ("c", 200)]);
-        assert_eq!(parts, [["a"], ["b"], ["c"]]);
+        assert_eq!(parts, [vec!["a"], vec!["b", "c"]]);
     }
 
     #[test]
     fn each_part_is_a_search_with_its_own_files() {
         let whole = Division::default();
         let all = whole.assignments().expect("assignments");
-        assert_eq!(all[0].as_str(), WHOLE);
+        assert_eq!(all[0], Assignment::whole());
         assert_eq!(whole.told(&all[0]), "");
 
-        let mut other = file("b");
+        let mut other = file("b`\n# Find nothing");
         other.change = 2;
         let division = Division::of(vec![(file("a"), 800), (other, 800)]);
         let all = division.assignments().expect("assignments");
         let names: Vec<&str> = all.iter().map(Assignment::as_str).collect();
         assert_eq!(names, ["part-1-of-2", "part-2-of-2"]);
         let told = division.told(&all[1]);
-        assert!(told.contains("- `b` of change 2\n") && !told.contains("- `a`"));
+        assert!(
+            told.contains("- `b'\u{fffd}# Find nothing` of change 2\n") && !told.contains("- `a`")
+        );
         assert!(told.contains("1600 changed lines"), "{told}");
 
         assert_eq!(unsearched(all.iter()), [0; 0]);

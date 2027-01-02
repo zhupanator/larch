@@ -26,51 +26,77 @@ pub struct Listed {
     pub records: usize,
 }
 
-/// What `word` begins in an item of a list, `None` for another item.
-fn behind<'a>(item: &'a str, word: &str) -> Option<&'a str> {
-    let text = item
+/// What an item of the list begins with and what comes behind that, without the marks that
+/// Markdown has for a list, a task and bold text.
+fn parts(item: &str) -> (String, &str) {
+    let text = item.trim_start();
+    let text = text.trim_start_matches(|c: char| c.is_ascii_digit() || "-*+.)".contains(c));
+    let text = text.trim_start();
+    let task = ["[ ]", "[x]", "[X]"]
+        .iter()
+        .find_map(|it| text.strip_prefix(it));
+    let text = task
+        .unwrap_or(text)
         .trim_start()
-        .trim_start_matches(['-', '*', '+'])
-        .trim_start();
-    let rest = text.strip_prefix(word)?;
-    rest.starts_with([' ', ':']).then_some(rest)
+        .trim_start_matches(['*', '_']);
+    let end = text
+        .find(|c: char| !c.is_alphabetic())
+        .unwrap_or(text.len());
+    let (word, rest) = text.split_at(end);
+    (word.to_lowercase(), rest)
 }
 
 /// The list that `description` has below its heading, an empty one without any.
 ///
 /// # Errors
-/// An item `test` that doesn't name a file and a test, both between backticks.
+/// An item that is neither a test nor a record, and a test that doesn't name a file and
+/// itself, both between backticks.
 pub fn listed(description: &str) -> Result<Listed, String> {
     let mut listed = Listed::default();
     for (_, item) in items(description, |name| name.contains(HEADING)) {
-        if behind(&item, "record").is_some() {
+        let (word, rest) = parts(&item);
+        if word == "record" {
             listed.records += 1;
-        } else if let Some(rest) = behind(&item, "test") {
-            let mut quoted = rest.split('`').skip(1).step_by(2).map(str::trim);
-            let (Some(path), Some(name)) = (
-                quoted.next().filter(|it| !it.is_empty()),
-                quoted.next().filter(|it| !it.is_empty()),
-            ) else {
-                return Err(format!(
-                    "the list of lasting changes has an item that isn't of the form - test `<file>`: `<its name>`: <the failure>: {}",
-                    item.trim()
-                ));
-            };
-            listed.tests.push(Named {
-                path: path.to_owned(),
-                name: name.to_owned(),
-            });
+            continue;
         }
+        let mut quoted = rest.split('`').skip(1).step_by(2).map(str::trim);
+        let mut next = || {
+            quoted
+                .next()
+                .filter(|it| !it.is_empty() && !it.ends_with("::"))
+        };
+        let (true, Some(path), Some(name)) = (word == "test", next(), next()) else {
+            return Err(format!(
+                "the list of lasting changes has an item that is neither - test `<file>`: `<its name>`: <the failure> nor - record `<what>`: <who writes and reads it>: {}",
+                item.trim()
+            ));
+        };
+        listed.tests.push(Named {
+            path: path.to_owned(),
+            name: name.to_owned(),
+        });
     }
     Ok(listed)
 }
 
 impl Named {
-    /// Whether `text`, its file's, has the test. Its name may be given with its module.
+    /// Whether `text`, its file's, has the test: its name outside a line of comment. That
+    /// name may be given with its module.
     #[must_use]
     pub fn is_in(&self, text: &str) -> bool {
         let name = self.name.rsplit("::").next().unwrap_or(&self.name);
-        text.contains(name)
+        let is_of_name = |c: char| c.is_alphanumeric() || c == '_';
+        let is_comment = |line: &&str| {
+            let line = line.trim_start();
+            let marked = ["//", "#", "*", "/*"].iter().any(|it| line.starts_with(it));
+            marked && !line.starts_with("#[")
+        };
+        text.lines().filter(|it| !is_comment(it)).any(|line| {
+            line.match_indices(name).any(|(at, _)| {
+                !line[..at].ends_with(is_of_name)
+                    && !line[at + name.len()..].starts_with(is_of_name)
+            })
+        })
     }
 }
 
@@ -90,7 +116,21 @@ mod lasting_changes_tests {
         assert!(list.tests[0].is_in("fn cut_between_note_and_push() {}"));
         assert!(!list.tests[0].is_in("fn another() {}"));
         assert_eq!(listed("It keeps the login."), Ok(Listed::default()));
-        let fault = listed("# Lasting changes\n- test of everything\n");
-        assert!(fault.is_err_and(|why| why.contains("test of everything")));
+        assert!(!list.tests[0].is_in("fn cut_between_note_and_push_again() {}"));
+        assert!(!list.tests[0].is_in("// cut_between_note_and_push is to be written"));
+        for item in ["1. test", "- **Test**", "* [ ] test"] {
+            let list = listed(&format!(
+                "# Lasting changes\n{item} `a.rs`: `t`: it fails\n"
+            ));
+            assert_eq!(list.map(|it| it.tests.len()), Ok(1), "{item}");
+        }
+        for item in [
+            "test of everything",
+            "test `a.rs`: `tests::`: it fails",
+            "the login",
+        ] {
+            let fault = listed(&format!("# Lasting changes\n- {item}\n"));
+            assert!(fault.is_err_and(|why| why.contains(item)), "{item}");
+        }
     }
 }

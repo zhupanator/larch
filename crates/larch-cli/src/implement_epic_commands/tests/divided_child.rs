@@ -4,11 +4,12 @@
 mod divided_child_tests {
     use super::super::{
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
+        child_review::child_review_tests::{ITEM, request},
         names,
     };
-    use crate::implement_epic_commands::review_first::child_inputs::given;
+    use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
     use larch_core::implement_epic::{
-        forge::ForgeKind,
+        forge::{Comment, ForgeKind},
         table::{Step, StepKind},
     };
     use std::{
@@ -97,6 +98,33 @@ mod divided_child_tests {
         assert_eq!(has("codex", [true, false]), 1);
         assert_eq!(has("codex", [false, true]), 1);
         assert_eq!(has("sonnet", [false, false]), 1);
+        let clones = clones_dir(&child.step_dir()).expect("the clones");
+        for reads in [
+            "child-generic-part-1-of-2",
+            "child-generic-part-2-of-2",
+            "child-proposer",
+        ] {
+            assert!(clones.join(format!("review-{reads}")).is_dir(), "{reads}");
+        }
+    }
+
+    /// Whoever searched a part settles what is disputed in a new conversation on the whole.
+    #[test]
+    fn a_divided_review_goes_on_with_the_whole() {
+        let child = Child::new();
+        for (name, lines) in LARGE {
+            write(&child.own, name, &"1\n".repeat(lines));
+        }
+        commit(&child.own, "More of it");
+        let (child, _) = child.opened(TEXT);
+        let head = child.head();
+        child.found();
+        child.finds_nothing("codex", &head);
+        assert_eq!(child.fixed().division.parts.len(), 2);
+        assert_eq!(child.job().code, 0);
+        let repair = child.settled(&request(&child.first()));
+        let asked = fs::read_to_string(repair.evidence).expect("the request");
+        assert!(asked.contains(ITEM), "{asked}");
     }
 
     /// A smaller change has one search of each reviewer, and no warning.
@@ -149,15 +177,22 @@ mod divided_child_tests {
     /// every reader of its project can read.
     #[test]
     fn neighbours_come_from_the_plan_and_the_notes() {
-        let kind = ForgeKind::GitHub;
-        let n = names(kind);
-        for (feeds, uses, notes, expected) in [
-            (vec![], vec![], false, vec![]),
-            (vec!["6"], vec!["7"], false, vec!["6", "7"]),
-            (vec!["6"], vec![], true, vec!["6", "9"]),
-            (vec!["6", "7"], vec!["8", "10"], true, vec!["6", "7", "8"]),
+        let github = ForgeKind::GitHub;
+        for (kind, feeds, uses, notes, expected) in [
+            (github, vec![], vec![], false, vec![]),
+            (github, vec!["6"], vec!["7"], false, vec!["6", "7"]),
+            (ForgeKind::GitLab, vec!["6"], vec![], false, vec!["6"]),
+            (github, vec!["6"], vec![], true, vec!["6", "9"]),
+            (
+                github,
+                vec!["6", "7"],
+                vec!["8", "10"],
+                true,
+                vec!["6", "7", "8"],
+            ),
         ] {
-            let child = Child::new();
+            let n = names(kind);
+            let child = Child::on(kind);
             let forge = &child.looped.world.forge;
             let mut table = child.run.table().expect("table");
             let hidden = format!("{}-hidden#3", n.app);
@@ -170,29 +205,46 @@ mod divided_child_tests {
             let mut add = |name: &str, issue: &str, waits: bool| {
                 let mut step = Step::new(name, StepKind::Issue, Some(issue));
                 if waits {
-                    step.blocked_by.push("s1".to_owned());
+                    step.blocked_by.push("s1:agreed".to_owned());
                 }
                 table.steps.push(step);
             };
             for number in ["6", "7", "8", "9", "10"] {
                 let issue = format!("{}#{number}", n.app);
                 forge.add_issue(&issue, &format!("Issue {number}"), "Its work.");
+                let note = Comment {
+                    id: number.to_owned(),
+                    author: "somebody".to_owned(),
+                    author_id: String::new(),
+                    trusted: false,
+                    body: "A note.".to_owned(),
+                    created_at: String::new(),
+                    system: false,
+                };
+                let mut state = forge.state();
+                let noted = state.issues.get_mut(&issue).expect("the issue");
+                noted.comments.push(note);
+                drop(state);
                 add(&format!("s{number}"), &issue, uses.contains(&number));
+                // Another step of the same issue is no other neighbour.
+                add(&format!("t{number}"), &issue, uses.contains(&number));
             }
             add("s3", &hidden, false);
             let own = table.steps.iter_mut().find(|it| it.name == "s1");
             own.expect("the step").blocked_by = (std::iter::once("s3".to_owned()))
-                .chain(feeds.iter().map(|it| format!("s{it}")))
+                .chain(feeds.iter().map(|it| format!("s{it}:agreed")))
                 .collect();
             if notes {
                 let pr = format!("{}{}19", n.app, n.change);
                 forge.add_change(&pr, "nine", &"9".repeat(40));
-                let text = "## Changed interfaces\n\n- `login`: new; producers `src/auth.rs`\n";
+                let text =
+                    "## Changed interfaces\n\n- `login`: new; producers [src/auth.rs](auth).\n";
                 let mut state = forge.state();
                 text.clone_into(&mut state.changes.get_mut(&pr).expect("pr").description);
                 drop(state);
                 let nine = table.steps.iter_mut().find(|it| it.name == "s9");
-                nine.expect("the step").mr = vec![pr];
+                // Its first one can't be read, which stops nothing.
+                nine.expect("the step").mr = vec![format!("{}{}18", n.app, n.change), pr];
             }
             child.run.save_table(&table).expect("table");
             child.first();
@@ -202,12 +254,16 @@ mod divided_child_tests {
                 .collect();
             assert_eq!(given(&child.step_dir()), Ok(Some(expected.clone())));
             let inputs = child.step_dir().join("review-1/inputs");
+            let list = fs::read_to_string(inputs.join("issues")).expect("the list");
+            assert_eq!(list.contains("none"), expected.is_empty(), "{list}");
             for at in 1..=4 {
                 let text = fs::read_to_string(inputs.join(format!("neighbour-{at}.md")));
                 let number = expected.get(at - 1).and_then(|it| it.rsplit('#').next());
                 assert_eq!(
-                    text.ok().map(|it| it.contains("Its work.")),
-                    number.map(|_| true)
+                    text.ok()
+                        .map(|it| (it.contains("Its work."), it.contains("A note."))),
+                    // A note on GitLab can be internal.
+                    number.map(|_| (true, kind == github))
                 );
             }
         }
@@ -231,6 +287,7 @@ mod divided_child_tests {
             ("src/cut.rs", "another"),
             ("src/none.rs", "cut_in_between"),
             ("src", "cut_in_between"),
+            ("src/cut.rs", "in_between"),
         ] {
             described(
                 &child,

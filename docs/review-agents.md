@@ -130,7 +130,7 @@ Protocol 3 can't be chosen yet. In it nobody votes on a contested finding. The c
 
 ### The check of repairs under protocol 3
 
-Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, by the brief `skills/shared/review/check.md`. It judges each repair against its agreed condition, and raises what the change since its last review broke as new claims. An independent judge decides those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
+Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, or in a new one on the whole change where that change was searched in parts, by the brief `skills/shared/review/check.md`. It judges each repair against its agreed condition, and raises what the change since its last review broke as new claims. An independent judge decides those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
 
 With its last answer, or once the review of a step has ended, the same reviewer confirms the owner's lists of the checks that the repository demands, and the owner's word for each check whose output larch can't judge, by the brief `skills/shared/review/confirm.md`. Neither opens the landing gate before that. The rules are in [Protocol 3's landing gate](implement-epic.md#protocol-3s-landing-gate).
 

@@ -17,7 +17,7 @@ use larch_core::{
         call::{CallId, Duty},
         confirmed::{Demands, split},
         conversation::{Launched, Missed, RunsOn},
-        division::{Division, WHOLE},
+        division::Division,
         evidence::{AnswerFile, Findings},
         left::Gap,
         panel::{Panel, Reviewer, Right},
@@ -122,7 +122,7 @@ pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
             Ok(Covered::Stopped) => failed("it was stopped"),
             Ok(Covered::Uncertain(open)) => failed(&format!("nobody knows whether {open} ran")),
         };
-        if assignment.as_str() == WHOLE {
+        if *assignment == Assignment::whole() {
             format!("reviewer {finder} {end}")
         } else {
             format!("reviewer {finder} {assignment} {end}")

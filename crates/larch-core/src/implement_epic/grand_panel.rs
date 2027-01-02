@@ -173,15 +173,21 @@ fn by_child(snapshot: &Snapshot) -> BTreeMap<&TreePath, BTreeSet<&str>> {
     all
 }
 
-/// Whether one child alone answers for the requirement `one`: its own text demands it, or
-/// it is the only child that has to do with it. Its review had all of it.
+/// Whether one child alone answers for the requirement `one`: its own text alone demands
+/// it, or no child's does and it is the only one that has to do with it. Its review had
+/// all of it.
 fn is_owned(one: &Requirement, snapshot: &Snapshot) -> bool {
     let demands = |child: &str| {
         let mut own = one.sources.iter().filter_map(|it| it.strip_prefix(child));
         own.any(|rest| rest.starts_with(':'))
     };
-    let all = one.children.iter().chain(one.said.all());
-    all.collect::<BTreeSet<_>>().len() == 1 || snapshot.children().any(|it| demands(&it.name))
+    match snapshot.children().filter(|it| demands(&it.name)).count() {
+        0 => {
+            let all = one.children.iter().chain(one.said.all());
+            all.collect::<BTreeSet<_>>().len() == 1
+        }
+        demanding => demanding == 1,
+    }
 }
 
 /// What the generic reviewer examines one by one in each area of `map`, and how many
@@ -1003,16 +1009,17 @@ mod tests {
     /// a child's own text demands is that child's, whoever changed its code.
     #[test]
     fn a_requirement_is_listed_unless_one_child_owns_it() {
-        let mut map = large(1, [9, 4, 0, 0]);
+        let mut map = large(1, [9, 5, 0, 0]);
         let of = |children: &[&str], source: &str| {
             let children: Vec<String> = children.iter().map(|it| (*it).to_owned()).collect();
-            (children, vec![source.to_owned()])
+            (children, source.split(' ').map(str::to_owned).collect())
         };
         let all = [
             of(&["a/app#2", "a/app#3"], "a/app#1:body:4"),
             of(&["a/app#2"], "a/app#1:body:5"),
             of(&["a/app#2", "a/app#3"], "a/app#2:body:1"),
             of(&[], "a/app#1:body:6"),
+            of(&["a/app#2", "a/app#3"], "a/app#2:body:2 a/app#3:body:1"),
         ];
         for (row, (children, sources)) in map.requirements.iter_mut().zip(all) {
             (row.children, row.sources) = (children, sources);
@@ -1026,7 +1033,7 @@ mod tests {
             .into();
         let wave = first(&map, &snapshot).waves.remove(0);
         let own = &of_role(&wave, "epic-generic")[0].part.owes;
-        let expected = ["r0", "r3"].map(|it| Obligation::Requirement(it.to_owned()));
+        let expected = ["r0", "r3", "r4"].map(|it| Obligation::Requirement(it.to_owned()));
         assert_eq!(*own, expected);
     }
 

@@ -122,8 +122,16 @@ pub fn still_unseen(
     let all = unseen(inventory, generic).into_iter();
     let mut all: Vec<_> = all.map(|(what, why)| (what.clone(), why)).collect();
     for item in carried {
-        let of_a_search =
-            item.step.is_none() && matches!(&item.what, Handed::Gap(Gap { what: Some(_), .. }));
+        // It can also be examined by its own name.
+        let of_a_search = match &item.what {
+            Handed::Gap(Gap {
+                what: Some(own), ..
+            }) if item.step.is_none() => {
+                let mut seen = inventory.coverage.iter();
+                !seen.any(|it| it.what == *own && matches!(it.result, Examined::Yes { .. }))
+            }
+            _ => false,
+        };
         let what = Obligation::Carried(item.id.clone());
         if (of_a_search || before.iter().any(|it| it.id == item.id))
             && !inventory.coverage.iter().any(|it| it.what == what)
@@ -299,7 +307,7 @@ mod tests {
             demands: None,
         };
         let named = || Handed::Named("unread:q1".to_owned());
-        let of_a_requirement = gap(Some(Obligation::Requirement("r1".to_owned())));
+        let requirement = |id: &str| Obligation::Requirement(id.to_owned());
         let before = [
             item("s1.q1", Some("s1"), named()),
             item("s1.q2", Some("s1"), named()),
@@ -307,10 +315,19 @@ mod tests {
         let carried = [
             item("s1.q1", Some("s1"), named()),
             item("s1.q2", Some("s1"), named()),
-            item("cycle-1.gap", None, of_a_requirement),
+            item("cycle-1.gap", None, gap(Some(requirement("r1")))),
+            item("cycle-1.gap.2", None, gap(Some(requirement("r2")))),
             item("s2.q1", Some("s2"), named()),
             item("s2.gap", Some("s2"), gap(None)),
         ];
+        let seen = |what| Coverage {
+            what,
+            reviewer: Party::new("epic-generic").expect("party"),
+            assignment: Assignment::new("area-1").expect("name"),
+            result: Examined::Yes {
+                evidence: Vec::new(),
+            },
+        };
         let inventory = Inventory {
             place: Place {
                 subject: "a/app#1".to_owned(),
@@ -319,14 +336,10 @@ mod tests {
             },
             revisions: Vec::new(),
             answered: Vec::new(),
-            coverage: vec![Coverage {
-                what: Obligation::Carried(carried[1].id.clone()),
-                reviewer: Party::new("epic-generic").expect("party"),
-                assignment: Assignment::new("area-1").expect("name"),
-                result: Examined::Yes {
-                    evidence: Vec::new(),
-                },
-            }],
+            coverage: vec![
+                seen(Obligation::Carried(carried[1].id.clone())),
+                seen(requirement("r2")),
+            ],
             claims: Vec::new(),
             known: Vec::new(),
             sorting: Sorting::Pending,

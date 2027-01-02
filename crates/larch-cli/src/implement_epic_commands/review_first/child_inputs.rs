@@ -23,7 +23,7 @@ use super::{
 use crate::review_engine_commands::{
     child_rounds::folder,
     driving::{load, save, text, written},
-    keeping::{INPUTS, REVIEWS},
+    keeping::{DESCRIBED, INPUTS, REVIEWS},
     searching::rule_files,
 };
 use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
@@ -955,6 +955,59 @@ pub fn goes_elsewhere(
         format!("{pr}: no round has on record which branch it was reviewed for")
     };
     Ok(goes.first().map(unknown))
+}
+
+/// Which of the PRs `now`, each with its title and description, lost words that came
+/// with the repairs which the check of round `last` read: its answer may rest on them,
+/// as on the name of a guideline's exception. Any other change of a description is its
+/// owner's.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn unsaid(
+    step_dir: &Path,
+    last: &Place,
+    now: &[(&str, String)],
+) -> Result<Option<String>, String> {
+    let place = Place {
+        round: 1,
+        ..last.clone()
+    };
+    let (first, dir) = (folder(step_dir, 1), folder(step_dir, last.round - 1));
+    let digests = (last.round > 1).then(|| text(&dir.join(DESCRIBED)));
+    let (Some(digests), Some(fixed)) = (
+        digests.transpose()?.flatten(),
+        load::<Fixed>(&first, INPUTS, &place)?,
+    ) else {
+        return Ok(None);
+    };
+    let digests: BTreeMap<String, Digest> = serde_json::from_str(&digests)
+        .map_err(|error| format!("{}: {error}", dir.join(DESCRIBED).display()))?;
+    for (number, change) in (1..).zip(&fixed.changes) {
+        let own = |(pr, _): &&(&str, String)| change.pr.as_deref() == Some(*pr);
+        let Some((pr, now)) = now.iter().find(own) else {
+            continue;
+        };
+        let Some(read) = digests.get(*pr).filter(|it| **it != Digest::of(now)) else {
+            continue;
+        };
+        let name = format!("pr-{number}.md");
+        let Some(read) = text(&dir.join(&name))?.filter(|it| Digest::of(it) == *read) else {
+            return Ok(Some(format!(
+                "{pr}: its title or description isn't the one that the last check read, and this machine doesn't have that: give it back"
+            )));
+        };
+        let before = text(&first.join(TEXTS).join(&name))?.unwrap_or_default();
+        let has = |all: &str, line: &str| all.lines().any(|it| it.trim() == line);
+        let mut lines = read.lines().map(str::trim).filter(|it| !it.is_empty());
+        if let Some(line) = lines.find(|it| !has(&before, it) && !has(now, it)) {
+            return Ok(Some(format!(
+                "{pr}: its title or description lost what came with a repair and was checked: put back `{line}`, as in `review-{}/{name}` of the step's directory",
+                last.round - 1
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// Write `texts` below `dir`.

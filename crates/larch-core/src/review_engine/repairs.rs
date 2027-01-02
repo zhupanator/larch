@@ -16,7 +16,9 @@ use super::{
         Commit, Evidence, EvidenceKind, Place, Revision, Severity, check_evidence, distinct, filled,
     },
 };
-use crate::{private_key_line, text::balanced_fence_line_indices};
+use crate::{
+    implement_epic::timeline::is_full_sha, private_key_line, text::balanced_fence_line_indices,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
@@ -385,6 +387,23 @@ pub struct Push {
     pub repairs: Repairs,
     /// One for each PR whose head it moved.
     pub changes: Vec<Touched>,
+    /// What larch saw fail before it, for a repair that no reviewer reads any more. It
+    /// goes with the push to where nothing else tells of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<Failed>,
+}
+
+/// Something that larch saw fail.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Failed {
+    /// The PR it was seen on; `None` for a check in the step's own clone.
+    pub of: Option<String>,
+    pub head: String,
+    /// The names of what failed.
+    pub names: Vec<String>,
+    /// It in words.
+    pub said: String,
 }
 
 impl Push {
@@ -467,6 +486,21 @@ impl Record for Push {
 }
 
 impl Repairs {
+    /// The commits that the repairs end with: where each is `fixed in`, and those that
+    /// its `change` names in full, as one of another PR.
+    #[must_use]
+    pub fn commits(&self) -> Vec<&str> {
+        let fixes = self.answers.iter().filter_map(|answer| match answer {
+            Answer::Fixed(fix) => Some(fix),
+            Answer::Left { .. } => None,
+        });
+        let named = fixes.flat_map(|fix| {
+            let words = fix.change.split(|it: char| !it.is_ascii_alphanumeric());
+            std::iter::once(fix.commit.as_str()).chain(words.filter(|it| is_full_sha(it)))
+        });
+        named.collect()
+    }
+
     /// The answers' text, in the form [`answered`] reads.
     #[must_use]
     pub fn text(&self) -> String {

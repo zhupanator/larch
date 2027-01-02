@@ -12,11 +12,12 @@ use super::{
 use crate::{
     implement_epic_commands::{
         binding::with_forge,
-        evidence_gate::{Fault, conflicts, failures},
+        evidence_gate::{Fault, conflicts, failures, heads_on_record, there},
         programs::programs,
         read_file,
         red_round::{answered as answered_reds, ended, save},
         review_cli::ReviewClone,
+        write_atomic,
     },
     review_engine_commands::{
         child_rounds::{Child, folder, keep_repairs},
@@ -27,7 +28,7 @@ use crate::{
 use larch_adapters::GixRepository;
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
-    implement_epic::red_round::RedRound,
+    implement_epic::{identity::same_change, red_round::RedRound},
     redact_issue_text_outbound,
     review_engine::{
         claims::Inventory,
@@ -42,13 +43,15 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
 
 /// Who answers for the step.
 const OWNER: &str = "owner";
+/// Which heads with a failure make the change of a reviewed one, in the step's directory.
+const ALIKE: &str = "same-heads.json";
 
 /// Something that the review can't go on without.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -186,7 +189,8 @@ impl Round<'_> {
         let Some(stand) = child.history(|it| it.revisions().map(<[Revision]>::to_vec)) else {
             return Ok(Vec::new());
         };
-        let heads: Vec<&str> = stand.iter().map(|it| it.head.as_str()).collect();
+        let heads = self.alike(&stand)?;
+        let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
         let mut due: Vec<Due> = Vec::new();
         for one in self.unanswered(child, &heads)? {
             let cause = Cause::job(&one.name);
@@ -239,6 +243,46 @@ impl Round<'_> {
         Ok(due)
     }
 
+    /// The heads of `stand`, and each at which something failed that makes the change of
+    /// one of them, as where a landing brought the target in. What failed before one of
+    /// them was made is no failure of that one.
+    fn alike(&self, stand: &[Revision]) -> Result<Vec<String>, String> {
+        let mut heads: Vec<String> = stand.iter().map(|it| it.head.to_string()).collect();
+        // Two commits always compare alike, so the forge is asked once.
+        let file = self.dir.join(ALIKE);
+        let mut known: BTreeMap<String, bool> = (text(&file)?)
+            .map_or_else(|| Ok(BTreeMap::new()), |it| serde_json::from_str(&it))
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        let inputs = Inputs::of(&self.dir, &self.place)?;
+        for (pr, head) in heads_on_record(&self.dir)? {
+            let own = |it: &&Revision| it.of == pr && it.head.as_str() != head;
+            let Some(own) = stand.iter().find(own) else {
+                continue;
+            };
+            let pair = format!("{pr} {} {head}", own.head);
+            if !known.contains_key(&pair) {
+                let commits = inputs.as_ref().map(|it| Commits::of(&it.commits));
+                if let Some(Ok(commits)) = commits
+                    && commits.goes_on(&head, own.head.as_str())
+                {
+                    continue;
+                }
+                let same = with_forge(&self.run.epic(), async |forge, _| {
+                    there(same_change(forge, &pr, own.head.as_str(), &head).await)
+                })?;
+                // One that can't be read says nothing, as in the landing's gate.
+                let Ok(same) = same else { continue };
+                known.insert(pair.clone(), same);
+                let told = serde_json::to_string(&known).map_err(|error| error.to_string())?;
+                write_atomic(&file, &(told + "\n"))?;
+            }
+            if known[&pair] {
+                heads.push(head);
+            }
+        }
+        Ok(heads)
+    }
+
     /// The failures at `heads` that no answer leaves as they are.
     fn unanswered(&self, child: &Child, heads: &[&str]) -> Result<Vec<Fault>, String> {
         let left = |one: &Fault| {
@@ -275,11 +319,24 @@ impl Round<'_> {
                 "# What one push repairs\n\n{}\n# Where the PRs stand\n\n",
                 asked(&wanted.due)
             );
+            let checked = child.rounds().get(usize::from(round) - 1);
+            let missed = (checked.and_then(|it| it.checked.as_ref()))
+                .map_or(&[][..], |it| &it.verdicts)
+                .iter()
+                .filter(|it| !it.done && wanted.due.iter().any(|due| due.cause == it.cause));
+            for it in missed {
+                let why = it.why.trim().replace('\n', "\n  ");
+                let _ = writeln!(
+                    asks,
+                    "The check of the last repair of {} isn't content: {why}\n",
+                    it.cause
+                );
+            }
             for it in &wanted.revisions {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
             }
             asks.push_str("\n# The form of the answer\n\n");
-            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");
+            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then. After the last round nobody reads more: each changed PR then ends with a commit that an answer names, and the last one of a further PR goes in full into `change`.\n\n");
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -412,9 +469,8 @@ impl Round<'_> {
         })?;
         let open = open()?;
         // Also where the PR was pushed since: its new head may show it late, or never.
-        let still: Vec<&str> = (wanted.revisions.iter())
-            .map(|before| before.head.as_str())
-            .collect();
+        let still = self.alike(&wanted.revisions)?;
+        let still: Vec<&str> = still.iter().map(String::as_str).collect();
         // One that the check of its repair met again is due as it was asked before.
         let told = |all: &[Due], one: &Fault| all.iter().any(|due| tells(due, one));
         let more: BTreeSet<String> = (self.unanswered(child, &still)?.iter())

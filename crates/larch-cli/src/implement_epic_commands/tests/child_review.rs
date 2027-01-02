@@ -1015,6 +1015,10 @@ pub mod child_review_tests {
         assert_eq!(child.job().code, 0);
         red(&child, 2, &head, "build");
         let again = request(&child.first());
+        // The owner is told what the last repair missed.
+        let text = fs::read_to_string(&again.evidence).expect("the request");
+        let missed = "of job build isn't content: it fails as before";
+        assert!(text.contains(missed), "{text}");
         let left = "## job build. left: target: main has the same failure\n";
         let taken = child.answers(&again.id, left).expect("taken");
         // The new failure is told by itself, once.
@@ -1022,6 +1026,124 @@ pub mod child_review_tests {
         let text = fs::read_to_string(&last.evidence).expect("the request");
         assert!(text.contains(&format!("it failed at {head}")), "{text}");
         agreed(&child.answers(&last.id, left).expect("taken"), 2);
+    }
+
+    /// A child that both finders read without a finding, and its PR.
+    fn read_clean() -> (Child, String) {
+        let (child, pr) = Child::begun();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &child.head());
+        }
+        (child, pr)
+    }
+
+    /// A landing brought the target in, and CI is red there. The head makes the change
+    /// that was reviewed, so the owner is asked as for the reviewed one. A red of before
+    /// that one is none of its own.
+    #[test]
+    fn a_red_where_the_target_came_in_is_asked_for() {
+        let (child, pr) = read_clean();
+        let reviewed = child.head();
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        let says = "The target";
+        git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+        let brought = child.head();
+        child.served();
+        child.stands(&child.own, &pr);
+        let old = git(&child.own, &["rev-parse", &format!("{reviewed}~1")]);
+        red(&child, 2, &old, "docs");
+        red(&child, 1, &brought, "build");
+        let trees = |other: &str| {
+            let mut state = child.looped.world.forge.state();
+            for head in [&old, &reviewed] {
+                state.trees.insert(head.clone(), "one".to_owned());
+            }
+            state.trees.insert(brought.clone(), other.to_owned());
+        };
+        trees("another");
+        assert!(!has(&child.first(), "request "));
+        let known = child.step_dir().join("same-heads.json");
+        fs::remove_file(known).expect("it was compared once");
+        trees("one");
+        let asks = request(&child.first());
+        let text = fs::read_to_string(&asks.evidence).expect("the request");
+        assert!(text.contains(&format!("it failed at {brought}")), "{text}");
+        assert!(!text.contains("job docs"), "{text}");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let fixed = repaired("job build", &head);
+        child.answers(&asks.id, &fixed).expect("taken");
+        let red = fs::read_to_string(child.step_dir().join("red-1.json")).expect("the round");
+        assert!(red.contains(&head), "{red}");
+        child.checked(&head, "job build");
+        agreed(&child.first(), 2);
+    }
+
+    /// The owner's brief has the repair of a check beside CI pushed at once. The review
+    /// that read the head before asks for it, so that it is checked.
+    #[test]
+    fn a_failed_check_beside_ci_accounts_for_its_repair() {
+        let (child, pr) = read_clean();
+        lint_fails(&child.step_dir(), &[("", &child.head())]);
+        let list = child.step_dir().join("demanded.json");
+        fs::rename(list, child.step_dir().join("beside-ci.json")).expect("beside CI");
+        assert_eq!(child.job().code, 0);
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let asks = request(&child.first());
+        let fixed = repaired("job make lint", &head);
+        child.answers(&asks.id, &fixed).expect("taken");
+        child.checked(&head, "job make lint");
+        agreed(&child.first(), 2);
+    }
+
+    /// What was added to the description for a repair, and checked, is there when the PR
+    /// lands. The rest of the text stays its owner's.
+    #[test]
+    fn a_checked_description_keeps_what_came_with_the_repair() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        let (child, pr) = read_clean();
+        red(&child, 1, &child.head(), "build");
+        assert_eq!(child.job().code, 0);
+        let asks = request(&child.first());
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let fixed = repaired("job build", &head);
+        child.answers(&asks.id, &fixed).expect("taken");
+        child.checked(&head, "job build");
+        agreed(&child.first(), 2);
+        child.reword(&pr, TEXT);
+        let after = child.first();
+        let why = format!("blocked {pr}: its title or description lost");
+        assert!(has(&after, &why), "{:?}", after.lines);
+        assert!(after.lines.iter().any(|it| it.contains(NAMED)));
+        child.reword(&pr, &format!("Another title\n\n{NAMED}\n\nMore.\n"));
+        agreed(&child.first(), 2);
+    }
+
+    /// A last repair lands on a machine that has the review and nothing else of the step:
+    /// what larch saw fail before it came with it.
+    #[test]
+    fn a_last_repair_goes_on_in_a_clean_directory() {
+        let (child, pr) = read_clean();
+        assert_eq!(child.job().code, 0);
+        for round in 1..=3_u32 {
+            red(&child, round, &child.head(), "build");
+            let asks = request(&child.first());
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            let fixed = repaired("job build", &head);
+            let taken = child.answers(&asks.id, &fixed).expect("taken");
+            if round == 3 {
+                agreed(&taken, 3);
+            } else {
+                child.checked(&head, "job build");
+            }
+        }
+        moves_away(&child);
+        for round in 1..=3 {
+            let red = child.step_dir().join(format!("red-{round}.json"));
+            fs::remove_file(red).expect("the red round");
+        }
+        agreed(&child.first(), 3);
     }
 
     /// Acceptance 4: an agreement holds for the commits that were read. A push that

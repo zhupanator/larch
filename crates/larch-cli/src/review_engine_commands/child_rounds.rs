@@ -12,7 +12,10 @@ use super::{
     sorting::{CLAIMS, SORTED},
 };
 use crate::{
-    implement_epic_commands::{evidence_gate::hold_to_failure, review_cli::ReviewClone},
+    implement_epic_commands::{
+        evidence_gate::{hold_to_answers, hold_to_failure},
+        review_cli::ReviewClone,
+    },
     run_and_debug_commands::review::held_in_turn,
 };
 use larch_core::{
@@ -319,9 +322,10 @@ pub async fn keep_repairs(
             changes.extend(touched(clone, old, now).await?);
         }
     }
-    let push = Push {
+    let mut push = Push {
         repairs: repairs.clone(),
         changes,
+        seen: Vec::new(),
     };
     last.repairs.push(push.clone());
     let number = last.repairs.len();
@@ -330,7 +334,8 @@ pub async fn keep_repairs(
         // Nobody checks it, so what it repairs has to be on record.
         let agreed = child.history(Agreed::of)?;
         let causes = agreed.outside.last().map_or(&[][..], Vec::as_slice);
-        hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
+        push.seen = hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
+        hold_to_answers(clone.dir(), &push)?;
     }
     let file = Posted::at("answer", write(&push)?);
     bundle_comments(&place.unit, &[file]).map_err(|why| {

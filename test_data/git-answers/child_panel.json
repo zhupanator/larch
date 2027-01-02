@@ -33,8 +33,60 @@
         "--numstat",
         "-z",
         "-M50%",
+        "178061ab23d6011c6a46c9777a451afe89491c9a",
+        "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "01bfc2cdec00ae016ffb9dfe20508d5a40897566"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "178061ab23d6011c6a46c9777a451afe89491c9a"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "2bc5427cb57cca446873479b0b872a97d3d421ba"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "2e25034c2860d1029364c09795ee117f4d4c688e"
       ],
       "code": 0,
       "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
@@ -151,6 +203,19 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "a4072073159be02ff9d658ec8b3216d07df02fdc"
       ],
       "code": 0,
@@ -191,6 +256,19 @@
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "ce50468068d8c0c7cf3f08a95bd5700dde273090"
       ],
       "code": 0,
       "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
@@ -319,6 +397,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae",
+        "ce50468068d8c0c7cf3f08a95bd5700dde273090"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "a4d61907eb9e4090e16dcc35a1e28b42c226b781",
         "f7a8d1df88b4c71b7f74d27643e2a263def785c6"
       ],
@@ -389,6 +480,45 @@
       ],
       "code": 0,
       "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "178061ab23d6011c6a46c9777a451afe89491c9a"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "2bc5427cb57cca446873479b0b872a97d3d421ba"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "2e25034c2860d1029364c09795ee117f4d4c688e"
+      ],
+      "code": 0,
+      "stdout": ""
     },
     {
       "arguments": [
@@ -518,6 +648,18 @@
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "178061ab23d6011c6a46c9777a451afe89491c9a",
+        "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae",
+        "--",
+        ":(top,literal)src/auth.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 008347e..8a9524d 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep(1) }\n+fn login() { keep(2) }\n"
     },
     {
       "arguments": [
@@ -666,6 +808,30 @@
         "diff",
         "--no-ext-diff",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "178061ab23d6011c6a46c9777a451afe89491c9a",
+        "--",
+        ":(top,literal)src/auth.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..008347e 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep(1) }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "2bc5427cb57cca446873479b0b872a97d3d421ba",
+        "--",
+        ":(top,literal)src/auth.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "70539c6404fdaf9ec4540769cb8f369ef70f5707",
         "--",
         ":(top,literal)src/auth.rs"
@@ -766,6 +932,42 @@
         "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "ARCHITECTURAL_GUIDELINES.md": "100644 55c62de3e8fc2ab97cce23c6652e2afa0f0eba23",
         "ARCHITECTURAL_INVARIANTS.md": "100644 525742a1d1df57d39e2f5a517cfa6f2198d7b0ac",
+        "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
+      }
+    },
+    "178061ab23d6011c6a46c9777a451afe89491c9a": {
+      "parents": [
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 008347ea1c29d9001c2e701704c0c5513cbeac55"
+      }
+    },
+    "2bc5427cb57cca446873479b0b872a97d3d421ba": {
+      "parents": [
+        "2e25034c2860d1029364c09795ee117f4d4c688e"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 48e610524cff74d3a7d8975e3d739c0b78d5a9c8"
+      }
+    },
+    "2e25034c2860d1029364c09795ee117f4d4c688e": {
+      "parents": [
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "The target\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
       }
     },
@@ -944,6 +1146,18 @@
         "src/two.rs": "100644 b09806a2563575cae713596061adf2e0b9f97357"
       }
     },
+    "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae": {
+      "parents": [
+        "178061ab23d6011c6a46c9777a451afe89491c9a"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 8a9524da23b65d524941d7bc50ee28b4493ef829"
+      }
+    },
     "9368c2ee740e2f481a91e4071fb46adb65f1a9dc": {
       "parents": [
         "f7da95285e1e0649c831702b7929e05c6d78a509"
@@ -1017,6 +1231,18 @@
         "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "db/ARCHITECTURAL_INVARIANTS.md": "100644 16a81bf933296f9cccd963bad05caa729d6d6384",
         "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
+      }
+    },
+    "ce50468068d8c0c7cf3f08a95bd5700dde273090": {
+      "parents": [
+        "8faa3652a6878a3c7bfa8379697bf0ab51f5a3ae"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 8ec8b2d4ab3760ff4dbb65302ecb78a4cad0230e"
       }
     },
     "d051daee932dee125caa5510d11cd182a28f71ca": {
@@ -1112,6 +1338,7 @@
   },
   "blobs": {
     "0068777e1aa4c27bd081202c7fe1d4a212fa9c92": "fn login() { keep_one() }\n",
+    "008347ea1c29d9001c2e701704c0c5513cbeac55": "fn login() { keep(1) }\n",
     "03c07991173e3246b4ae6b2249eb2debae704604": "fn login() { keep(4) }\n",
     "16723788a566ba7b942300291ce84153f8457755": "Theirs.\n",
     "16a81bf933296f9cccd963bad05caa729d6d6384": "# Invariants\n\n### I-1: Nothing is written here\n",

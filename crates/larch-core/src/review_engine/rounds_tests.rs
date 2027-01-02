@@ -310,7 +310,11 @@ pub mod review_engine_rounds_tests {
                     ..change
                 })
                 .collect();
-            self.last().repairs.push(Push { repairs, changes });
+            self.last().repairs.push(Push {
+                repairs,
+                changes,
+                seen: Vec::new(),
+            });
         }
 
         /// The check of the last repairs, which are `done` or not, with `new`

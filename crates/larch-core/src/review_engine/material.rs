@@ -6,6 +6,7 @@ use super::{
     conversation::{Began, Launch, Launched},
     panel::{HostRole, Panel},
     repairs::{Repairs, asked, inset},
+    rounds::LAST_SEARCH,
     subject::{Commit, Revision, Unit},
 };
 use crate::implement_epic::{
@@ -19,10 +20,25 @@ const CHECK: &str = include_str!("../../../../skills/shared/review/check.md");
 /// The heading of what a checker may raise once more, in [`Material::directions`].
 pub const AGAIN: &str = "## What to raise again";
 
-/// [`Material::directions`] of a child's round that a repair was checked before.
+/// [`Material::directions`] of the check in a child's round `round`, which also says what
+/// of `raised.md` may come back.
 #[must_use]
-pub fn returned() -> String {
-    format!("\n{AGAIN}\n\nA defect of `raised.md` that was repaired and is back.\n")
+pub fn of_child(round: u8) -> String {
+    let others = if round > LAST_SEARCH {
+        "Nobody searches in this round: it is the review's last."
+    } else {
+        "Another reviewer searches what changed since the last review, at the same time as you check."
+    };
+    let mut text = format!(
+        "\n## New claims in this round\n\n{others} So don't search. Raise only a defect that one of these repairs brings, makes reachable or makes worse. This holds in place of what is said above on new claims.\n"
+    );
+    if round > LAST_SEARCH {
+        let _ = write!(
+            text,
+            "\n{AGAIN}\n\nA defect of `raised.md` that was repaired and is back.\n"
+        );
+    }
+    text
 }
 
 /// Everything a check is about.
@@ -105,14 +121,32 @@ pub fn files(
     let mut files = vec![
         ("brief.md".to_owned(), brief(material, launch, refused)),
         ("note.md".to_owned(), material.note.to_owned()),
-        ("settled.md".to_owned(), asked(&material.repairs.due)),
-        ("answers.md".to_owned(), material.repairs.text()),
-        ("revisions.md".to_owned(), since(material.changes)),
-        ("raised.md".to_owned(), raised(material.before)),
     ];
-    files.extend(patches(material.changes));
+    files.extend(of_repairs(
+        material.repairs,
+        material.changes,
+        material.before,
+    ));
     let review = material.review.iter();
     files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
+    files
+}
+
+/// What a search of what changed since the last round gets beside the requirements: the
+/// repairs with what was asked, the commits, the changes, and what was raised before.
+#[must_use]
+pub fn of_repairs(
+    repairs: &Repairs,
+    changes: &[PrChange],
+    before: &[Inventory],
+) -> Vec<(String, String)> {
+    let mut files = vec![
+        ("settled.md".to_owned(), asked(&repairs.due)),
+        ("answers.md".to_owned(), repairs.text()),
+        ("revisions.md".to_owned(), since(changes)),
+        ("raised.md".to_owned(), raised(before)),
+    ];
+    files.extend(patches(changes));
     files
 }
 

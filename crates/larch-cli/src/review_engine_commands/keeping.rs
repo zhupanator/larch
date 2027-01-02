@@ -7,7 +7,7 @@
 //! no harm, so a post whose outcome nobody knows is simply made again.
 
 use super::{
-    child_rounds::{GAPS, folder, keep_checked, names},
+    child_rounds::{DISPUTE, GAPS, RECHECKED, folder, keep_checked, names},
     confirming::{IN_PRIVATE, keep_confirmed},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
@@ -61,6 +61,8 @@ pub const INPUTS: &str = "inputs.json";
 
 /// The digest of what each pull request said of itself when the check of the next round began.
 pub const DESCRIBED: &str = "descriptions.json";
+/// The same after a repair that no check follows.
+pub const DESCRIBED_LAST: &str = "descriptions-last.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
 pub const POSTED: &str = "posted.json";
@@ -76,10 +78,13 @@ pub struct Cut {
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 10] = [
+const OF_ROUND: [&str; 13] = [
     INPUTS,
     DESCRIBED,
+    DESCRIBED_LAST,
     GAPS,
+    DISPUTE,
+    RECHECKED,
     CLAIMS,
     PLAN,
     SORTED,
@@ -454,7 +459,7 @@ impl Keeper<'_> {
             let of_calls = file.name.starts_with("conversation-");
             // A child's plan names its claims and has no word of them.
             of_calls
-                || [INPUTS, DESCRIBED, PLAN]
+                || [INPUTS, DESCRIBED, DESCRIBED_LAST, PLAN]
                     .iter()
                     .any(|name| file.name.ends_with(name))
         };
@@ -559,7 +564,8 @@ impl Keeper<'_> {
             )));
         }
         self.take_over(&comments, &account)?;
-        for checked in restored.checks.values() {
+        // What one says after a dispute is in the round's own files.
+        for checked in (restored.checks.values()).filter(|it| it.dispute.is_none()) {
             keep_checked(step_dir, checked)?;
         }
         for confirmed in restored.confirmed.values() {

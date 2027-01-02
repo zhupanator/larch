@@ -483,13 +483,22 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
 
     /// Where one voice first leaves the finding, and gives way in the first exchange.
     pub fn disputed(child: &Child) {
+        disputed_as(child, "moderate");
+    }
+
+    /// The same, where the finding is called `grade`.
+    fn disputed_as(child: &Child, grade: &str) {
+        let says = |program: &str, text: &str| child.says(program, &text.replace("GRADE", grade));
         child.finds();
-        child.says("codex", "B001 | leave | slight | AGENTS.md:1 wants it lost");
-        child.says("claude", REPAIR);
-        child.says("codex", "B001 | repair | moderate | changed: src/auth.rs:1 has room for one | src/auth.rs:1 loses it");
-        child.says(
+        says("codex", "B001 | leave | slight | AGENTS.md:1 wants it lost");
+        says("claude", "B001 | repair | GRADE | src/auth.rs:1 loses it");
+        says(
+            "codex",
+            "B001 | repair | GRADE | changed: src/auth.rs:1 has room for one | src/auth.rs:1 loses it",
+        );
+        says(
             "claude",
-            "B001 | repair | moderate | stays | src/auth.rs:1 loses it",
+            "B001 | repair | GRADE | stays | src/auth.rs:1 loses it",
         );
     }
 
@@ -713,7 +722,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     fn a_child_that_was_stopped_in_its_third_round_is_finished() {
         let mut whole = Whole::new(ForgeKind::GitHub);
         whole.refuses.set(1);
-        disputed(&whole.child);
+        disputed_as(&whole.child, "severe");
         let pr = whole.opened();
         let mut session = 1;
         while whole.state() != StepState::Merged {
@@ -759,7 +768,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     fn a_successor_finishes_what_a_lost_owner_began() {
         let whole = Whole::new(ForgeKind::GitHub);
         whole.refuses.set(1);
-        disputed(&whole.child);
+        disputed_as(&whole.child, "severe");
         let pr = whole.opened();
         assert_eq!(whole.on(), "wake s1.2");
         whole.owner_answers("wake s1.2", &pr);

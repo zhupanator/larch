@@ -23,7 +23,7 @@ use super::{
 use crate::review_engine_commands::{
     child_rounds::folder,
     driving::{load, save, text, written},
-    keeping::{DESCRIBED, INPUTS, REVIEWS},
+    keeping::{DESCRIBED, DESCRIBED_LAST, INPUTS, REVIEWS},
     searching::rule_files,
 };
 use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
@@ -1061,6 +1061,16 @@ impl Stays {
 }
 
 impl Described {
+    /// The text `told`, in which `stays` has to stay.
+    pub fn new(told: &str, stays: Vec<Stays>) -> Self {
+        let digest = Digest::of(told);
+        if stays.is_empty() {
+            Self::Whole(digest)
+        } else {
+            Self::Staying { digest, stays }
+        }
+    }
+
     pub const fn digest(&self) -> &Digest {
         match self {
             Self::Whole(digest) | Self::Staying { digest, .. } => digest,
@@ -1123,23 +1133,24 @@ pub fn unsaid(
     if last.round < 2 {
         return Ok(None);
     }
-    // After the last round the text is kept once more, with the first repair.
-    let after = folder(step_dir, last.round);
-    let (dir, pushes) = if last.round == ROUNDS && text(&after.join(DESCRIBED))?.is_some() {
+    // Where no check follows the text is kept once more, with the first repair.
+    let after = folder(step_dir, last.round).join(DESCRIBED_LAST);
+    let (file, pushes) = if text(&after)?.is_some() {
         (after, pushes.get(1..).unwrap_or_default())
     } else {
-        (folder(step_dir, last.round - 1), pushes)
+        (folder(step_dir, last.round - 1).join(DESCRIBED), pushes)
     };
-    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+    let dir = file.parent().unwrap_or(step_dir);
+    let read: BTreeMap<String, Described> = by_name(&file)?;
     for (pr, now) in now {
         let Some(read) = read.get(*pr) else {
             return Ok(Some(format!(
-                "{pr}: `{}/{DESCRIBED}` of the step's directory doesn't have what was read of its description",
-                dir.file_name().unwrap_or_default().display()
+                "{pr}: `{}` of the step's directory doesn't have what was read of its description",
+                file.strip_prefix(step_dir).unwrap_or(&file).display()
             )));
         };
         for it in read.stays().iter().filter(|it| !it.anew(pushes).0) {
-            if let Some(why) = lost(pr, it, (&dir, now))? {
+            if let Some(why) = lost(pr, it, (dir, now))? {
                 return Ok(Some(why));
             }
         }

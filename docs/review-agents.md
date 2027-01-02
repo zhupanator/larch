@@ -118,7 +118,7 @@ Protocol 3, which is inactive, drives a child's whole review by one command, `re
 
 ### The searches under protocol 3
 
-Protocol 3 can't be chosen yet. In it, a child has two generic finders and the final review of an epic has a generic one and five specialists: requirements, data, state, security and tests. The generic ones search first and then sweep all five focuses. From 1,500 changed lines on the child's Astra searches the change in parts of about 1,000 lines, all at once, and Sonnet reads the whole beside them ([how a change is divided](implement-epic.md#the-first-review-of-a-child-under-protocol-3)). Nobody limits the number of findings, and no finder gives a severity. `skills/shared/review/generic.md` has the two searches and `focus.md` the five focuses. The rules are in [Protocol 3's searches](implement-epic.md#protocol-3s-searches).
+Protocol 3 can't be chosen yet. In it, a child has two generic finders and the final review of an epic has a generic one and five specialists: requirements, data, state, security and tests. The generic ones search first and then sweep all five focuses. From 1,500 changed lines on the child's Astra searches the change in parts of about 1,000 lines, all at once, and Sonnet reads the whole beside them ([how a change is divided](implement-epic.md#the-first-review-of-a-child-under-protocol-3)). In the second round, while the repairs are checked, a fresh Astra searches what changed since the first one, and nobody else searches. A third round is rare and only checks ([the rounds](implement-epic.md#protocol-3s-rounds-and-what-they-leave)). Nobody limits the number of findings, and no finder gives a severity. `skills/shared/review/generic.md` has the searches and `focus.md` the five focuses. The rules are in [Protocol 3's searches](implement-epic.md#protocol-3s-searches).
 
 ### The two voices under protocol 3
 
@@ -126,7 +126,7 @@ Protocol 3 can't be chosen yet. In it nobody votes, and no single judge decides.
 
 ### The check of repairs under protocol 3
 
-Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, or in a new one on the whole change where that change was searched in parts, by the brief `skills/shared/review/check.md`. It judges each repair against its settled condition, and raises what the change since its last review broke as new claims. The two voices settle those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
+Protocol 3 can't be chosen yet. In it, a reviewer checks repairs in the conversation it searched in, or in a new one on the whole change where that change was searched in parts, by the brief `skills/shared/review/check.md`. It judges each repair against its settled condition, and by every failing example of it, and raises what the change since its last review broke as new claims. The two voices settle those. What the reviewer gets, and when a new session begins, is in [Protocol 3's repairs and their check](implement-epic.md#protocol-3s-repairs-and-their-check).
 
 With its last answer, or once the review of a step has ended, the same reviewer confirms the owner's lists of the checks that the repository demands, and the owner's word for each check whose output larch can't judge, by the brief `skills/shared/review/confirm.md`. Neither opens the landing gate before that. The rules are in [Protocol 3's landing gate](implement-epic.md#protocol-3s-landing-gate).
 

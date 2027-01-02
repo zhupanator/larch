@@ -115,6 +115,8 @@ impl Agreed {
         let private = history.rounds.iter().any(|it| {
             tells_private(&it.claims)
                 || tells_private(&it.checked)
+                || tells_private(&it.dispute)
+                || tells_private(&it.rechecked)
                 || tells_private(&it.settlement)
                 || tells_private(&it.contest)
                 || it.repairs.iter().any(tells_private)

@@ -1172,6 +1172,7 @@ mod resolution_tests {
             cause: due[at].cause.clone(),
             done,
             why: "seen".to_owned(),
+            cases: Vec::new(),
         };
         // Why a target still fails can tell of what is kept here.
         for kept in [false, true] {
@@ -1206,6 +1207,7 @@ mod resolution_tests {
             cause: it.cause.clone(),
             done,
             why: "seen".to_owned(),
+            cases: Vec::new(),
         };
         let verdicts = [verdict(&due[0], true), verdict(&due[1], false)];
         let confirmed = |name: &str, private| Confirmed {
@@ -1303,6 +1305,7 @@ mod resolution_tests {
                 cause: due[at].cause.clone(),
                 done,
                 why: why.to_owned(),
+                cases: Vec::new(),
             };
             let projects: Vec<String> = projects.iter().map(ToString::to_string).collect();
             let given = (&[verdict(0, false), verdict(1, true)][..], &[][..], &[][..]);

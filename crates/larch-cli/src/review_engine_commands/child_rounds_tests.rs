@@ -10,11 +10,12 @@ pub mod review_engine_child_rounds_tests {
         call::{CallId, Duty},
         checked::{Checked, Verdict},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
+        division::SINCE,
         left::{Cause, Gap, Gaps, Left},
         record::{Record, RecordRef, write},
         remainder::{read_remainder, remainder},
         repairs::{Due, Repairs, answered},
-        rounds::Next,
+        rounds::{LAST_SEARCH, Next},
         settled::{Condition, Counts, Item, Said, Settled, Settlement},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
@@ -192,16 +193,43 @@ pub mod review_engine_child_rounds_tests {
                         cause: due.cause.clone(),
                         done: false,
                         why: "the test fails".to_owned(),
+                        cases: Vec::new(),
                     })
                     .collect(),
                 raised: Vec::new(),
+                dispute: None,
             };
-            keep_checked(&self.dir(), &checked).expect("kept");
+            keep_round(&self.dir(), &checked);
         }
 
         fn left(&self) -> Result<Left, String> {
             what_is_left(&Child::load(&self.dir(), &place(1))?)
         }
+    }
+
+    /// Keep `checked` and, in the second round, the claims of a search that found nothing
+    /// beside it.
+    pub fn keep_round(dir: &Path, checked: &Checked) {
+        keep_checked(dir, checked).expect("kept");
+        let round = checked.call.place.round;
+        if round != LAST_SEARCH {
+            return;
+        }
+        let first = Place {
+            round: 1,
+            ..checked.call.place.clone()
+        };
+        let child = Child::load(dir, &first).expect("loaded");
+        let before: Vec<_> = (child.rounds()[..usize::from(round) - 1].iter())
+            .filter_map(|it| it.claims.clone())
+            .collect();
+        let mut claims = checked.inventory(&before).expect("claims");
+        claims.answered.push(CallId {
+            duty: Duty::Search,
+            assignment: Assignment::new(SINCE).expect("assignment"),
+            ..checked.call.clone()
+        });
+        keep_claims(dir, &claims).expect("kept");
     }
 
     fn commit(repo: &Path, name: &str) -> Commit {

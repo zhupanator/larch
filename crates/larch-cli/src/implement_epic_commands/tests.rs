@@ -67,6 +67,7 @@ mod landing_rules;
 mod landing_v2;
 mod lasting;
 mod late_ci;
+mod late_search;
 mod left_jobs;
 mod lift_carry;
 mod lift_section;

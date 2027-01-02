@@ -11,7 +11,7 @@ use super::{
     driving::{Ended, Out, answered, counting, load, save},
     grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, make, material},
     keeping::Keeper,
-    local_findings::{Before, known as known_defects, past, repeated},
+    local_findings::{Before, known as known_defects, marked, past, repeated, withheld},
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
     settling::at_once,
@@ -24,7 +24,7 @@ use larch_core::{
         epic_snapshot::{Snapshot, is_kept_private, map::Map},
         going_on::{LateChecked, Verified},
         grand_review::Findings,
-        sorting::record::is_on,
+        sorting::record::{is_in_one_file, is_on},
     },
     review_engine::{
         call::{CallId, Duty},
@@ -274,12 +274,17 @@ impl Merged<'_> {
             repairs: self.changes,
             only_repairs: of.repairs.only_repairs,
         };
-        // It reads what is kept private too.
+        // It reads what is kept private too, also of earlier rounds and focused checks.
+        let mut marked = marked(&earlier)?;
+        marked.extend(known[earlier.len()..].iter().cloned());
+        let withheld = withheld(&marked)?;
         let kept = |it: &Raised| {
             let older = it.older.as_deref().unwrap_or_default();
             let mut private = self.snapshot.gathered.carried.iter();
             let said = [&*it.title, &*it.text, older];
-            of.kept || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+            of.kept
+                || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+                || withheld.iter().any(|one| is_in_one_file(&one.at, &it.at))
         };
         let found = together(of.place, (&checked, kept), &known)?;
         let settled = match settling.settled(&found, &earlier, calls)? {

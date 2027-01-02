@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod review_engine_discovering_tests {
     use super::super::{
+        child_rounds_tests::review_engine_child_rounds_tests::settled,
         discovering::discover,
         driving::{Brought, CONVERSATION, Ledger, Out},
         grand::{Calls, Discovered, Discovering, Held, description_file, material},
@@ -20,7 +21,7 @@ mod review_engine_discovering_tests {
         },
         review_engine::{
             call::{CallId, Duty},
-            claims::{Claim, Examined, Inventory, Sorting},
+            claims::{Claim, Examined, Group, Inventory, Sorting},
             conversation::{Conversation, Launch, Ran, RunsOn},
             costs::{conversation, rows},
             evidence::{AnswerFile, Findings},
@@ -29,6 +30,7 @@ mod review_engine_discovering_tests {
             panel::Reviewer,
             record::write,
             subject::{Commit, Digest, ItemId, Obligation, Place, Severity},
+            verdict::Side,
         },
     };
     use larch_test_support::git;
@@ -719,7 +721,12 @@ mod review_engine_discovering_tests {
             assert_eq!(launch.resume, None, "{call}");
             assert!(call.assignment.as_str().starts_with("round-2-"), "{call}");
             let list = file(stage, "epic/earlier.md");
-            let is_there = |claim: &Claim| list.contains(&claim.title);
+            // A private one goes to the reviewer alone whose findings all are.
+            let security = party("epic-security");
+            let is_there = |claim: &Claim| {
+                let is_private = claim.from.iter().any(|it| it.finder == security);
+                list.contains(&claim.title) == (!is_private || call.reviewer == security)
+            };
             assert!(first.claims.iter().all(is_there), "{list}");
             assert!(!list.contains("epic-"), "{list}");
             assert!(!list.contains("Kept in an earlier cycle"), "{list}");
@@ -730,6 +737,45 @@ mod review_engine_discovering_tests {
         let second = panel.round((&earlier, ledger()), &runs_on, &says);
         assert_eq!(searched(second.expect("a round")).claims.len(), 0);
         assert_eq!(panel.launched().len(), 8);
+    }
+
+    /// Where an earlier round found something private in a file, a later finding there is
+    /// kept too: its reviewer isn't shown that one, so can't tell that it is the same.
+    #[test]
+    fn a_finding_beside_a_withheld_one_is_kept() {
+        let secret = "an attacker steals the credential";
+        for (side, fact, file, is_kept) in [
+            (Side::Repair, secret, "part1/a.rs", true),
+            (Side::File, secret, "part1/a.rs", true),
+            (Side::Repair, secret, "part2/a.rs", false),
+            (Side::Repair, "it is lost", "part1/a.rs", false),
+            // What didn't stand is nothing to keep.
+            (Side::Leave, secret, "part1/a.rs", false),
+        ] {
+            let panel = Panel::new(200, Vec::new());
+            let one = |call: &CallId, _: &Launch, stage: &Path| {
+                let is_it = call.reviewer == party("epic-generic");
+                finds(stage, usize::from(is_it), &|_| true)
+            };
+            let mut first = searched(panel.goes(&one));
+            first.claims[0].at = format!("{TREE}/{file}:1");
+            let mut outcome = settled(side);
+            fact.clone_into(&mut outcome.said[0].verdict.why);
+            let claims = vec![first.claims[0].id.clone()];
+            first.sorting = Sorting::Ended {
+                calls: Vec::new(),
+                groups: vec![Group { claims, outcome }],
+            };
+            let again = |call: &CallId, launch: &Launch, stage: &Path| {
+                let mut said = one(call, launch, stage);
+                said.answer = said.answer.replace("it is gone", "nothing is left of it");
+                said
+            };
+            let second = panel.round((&[first], ledger()), &runs_on, &again);
+            let found = searched(second.expect("a round"));
+            assert_eq!(found.claims.len(), 1);
+            assert_eq!(found.claims[0].kept, is_kept, "{fact}, {file}");
+        }
     }
 
     /// An agreed repair that still fails is settled like any other claim, and keeps the
@@ -746,6 +792,7 @@ mod review_engine_discovering_tests {
             item: ItemId::new("s1.F1").expect("id"),
             severity: Severity::Critical,
             why: "the tail is lost".to_owned(),
+            changed: Vec::new(),
         });
         for (what, is_known, name) in [
             (open.clone(), true, "s1.F1"),
@@ -823,6 +870,7 @@ mod review_engine_discovering_tests {
                         item: ItemId::new("s1.F1").expect("id"),
                         severity: Severity::Critical,
                         why: why.clone(),
+                        changed: Vec::new(),
                     }),
                 }],
             );

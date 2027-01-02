@@ -1071,6 +1071,7 @@ mod tripwire_v2_tests {
                 body: String::new(),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
             timeline.id = "timeline".to_owned();
             timeline.body = larch_core::implement_epic::blocks::compose_comments(

@@ -249,6 +249,7 @@ mod kept_installation_tests {
                 body,
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             issue.comments.push(comment);
             drop(state);

@@ -187,6 +187,7 @@ fn comment_view(comment: &Value) -> Comment {
         // An issue's comments route holds people's comments only; its
         // events are another route.
         system: false,
+        internal: false,
     }
 }
 

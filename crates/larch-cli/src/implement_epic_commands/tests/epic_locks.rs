@@ -167,6 +167,7 @@ mod epic_locks_tests {
                 ),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
     }
 

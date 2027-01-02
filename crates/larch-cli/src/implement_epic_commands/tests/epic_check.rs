@@ -35,7 +35,7 @@ pub(super) mod epic_check_tests {
                 a_round_by, brought, judged, kept, plays, runs_on, to_request,
             },
             keeping_tests::review_engine_keeping_tests::ledger_of,
-            local_findings::{Past, past},
+            local_findings::{Past, marked as kept_back, past},
             verifying::SUBJECT,
             verifying_tests::review_engine_verifying_tests::{LOCK, agrees, checks},
         },
@@ -65,6 +65,7 @@ pub(super) mod epic_check_tests {
         },
         review_engine::{
             call::Duty,
+            claims::Sorting,
             conversation::Ran,
             evidence::unit_name,
             ledger::Status,
@@ -73,7 +74,9 @@ pub(super) mod epic_check_tests {
             record::{take as taken, write},
             remedies::{Choice, Judgment, Leaving, Note, Open, Opinion, Plan, Weighed},
             settling::Earlier,
-            subject::{Assignment, Commit, Digest, ItemId, Party, Revision, Severity, Unit},
+            subject::{
+                Assignment, ClaimId, Commit, Digest, ItemId, Party, Revision, Severity, Unit,
+            },
             verdict::Side,
         },
     };
@@ -82,6 +85,7 @@ pub(super) mod epic_check_tests {
         collections::{BTreeSet, VecDeque},
         fs,
         path::{Path, PathBuf},
+        slice,
         sync::{Arc, Mutex},
     };
 
@@ -753,8 +757,12 @@ pub(super) mod epic_check_tests {
         for claim in &mut round.claims.claims {
             claim.carried.clear();
         }
+        let kept =
+            |round: &Past| kept_back(slice::from_ref(round)).expect("claims")[0].claims[0].kept;
+        assert!(!kept(&round));
         round.findings[0].findings[0].private = true;
         assert_eq!(marked(&round), [true]);
+        assert!(kept(&round), "who searches later isn't told of it");
         // Or another item of the round that is the same defect has that finding.
         let first = ItemId::new("C1-R0-B009").expect("an item");
         let finding = &mut round.findings[0].findings[0];
@@ -771,6 +779,18 @@ pub(super) mod epic_check_tests {
             private: false,
         }];
         assert_eq!(marked(&round), [true]);
+        // What is filed is no item: a private claim takes along those of the same defect.
+        round.settlement.items.clear();
+        assert!(!kept(&round));
+        let mut other = round.claims.claims[0].clone();
+        other.id = ClaimId::new("B099").expect("a claim");
+        other.kept = true;
+        let Sorting::Ended { groups, .. } = &mut round.claims.sorting else {
+            panic!("it is settled")
+        };
+        groups[0].claims.push(other.id.clone());
+        round.claims.claims.push(other);
+        assert!(kept(&round));
     }
 
     /// Put on record that the resolution was to repair the finding `C1-R1-B001` once

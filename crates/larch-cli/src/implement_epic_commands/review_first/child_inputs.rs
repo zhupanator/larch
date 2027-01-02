@@ -30,7 +30,7 @@ use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
 use larch_core::{
     GitPath, Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
-        forge::{ChangeRequest, ChangeState, RunForge},
+        forge::{ChangeRequest, ChangeState, RunForge, for_review, left_out_line},
         lasting_changes::{Listed, listed},
         staging::{issue_text, listed_lines},
         table::project_of,
@@ -594,7 +594,7 @@ pub async fn fix(
     let issue = (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", args.step))?;
     let failed = |error| format!("cannot read {issue}: {error}");
     let read = forge.read_issue(issue).await.map_err(failed)?;
-    let comments = forge.comments(issue).await.map_err(failed)?;
+    let (comments, internal) = for_review(forge.comments(issue).await.map_err(failed)?);
     let mut texts = vec![(
         "issue.md".to_owned(),
         issue_text(&read.url, &read.title, &read.body, &comments),
@@ -676,7 +676,8 @@ pub async fn fix(
     };
     save(&dir, INPUTS, &fixed)?;
     remove_file_if_present(&dir.join(AGAIN))?;
-    let told = author_lines(fixed.division.lines, &lists);
+    let mut told = author_lines(fixed.division.lines, &lists);
+    told.extend(left_out_line(issue, internal));
     let inputs = Inputs {
         dir,
         commits,

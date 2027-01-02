@@ -12,7 +12,8 @@ use larch_core::{
         GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType, GitLabLabel,
         GitLabLabelId, GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath,
         GitLabStateEventInput, GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild,
-        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate,
+        is_for_members, parse_iid,
     },
 };
 use reqwest::Method;
@@ -1451,6 +1452,8 @@ pub struct GitLabWorkItemNote {
     pub author: String,
     pub author_id: u64,
     pub body: String,
+    /// As [`GitLabNote::members_only`](larch_core::gitlab::GitLabNote::members_only).
+    pub members_only: bool,
 }
 
 /// The rows of one page of a connection, and the cursor of its next page if
@@ -1519,6 +1522,7 @@ fn work_item_note(note: &Value) -> GitLabWorkItemNote {
         author: text("/author/username"),
         author_id,
         body: text("/body"),
+        members_only: is_for_members(note.get("internal").and_then(Value::as_bool)),
     }
 }
 
@@ -1530,7 +1534,7 @@ macro_rules! work_item_notes_query {
             "query($id: WorkItemID!, $after: String, $first: Int!, $notes: String) { workItem(id: $id) { widgets { \
              ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { id \
              notes(first: 100, after: $notes) { pageInfo { hasNextPage endCursor } nodes { \
-             id body system createdAt author { id username }",
+             id body system internal createdAt author { id username }",
             $fields,
             " } } } } } } } }"
         )

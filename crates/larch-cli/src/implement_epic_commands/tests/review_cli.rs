@@ -259,6 +259,7 @@ pub(super) mod review_cli_tests {
                 body: body.to_owned(),
                 created_at: at.to_owned(),
                 system,
+                internal: false,
             };
             let mut state = world.forge.state();
             let comments = &mut state.issues.get_mut(&issue).expect("issue").comments;
@@ -1422,7 +1423,7 @@ pub(super) mod review_cli_tests {
         let main_base = merge_base(&setup.source, "main", "low");
         let note = |id: u64, author: &str, at: &str, body: &str, system: bool| {
             json!({"id": id, "body": body, "author": {"id": 10 + id, "username": author},
-                "system": system, "created_at": at})
+                "system": system, "internal": false, "created_at": at})
         };
         let notes = [
             note(1, "ann", "2026-12-01T10:00:00Z", "Looks right.", false),
@@ -1950,6 +1951,7 @@ pub(super) mod review_cli_tests {
                 body,
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
     }
 

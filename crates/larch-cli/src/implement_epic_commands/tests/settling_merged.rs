@@ -677,6 +677,7 @@ mod settling_merged_tests {
                     body,
                     created_at: String::new(),
                     system: false,
+                    internal: false,
                 }));
             drop(state);
             assert_eq!(lines(fixture.settle())[0], "waiting q1 kept");

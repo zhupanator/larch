@@ -49,6 +49,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                 body: text(&comment["body"]),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             })
             .collect()
     }

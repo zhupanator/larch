@@ -1038,7 +1038,7 @@ well. `review.json` beside that file has it whole, as it has any review of which
 PR shows names alone. Of any step's agreement, `demands-met.json` there has the owner's lists of
 checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. The forge gets the names of the records, the conversations without words,
 the commits, the digests and the counts. What the review left names each item
-with its grade and commits alone, and no path. An older defect that the review
+with its grade and commits alone, and no path, and a job of CI by a number. An older defect that the review
 found is not filed. `round-post` refuses the step's files. The findings of a red
 CI stay in the step's directory, and its owner reads them there. The epic shows
 the step, what it landed, and the session's own words, as it does those of a

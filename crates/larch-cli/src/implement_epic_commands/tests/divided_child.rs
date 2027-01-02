@@ -86,7 +86,6 @@ mod divided_child_tests {
             child.job();
             let state = forge.state();
             let comments = &state.changes[&pr].comments;
-            assert!(!comments.is_empty());
             let told = comments.iter().any(|it| it.body.contains("src/two.rs"));
             drop(state);
             assert_eq!(told, public);

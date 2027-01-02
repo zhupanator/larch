@@ -5,7 +5,7 @@
 pub(in crate::implement_epic_commands) mod whole_child_tests {
     use super::super::{
         check,
-        child_panel::child_panel_tests::{Child, TEXT},
+        child_panel::child_panel_tests::{Child, TEXT, made},
         child_review::child_review_tests::{ITEM, REPAIR, Request, repaired},
         names,
         recovering::recovering_tests::Says,
@@ -288,6 +288,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let file = self.host.step_dir("s1").join("demanded.json");
             fs::write(file, list).expect("the list");
             let pr = self.child.open(TEXT);
+            made(&self.host.step_dir("s1"), &self.child.own);
             self.child.served();
             self.ci(&pr, Conclusion::Success);
             // The call that its brief shows.

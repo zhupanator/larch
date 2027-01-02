@@ -117,6 +117,21 @@ pub mod child_panel_tests {
         run
     }
 
+    /// A clone of the step in `step_dir` has the history of `own`, as that of an owner who works
+    /// there.
+    pub fn made(step_dir: &Path, own: &Path) {
+        let clones = clones_dir(step_dir).expect("the clones");
+        let to = clones.join(own.file_name().expect("a name")).join(".git");
+        fs::create_dir_all(to.join("logs/refs/heads")).expect("a folder");
+        let from = own.join(".git");
+        fs::copy(from.join("config"), to.join("config")).expect("its origin");
+        for branch in fs::read_dir(from.join("logs/refs/heads")).expect("its branches") {
+            let branch = branch.expect("a branch");
+            let to = to.join("logs/refs/heads").join(branch.file_name());
+            fs::copy(branch.path(), to).expect("its history");
+        }
+    }
+
     impl Child {
         pub fn new() -> Self {
             Self::on(ForgeKind::GitHub)
@@ -363,19 +378,9 @@ pub mod child_panel_tests {
             }
         }
 
-        /// A clone of the step's has the history of `own`, as that of an owner who works
-        /// there.
+        /// A clone of the step's has the history of `own`.
         pub fn made(&self, own: &Path) {
-            let clones = clones_dir(&self.step_dir()).expect("the clones");
-            let to = clones.join(own.file_name().expect("a name")).join(".git");
-            fs::create_dir_all(to.join("logs/refs/heads")).expect("a folder");
-            let from = own.join(".git");
-            fs::copy(from.join("config"), to.join("config")).expect("its origin");
-            for branch in fs::read_dir(from.join("logs/refs/heads")).expect("its branches") {
-                let branch = branch.expect("a branch");
-                let to = to.join("logs/refs/heads").join(branch.file_name());
-                fs::copy(branch.path(), to).expect("its history");
-            }
+            made(&self.step_dir(), own);
         }
 
         /// The state names the PR as the step's.

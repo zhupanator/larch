@@ -11,7 +11,7 @@ use super::{
     },
     verdict::Side,
 };
-use crate::private_key_line;
+use crate::{private_key_line, redact_issue_text_outbound};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -104,13 +104,17 @@ impl Cause {
 
     /// The job that a forge or a validation calls `name`. An answer, and every
     /// text for people, has to name it, so one with a private key's BEGIN mark
-    /// goes by its digest.
+    /// goes by its digest. One that looks like a key has it beside its public form, in
+    /// which two names can be alike.
     #[must_use]
     pub fn job(name: &str) -> Self {
         Self::Job(if private_key_line(name).is_some() {
             format!("with a key's mark in its name, {}", Digest::of(name))
         } else {
-            name.to_owned()
+            match redact_issue_text_outbound(name) {
+                Ok(public) if public != name => format!("{public}, {}", Digest::of(name)),
+                _ => name.to_owned(),
+            }
         })
     }
 }

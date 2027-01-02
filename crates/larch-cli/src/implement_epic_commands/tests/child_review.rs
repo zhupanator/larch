@@ -52,6 +52,7 @@ pub mod child_review_tests {
         review_engine::{
             claims::{Inventory, Sorting},
             confirmed::{Demands, LeftToCi},
+            left::Cause,
             record::{self, RecordRef, take},
             settled::Settlement,
             verdict::Side,
@@ -1138,20 +1139,24 @@ pub mod child_review_tests {
         agreed(&child.answers(&last.id, left).expect("taken"), 2);
     }
 
-    /// The answer is taken in its public form, in which the name of a job can be another.
+    /// An answer is taken in its public form, in which the names of two jobs can be alike.
     #[test]
-    fn a_job_whose_name_looks_like_a_key_is_repaired() {
-        const JOB: &str = "test/task-background-processing-integration";
+    fn jobs_whose_names_look_like_keys_are_repaired() {
+        let jobs = ["linux", "macos"].map(|on| format!("test/task-background-processing-{on}"));
         let (child, pr) = read_clean();
-        red(&child, 1, &child.head(), JOB);
+        red(&child, 1, &child.head(), &jobs.join(", "));
         assert_eq!(child.job().code, 0);
         let first = request(&child.first());
+        let asked = fs::read_to_string(&first.evidence).expect("the request");
+        let named = jobs.map(|job| Cause::job(&job).to_string());
+        assert!(named.iter().all(|it| asked.contains(it)), "{asked}");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
-        let answer = repaired(&format!("job {JOB}"), &head);
+        let answer = named.each_ref().map(|it| repaired(it, &head)).concat();
         child.answers(&first.id, &answer).expect("taken");
+        let [one, two] = &named;
         child.says(
             "codex",
-            &format!("heads: {head}\n## job {JOB}. done: it passes\nnew: 0"),
+            &format!("heads: {head}\n## {one}. done: it passes\n## {two}. done: it passes\nnew: 0"),
         );
         assert_eq!(child.job().code, 0);
         agreed(&child.first(), 2);

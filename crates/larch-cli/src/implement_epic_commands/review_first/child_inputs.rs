@@ -99,7 +99,7 @@ pub fn given(step_dir: &Path) -> Result<Option<Vec<String>>, String> {
         let Some(own) = context::own(&list) else {
             return Ok(None);
         };
-        all.extend([own].into_iter().chain(context::staged(&list)));
+        all.extend(std::iter::once(own).chain(context::staged(&list)));
     }
     Ok((!rounds.is_empty()).then_some(all))
 }

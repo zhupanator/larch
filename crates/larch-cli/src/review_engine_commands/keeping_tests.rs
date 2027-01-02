@@ -631,7 +631,9 @@ pub mod review_engine_keeping_tests {
 
             let there = tempfile::tempdir().expect("directory");
             let (theirs, step) = (keeper(there.path()), there.path().join("step"));
-            let back = theirs.bring_back(forge, TARGET, &step, Some(&whole));
+            // Another PR of the step is asked first, which has nothing.
+            forge.add_issue("a/app#8", "The other change", "");
+            let back = theirs.bring_back(forge, "a/app#8", &step, Some(&whole));
             assert_eq!(runtime.block_on(back), Ok(Ok(true)));
             let back = fs::read_to_string(step.join("review-1/inputs.json"));
             assert_eq!(back.expect("inputs"), now(&inputs));

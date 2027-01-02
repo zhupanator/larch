@@ -542,13 +542,16 @@ impl Keeper<'_> {
         let kept: Vec<Posted> = (kept.into_iter())
             .map(|(name, text)| Posted { name, text })
             .collect();
-        // What `target` has from before a move doesn't count beside this, here as there.
+        // What the PRs have from before a move doesn't count beside this. The next post, which
+        // may go to another one than `target`, notes what that is.
         if let Some((_, cut)) = cut.first() {
             let answers = self.answers();
             fs::create_dir_all(&answers)
                 .map_err(|error| format!("{}: {error}", answers.display()))?;
             keep(&answers, CUT, cut.as_bytes())?;
-            self.moved(&comments)?;
+            if self.cut()?.is_some_and(|cut| cut.last.is_none()) {
+                comments.clear();
+            }
         }
         if !kept.is_empty() {
             // Read as if it had been posted there.

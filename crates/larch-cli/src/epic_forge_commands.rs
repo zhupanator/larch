@@ -590,9 +590,12 @@ async fn create_epic(
         ..source.clone()
     };
     // Size a conservative preview before the irreversible group epic create.
-    let (draft, _) = prepare_gitlab_proposal(&source.preview(), batch, deps)?;
-    if !draft.dependency_edges.is_empty() && !source.blocking_links {
-        return Err(Refusal::new("blocking-links-unavailable"));
+    let (mut draft, _) = prepare_gitlab_proposal(&source.preview(), batch, deps)?;
+    // No edge can be filed where nothing shows that the group offers blocking links. The
+    // body of each blocked leaf names its blockers all the same.
+    let deps = if source.blocking_links { deps } else { "" };
+    if deps.is_empty() {
+        draft.dependency_edges.clear();
     }
     let description = compose_gitlab_epic_description(&source.body)?;
     // Composing trims the drafted text, which can complete a filing marker, so
@@ -1053,10 +1056,15 @@ fn create_with_paths(
             (&draft.batch, &draft.deps),
             || atomic_write_utf8(&attempt, "", RECORD_MODE).map_err(|_| "proposal-write-failed"),
             |record, input| {
+                let edges = if record.dependency_edges.is_empty() {
+                    String::new()
+                } else {
+                    draft.deps.clone()
+                };
                 // The record is the resume point, so it is published last.
                 for (path, text) in [
                     (issue_input, input.to_owned()),
-                    (deps_output, draft.deps.clone()),
+                    (deps_output, edges),
                     (proposal, render_proposal(record)),
                 ] {
                     atomic_write_utf8(path, &text, RECORD_MODE)

@@ -1426,6 +1426,17 @@ mod cleanup_tests {
                 }
             }
             assert!(outside.join("target/debug/larch").is_file());
+            // Larch never deletes what an agent that fell silent left.
+            let silent = clone_in(&world.scratch().join("silent"), "app");
+            let aside = earlier.join("steps/s1/clones-left");
+            fs::create_dir_all(&aside).expect("aside");
+            fs::rename(silent, aside.join("app-1")).expect("left");
+            let left = ended();
+            let start = format!("left-clone {} ", aside.join("app-1").display());
+            assert!(left[0].starts_with("left 1 "), "{left:?}");
+            assert!(left[1].starts_with(&start), "{left:?}");
+            assert!(left[1].contains("fell silent"), "{left:?}");
+            fs::remove_dir_all(&aside).expect("aside");
             // What can't be looked into is never nothing.
             let clones = earlier.join("steps/s1/clones");
             fs::remove_dir_all(&clones).expect("clones");

@@ -344,9 +344,23 @@ mod tests {
             known: Vec::new(),
             sorting: Sorting::Pending,
         };
-        let open = still_unseen(&inventory, &[], (&carried, &before));
-        let open: Vec<_> = open.into_iter().map(|it| it.0).collect();
-        let expected = [&carried[0], &carried[2]].map(|it| Obligation::Carried(it.id.clone()));
-        assert_eq!(open, expected);
+        let open = |inventory: &Inventory| -> Vec<_> {
+            let open = still_unseen(inventory, &[], (&carried, &before));
+            open.into_iter().map(|it| it.0).collect()
+        };
+        let item = |at: usize| Obligation::Carried(carried[at].id.clone());
+        assert_eq!(open(&inventory), [item(0), item(2)]);
+        // A gap that is on a list beside what it is about counts once, and not at all when
+        // that was examined.
+        let missed = |what| Coverage {
+            result: Examined::No {
+                why: "no file shows it".to_owned(),
+            },
+            ..seen(what)
+        };
+        let mut both = inventory;
+        let more = [item(2), item(3), requirement("r1")];
+        both.coverage.extend(more.map(missed));
+        assert_eq!(open(&both), [requirement("r1"), item(0)]);
     }
 }

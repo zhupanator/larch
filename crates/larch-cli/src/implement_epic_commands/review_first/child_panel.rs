@@ -96,7 +96,7 @@ const POSTS: u32 = 3;
 const POST_SECONDS: u64 = 5;
 
 /// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
-const WHOLE_REVIEW: &str = "review.json";
+pub const WHOLE_REVIEW: &str = "review.json";
 /// How the line begins that says why the review can't go on.
 pub(in super::super) const BLOCKED: &str = "blocked ";
 

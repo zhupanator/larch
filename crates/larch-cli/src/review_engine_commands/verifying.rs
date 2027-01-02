@@ -11,7 +11,9 @@ use super::{
     driving::{Ended, Out, answered, counting, load, save},
     grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, add_leaves, make, material},
     keeping::Keeper,
-    local_findings::{Before, known as known_defects, marked, past, repeated, withheld},
+    local_findings::{
+        Before, known as known_defects, marked, past, past_focused, repeated, withheld,
+    },
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
     settling::at_once,
@@ -34,7 +36,7 @@ use larch_core::{
         material::{Material, PrChange, revisions},
         panel::Panel,
         record::{RecordRef, write},
-        repairs::Repairs,
+        repairs::{Due, Repairs},
         subject::{Assignment, Party, Place},
     },
 };
@@ -234,9 +236,9 @@ impl Merged<'_> {
         let (earlier, late, began) = self.earlier(of.place)?;
         let noted = earlier.iter().filter_map(|it| it.verified.as_ref());
         let noted: Vec<String> = noted.flat_map(|it| &it.noted).cloned().collect();
-        let earlier = past(&earlier)?;
-        let mut known: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
-        known.extend(late);
+        let (earlier, late) = (past(&earlier)?, past_focused(&late)?);
+        let known = earlier.iter().chain(&late);
+        let known: Vec<Inventory> = known.map(|it| it.claims.clone()).collect();
         // What finishes before its first call may begin is still read.
         let first = |batch: &[CallId]| {
             let refused = (calls.begin)(batch)?;
@@ -250,8 +252,12 @@ impl Merged<'_> {
             ..*calls
         };
         let is_any_left = !(of.leaves.is_empty() && self.snapshot.gathered.leaves.is_empty());
-        let directions =
-            returning(&known_defects(&earlier)?, &known, is_any_left) + &already_named(&noted);
+        let defects = known_defects(&earlier)?;
+        let of_late = late.iter().flat_map(|it| &it.settlement.items);
+        let of_late = of_late.filter(|it| Due::of(it).is_some());
+        let defects =
+            (defects.iter().flat_map(|it| &it.claims)).chain(of_late.flat_map(|it| &it.claims));
+        let directions = returning(defects, &known, is_any_left) + &already_named(&noted);
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,
@@ -280,9 +286,9 @@ impl Merged<'_> {
             only_repairs: of.repairs.only_repairs,
         };
         // It reads what is kept private too, also of earlier rounds and focused checks.
-        let mut marked = marked(&earlier)?;
-        marked.extend(known[earlier.len()..].iter().cloned());
-        let withheld = withheld(&marked)?;
+        let mut private = marked(&earlier)?;
+        private.extend(marked(&late)?);
+        let withheld = withheld(&private)?;
         let kept = |it: &Raised| {
             let older = it.older.as_deref().unwrap_or_default();
             let mut private = self.snapshot.gathered.carried.iter();
@@ -305,7 +311,7 @@ impl Merged<'_> {
             Vec::new()
         };
         let mut confirmed = settled.confirmed()?;
-        let again = repeated(&earlier, &settled.claims, &confirmed)?;
+        let again = repeated((&earlier, &late), &settled.claims, &confirmed)?;
         confirmed.extend(again);
         let mut smaller = smaller(&checked);
         smaller.extend(settled.smaller()?);
@@ -320,16 +326,16 @@ impl Merged<'_> {
         Ok(Ok((outcome, told)))
     }
 
-    /// The rounds and checks before the one at `place`, and the claims of the focused
-    /// checks before it: those that were done when it began, however often it goes
-    /// on. Another check can run beside it.
-    fn earlier(&self, place: &Place) -> Result<(Vec<Before<'_>>, Vec<Inventory>, Began), String> {
+    /// The rounds and checks before the one at `place`, and the focused checks before it:
+    /// those that were done when it began, however often it goes on. Another check can run
+    /// beside it.
+    fn earlier(&self, place: &Place) -> Result<(Vec<Before<'_>>, Vec<Before<'_>>, Began), String> {
         let mut earlier = self.records.before(Some(place))?;
-        let late = self.records.late()?.into_iter().map(|(_, claims)| claims);
-        let mut late: Vec<Inventory> = late.filter(|it| it.place != *place).collect();
+        let mut late = self.records.focused()?;
+        late.retain(|it| it.place.unit != place.unit);
         let dir = self.records.dir(place);
         let Some(began) = load::<Began>(&dir, BEGAN, place)? else {
-            let all = (earlier.iter().map(|it| &it.place)).chain(late.iter().map(|it| &it.place));
+            let all = earlier.iter().chain(&late).map(|it| &it.place);
             let began = Began {
                 place: place.clone(),
                 earlier: all.cloned().collect(),

@@ -11,6 +11,7 @@ mod shown;
 pub mod whole_epic_tests {
     use super::super::{
         ODD_FOLDER, check,
+        child_panel::child_panel_tests::made,
         loop_ledger::loop_ledger_tests::Loop,
         names,
         recovering::recovering_tests::Says,
@@ -30,6 +31,7 @@ pub mod whole_epic_tests {
         advancing::{Ports, advance_at},
         binding::Pace,
         bindings::{bgjob_registry_root, set_test_processes, set_test_var, test_processes},
+        cleaning::clones_dir,
         epic_driver::turn_at,
         epic_snapshot::{folder, of_cycle},
         evidence_gate::TEST_DEMANDS,
@@ -1008,7 +1010,12 @@ pub mod whole_epic_tests {
                 .replace("<run>", &shell_quote(&self.host.dir())))
             .replace("<PRs>", &pr)
             .replace("<clone>", &change.own.display().to_string());
+            // Its work is shown to be the step's. No clone is left for the clean job.
+            let step_dir = self.host.step_dir(step);
+            made(&step_dir, &change.own);
             self.reviews(&of_shell(&call).expect("a command"));
+            let clones = clones_dir(&step_dir).expect("the clones");
+            fs::remove_dir_all(clones.join(step)).expect("its clone");
             self.hands_back(step, (turn, asked), &pr, None);
         }
 
@@ -1327,6 +1334,21 @@ pub mod whole_epic_tests {
         )
     }
 
+    /// The driver's line for each settled case of `defect` in `request`, or one of its own
+    /// where it has none.
+    pub fn cases(request: &str, defect: &str) -> String {
+        let own = request.split_once(&format!("\n## {defect}. "));
+        let own = own.map_or("", |it| it.1.split("\n## ").next().unwrap_or_default());
+        let count = own.matches("\n> case: ").count();
+        let lines = (1..=count).map(|number| format!("case: {number}: two orders\n"));
+        let lines: String = lines.collect();
+        if lines.is_empty() {
+            "case: two orders\n".to_owned()
+        } else {
+            lines
+        }
+    }
+
     /// Each defect of `request` for the projects that its title speaks of: the
     /// library, both sides, or the shop itself.
     pub fn words(request: &str) -> String {
@@ -1347,7 +1369,8 @@ pub mod whole_epic_tests {
                 let tree = project.replace('/', "~");
                 let _ = write!(
                     text,
-                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: {}\nrepair: keep both\n",
+                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\n{}proof: order twice\nevidence: {}\nrepair: keep both\n",
+                    cases(request, name),
                     text_of(title).map_or_else(
                         || format!("code {tree}@main/lib/shop.ex:1: it drops it"),
                         |file| format!("contract {file}:1: it says it"),

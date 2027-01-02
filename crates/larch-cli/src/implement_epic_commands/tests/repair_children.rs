@@ -27,10 +27,10 @@ mod repair_children_tests {
         repair_children::{Searched, entries, repaired_by, traced},
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
-        table::{MovedRow, StateTable, Step, StepState},
+        table::{MovedRow, StateTable, Step, StepState, epic_mark},
         withheld_words::{WHAT, WHAT_PRIVATE},
     };
-    use larch_core::review_engine::subject::Severity;
+    use larch_core::review_engine::{localizing::Audience, subject::Severity};
     use larch_test_support::{CallHook, LostWrite};
     use std::{
         collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration,
@@ -103,7 +103,10 @@ mod repair_children_tests {
             then(&Reviewed {
                 place: &place,
                 all: &self.all,
-                projects: &[n.app.to_owned(), n.lib.to_owned()],
+                audience: Audience {
+                    projects: &[n.app.to_owned(), n.lib.to_owned()],
+                    closed: &[],
+                },
                 searched: &self.searched,
             })
         }
@@ -434,6 +437,28 @@ mod repair_children_tests {
         }
     }
 
+    /// The issue of a project that isn't the epic's names the epic by a digest, and is found
+    /// again by that.
+    #[test]
+    fn a_child_elsewhere_is_found_again_by_its_mark() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, Vec::new(), some(1, 1, &[]));
+            let (n, before) = (names(kind), rounds.table());
+            let one = group(&format!("1 in {}", n.lib), 1, &[1], &["changes: a.rs:1-9"]);
+            rounds.answer(&[one]).expect("filed");
+            let created = rounds.created();
+            assert_eq!(created.len(), 1);
+            let mark = format!(" in {} -->", epic_mark(n.epic, n.lib));
+            assert!(created[0].contains(&mark) && !created[0].contains(n.epic));
+            rounds.lose(&before);
+            rounds.forget();
+            rounds.next().expect("found again");
+            assert_eq!(rounds.created().len(), 1);
+            let has = |it: &Step| !repaired_by(it).is_empty();
+            assert_eq!(rounds.table().steps.iter().filter(|it| has(it)).count(), 1);
+        }
+    }
+
     /// A session that saw the filed issue alone gave it a plain step: what it repairs is
     /// told there, and nothing is filed again.
     #[test]
@@ -454,6 +479,43 @@ mod repair_children_tests {
             assert_eq!((&step.name, &step.issue), (&filed.name, &filed.issue));
             assert!(step.note.starts_with("pages"), "{}", step.note);
             assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
+    /// With the findings such a step gets what the repair waits for, and keeps what it has.
+    #[test]
+    fn a_plain_step_gets_what_its_repair_waits_for() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let all = [
+                own(1, &["changes: a.rs"]),
+                own(2, &["changes: a.rs"]),
+                own(3, &["changes: a.rs", "needs: 1: the reader it adds"]),
+            ];
+            rounds.answer(&all).expect("filed");
+            let filed = [1, 2, 3].map(|it| rounds.step(1, it));
+            assert_eq!(filed[2].blocked_by, [filed[0].name.as_str()]);
+            assert_eq!(filed[2].merge_after, [filed[1].name.as_str()]);
+            let mut table = rounds.table();
+            for (step, waits) in filed.iter().zip([&[][..], &[], &["s1"]]) {
+                let step = table.get_mut(&step.name).expect("step");
+                step.note = "pages".to_owned();
+                step.blocked_by = waits.iter().map(|it| (*it).to_owned()).collect();
+                step.merge_after.clear();
+            }
+            rounds.epic.world.run.save_accepting(&table).expect("table");
+            rounds.forget();
+            let (next, lines) = rounds.next().expect("next");
+            assert_eq!(next, Next::Filed, "{lines:?}");
+            let step = rounds.step(1, 3);
+            assert_eq!(step.blocked_by, ["s1", filed[0].name.as_str()]);
+            assert_eq!(step.merge_after, [filed[1].name.as_str()]);
+            assert_eq!(rounds.step(1, 2).merge_after, [filed[0].name.as_str()]);
+            assert_eq!(rounds.created().len(), 3);
         }
     }
 
@@ -1232,6 +1294,38 @@ mod repair_children_tests {
                 rounds.forget();
                 assert_eq!(rounds.next().expect("next").0, Next::Filed);
             }
+        }
+    }
+
+    /// Another defect of the same review is none of what was moved, whatever the driver says.
+    #[test]
+    fn a_new_finding_stays_when_it_is_likened_to_a_moved_child() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let before = rounds.table();
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let step = rounds.step(1, 1);
+            let issue = step.issue.expect("issue");
+            let run = &rounds.epic.world.run;
+            run.save_table(&before).expect("table");
+            let row = MovedRow {
+                issue: issue.clone(),
+                to: None,
+                repairs: entries(&step.note),
+            };
+            run.save_moved(std::slice::from_ref(&row)).expect("moved");
+            rounds.again(2, some(2, 1, &[]));
+            let number = issue.split_once('#').expect("number").1;
+            let same = format!("same as: #{number}: it asks for this");
+            let more = ["changes: a.rs", &same];
+            let one = group(&format!("1 in {}", n.app), 2, &[1], &more);
+            assert_eq!(rounds.answer(&[one]).expect("filed").0, Next::Filed);
+            assert_eq!(rounds.created().len(), 2);
+            assert_ne!(rounds.step(2, 1).issue, Some(issue));
+            let moved = rounds.epic.world.run.moved().expect("moved");
+            assert_eq!(moved, [row]);
         }
     }
 

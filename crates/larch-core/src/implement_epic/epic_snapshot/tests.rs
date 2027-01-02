@@ -9,6 +9,7 @@ mod epic_snapshot_tests {
         implement_epic::{
             epic_check::{left_due, left_harms},
             landed::{How, Paths},
+            resolution::carrying::found_late,
             sorting::record::{is_in_one_file, is_on},
             table::StepKind,
         },
@@ -18,7 +19,9 @@ mod epic_snapshot_tests {
                 At, Kind as Why, Ledger, Status, Violation,
                 tests::ledger_tests::{covered, each_line, excluded},
             },
-            left, record,
+            left,
+            localizing::Audience,
+            record,
             repairs::{Due, Fix, Shown},
             settled::{Condition, Said, Settled},
             subject::{Assignment, ClaimId, Evidence, EvidenceKind, Obligation, Party, Severity},
@@ -845,6 +848,10 @@ After the list.
             .collect();
         assert_eq!(rows, ["a-app-1-exit-3"]);
         // The same words of another issue are another demand: somebody places it.
+        // The gap still names what it was about only where that name has the same words.
+        let gap = &later.gathered.carried[0];
+        assert_eq!(gap.id, named.id);
+        assert!(gap.names_same(&was, &map) && !gap.names_same(&later, &next));
         let why = ask(&with("1. All of it.\n2. Slow.", "Fast."), None).expect_err("nobody");
         assert!(why.contains(named.id.as_str()), "{why}");
 
@@ -1197,6 +1204,7 @@ After the list.
         let named = |name: &str| ItemId::new(name).expect("an item");
         let harm = |name: &str, private| super::super::Harm {
             unshown: false,
+            due: None,
             defect: named(name),
             severity: Severity::Blocking,
             private,
@@ -1234,6 +1242,7 @@ After the list.
         let harm = |private| super::super::Harm {
             prs: Vec::new(),
             unshown: false,
+            due: None,
             defect: named("s3.no-remainder"),
             severity: Severity::Blocking,
             private,
@@ -1402,6 +1411,16 @@ After the list.
             ("Makefile", "a~app@main/Makefile:3", true),
             ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
             ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
+            ("[Makefile](Makefile)", "Makefile:3", true),
+            ("[Makefile](a~app@main/Makefile)", "Makefile:3", true),
+            ("Makefile (the check target)", "a~app@main/Makefile:3", true),
+            ("Dockerfile lines 3-9", "Dockerfile:4", true),
+            ("in the Jenkinsfile", "Jenkinsfile (the last stage)", true),
+            ("Dockerfile lines 3, 9", "Dockerfile lines 4-6", true),
+            ("src/a.rs(30,4)", "**src/a.rs:Lock**", true),
+            ("docs/a.md#the-rule", "docs/a.md:30", true),
+            ("a/app#12: the first", "a/app#14: the first", false),
+            ("app/[id]/page.tsx:3", "app/[name]/page.tsx:3", false),
         ] {
             assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
         }
@@ -1467,6 +1486,10 @@ After the list.
             ("Dockerfile", "", false),
             ("it", "", true),
             ("cuts of it", "", false),
+            ("**src/a.rs:30**", "", true),
+            ("src/a.rs#L30", "", true),
+            ("[the rule](src/a.rs#L30)", "", true),
+            ("**src/c.rs:30**", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
         }
@@ -1504,6 +1527,71 @@ After the list.
         found_wrong(&mut carried, &harms, 1).expect("marked");
         assert!(matches!(carried[0].what, Handed::Open(_)));
         assert!(!carried[0].is_about_words());
+    }
+
+    /// Whoever decides on a harm later has the condition that was settled, with each case.
+    #[test]
+    fn a_harm_keeps_the_condition_that_was_settled() {
+        let mut code = repair(Cause::Job("CI".to_owned()));
+        code.due.cases = vec!["an empty page".to_owned(), "a stop".to_owned()];
+        let due = code.due.clone();
+        let mut carried = vec![Carried {
+            id: ItemId::new("s1.q3").expect("an item"),
+            step: None,
+            prs: Vec::new(),
+            what: Handed::Repair(Box::new(code)),
+            demands: None,
+        }];
+        let verdict = Checked {
+            cause: Cause::Item(ItemId::new("left-1").expect("an item")),
+            done: false,
+            why: "it is still wrong".to_owned(),
+            cases: Vec::new(),
+        };
+        let harms = left_harms(&carried, std::slice::from_ref(&verdict)).expect("harms");
+        // The resolution gets the condition of the repair as it was settled.
+        let projects = ["a/app".to_owned()];
+        let audience = Audience {
+            projects: &projects,
+            closed: &[],
+        };
+        let keeps = |harms: &[super::super::Harm]| {
+            let open = found_late(&harms[0], &[], audience);
+            let told = &open[0].finding.told.as_ref().expect("its text").due;
+            assert!(told.failure.contains("it is still wrong"), "{told:?}");
+            assert!(told.failure.contains(&due.failure), "{told:?}");
+            assert_eq!(told.required, due.required);
+            assert_eq!((&told.cases, &told.proof), (&due.cases, &due.proof));
+        };
+        keeps(&harms);
+        // So it gets that of an item which ended without an agreement and is to be repaired.
+        let apart = Carried {
+            what: Handed::Disagreement(left::Carried {
+                item: carried[0].id.clone(),
+                about: vec!["a page is lost".to_owned()],
+                outcome: Settled::Repair {
+                    severity: due.severity,
+                    condition: Condition {
+                        failure: due.failure.clone(),
+                        required: due.required.clone(),
+                        cases: due.cases.clone(),
+                        proof: due.proof.clone(),
+                        ways: Vec::new(),
+                    },
+                },
+                said: Vec::new(),
+                decided_by: "a test".to_owned(),
+            }),
+            ..carried[0].clone()
+        };
+        keeps(&left_harms(&[apart], std::slice::from_ref(&verdict)).expect("harms"));
+        found_wrong(&mut carried, &harms, 1).expect("marked");
+        // The next search reads each case too.
+        let facts = carried[0].what.facts().join("\n");
+        assert!(
+            facts.contains("Case: an empty page\nCase: a stop\nProof: a test"),
+            "{facts}"
+        );
     }
 
     /// A check of this alone has the commits too, and the test that its author names.

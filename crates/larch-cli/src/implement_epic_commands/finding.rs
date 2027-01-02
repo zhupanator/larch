@@ -29,7 +29,8 @@ use larch_core::implement_epic::{
     sorting::record::is_private,
     sync::NotChild,
     table::{
-        ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, epic_for, list, project_of,
+        ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, epic_for, epic_mark, list,
+        project_of, same_mark,
     },
     utc_now,
     waiting::note_holding,
@@ -95,6 +96,15 @@ pub async fn file_found(
             let note = with_note(&step.note, &repairs.note);
             if !step.state.is_finished() && step.note != note {
                 step.note = note;
+                // It waits for what its new one would have.
+                for (others, begins) in [
+                    (&checked.new.blocked_by, true),
+                    (&checked.new.merge_after, false),
+                ] {
+                    for other in others.iter().filter(|it| **it != name) {
+                        waits_too(&mut table, &name, other, begins)?;
+                    }
+                }
                 for file in &repairs.kept {
                     keep_text(run, &name, file)?;
                 }
@@ -132,6 +142,31 @@ pub async fn file_found(
     Ok(Outcome::ok(lines))
 }
 
+/// Let `step` wait for `other` too, before it `begins` or only before it lands. Whether the
+/// table takes that: not where the steps would then wait for each other.
+///
+/// # Errors
+/// No such step.
+pub(super) fn waits_too(
+    table: &mut StateTable,
+    step: &str,
+    other: &String,
+    begins: bool,
+) -> Result<bool, String> {
+    let mut after = table.clone();
+    let own = after.get_mut(step)?;
+    if begins && !own.blocked_by.contains(other) {
+        own.blocked_by.push(other.clone());
+    } else if !begins && !own.merge_after.contains(other) && !own.blocked_by.contains(other) {
+        own.merge_after.push(other.clone());
+    }
+    if after.validate().is_err() {
+        return Ok(false);
+    }
+    *table = after;
+    Ok(true)
+}
+
 /// File work that no step of the epic does, as an issue that isn't the epic's
 /// (#9558). Its marker keeps a second call from filing it again.
 async fn file_outside(
@@ -154,7 +189,7 @@ async fn file_outside(
     let marker = format!(
         "<!-- implement-epic:outside {} of {} {} -->",
         args.step,
-        run.epic(),
+        epic_mark(&run.epic(), &args.project),
         digest(body)
     );
     let told = format!("{}\n{body}", args.title);
@@ -446,7 +481,7 @@ pub(super) async fn marked_issue(
     open: &[Issue],
     marker: &str,
 ) -> Result<Option<String>, String> {
-    let bears = |issue: &&Issue| issue.body.lines().any(|line| line == marker);
+    let bears = |issue: &&Issue| issue.body.lines().any(|line| same_mark(line, marker));
     let mut bearing = open.iter().filter(bears).peekable();
     if bearing.peek().is_none() {
         return Ok(None);
@@ -472,7 +507,7 @@ async fn filed_as(
     let is_it = |text: &str| {
         marker.map_or_else(
             || is_public_comment_of(text, body),
-            |marker| text.lines().any(|line| line == marker),
+            |marker| text.lines().any(|line| same_mark(line, marker)),
         )
     };
     let own = async {

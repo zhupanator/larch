@@ -937,7 +937,7 @@ impl Job<'_> {
             options: &asking.options,
             leaving: asking.leaving,
             before: &asking.inputs.before,
-            projects: &projects,
+            audience: self.audience(&projects),
             landed: &asking.inputs.landed,
             criteria: &criteria,
         };
@@ -1299,7 +1299,7 @@ impl Job<'_> {
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
-            projects: &projects,
+            audience: self.audience(&projects),
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
@@ -1605,7 +1605,7 @@ impl Job<'_> {
         project: &str,
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
-        let marker = one.marker(&progress::epic_in_review(self.run)?);
+        let marker = one.marker(&progress::epic_in_review(self.run)?, project);
         let alone = !self.audience(&self.projects()?).has_others();
         let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {

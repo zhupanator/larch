@@ -138,7 +138,7 @@ pub use rows::RowsArgs;
 mod tests;
 
 use crate::red_main_commands::{
-    enter_for_epic, is_green_for_epic, is_open_for_epic, session_process,
+    Paused, enter_for_epic, is_green_for_epic, is_open_for_epic, session_process,
 };
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
@@ -2607,7 +2607,12 @@ fn next_steps(run: &Run) -> Verb {
         return steps::next(run);
     }
     let is_gitlab = binding::is_gitlab(&run.epic());
-    let enter = |project: &str| enter_for_epic(project, is_gitlab);
+    let enter = |project: &str| {
+        let paused = |issues: &[String]| red_main::pauses(run, project, issues);
+        let was_tried = red_main::tries_of(run, &project.to_ascii_lowercase())? > 0;
+        let paused: Option<Paused<'_>> = was_tried.then_some(&paused);
+        enter_for_epic(project, is_gitlab, paused)
+    };
     let session = session_process().map(drop);
     let is_open = |project: &str, issue: u64| is_open_for_epic(project, is_gitlab, issue);
     let is_green = |project: &str| is_green_for_epic(project, is_gitlab);

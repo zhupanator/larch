@@ -12,10 +12,12 @@ use super::{
     grand_review::{Finding, Findings, Reference, named, repaired_in},
     landed::merged_prs,
     lift::{note_parts, note_without, with_note},
-    phases::mark_of,
+    phases::{mark_of, review_of},
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
-    table::{MovedRow, StateTable, Step, StepKind, StepState, epic_for, project_of},
+    table::{
+        MovedRow, StateTable, Step, StepKind, StepState, epic_for, epic_mark, project_of, same_mark,
+    },
 };
 use crate::{
     redact_issue_text_outbound, redact_sensitive_paths,
@@ -117,6 +119,13 @@ pub fn step_moved(row: &MovedRow) -> Step {
     step
 }
 
+/// Whether the child of `row` repaired something of a lost review.
+#[must_use]
+pub fn is_of_lost_review(row: &MovedRow) -> bool {
+    let note = row.repairs.as_deref().unwrap_or_default();
+    note_parts(note).any(|it| of_retired(it).is_some())
+}
+
 /// How the name of a file begins that keeps something of a private finding on this
 /// machine, for the owner of the step in whose directory it is.
 pub const PRIVATE_FILE: &str = "private-";
@@ -198,19 +207,22 @@ pub fn plan_titles(epic: &str, table: &StateTable) -> BTreeMap<String, String> {
 /// The line by which the issue that repairs `findings` is known.
 #[must_use]
 pub fn marker(epic: &str, findings: &[Reference]) -> String {
-    format!("{MARK}{} in {epic} -->", names(findings))
+    let project = findings.first().map_or("", |it| &it.project);
+    format!(
+        "{MARK}{} in {} -->",
+        names(findings),
+        epic_mark(epic, project)
+    )
 }
 
 /// The findings of `project` that the issue text `body` is marked with in `epic`.
 #[must_use]
 pub fn marked(body: &str, epic: &str, project: &str) -> Vec<Reference> {
-    let end = format!(" in {epic} -->");
-    let all = body.lines().filter_map(|line| {
-        let names = line.strip_prefix(MARK)?.strip_suffix(&end)?;
-        let read = names.split(' ').map(|it| format!("{project} {it}").parse());
-        read.collect::<Result<Vec<_>, _>>().ok()
-    });
-    all.flatten().collect()
+    let (epic, review) = review_of(epic);
+    let all = marked_ever(body, epic, project).into_iter();
+    all.filter(|(of, _)| *of == review)
+        .map(|(_, it)| it)
+        .collect()
 }
 
 /// As [`marked`], for every final review of `epic`, each finding with its review.
@@ -610,7 +622,7 @@ impl Repaired<'_> {
     /// A text whose secrets can't be taken out.
     pub fn added_to(&self, body: &str, count: usize) -> Result<Option<String>, String> {
         let marker = self.marker();
-        if body.lines().any(|line| line == marker) {
+        if body.lines().any(|line| same_mark(line, &marker)) {
             return Ok(Some(body.to_owned()));
         }
         let room = (ROOM + 10_000).saturating_sub(body.len());
@@ -716,7 +728,7 @@ static RUN_PATHS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `text` for an issue: without secrets and the paths of this machine.
-fn redacted(text: &str) -> Result<String, String> {
+pub(super) fn redacted(text: &str) -> Result<String, String> {
     let text = RUN_PATHS.replace_all(text, "$1<TMPDIR>");
     redact_issue_text_outbound(&redact_sensitive_paths(&text)).map_err(|error| error.to_string())
 }

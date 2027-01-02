@@ -340,6 +340,11 @@ impl Sessions {
             .unwrap_or_default()
     }
 
+    /// The change that the last agent of the session with `token` had reviewed, 0 for none.
+    pub(super) fn reviewed_change(&self, token: &str) -> u64 {
+        self.reviewed(token).change
+    }
+
     fn review_directory(&self, token: &str) -> Result<std::path::PathBuf, String> {
         let directory = self.directory.join(format!("{token}.d"));
         super::make_private(&directory)?;

@@ -311,7 +311,7 @@ mod gating_tests {
         for (merged, is_read, seconds) in [
             (None, true, 900),
             (Some(true), true, 900),
-            (Some(false), true, 60),
+            (Some(false), true, 900),
             (None, false, 0),
         ] {
             let (world, pr, project) = world(ForgeKind::GitLab);
@@ -348,8 +348,10 @@ mod gating_tests {
             }
             drop(state);
             let (result, notes) = wait(&world, &pr, HEAD, true);
-            if seconds == 60 {
+            if merged == Some(false) {
+                // It may be for pushes to the target alone.
                 assert_eq!(result.expect("none").lines, ["none - - -"]);
+                assert!(notes[0].ends_with("taken as no CI"), "{notes:?}");
             } else {
                 assert!(result.is_err(), "{notes:?}");
             }

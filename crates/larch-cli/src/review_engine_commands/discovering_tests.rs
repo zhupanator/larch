@@ -744,13 +744,28 @@ mod review_engine_discovering_tests {
     #[test]
     fn a_finding_beside_a_withheld_one_is_kept() {
         let secret = "an attacker steals the credential";
-        for (side, fact, file, is_kept) in [
-            (Side::Repair, secret, "part1/a.rs", true),
-            (Side::File, secret, "part1/a.rs", true),
-            (Side::Repair, secret, "part2/a.rs", false),
-            (Side::Repair, "it is lost", "part1/a.rs", false),
+        let here = "part1/a.rs:1";
+        for (side, fact, at, now, is_kept) in [
+            (Side::Repair, secret, here, here, true),
+            (Side::File, secret, here, here, true),
+            (Side::Repair, secret, "part2/a.rs:1", here, false),
+            (Side::Repair, "it is lost", here, here, false),
             // What didn't stand is nothing to keep.
-            (Side::Leave, secret, "part1/a.rs", false),
+            (Side::Leave, secret, here, here, false),
+            (
+                Side::Repair,
+                secret,
+                "Makefile:3",
+                "[Makefile](Makefile)",
+                true,
+            ),
+            (
+                Side::Repair,
+                secret,
+                "Makefile (the check)",
+                "Makefile:3",
+                true,
+            ),
         ] {
             let panel = Panel::new(200, Vec::new());
             let one = |call: &CallId, _: &Launch, stage: &Path| {
@@ -758,7 +773,7 @@ mod review_engine_discovering_tests {
                 finds(stage, usize::from(is_it), &|_| true)
             };
             let mut first = searched(panel.goes(&one));
-            first.claims[0].at = format!("{TREE}/{file}:1");
+            at.clone_into(&mut first.claims[0].at);
             let mut outcome = settled(side);
             fact.clone_into(&mut outcome.said[0].verdict.why);
             let claims = vec![first.claims[0].id.clone()];
@@ -769,12 +784,14 @@ mod review_engine_discovering_tests {
             let again = |call: &CallId, launch: &Launch, stage: &Path| {
                 let mut said = one(call, launch, stage);
                 said.answer = said.answer.replace("it is gone", "nothing is left of it");
+                let place = format!("at: {TREE}/{here}");
+                said.answer = said.answer.replace(&place, &format!("at: {now}"));
                 said
             };
             let second = panel.round((&[first], ledger()), &runs_on, &again);
             let found = searched(second.expect("a round"));
             assert_eq!(found.claims.len(), 1);
-            assert_eq!(found.claims[0].kept, is_kept, "{fact}, {file}");
+            assert_eq!(found.claims[0].kept, is_kept, "{fact}, {at}, {now}");
         }
     }
 
@@ -854,10 +871,13 @@ mod review_engine_discovering_tests {
     fn a_finding_on_a_private_item_is_private_whoever_raises_it() {
         let id = "kept-private.s1.F1";
         let in_file = |file: &str| format!("the tail is lost\ncode {TREE}/{file}:2: it is cut");
-        for (why, cites, is_kept) in [
-            (in_file("part1/a.rs"), false, true),
-            (in_file("part2/a.rs"), false, false),
-            (in_file("part2/a.rs"), true, true),
+        let here = format!("{TREE}/part1/a.rs:1");
+        for (why, cites, at, is_kept) in [
+            (in_file("part1/a.rs"), false, here.as_str(), true),
+            (in_file("part2/a.rs"), false, &here, false),
+            (in_file("part2/a.rs"), true, &here, true),
+            (in_file("part1/a.rs"), false, "**part1/a.rs:30**", true),
+            (in_file("part1/a.rs"), false, "part1/a.rs#L30", true),
         ] {
             let panel = Panel::new(
                 200,
@@ -885,6 +905,8 @@ mod review_engine_discovering_tests {
                     .contains(&(call.reviewer.as_str(), call.assignment.as_str()));
                 assert!(!(is_own && is_listed), "{call}");
                 let mut said = finds(stage, usize::from(is_own), &|_| true);
+                let place = format!("at: {here}");
+                said.answer = said.answer.replace(&place, &format!("at: {at}"));
                 if cites {
                     let cited = format!("Situation: a stop, see {id}");
                     said.answer = said.answer.replace("Situation: a stop", &cited);
@@ -894,7 +916,7 @@ mod review_engine_discovering_tests {
             let found = searched(panel.goes(&says));
             assert_eq!(found.claims.len(), 1);
             assert_eq!(found.claims[0].from.len(), 2);
-            assert_eq!(found.claims[0].kept, is_kept, "{why}, {cites}");
+            assert_eq!(found.claims[0].kept, is_kept, "{why}, {cites}, {at}");
             assert!(found.claims[0].carried.is_empty());
         }
     }

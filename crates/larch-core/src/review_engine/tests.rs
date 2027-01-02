@@ -8,6 +8,7 @@ mod review_engine_tests {
         left::{Carried, Cause, Change, Gap, LastRepair, Left, Open, Touched},
         posted::public,
         record::{Fault, Record, RecordRef, read, write},
+        remainder::remainder,
         repairs::{Due, Fix, Shown},
         settled::{Condition, Counts, Item, Said, Settled, Settlement},
         subject::{
@@ -278,6 +279,28 @@ mod review_engine_tests {
         assert!(!told.contains("src/a.rs"), "{told}");
         assert!(silent.lacks_words());
         assert_eq!(silent.repairs[0].changes[0].change, change('c', 'd'));
+    }
+
+    /// Nor does it name a job, and two of them stay two.
+    #[test]
+    fn what_is_left_without_words_numbers_its_jobs() {
+        let mut whole = left();
+        let mut other = whole.repairs[0].clone();
+        whole.repairs[0].due.cause = Cause::Job("deploy-one".to_owned());
+        other.due.cause = Cause::Job("deploy-two".to_owned());
+        whole.repairs.push(other);
+        let silent = whole.without_words();
+        let text = remainder(&silent).expect("a file").concat();
+        assert!(!text.contains("deploy-"), "{text}");
+        assert!(
+            text.contains("## Unchecked: job 1 kept private\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("## Unchecked: job 2 kept private\n"),
+            "{text}"
+        );
+        assert!(silent.lacks_words());
     }
 
     /// #9567: whoever checks a repair judges what its own review left, and what doesn't

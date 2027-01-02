@@ -4,7 +4,7 @@
 mod grand_resolution_tests {
     use super::super::{
         Names, block_on, grand_findings::grand_findings_tests::Epic,
-        phases::phases_tests::in_review, review_of,
+        phases::phases_tests::in_review, review_of, whole_epic::whole_epic_tests::cases,
     };
     use crate::{
         implement_epic_commands::{
@@ -44,7 +44,7 @@ mod grand_resolution_tests {
             repair_children::{repaired_by, traced},
             resolution::{Event, Means, Outcome, Series, State, Write, carrying::Owing},
             settings::Settings,
-            table::{Step, StepKind, StepState, WaitingKind, WaitingRow},
+            table::{Step, StepKind, StepState, WaitingKind, WaitingRow, epic_mark},
         },
         review_engine::{
             asking::REQUEST,
@@ -218,6 +218,7 @@ mod grand_resolution_tests {
                 prs: Vec::new(),
                 older: false,
                 unshown: false,
+                due: None,
             };
             let folder = epic_snapshot::folder(&self.epic.world.run);
             let number = (1..99)
@@ -538,7 +539,8 @@ mod grand_resolution_tests {
             if what.starts_with("words") {
                 let (tree, app) = (self.tree(), self.names().app);
                 let own = format!(
-                    "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\ncase: a stop\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n"
+                    "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\n{}proof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n",
+                    cases(request, &format!("resolution-{check}-R1-B001"))
                 );
                 return to_request(request, &own);
             }
@@ -1318,23 +1320,117 @@ mod grand_resolution_tests {
         }
     }
 
+    /// The issue of a harm that is left is written like that of a repair.
+    #[test]
+    fn the_issue_of_a_left_harm_is_written_like_a_repairs() {
+        let mut script = Script::new();
+        script.wants = Box::new(|_, all| if all.len() > 4 { "repair" } else { "" });
+        script.says = Box::new(|_| Said {
+            why: ": /tmp/implement-epic/acme-app-5-20270101T105424Z-7074/steps/b2/a.rs drops the page",
+            ..FAILS
+        });
+        let mut play = Play::new(ForgeKind::GitHub, script);
+        is_alone(&mut play);
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        play.play();
+        let went = [(Choice::Repair, "failed"), (Choice::Document, "told")];
+        assert_eq!(play.went("h1"), went);
+        let issue = play.told("h1")[0].there.clone().expect("an issue");
+        let all = play.issues();
+        let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
+        assert!(body.contains("drops the page"), "{body}");
+        assert!(!body.contains("20270101T105424Z"), "{body}");
+    }
+
+    /// What a check says of a remedy counts for how the harm is told.
+    #[test]
+    fn a_check_of_a_remedy_decides_how_its_harm_is_told() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, all| if all.len() > 4 { "repair" } else { "" });
+            script.says = Box::new(|_| Said {
+                why: ": an attacker gets the token",
+                ..FAILS
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            play.play();
+            assert!(play.series("h1").harm.open[0].unworded);
+            let means: Vec<Means> = play.told("h1").iter().map(|it| it.means).collect();
+            assert_eq!(means, [Means::Private]);
+        }
+    }
+
+    /// What the last cycle's check said goes to whoever chooses a remedy, and to whoever
+    /// checks it.
+    #[test]
+    fn the_last_check_of_a_cycle_is_heard_by_choice_and_check() {
+        let mut script = Script::new();
+        script.says = Box::new(|number| if number == 1 { FAILS } else { GOOD });
+        let play = Play::new(ForgeKind::GitHub, script);
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        falls_short(&play);
+        let own = play.own_pr(1, &step);
+        play.set(&step.name, StepState::Done, &[own]);
+        while play.went("h1").len() < 2 {
+            play.job().expect("grand-resolve");
+            play.answer();
+        }
+        let of_epic = epic_snapshot::folder(&play.epic.world.run);
+        let place = unit_name(&operation(&play.epic.world.run.epic(), 1).unit);
+        let text = fs::read_to_string(of_epic.join(place).join(OWING)).expect("what it reads");
+        let owing: Owing = read("it", &text).expect("a record");
+        let said = format!("{:?}", owing.repairs().expect("repairs").answers[0]);
+        assert!(said.contains("it is still lost"), "{said}");
+        let asked = requests(&dir(&play.epic.world.run, 1));
+        let second = asked.iter().find(|it| it.contains("operation 1"));
+        let second = second.expect("the second choice");
+        assert!(second.contains("\n> it is still lost\n"), "{second}");
+    }
+
+    /// The text of each question to the driver in `dir`.
+    fn requests(dir: &Path) -> Vec<String> {
+        let all = fs::read_dir(dir).expect("the folder");
+        let all = all.map(|it| it.expect("a file").path());
+        let all = all.filter(|it| it.to_string_lossy().contains("request-"));
+        all.map(|it| fs::read_to_string(it).expect("text"))
+            .collect()
+    }
+
     /// People of another project read which criteria stay unmet, and not of which epic.
     #[test]
     fn a_harm_left_in_another_project_names_no_epic() {
         for kind in KINDS {
-            let mut script = Script::new();
-            script.wants = Box::new(|_, _| "");
-            let play = Play::new(kind, script);
-            let n = play.names();
-            assert!(!n.epic.starts_with(n.lib), "{}", n.epic);
-            let play = play.harm("late-1-R1-B001", &[n.lib], LOST);
+            let begun = || {
+                let mut script = Script::new();
+                script.wants = Box::new(|_, _| "");
+                let play = Play::new(kind, script);
+                let n = play.names();
+                assert!(!n.epic.starts_with(n.lib), "{}", n.epic);
+                (play.harm("late-1-R1-B001", &[n.lib], LOST), n)
+            };
+            let (play, n) = begun();
             play.play();
             let issue = play.told("h1")[0].there.clone().expect("an issue");
             let all = play.issues();
             let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
             assert!(body.contains("\n- `exit:1`\n"), "{body}");
-            let mut text = body.lines().filter(|it| !it.starts_with("<!--"));
-            assert!(!text.any(|it| it.contains(n.epic)), "{body}");
+            assert!(!body.contains(n.epic), "{body}");
+            // One that an earlier larch made, whose answer was lost, is that issue too.
+            let old = body.replace(&epic_mark(n.epic, n.lib), n.epic);
+            assert_ne!(old, *body);
+            let (play, _) = begun();
+            let there = format!("{}#70", n.lib);
+            play.epic
+                .world
+                .forge
+                .add_issue(&there, "The page stops", &old);
+            play.play();
+            assert_eq!(play.told("h1")[0].there, Ok(there));
         }
     }
 
@@ -1494,16 +1590,21 @@ mod grand_resolution_tests {
     /// The owner of `step` holds the check wrong that found its condition not met.
     fn disputes(play: &Play, step: &Step) {
         let run = &play.epic.world.run;
-        let path = folder(run).join(LEDGER);
-        let whole = fs::read_to_string(&path).expect("the ledger");
-        let mut value: serde_json::Value = serde_json::from_str(&whole).expect("json");
-        fall_short(&mut value);
-        fs::write(&path, format!("{value}\n")).expect("the ledger");
+        falls_short(play);
         assert_eq!(last_said(run, step).expect("read").len(), 1);
         let own = run.step_dir(&step.name).expect("its folder");
         let evidence = "The page comes.\n# Your answer\n";
         fs::write(own.join("check-wrong.md"), evidence).expect("evidence");
         play.set(&step.name, StepState::Done, &[]);
+    }
+
+    /// The check of cycle 1 found each finding in the ledger still open.
+    fn falls_short(play: &Play) {
+        let path = folder(&play.epic.world.run).join(LEDGER);
+        let whole = fs::read_to_string(&path).expect("the ledger");
+        let mut value: serde_json::Value = serde_json::from_str(&whole).expect("json");
+        fall_short(&mut value);
+        fs::write(&path, format!("{value}\n")).expect("the ledger");
     }
 
     /// Each finding in `value` was found open by the check of cycle 1, in its project.

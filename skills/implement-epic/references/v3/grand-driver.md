@@ -119,12 +119,12 @@ Below it write what a reader who knows only that project needs:
 - `title`: one line.
 - `failure`: what goes wrong in this project, or what it does that another part can't rely on. Say "a caller" or "the other side" where you would name another project.
 - `required`: what has to hold in this project. All its projects' results together meet the settled condition whole.
-- `case`: one case to cover, one line for each.
+- `case`: one case to cover, one line for each. Where the defect has settled cases, each line begins with the number of the one that it words, and every settled case has a line in at least one of its projects.
 - `proof`: what tells a real repair from a superficial one, shown in this project alone.
 - `evidence`: at least one piece, from this project only. In an epic of several projects, and where the epic's own issue is in another one, each piece names the project's tree, or an issue or a PR of the project, whatever its kind: `test acme~app@main/tests/pages.rs:12: <what it shows>`.
 - `repair`: one adequate way to do this project's part. It binds nobody.
 
-Keep the severity and the condition as they were settled. You divide them, and decide nothing again. An answer that names another project is refused.
+Keep the severity and the condition as they were settled. You divide them, and decide nothing again. An answer that names another project or such an issue is refused.
 
 End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
 
@@ -135,7 +135,7 @@ request: <as in the request's first line>
 title: The client drops the last page
 failure: <what goes wrong here>
 required: <what has to hold here in its place>
-case: <one case to cover, one line for each>
+case: 1: <the settled case 1 as this project meets it, one line for each>
 proof: <what tells a real repair from a superficial one>
 evidence: code acme~app@main/src/a.rs:12: <what it shows>
 repair: <what is changed here, and where>
@@ -164,7 +164,7 @@ Give one heading to each child: `## 1 in acme/app`, numbered from 1, with the pr
 - `joins`: the step of an earlier repair that hasn't begun, when these findings are part of that very repair. When it can't take them any more, they get a child of their own that lands after it. Give `needs` for that step when they build on it.
 - `same as`: an open issue of the project that you have read and that asks for this very repair, and why it is the same: `#45: ...`. A like title is no reason.
 
-Leave out `needs`, `joins` and `same as` where there is nothing to say. Where the epic lands in several projects, name none of the others in a child's texts.
+Leave out `needs`, `joins` and `same as` where there is nothing to say. Where the epic lands in several projects, name none of the others in a child's texts. Name nothing there that stands below "What not everyone there can read", and don't quote it.
 
 End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
 
@@ -222,7 +222,7 @@ Give one heading to each choice, such as `## repair`. Below it write:
 - `breaks`: what it would break, with each exit criterion that it would leave unmet, or `nothing`.
 - `stands`, for `revert` alone: a PR that was built on a reverted one and can stand without it, and why, one line for each: `acme/app#12: it only uses the older call`.
 
-A choice that you call better has a further heading for each project that changes: `## repair in acme/app`. Below it write, in words that a reader who knows only that project understands, and with no name, path or text of another one:
+A choice that you call better has a further heading for each project that changes: `## repair in acme/app`. Below it write, in words that a reader who knows only that project understands, and with no name, path or text of another one or of what stands below "What not everyone there can read":
 
 - `title`: one line, what is changed.
 - `do`: what is changed, and what must stay as it is. For `off` and `disable`, how it is switched off and what a user sees then.
@@ -235,7 +235,7 @@ When `document` is listed, always answer it, also when another choice is better.
 - `remains`: the state that remains, and why it does the least harm of those that can be had without another change.
 - `unmet`: the id of an exit criterion that stays unmet, one line for each. Leave it out when there is none.
 
-Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project:
+Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project, and nothing below "What not everyone there can read":
 
 - `title`: one line, the harm that is left.
 - `effect`: what goes wrong, when, and for whom.

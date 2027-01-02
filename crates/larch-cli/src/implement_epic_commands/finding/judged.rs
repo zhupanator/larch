@@ -15,7 +15,7 @@ use super::{
     sorted::{issue, record_row, row},
 };
 use crate::implement_epic_commands::{
-    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file, readers::read_from,
+    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file, readers::closed_to,
 };
 use larch_core::{
     implement_epic::{
@@ -28,6 +28,7 @@ use larch_core::{
     },
     review_engine::{
         claims::Inventory,
+        localizing::Audience,
         settled::Settlement,
         settling::Earlier,
         subject::{Digest, Unit},
@@ -262,22 +263,28 @@ pub async fn file_judged(
             continue;
         };
         if !there.contains_key(project) {
-            let is_open = match &due.read {
-                Some(read) => read_from(forge, &epic, project, read).await,
-                None => false,
+            // `None` where nobody knows any more what the reviewers read.
+            let closed = match &due.read {
+                Some(read) => Some(closed_to(forge, &epic, project, read).await),
+                None => None,
             };
             let found = there_in(forge, run, project).await?;
-            there.insert(project.clone(), (found, is_open));
+            there.insert(project.clone(), (found, closed));
         }
         let looked = looked.iter().find(|it| it.is_of(one));
-        let (found, is_open) = &there[project];
+        let (found, closed) = &there[project];
         let why = if of_several {
             Some("the epic is of several projects")
         } else {
+            let is_open = closed.as_ref().is_some_and(Vec::is_empty);
             (!is_open).then_some("the reviewers read what not everyone there may read")
         };
         let here = (project.as_str(), found);
-        lines.extend(file_one(forge, run, &review, (one, looked), here, (&projects, why)).await?);
+        let audience = Audience {
+            projects: &projects,
+            closed: closed.as_deref().unwrap_or_default(),
+        };
+        lines.extend(file_one(forge, run, &review, (one, looked), here, (audience, why)).await?);
     }
     Ok(Outcome::ok(lines))
 }
@@ -359,14 +366,14 @@ pub(in crate::implement_epic_commands) fn in_dir(dir: &Path) -> Result<Vec<PathB
 
 /// File `one` in `project`, where the issues `there` are, or tell the issue it
 /// has or may have, and whether it needs other words and `why`. Those may name none of
-/// the other `projects`.
+/// the other projects, and nothing that not all of `audience` can read.
 async fn file_one(
     forge: &dyn RunForge,
     run: &Run,
     review: &Review,
     (one, looked): (&Filing, Option<&Looked>),
     (project, there): (&str, &There),
-    (projects, why): (&[String], Option<&str>),
+    (audience, why): (Audience<'_>, Option<&str>),
 ) -> Result<Vec<String>, String> {
     let mut rows = read_optional_file(&review.rows)?;
     let (round, id) = (one.older.round, &one.older.claim.id);
@@ -378,13 +385,13 @@ async fn file_one(
         let word = if is_gone { "gone" } else { "kept" };
         return Ok(vec![format!("{word} {round} {id} {issue}")]);
     }
-    let marker = one.older.marker(&review.epic, &review.name);
+    let marker = one.older.marker((&review.epic, project), &review.name);
     if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {
         record_row(&review.rows, &mut rows, &one.older, &issue)?;
         return Ok(vec![format!("kept {round} {id} {issue}")]);
     }
     let words = looked.and_then(|it| it.words.as_ref());
-    let own = words.map_or_else(|| Ok(one.clone()), |it| one.worded(it, projects))?;
+    let own = words.map_or_else(|| Ok(one.clone()), |it| one.worded(it, audience))?;
     if own.private {
         record_row(&review.rows, &mut rows, &one.older, PRIVATE)?;
         return Ok(vec![withheld(&one.older, SECURITY)]);
@@ -416,7 +423,7 @@ async fn file_one(
     if let Some(why) = why.filter(|_| words.is_none()) {
         let mut line =
             format!("word {round} {id}: not filed yet, say it for {project} alone, since {why}");
-        if projects.len() > 1 {
+        if audience.projects.len() > 1 {
             let tree = tree_name(project, "<branch>");
             let _ = write!(line, ". Evidence of its code is {tree}/<path>:<line>");
         }

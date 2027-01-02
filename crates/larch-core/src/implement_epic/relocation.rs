@@ -79,6 +79,21 @@ pub fn rename_project(text: &str, from: &str, to: &str) -> String {
     renamed
 }
 
+/// The names that the issue `reference` had before `moves`, each from which name to which,
+/// the newest first.
+#[must_use]
+pub fn names_before(reference: &str, moves: &[(String, String)]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for (from, to) in moves.iter().rev() {
+        let now = all.last().map_or(reference, String::as_str);
+        let was = rename_project(now, to, from);
+        if was != now {
+            all.push(was);
+        }
+    }
+    all
+}
+
 /// The record `text`, which is JSON, with its values that name `from` named of `to`.
 ///
 /// Such a value is `from`, an issue or change of it, or a branch of it that has no change

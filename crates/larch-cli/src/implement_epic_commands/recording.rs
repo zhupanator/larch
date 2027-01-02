@@ -521,7 +521,7 @@ fn record_anew(
     hold_to_evidence(run, row, dir, &mut handback)?;
     recording::refuse_unreviewed(row, &handback)?;
     if handback.owner.verdict == Verdict::AlreadyDone && protocol::keeps_owner(table.protocol) {
-        super::one_owner::hold_to_rest(dir, &handback.left)?;
+        super::one_owner::hold_to_rest(run, step, &handback.left)?;
     }
     let done = row.state == StepState::Done;
     if matches!(
@@ -1199,7 +1199,7 @@ impl Walk<'_> {
         let _ = fs::remove_file(self.dir.join("fix-round"));
         keep_next_phase(self.dir, owner.verdict, self.handback.next.as_ref())?;
         if protocol::keeps_owner(self.run.protocol()?) {
-            super::one_owner::keep_rest(self.dir, &self.handback.left)?;
+            super::one_owner::keep_rest(self.run, &owner.step, &self.handback.left)?;
         } else if let (Verdict::More, Some(left)) = (owner.verdict, self.handback.left.rest()) {
             note_once(
                 self.run,

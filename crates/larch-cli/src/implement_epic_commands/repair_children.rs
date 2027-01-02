@@ -14,7 +14,7 @@ use super::{
     checkpoint::marked_by_run,
     epic_driver,
     epic_snapshot::{folder, kept},
-    finding::file_found,
+    finding::{file_found, waits_too},
     lasting, progress, read_file,
     recording::StateLock,
     recovering::earlier_dirs,
@@ -32,19 +32,21 @@ use larch_core::{
         found::{AGAINST_NONE, FoundKind, NewStep, check_new_step, new_step, step_name},
         grand_review::{Finding, Findings, Reference},
         ops::add_step,
+        phases::review_of,
         protocol,
-        relocation::rename_project,
+        relocation::{names_before, rename_project},
         repair_children::{
             Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
-            keeps_back, kept_alone, left, marked, marker as repair_marker, markers, noted,
-            outlived, private_file, repaired_before, repaired_by, step_moved, unmarked, unmerged,
-            waited, withholds,
+            is_of_lost_review, keeps_back, kept_alone, left, marked, marker as repair_marker,
+            markers, noted, outlived, private_file, repaired_before, repaired_by, step_moved,
+            unmarked, unmerged, waited, withholds,
         },
-        table::{MovedRow, StateTable, Step, StepState, project_of},
+        table::{MovedRow, StateTable, Step, StepState, epic_digest, project_of, same_mark},
     },
     review_engine::{
         asking::Request,
         grouping::{Group, Grouping, MOST, On, Ordered, Ungrouped, combinable, order},
+        localizing::Audience,
         subject::{Digest, Place, Severity, Unit},
     },
 };
@@ -70,8 +72,8 @@ const LATE: Duration = Duration::from_mins(10);
 pub struct Reviewed<'a> {
     pub place: &'a Place,
     pub all: &'a [Findings],
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     /// What the code had that each cycle searched.
     pub searched: &'a Searched,
 }
@@ -420,7 +422,7 @@ pub(super) async fn is_one_kept_private(
         return Ok(true);
     };
     let moves = run.map_or_else(|| Ok(Vec::new()), relocating::moves)?;
-    let text = by_now(&whole(forge, issue).await?.body, &moves);
+    let text = by_now(&whole(forge, issue).await?.body, epic, &moves);
     Ok(keeps_back(&text, epic, project, &findings))
 }
 
@@ -447,10 +449,16 @@ pub(super) async fn reviewed_in_private(
     Ok(private)
 }
 
-/// The marked `body` of an issue, by the names that the projects have after `moves`.
-fn by_now(body: &str, moves: &[(String, String)]) -> String {
-    moves.iter().fold(body.to_owned(), |text, (from, to)| {
+/// The marked `body` of an issue, by the names that the projects and `epic` have after
+/// `moves`.
+fn by_now(body: &str, epic: &str, moves: &[(String, String)]) -> String {
+    let text = moves.iter().fold(body.to_owned(), |text, (from, to)| {
         rename_project(&text, from, to)
+    });
+    let (epic, _) = review_of(epic);
+    let before = names_before(epic, moves).into_iter();
+    before.fold(text, |text, was| {
+        text.replace(&epic_digest(&was), &epic_digest(epic))
     })
 }
 
@@ -612,7 +620,7 @@ impl<'a> Work<'a> {
             return Ok(marker.to_owned());
         }
         let text = whole(self.forge, issue).await?.body;
-        let line = text.lines().find(|line| self.now(line) == marker);
+        let line = text.lines().find(|line| same_mark(&self.now(line), marker));
         Ok(line.unwrap_or(marker).to_owned())
     }
 
@@ -656,7 +664,7 @@ impl<'a> Work<'a> {
 
     /// The marked `body` of an issue, by the names that the projects have now.
     fn now(&self, body: &str) -> String {
-        by_now(body, &self.moves)
+        by_now(body, &self.epic, &self.moves)
     }
 
     /// # Errors
@@ -701,7 +709,7 @@ impl<'a> Work<'a> {
         let children = unmerged(&self.epic, &table, &self.issues_of(&table).await?);
         Ok(then(&Ungrouped {
             place: self.reviewed.place,
-            projects: self.reviewed.projects,
+            audience: self.reviewed.audience,
             findings: findings.collect(),
             children: &children,
             full: self.is_full()?,
@@ -931,13 +939,14 @@ impl<'a> Work<'a> {
 
     /// Whether the driver names for `group` an issue that a lost review made for the same
     /// defect and that the operator moved out of the epic. The defect is then out of it too,
-    /// and the issue says so, as it does for the findings of its own review.
+    /// and the issue says so, as it does for the findings of its own review. What was moved
+    /// of this review is known by its defects, and the driver's word adds none to it.
     async fn stays_out(&mut self, group: &Group) -> Result<bool, String> {
         let Some(same) = &group.same else {
             return Ok(false);
         };
         let issue = format!("{}#{}", group.project, same.number);
-        let of_repair = |it: &MovedRow| it.issue == issue && it.repairs.is_some();
+        let of_repair = |it: &MovedRow| it.issue == issue && is_of_lost_review(it);
         if !self.run.moved()?.iter().any(of_repair) {
             return Ok(false);
         }
@@ -1057,7 +1066,10 @@ impl<'a> Work<'a> {
         let marker = repaired.marker();
         let all = self.made(&repaired.group.project).await?;
         for issue in all {
-            if self.now(&issue.body).lines().any(|line| line == marker)
+            if self
+                .now(&issue.body)
+                .lines()
+                .any(|line| same_mark(line, &marker))
                 && let Usable::Yes(read) =
                     (self.usable(&repaired.group.project, &issue.reference)).await?
             {
@@ -1244,7 +1256,10 @@ impl<'a> Work<'a> {
         let marker = repaired.marker();
         // With what larch wrote in a comment, where the issue is another account's.
         let known = whole(self.forge, &issue).await?.body;
-        let there = self.now(&known).lines().any(|line| line == marker);
+        let there = self
+            .now(&known)
+            .lines()
+            .any(|line| same_mark(line, &marker));
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))
@@ -1258,27 +1273,15 @@ impl<'a> Work<'a> {
         let changed = table.get_mut(step)?;
         changed.note = noted(&changed.note, &repaired.group.findings);
         for other in new.blocked_by.iter().filter(|it| *it != step) {
-            let mut after = table.clone();
-            let own = after.get_mut(step)?;
-            if !own.blocked_by.contains(other) {
-                own.blocked_by.push(other.clone());
-            }
-            if after.validate().is_ok() {
-                table = after;
+            if waits_too(&mut table, step, other, true)? {
                 taken.blocked_by.push(other.clone());
             } else if !there {
                 return Ok(false);
             }
         }
         for other in new.merge_after.iter().filter(|it| *it != step) {
-            let mut after = table.clone();
-            let own = after.get_mut(step)?;
-            if !own.merge_after.contains(other) && !own.blocked_by.contains(other) {
-                own.merge_after.push(other.clone());
-            }
             // One that waits for this step already can't land before it.
-            if after.validate().is_ok() {
-                table = after;
+            if waits_too(&mut table, step, other, false)? {
                 taken.merge_after.push(other.clone());
             }
         }
@@ -1522,7 +1525,7 @@ impl<'a> Work<'a> {
             }
             if open.is_none() {
                 let mut all = Vec::new();
-                for project in self.reviewed.projects {
+                for project in self.reviewed.audience.projects {
                     let listed = self.forge.open_issues(project).await;
                     for issue in listed.map_err(|why| why.to_string())? {
                         all.push((project.clone(), issue.reference));

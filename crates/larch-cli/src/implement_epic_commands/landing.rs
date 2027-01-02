@@ -156,7 +156,7 @@ pub struct CiResult {
     pub lines: Vec<String>,
     /// The optional checks, by id, a protocol-2 wait stopped waiting for.
     pub waived: BTreeSet<String>,
-    /// What showed a protocol-2 wait on GitHub no CI.
+    /// What showed a protocol-2 wait no CI.
     pub absence: Option<Evidence>,
     /// The wait had reached its limit.
     pub waited_out: bool,
@@ -1167,6 +1167,17 @@ pub(super) fn merge_is_told(run: &Run, about: &str) -> bool {
         .iter()
         .any(|end| deciding_alone::is_told(run, |it| it.starts_with(about) && it.ends_with(end)))
 }
+
+/// Whether the hand-back says of `pr` that it may still be in the merge queue.
+///
+/// # Errors
+/// The hand-back can't be read.
+pub(super) fn may_be_queued_is_told(run: &Run, pr: &str) -> Result<bool, String> {
+    let about = format!("{TOO_LATE}{pr}: ");
+    deciding_alone::tells(run, |it| {
+        it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
+    })
+}
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1198,7 +1209,7 @@ struct Attempt {
     settled: Option<(String, CiVerdict)>,
     /// The optional checks that wait stopped waiting for, by id.
     waived: BTreeSet<String>,
-    /// What showed that wait no CI (GitHub), good for its head and target.
+    /// What showed that wait no CI, good for its head and target.
     absence: Option<Evidence>,
     /// The first read found the base stale: bringing it in is no advance.
     stale_start: Option<bool>,
@@ -1761,12 +1772,9 @@ impl Lander<'_> {
 
     /// Take back what an earlier landing or look said of `pr` and the queue, once it is out.
     async fn look_back(&mut self, pr: &str) {
-        let about = format!("{TOO_LATE}{pr}: ");
         // What an earlier landing sent is settled by its record.
         if matches!(self.pending(pr), Ok(None))
-            && deciding_alone::is_told(self.run, |it| {
-                it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
-            })
+            && may_be_queued_is_told(self.run, pr) == Ok(true)
             && self.forge.queued(pr).await == Ok(false)
         {
             self.take_back(pr);
@@ -3801,21 +3809,34 @@ fn owe_repair(
     one_owner::owe(&dir, &due)
 }
 
+/// As a landing does, when another wait for the CI of `pr` ended in `stop`, if that is that
+/// it never started.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn owe_stopped(run: &Run, name: &str, pr: &str, stop: &CiStop) -> Result<(), String> {
+    let output = format!("{UNSTARTED}{pr} {}\nblocked {}", stop.shown, stop.why);
+    unstarted(&output).map_or(Ok(()), |digest| owe_unstarted(run, name, &output, &digest))
+}
+
 /// The step's owner owes what brings the CI that the landing of `output` waited for in
 /// vain. Its evidence, of `digest`, is the PR's own text, so a file has it.
 fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<(), String> {
     let shown = unstarted_line(output).unwrap_or_default();
     let ended = last_line(output);
     let dir = run.step_dir(name)?;
-    let file = dir.join(format!("ci-unstarted-{}.md", &digest[..12]));
+    let own = format!("{}{}", evidence_gate::CI_NEVER_CAME, &digest[..12]);
+    let file = dir.join(format!("{own}.md"));
     let text = format!(
-        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. Else hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
+        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. The step's review asks for the job `{CI_UNSTARTED}`: answer it with the commit that corrects it, or leave it there and say why. Where nothing in the PR corrects it, hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
     );
     super::write_atomic(&file, &text)?;
-    let head = shown
-        .split(' ')
-        .nth(2)
-        .filter(|head| timeline::is_full_sha(head));
+    let mut words = shown.split(' ').skip(1);
+    let (pr, head) = (words.next(), words.next());
+    let head = head.filter(|head| timeline::is_full_sha(head));
+    if let (Some(pr), Some(head)) = (pr, head) {
+        evidence_gate::keep_unstarted(&dir, &own, pr, head)?;
+    }
     let due = Due {
         head: head.map(str::to_owned),
         ..Due::new(Cause::Repair, vec![file.display().to_string()])

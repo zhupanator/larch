@@ -6,16 +6,20 @@ mod told_tests {
     use crate::implement_epic::epic_snapshot::{Role, Source, kept_private};
     use crate::implement_epic::fell_short::tell;
     use crate::implement_epic::going_on::{self, Harm, Repaired, Verified};
+    use crate::implement_epic::grand_result::answered;
     use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
         call::{CallId, Duty},
-        claims::{Claim, Known, Sorting},
+        claims::{Claim, Coverage, Examined, Known, Sorting},
         left::Cause,
         localizing::{Audience, request, take},
         record::{RecordRef, write},
         settled::{Condition, Counts, Item, Said},
-        subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
+        subject::{
+            Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Obligation,
+            Party,
+        },
         verdict::{Grade, Side, Verdict},
     };
 
@@ -237,6 +241,33 @@ mod told_tests {
         )
     }
 
+    /// What was handed on is answered where a search found it in order or has a repair for
+    /// it. A claim that was turned down answers nothing.
+    #[test]
+    fn only_a_repair_or_a_look_answers_what_was_handed_on() {
+        let at = place(2, 1);
+        let item = ItemId::new("cycle-1.open.b1.repair.1").expect("item");
+        let mut round = Round::new(&at, &[APP], &["a"]);
+        let answered = |round: &Round| {
+            let all = answered(&round.inventory, &round.settlement, &[]);
+            all.contains(&item)
+        };
+        assert!(!answered(&round), "nobody looked");
+        round.inventory.coverage.push(Coverage {
+            what: Obligation::Carried(item.clone()),
+            reviewer: party("epic-generic"),
+            assignment: Assignment::whole(),
+            result: Examined::Yes {
+                evidence: Vec::new(),
+            },
+        });
+        assert!(answered(&round));
+        round.inventory.claims[0].carried.insert(item.clone());
+        assert!(answered(&round));
+        round.settlement.items[0].outcome = Settled::Left;
+        assert!(!answered(&round));
+    }
+
     /// Acceptance 3 of #9565.
     #[test]
     fn a_finding_is_picked_by_its_reference_from_two_cycles() {
@@ -438,6 +469,81 @@ mod told_tests {
             let other = round.words(&words.replace("it is lost", "acme/plans#1 asks for it"));
             assert_eq!(other.is_err(), closed == "acme/plans#1");
         }
+    }
+
+    /// What not everyone in the project can read is named in no way, also where it is the
+    /// project's own.
+    #[test]
+    fn a_closed_issue_of_the_project_is_named_in_no_finding() {
+        let at = place(1, 1);
+        let mut round = Round::new(&at, &[APP], &["a"]);
+        round.closed = vec!["acme/app#4".to_owned(), "acme&5".to_owned()];
+        let words = local(&id(&at, 1), APP, "it is lost");
+        for said in [
+            "acme/app#4 asks for it",
+            "as #4 says",
+            "sources/acme~app+4.md:3 has it",
+            "https://gitlab.com/acme/app/-/issues/4 has it",
+            "https://gitlab.com/groups/acme/-/epics/5 has it",
+            "acme&5 has it",
+        ] {
+            let why = round.words(&words.replace("it is lost", said));
+            let why = why.expect_err(said);
+            assert!(
+                why.contains("not everyone in the epic's projects can read"),
+                "{why}"
+            );
+        }
+        let cited = "contract acme/app#4: it is asked";
+        let evidence = "code acme~app@main/src/b.rs:9: it stops early";
+        assert!(round.words(&words.replace(evidence, cited)).is_err());
+        for said in ["as #40 and acme/app#41 say", "the 4 pages are lost"] {
+            assert!(
+                round.words(&words.replace("it is lost", said)).is_ok(),
+                "{said}"
+            );
+        }
+    }
+
+    /// Every settled case is worded for a project, and told without its number.
+    #[test]
+    fn no_settled_case_gets_lost_in_the_wording() {
+        let at = place(1, 1);
+        let mut round = Round::new(&at, &[APP, WEB], &["a"]);
+        let Settled::Repair { condition, .. } = &mut round.settlement.items[0].outcome else {
+            panic!("a repair");
+        };
+        condition.cases = vec!["an empty page".to_owned(), "a cut page".to_owned()];
+        let asked = round.request().expect("asked").text;
+        assert!(asked.contains("> case: 2: a cut page\n"), "{asked}");
+        let words = |project, cases: &str| {
+            let words = local(&id(&at, 1), project, "it is lost");
+            words.replace("proof:", &format!("{cases}proof:"))
+        };
+        for (one, other, why) in [
+            ("", "", "no project has a `case: 1: ...` line"),
+            (
+                "case: 1: no row\n",
+                "",
+                "no project has a `case: 2: ...` line",
+            ),
+            ("case: no row\n", "case: 2: half\n", "begins with no number"),
+            (
+                "case: 1: no row\n",
+                "case: 3: half\n",
+                "begins with no number",
+            ),
+        ] {
+            let refused = round.words(&(words(APP, one) + &words(WEB, other)));
+            let refused = refused.expect_err(why);
+            assert!(refused.contains(why), "{refused}");
+        }
+        let all = words(APP, "case: 1: no row\n") + &words(WEB, "case: 2: half: a row\n");
+        let locals = round.words(&all).expect("words");
+        let told = round.findings(Some(&locals)).expect("findings");
+        let cases = told.iter().map(|it| it.findings[0].told.as_ref());
+        let cases: Vec<_> = cases.map(|it| &it.expect("told").due.cases[..]).collect();
+        assert_eq!(cases, [["no row"], ["half: a row"]]);
     }
 
     /// What is about security is posted by its name alone.
@@ -853,6 +959,7 @@ mod told_tests {
             new: New::default(),
             left: vec![Harm {
                 unshown: false,
+                due: None,
                 defect: left,
                 severity: Severity::Blocking,
                 private: false,

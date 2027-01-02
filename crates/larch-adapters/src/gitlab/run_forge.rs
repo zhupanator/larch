@@ -1344,7 +1344,19 @@ impl<'a> GitLabRunForge<'a> {
             .pipelines_for_sha_on_ref(project, sha, branch, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        for id in default_branch_candidates(&listed, branch, scheduled_last) {
+        self.newest_of(project, &listed, branch, scheduled_last)
+            .await
+    }
+
+    /// The newest of `listed` that [`Self::default_branch_pipeline`] takes.
+    async fn newest_of(
+        &self,
+        project: &GitLabProjectPath,
+        listed: &[GitLabPipeline],
+        branch: &str,
+        scheduled_last: bool,
+    ) -> Result<Option<GitLabPipeline>, Failure> {
+        for id in default_branch_candidates(listed, branch, scheduled_last) {
             let pipeline = self
                 .client
                 .pipeline(project, id, self.cancellation)
@@ -3161,13 +3173,33 @@ impl GitLabRunForge<'_> {
         commit: &str,
         branch: &str,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run(
-            (project_path, commit, branch),
-            None,
-            Traces::IfReadable,
-            false,
-        )
-        .await
+        let own = project(project_path)?;
+        let listed = self
+            .client
+            .pipelines_for_sha_on_ref(&own, commit, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut all: Option<DefaultCi> = None;
+        // What `red-main` calls red: a later pipeline of a schedule or a person isn't it.
+        for source in red_main::SOURCES {
+            let of = |own: &&GitLabPipeline| own.source.as_deref() == Some(source);
+            let of: Vec<_> = listed.iter().filter(of).cloned().collect();
+            let Some(pipeline) = self.newest_of(&own, &of, branch, false).await? else {
+                continue;
+            };
+            let (place, id) = ((project_path, commit, branch), pipeline.id.to_string());
+            let read = self.default_run(place, Some(&id), Traces::IfReadable, false);
+            let Some(mut read) = read.await? else {
+                continue;
+            };
+            let others = self.statuses(&own, &pipeline, &read.checks).await?;
+            read.checks.extend(others);
+            match &mut all {
+                Some(all) => all.checks.extend(read.checks),
+                None => all = Some(read),
+            }
+        }
+        Ok(all)
     }
 
     async fn default_run(

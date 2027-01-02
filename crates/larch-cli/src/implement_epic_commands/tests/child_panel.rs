@@ -14,6 +14,7 @@ pub mod child_panel_tests {
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_processes, set_test_var},
+        cleaning::clones_dir,
         programs::{handed_on, set_test_programs},
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
@@ -114,6 +115,21 @@ pub mod child_panel_tests {
         set_test_var(TEST_NEWEST_PROTOCOL, "3");
         fs::write(run.path("protocol"), "3\n").expect("protocol");
         run
+    }
+
+    /// A clone of the step in `step_dir` has the history of `own`, as that of an owner who works
+    /// there.
+    pub fn made(step_dir: &Path, own: &Path) {
+        let clones = clones_dir(step_dir).expect("the clones");
+        let to = clones.join(own.file_name().expect("a name")).join(".git");
+        fs::create_dir_all(to.join("logs/refs/heads")).expect("a folder");
+        let from = own.join(".git");
+        fs::copy(from.join("config"), to.join("config")).expect("its origin");
+        for branch in fs::read_dir(from.join("logs/refs/heads")).expect("its branches") {
+            let branch = branch.expect("a branch");
+            let to = to.join("logs/refs/heads").join(branch.file_name());
+            fs::copy(branch.path(), to).expect("its history");
+        }
     }
 
     impl Child {
@@ -362,6 +378,11 @@ pub mod child_panel_tests {
             }
         }
 
+        /// A clone of the step's has the history of `own`.
+        pub fn made(&self, own: &Path) {
+            made(&self.step_dir(), own);
+        }
+
         /// The state names the PR as the step's.
         pub fn listed(&self, pr: &str) {
             let mut table = self.run.table().expect("table");
@@ -465,6 +486,7 @@ pub mod child_panel_tests {
 
         // It opens with a later head. The review stands for the one it read.
         let pr = child.open(TEXT);
+        child.made(&child.own);
         fs::remove_dir_all(&child.own).expect("the owner's clone is gone");
         let args = ReviewFirstArgs {
             prs: vec![pr.clone()],
@@ -509,6 +531,7 @@ pub mod child_panel_tests {
             child.findings().into_iter().map(|(of, ..)| of).collect()
         };
         let pr = child.open("Drop the login\n\nNobody needs it.\n");
+        child.made(&child.own);
         let args = ReviewFirstArgs {
             prs: vec![pr.clone()],
             ..child.args()
@@ -910,6 +933,7 @@ pub mod child_panel_tests {
         let child = Child::new();
         let n = names(ForgeKind::GitHub);
         let pr = child.open(TEXT);
+        child.listed(&pr);
         let fork = format!("{}-fork", n.app);
         let base = git(&child.own, &["rev-parse", "main"]);
         child.looped.world.forge.add_project(&fork);
@@ -992,6 +1016,38 @@ pub mod child_panel_tests {
         let rules = files(&child.step_dir().join("review-1/inputs/rules"));
         assert_eq!(rules.len(), 1, "{rules:?}");
         assert_eq!(rules[0].1, "Lose nothing.\n");
+    }
+
+    /// The PR of one change of a stack is open. The other has to say where it goes,
+    /// whichever clone is named first.
+    #[test]
+    fn a_change_beside_an_open_one_names_its_target() {
+        let child = Child::new();
+        child.open(TEXT);
+        child.made(&child.own);
+        child.served();
+        let at = child.own.parent().expect("folder");
+        let served = at.join("served.git").display().to_string();
+        git(at, &["clone", "-q", &served, "upper"]);
+        let upper = at.join("upper");
+        git(&upper, &["checkout", "-q", "-b", "more", "origin/keep"]);
+        write(&upper, "src/more.rs", "fn more() {}\n");
+        commit(&upper, "More");
+        let given = |clone: [&PathBuf; 2], target: &[&str]| ReviewFirstArgs {
+            prs: vec!["a/app#10".to_owned()],
+            clone: clone.map(Clone::clone).to_vec(),
+            pr_text: vec![at.join("pr.md")],
+            target: target.iter().map(|&it| it.to_owned()).collect(),
+            ..child.args()
+        };
+        for clone in [[&child.own, &upper], [&upper, &child.own]] {
+            let why = child.first_by(&given(clone, &[]), &[]);
+            let why = why.expect_err("it may go to the other");
+            assert!(why.contains("1 of the clones have no PR"), "{why}");
+        }
+        let args = given([&child.own, &upper], &["keep"]);
+        child.first_by(&args, &[]).expect("fixed");
+        assert_eq!(child.fixed().changes[1].target, "keep");
     }
 
     /// Two destinations with other rules in one file: the reader gets both.

@@ -17,7 +17,7 @@ pub mod filing_tests {
         implement_epic::{
             forge::{Account, ForgeKind},
             sorting::record::Words,
-            table::epic_for,
+            table::{epic_for, epic_mark},
         },
         review_engine::{
             call::{CallId, Duty},
@@ -635,6 +635,12 @@ pub mod filing_tests {
                 let asked = first.iter().any(|it| it.starts_with("word 1 B001: "));
                 assert_eq!(asked, asks, "{number}: {first:?}");
                 if asks {
+                    // What not everyone there may read isn't named either.
+                    for closed in read.iter().flatten() {
+                        let title = format!("a wait, as {closed} asks");
+                        let words = worded("B001", &title, &format!("{tree}/{at}"));
+                        assert!(go(&[words]).is_err(), "{closed}");
+                    }
                     let mut words = worded("B001", "a wait", &format!("{tree}/{at}"));
                     words.at = forge.state().issues.keys().cloned().collect();
                     let issue = filed(&go(&[words]).expect("filed")[0]);
@@ -704,6 +710,22 @@ pub mod filing_tests {
         let one = round(&epic.world.run.epic(), unit, &of, &claims);
         let told = send(&epic, &one, None, &[]).expect("told");
         assert!(told[0].starts_with("word 1 B001: "), "{told:?}");
+        let app = epic.names().app;
+        let words = [worded("B001", "an old stop", "a~elsewhere@main/src/a.rs:2")];
+        let issue = filed(&send(&epic, &one, None, &words).expect("filed")[0]);
+        let forge = &epic.world.forge;
+        let body = forge.state().issues[&issue].body.clone();
+        assert!(!body.contains(app), "{body}");
+        // It is found again without its row, also with the mark of an earlier larch.
+        let name = epic.world.run.epic();
+        for mark in [epic_mark(&name, "a/elsewhere"), name.clone()] {
+            let text = body.replace(&epic_mark(&name, "a/elsewhere"), &mark);
+            assert!(text.contains(&format!(" in {mark} -->")), "{text}");
+            forge.state().issues.get_mut(&issue).expect("issue").body = text;
+            std::fs::remove_dir_all(epic_snapshot::folder(&epic.world.run)).expect("the rows");
+            let again = send(&epic, &one, None, &[]).expect("told");
+            assert_eq!(again, [format!("kept 1 B001 {issue}")]);
+        }
         for (project, named) in [("a/elsewhere", false), (epic.names().app, true)] {
             assert_eq!(
                 epic_for(&epic.world.run.epic(), project).contains('#'),

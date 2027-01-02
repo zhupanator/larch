@@ -633,6 +633,56 @@ mod review_engine_settling_tests {
         }
     }
 
+    /// The same: what a voice calls severe and wouldn't leave stays severe, with its steps,
+    /// whatever it says of the other claims, also beside the checked repairs.
+    #[test]
+    fn a_joined_claim_stays_as_severe_as_any_of_its_claims() {
+        const OLD: &str = "file | severe | src/f001.rs:1 lost it before";
+        const IDLE: &str = "leave | severe | src/a.rs:2 stops it";
+        for beside in [None, Some("lost work: a page")] {
+            let of = |number: u32, at| Proposal {
+                beside,
+                ..proposal("child-generic", number, at, "Situation: it is lost")
+            };
+            let inventory = collect(vec![of(1, "src/a.rs:3"), of(2, "src/b.rs:9")]);
+            for (first, is_severe) in [(OLD, true), (IDLE, false)] {
+                let played = play(&inventory, None, Vec::new(), &|ask, _| {
+                    if ask.exchange > 0 {
+                        // Beside the repairs a moderate word alone counts as `leave`.
+                        return Some(if is_first(ask) {
+                            "B001 | repair | severe | stays | src/f001.rs:1 lost it before"
+                                .to_owned()
+                        } else {
+                            format!("B001 | {STILL_LEFT}")
+                        });
+                    }
+                    let one = if is_first(ask) { first } else { REPAIR };
+                    Some(format!(
+                        "B001 | {one}\nB002 | {REPAIR}\nB002 | SAME | B001 | one cause"
+                    ))
+                });
+                let done = done(&played);
+                if beside.is_some() && !is_severe {
+                    assert_eq!(done.items.len(), 0);
+                    continue;
+                }
+                let [item] = &done.items[..] else {
+                    panic!("{first}, {beside:?}: {done:?}");
+                };
+                let Settled::Repair {
+                    severity,
+                    condition,
+                } = &item.outcome
+                else {
+                    panic!("it isn't repaired");
+                };
+                assert_eq!(*severity == Severity::Critical, is_severe, "{first}");
+                let steps = |it: &String| it.contains("lost it before");
+                assert_eq!(condition.cases.iter().any(steps), is_severe);
+            }
+        }
+    }
+
     /// The same: one voice alone joins nothing, so neither verdict falls on a claim that
     /// its voice didn't judge.
     #[test]
@@ -673,6 +723,17 @@ mod review_engine_settling_tests {
         };
         assert!(private("lets a command injection in"));
         assert!(!private("is older"));
+        // Also where one voice alone joins them, and says it only there.
+        for (why, private) in [("one cause", false), ("both let an attacker in", true)] {
+            let played = play(&inventory, None, Vec::new(), &|ask, _| {
+                let same = format!("\nB002 | SAME | B001 | {why}");
+                let same = if is_first(ask) { &same } else { "" };
+                Some(format!("B001 | {OLD}\nB002 | {OLD}{same}"))
+            });
+            let filed = to_file(&settled(&inventory, &played).0).expect("filings");
+            let filed: Vec<bool> = filed.iter().map(|it| it.private).collect();
+            assert_eq!(filed, [private; 2], "{why}");
+        }
         for private in [false, true] {
             let inventory = claims_at(&place(), 1);
             let mut plan = planned(&inventory);

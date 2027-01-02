@@ -9,12 +9,13 @@
 use super::{
     asking::{Fields, Request, cited, labelled, one_line, severity},
     grouping::Lines,
-    localizing::stays_in,
+    localizing::Audience,
     subject::{ItemId, Party, distinct, filled},
 };
 use crate::implement_epic::{
     brief::section,
     epic_snapshot::TreePath,
+    fell_short::said,
     grand_review::Finding,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
 };
@@ -225,6 +226,12 @@ impl Open {
         !same.any(|it| it.finding.private || !self.finding.private)
     }
 
+    /// Whether no post has what some check said of it.
+    pub(crate) fn is_untold(&self) -> bool {
+        let told = self.finding.told.as_ref();
+        told.is_some_and(|it| it.fell_short.iter().any(|one| one.untold))
+    }
+
     fn write(&self, body: &mut String) {
         let name = self.finding.known_as();
         let grade = severity(self.finding.severity);
@@ -246,6 +253,12 @@ impl Open {
             let _ = writeln!(text, "evidence: {}: {}", one.reference, one.shows);
         }
         let _ = writeln!(body, "{}", cited(&text));
+        if !told.fell_short.is_empty() {
+            let _ = writeln!(body, "{}", said(&told.fell_short));
+        }
+        if self.is_untold() {
+            body.push_str("Not everyone in the project can read what a check was given. So put nothing of its words into a text for a project.\n\n");
+        }
     }
 }
 
@@ -276,8 +289,8 @@ pub struct Question<'a> {
     pub leaving: bool,
     /// What was tried and passed over, and how each check ended.
     pub before: &'a str,
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     pub landed: &'a [Landed],
     /// The epic's exit criteria: id and text.
     pub criteria: &'a [(String, String)],
@@ -377,6 +390,7 @@ impl Question<'_> {
         for (id, text) in self.criteria {
             let _ = writeln!(body, "- `{id}`: {}", one_line(text));
         }
+        self.audience.note_closed(&mut body);
         Ok(Request::new(role.clone(), Vec::new(), &body))
     }
 
@@ -399,7 +413,9 @@ impl Question<'_> {
                 continue;
             };
             let project = project.map(str::trim);
-            if let Some(other) = project.filter(|it| !self.projects.iter().any(|own| own == it)) {
+            if let Some(other) =
+                project.filter(|it| !self.audience.projects.iter().any(|own| own == it))
+            {
                 faults.push(format!("{} is no project of the epic", quoted(other)));
                 continue;
             }
@@ -520,7 +536,7 @@ impl Question<'_> {
         let paths: Vec<String> = changes.iter().map(ToString::to_string).collect();
         let mut texts = texts.to_vec();
         texts.extend(paths.iter().map(String::as_str));
-        faults.extend(stays_in(what, project, (&texts, &[]), self.projects).err());
+        faults.extend(self.audience.admits(what, project, (&texts, &[])).err());
     }
 
     /// Refuse a revert that leaves out the harm's own change, or what was built on

@@ -13,7 +13,7 @@ use super::{
     lifting::loop_dir,
     named_step, one_owner,
     operator_answers::{drop_marks, settle_question, withdrawn},
-    own_merge, read_optional_file,
+    outcomes, own_merge, read_optional_file,
     recording::{StateLock, replay_left},
     recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, merged_as, note_once, post_comment_once, settle_reads, write_status},
@@ -274,7 +274,7 @@ pub(super) fn ask(
 /// What can't be read or written.
 pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result<(), String> {
     let dir = run.step_dir(name)?;
-    let Some(rest) = one_owner::standing(run, &dir)? else {
+    let Some(rest) = one_owner::standing(run, name)? else {
         return Ok(());
     };
     let path = dir.join(LEFT_TSV);
@@ -293,11 +293,37 @@ pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result
 /// What can't be read or written.
 pub(super) fn rest_asked(run: &Run, name: &str) -> Result<Vec<String>, String> {
     let dir = run.step_dir(name)?;
-    let Some(rest) = one_owner::standing(run, &dir)? else {
+    let Some(rest) = one_owner::standing(run, name)? else {
         return Ok(Vec::new());
     };
     let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
     replay_left(run, name, &dir, &rest, &tsv)
+}
+
+/// Where the loop's folder was lost after `step` was agreed, and with it what the session
+/// was asked for the rest of the issue: keep that again as the result `told_as`, while no
+/// step holds the rest. The note names the step that was to. Whether something is asked.
+///
+/// # Errors
+/// What can't be read or written.
+pub(super) fn ask_lost_rest(run: &Run, step: &Step, told_as: &str) -> Result<bool, String> {
+    let (name, dir) = (step.name.as_str(), run.step_dir(&step.name)?);
+    let Some(rest) = one_owner::standing(run, name)? else {
+        return Ok(false);
+    };
+    let tsv = read_optional_file(&dir.join(LEFT_TSV))?;
+    let noted = remainder::noted_steps(&step.note, &rest);
+    let Some(steps) = noted.filter(|_| remainder::recorded(&tsv, &rest).is_none()) else {
+        return Ok(false);
+    };
+    let tsv = remainder::keep(&tsv, &rest, &steps);
+    let asked = remainder::replay(&run.table()?, name, &rest, &tsv)?;
+    if let Some((line, _)) = &asked {
+        outcomes::add(&dir, told_as, std::slice::from_ref(line))?;
+    }
+    // Last: with this it counts as asked.
+    write_atomic(&dir.join(LEFT_TSV), &tsv)?;
+    Ok(asked.is_some())
 }
 
 /// Settle the question `row` of the step `name` on the operator's recorded

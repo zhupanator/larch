@@ -20,9 +20,11 @@ use larch_core::{
         relocation::rename_project,
         remainder_record::{self, Named, noted},
         shared_notes,
+        table::{epic_mark, project_of},
     },
     review_engine::{
         left::Left,
+        record::Fault,
         remainder::{file_name, read_parts, remainder},
         subject::{Digest, Place, Unit},
     },
@@ -77,7 +79,14 @@ pub async fn publish(
         }
     }
     let to = establish(forge, run, step, pr, None).await?;
-    let texts = remainder(left)?;
+    let shown = shown_on(pr, left);
+    if shown != *left
+        && let Some(named) = named_as(forge, (step, pr), left, left).await?
+    {
+        keep(run, step, &named)?;
+        return Ok(named);
+    }
+    let texts = remainder(&shown)?;
     let round = u32::from(left.place.round);
     let named = name_of(round, &texts);
     // A part is judged with the others.
@@ -102,12 +111,19 @@ pub async fn publish(
         )
         .await?;
     }
-    if on_the_pr(forge, (step, pr), &named, &left.place).await?? != read_back(&texts, &named, left)?
-    {
+    let shown = read_back(&texts, &named, (pr, left))?;
+    if on_the_pr(forge, (step, pr), &named, &left.place).await?? != shown {
         return Err(format!("{pr} shows another text of what the review left").into());
     }
     keep(run, step, &named)?;
     Ok(named)
+}
+
+/// `left` as `pr` has it: of the epic by its digest, where that is another project's.
+fn shown_on(pr: &str, left: &Left) -> Left {
+    let mut own = left.clone();
+    own.place.subject = epic_mark(&left.place.subject, project_of(pr).unwrap_or_default());
+    own
 }
 
 /// The name of the record that `texts` are, after `round`.
@@ -140,19 +156,47 @@ pub async fn name_again(
     (step, pr): (&str, &str),
     left: &Left,
 ) -> Result<(), String> {
-    let texts = remainder(left)?;
-    let named = name_of(u32::from(left.place.round), &texts);
-    match on_the_pr(forge, (step, pr), &named, &left.place).await? {
-        Ok(shown) if shown == read_back(&texts, &named, left)? => keep(run, step, &named),
-        _ => Ok(()),
+    for shown in [&shown_on(pr, left), left] {
+        if let Some(named) = named_as(forge, (step, pr), left, shown).await? {
+            return keep(run, step, &named);
+        }
     }
+    Ok(())
+}
+
+/// The name of the record of `left` on `pr`, if it is there as `shown`: as [`shown_on`]
+/// gives it or, where an earlier larch put it there, with the epic's name.
+async fn named_as(
+    forge: &dyn RunForge,
+    (step, pr): (&str, &str),
+    left: &Left,
+    shown: &Left,
+) -> Result<Option<Named>, String> {
+    let texts = remainder(shown)?;
+    let named = name_of(u32::from(left.place.round), &texts);
+    let there = on_the_pr(forge, (step, pr), &named, &left.place).await?;
+    let own = read_back(&texts, &named, (pr, left))?;
+    Ok(there.is_ok_and(|there| there == own).then_some(named))
 }
 
 /// The record as its own texts hold it, without its secrets.
-fn read_back(texts: &[String], named: &Named, left: &Left) -> Result<Left, String> {
+fn read_back(texts: &[String], named: &Named, (pr, left): (&str, &Left)) -> Result<Left, String> {
     let texts = texts.iter().cloned().map(Some);
     let parts: Vec<_> = (named.parts().map(|(file, _)| file)).zip(texts).collect();
-    read_parts(&parts, &left.place).map_err(|fault| fault.to_string())
+    parts_of(&parts, pr, &left.place).map_err(|fault| fault.to_string())
+}
+
+/// What `parts` on `pr` hold of `place`. One from before [`shown_on`] has the epic's name.
+fn parts_of(parts: &[(String, Option<String>)], pr: &str, place: &Place) -> Result<Left, Fault> {
+    let marked = Place {
+        subject: epic_mark(&place.subject, project_of(pr).unwrap_or_default()),
+        ..place.clone()
+    };
+    let left = read_parts(parts, &marked).or_else(|_| read_parts(parts, place))?;
+    Ok(Left {
+        place: place.clone(),
+        ..left
+    })
 }
 
 /// What the review of `step` left, by the file that its row names. `None` when
@@ -216,7 +260,7 @@ async fn on_the_pr(
         }
         parts.push((name, text));
     }
-    Ok(read_parts(&parts, place).map_err(|fault| format!("{pr}: {fault}")))
+    Ok(parts_of(&parts, pr, place).map_err(|fault| format!("{pr}: {fault}")))
 }
 
 /// The place of round `round` of the review of `step`, whose subject is the epic.

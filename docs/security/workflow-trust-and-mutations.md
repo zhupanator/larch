@@ -218,7 +218,11 @@ files are public and a claim names security or a known kind of vulnerability,
 every record from that claim's round on stays on the machine, since each may tell
 of the claim in other words. The comment names the record and the numbers of such
 claims, and says nothing of them. What the review left then has grades and commits
-and no words. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
+and no words. The same holds from the first round on, for what was reviewed too,
+where not everyone who reads the PR can read each text that the reviewers were
+given, or the forge doesn't tell, as of a GitLab group's epic. A review begins and
+is handed over only on a PR that is the step's as **Whose PR** under
+[Implement-epic round files](#implement-epic-round-files) says. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
 the review, and names those claims. See
 [What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr).
 
@@ -249,10 +253,13 @@ damaged or contradictory blocks, and so do comments that can't be read. Each PR'
 target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
-said on the PR. Each PR has to end at a commit that an answer names, or at one
-that makes the same change, so a commit after the repair blocks. It judges no
-commit within a push, and takes the author's word for the name, so what an author
-adds to the repair of a real failure is shown there by its paths. A description
+said on the PR. An answer has to name each commit of the push that changes
+something itself, so an unnamed one blocks, before the repair or after it. The
+target's commits and a merge that is exactly what git makes of its parents need
+no name, and a head that left the reviewed one behind is refused. The gate takes
+the author's word for a name, so what an author adds to the repair of a real
+failure is shown there by its paths. Among these is a file in which the PR undid
+what a merge of its target brought. A description
 has to keep the repair of a finding that is in it alone and that a check read. The
 checks that the
 repository demands must have passed on what the review left. The owner writes the
@@ -1203,8 +1210,11 @@ land their steps, so they may merge a repair too.
   and each review writes into a directory of its own.
 - Once the operator has cancelled the epic's run, or while the session hasn't read a
   hold of theirs, `land` merges nothing. It looks for that at each step and again right
-  before the merge, and takes a pull request that waits in the merge queue out of it.
-  When that can't be read, nothing merges either.
+  before each request that could merge or queue it, and takes a pull request that
+  waits in the merge queue out of it. When that can't be read, nothing merges either.
+  The agent may have ended while the queue still had its repair. So the cancellation
+  itself takes that out too, for every session of the loop. What it can't reach, or
+  what was ready for others and a person may have queued, it names in a `still` line.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever
@@ -2143,7 +2153,7 @@ An operator's word and an agent's report reach a session by separate commands (#
 
 Under protocol 2 (#9761), a head no reviewer read may land, be recorded, or keep a one-PR lift only when its complete Git tree proves the reviewed change. On one merge base with the target the two trees must be identical. When the base advanced, the reviewed head with the new merge base merged in must be clean, or merged clean by the row merge of Markdown tables, and give exactly the new head's tree. Matching changed lines are no proof: the same edit moved to a like context, two lines swapped, a changed mode, binary or Git link, and a conflict resolved by hand are all another change. In a stack, a lower PR's head may instead prove the reviewed change of a merged upper PR of the same step, whose target branch and ancestry are read from the forge on every call. An equal tree grants nothing the reviewed head did not have.
 
-A comparison that could not be made (a missing object, an ambiguous merge base, a failed fetch) is never an answer: a landing ends `blocked`, where a proven difference ends `conflict`, and a lift is honoured only if `lift-carry` carries it. The objects are fetched, with the operator's credentials, into a bare clone in a private temporary directory, never the operator's checkout. That clone may read in place the objects of a clone of the same URL that a step of one of this user's runs under `$TMPDIR/implement-epic` still has (#10045), an agent's unpushed commits among them, under a shared lock on that step's `clones/` directory that keeps a cleaning from deleting it. A symlinked `clones/`, one a cleaning holds, a shallow clone and a partial clone lend nothing; with no lender, or when the fetch fails with one, everything is fetched. A commit is compared by its full id and whole tree wherever its objects came from, but nothing proves that the project supplies it. The replay runs in a second throwaway clone with no user or system Git configuration and no hooks, so repository content starts no configured filter or merge driver. Both are removed on return. See [Same change](../implement-epic.md#same-change).
+A comparison that could not be made (a missing object, an ambiguous merge base, a failed fetch) is never an answer: a landing ends `blocked`, where a proven difference ends `conflict`, and a lift is honoured only if the comparison, made once more, succeeds, or, where a head is gone or has several merge bases with the target, `lift-carry` carries it. The objects are fetched, with the operator's credentials, into a bare clone in a private temporary directory, never the operator's checkout. That clone may read in place the objects of a clone of the same URL that a step of one of this user's runs under `$TMPDIR/implement-epic` still has (#10045), an agent's unpushed commits among them, under a shared lock on that step's `clones/` directory that keeps a cleaning from deleting it. A symlinked `clones/`, one a cleaning holds, a shallow clone and a partial clone lend nothing; with no lender, or when the fetch fails with one, everything is fetched. A commit is compared by its full id and whole tree wherever its objects came from, but nothing proves that the project supplies it. The replay runs in a second throwaway clone with no user or system Git configuration and no hooks, so repository content starts no configured filter or merge driver. Both are removed on return. See [Same change](../implement-epic.md#same-change).
 
 ## Implement-epic reformat without a review
 

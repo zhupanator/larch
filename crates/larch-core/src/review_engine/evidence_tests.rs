@@ -398,6 +398,35 @@ mod by_reviewer_tests {
         assert_eq!(restore("a/app#1", &unit, &all, &["you"]).files.len(), 0);
     }
 
+    /// An ordinary file or branch can have a name that looks like a key. It is posted, and
+    /// comes back as it was. In a text the same is no name.
+    #[test]
+    fn a_files_name_that_looks_like_a_key_is_posted() {
+        const NAME: &str = "docs/task-background-processing-notes.md";
+        let unit = Unit::Epic { cycle: 2 };
+        for name in [
+            NAME.to_owned(),
+            format!("{NAME} caf\u{e9} \u{1f600} \"\\n\" \n"),
+        ] {
+            let value = serde_json::json!({
+                "changes": [{"branch": name, "source": name, "target": name}],
+                "texts": [{"name": name}],
+                "parts": [[{"path": name}]],
+                "paths": ["src/a.rs", name],
+            });
+            let text = serde_json::to_string_pretty(&value).expect("JSON") + "\n";
+            let file = Posted::at("review-1/inputs.json", text);
+            let bodies = bundle_comments(&unit, std::slice::from_ref(&file)).expect("posted");
+            let back = restore("a/app#1", &unit, &[comment(1, "me", &bodies[0])], &["me"]);
+            assert_eq!(back.has(&file), Ok(true), "{name}");
+        }
+        let said = Posted::at(
+            "review-1/inputs.json",
+            format!("{{\"said\": \"{NAME}\"}}\n"),
+        );
+        bundle_comments(&unit, &[said]).expect_err("a text");
+    }
+
     /// Of a claim about security only its number is for everyone.
     #[test]
     fn what_tells_of_security_goes_by_name() {
@@ -643,7 +672,7 @@ mod by_reviewer_tests {
         for before in (63_000..65_500).step_by(20) {
             let text = format!("{} {token} {}", "é ".repeat(before / 3), "b ".repeat(5_000));
             let record = found(call("epic-security", WHOLE), &[&text]);
-            let why = record_comments(&record).expect_err("a secret");
+            let why = record_comments(&record, "acme/app").expect_err("a secret");
             assert!(why.contains("public form") && !why.contains(&token));
         }
     }

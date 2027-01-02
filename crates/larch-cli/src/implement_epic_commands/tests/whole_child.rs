@@ -5,7 +5,7 @@
 pub(in crate::implement_epic_commands) mod whole_child_tests {
     use super::super::{
         check,
-        child_panel::child_panel_tests::{Child, TEXT},
+        child_panel::child_panel_tests::{Child, TEXT, made},
         child_review::child_review_tests::{ITEM, REPAIR, Request, repaired},
         names,
         recovering::recovering_tests::Says,
@@ -38,7 +38,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         ci::{Check, CheckState, Conclusion},
         forge::ForgeKind,
         requests::How,
-        table::StepState,
+        table::{StepState, epic_mark},
     };
     use larch_core::review_engine::{remainder::read_remainder, subject::Party};
     use larch_test_support::{CallHook, FakePipeline, git};
@@ -288,6 +288,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let file = self.host.step_dir("s1").join("demanded.json");
             fs::write(file, list).expect("the list");
             let pr = self.child.open(TEXT);
+            made(&self.host.step_dir("s1"), &self.child.own);
             self.child.served();
             self.ci(&pr, Conclusion::Success);
             // The call that its brief shows.
@@ -474,10 +475,14 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
                     assert!(lost.is_some(), "{call}");
                 }
             }
-            let last = place(&self.host.run, "s1", u8::try_from(rounds).expect("few"));
+            // As its PR has it, which is in another project than a GitLab epic.
+            let mut last = place(&self.host.run, "s1", u8::try_from(rounds).expect("few"));
+            last.subject = epic_mark(&last.subject, names(self.child.kind).app);
             let text = fs::read_to_string(dir.join(&remainder)).expect("the remainder");
             let left = read_remainder(&remainder, Some(&text), &last);
-            assert_eq!(left, Ok(Some(what_is_left(&child).expect("what is left"))));
+            let mut expected = what_is_left(&child).expect("what is left");
+            expected.place.subject = last.subject;
+            assert_eq!(left, Ok(Some(expected)));
         }
     }
 

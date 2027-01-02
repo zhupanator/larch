@@ -11,6 +11,7 @@ use super::{
     Run, all_file_names,
     cleaning::clones_of,
     landed::in_git,
+    landing::CI_UNSTARTED,
     lasting,
     lift_carry::{Bare, target_of},
     one_owner, programs, read_file,
@@ -49,7 +50,7 @@ use larch_core::{
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
-        table::{Step, one_line, project_of},
+        table::{Step, epic_digest, one_line, project_of},
         timeline::is_full_sha,
     },
     review_engine::{
@@ -59,7 +60,7 @@ use larch_core::{
         left::{Cause, Left, Touched},
         record::Record as _,
         remainder::remainder,
-        repairs::{Failed, Push},
+        repairs::{Failed, OwnRun, Push},
         subject::{Commit, Digest, Place, Revision, Unit},
     },
 };
@@ -79,6 +80,8 @@ const MET: &str = "demands-met.json";
 const SEEN: &str = "seen-failed.json";
 /// How the file of a red that a landing met begins; its round follows.
 const LANDING_RED: &str = "landing-red-";
+/// How the files of CI that a landing waited for in vain begin; what tells it apart follows.
+pub(super) const CI_NEVER_CAME: &str = "ci-unstarted-";
 /// How the file of a conflict that larch met begins; its round follows.
 const CONFLICT: &str = "conflict-";
 /// The directory of a step's checks, in the step directory.
@@ -96,6 +99,9 @@ pub(super) trait Commits {
     /// Whether `base` is a commit that `head` stands on, and the target's or
     /// one of `others`, the other PRs' heads.
     fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String>;
+    /// The commits from `before` on to `now` that change something themselves, the oldest
+    /// first: none of the target's, and no merge that is what git makes of its parents.
+    fn made(&self, before: &str, now: &Revision) -> Result<Vec<String>, String>;
     /// Whether `head` makes the change of `before`.
     fn same(&self, before: &str, head: &str) -> Result<bool, String>;
     /// The commit the target is at, when `head` conflicts with it, or with
@@ -497,9 +503,16 @@ fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
 
 /// Whether `named` is the file of `left`.
 fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
-    let texts = remainder(left)?;
-    let digests = texts.iter().map(|text| Digest::of(text).to_string());
-    Ok(digests.eq(named.digests.iter().cloned()))
+    let mut elsewhere = left.clone();
+    elsewhere.place.subject = epic_digest(&left.place.subject);
+    for left in [left, &elsewhere] {
+        let texts = remainder(left)?;
+        let digests = texts.iter().map(|text| Digest::of(text).to_string());
+        if digests.eq(named.digests.iter().cloned()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `named` is the file of what `agreed` left, as any reader may see it. One put
@@ -560,10 +573,8 @@ pub(super) async fn with_words(
             return Ok(agreed.left);
         }
     }
-    // Where the folder of those runs is lost, the machine may still have the review. Its
-    // records name the epic as it was: after a move they aren't this one's.
-    if moves.is_empty()
-        && child_panel::restored(forge, run, &step.name).await?.is_ok()
+    // Where the folder of those runs is lost, the machine may still have the review.
+    if child_panel::restored(forge, run, &step.name).await?.is_ok()
         && let Ok(agreed) = agreed(run, step)?
         && is_any_of(&named, &agreed, &moves)?
     {
@@ -604,8 +615,11 @@ async fn accounted(
             let listed = confirming::has_lists(dir)?;
             let demanded = confirming::listed(dir)?;
             let named = |it: &Failed| {
-                let mut all = demanded.iter().map(|it| it.words.join(" "));
-                all.any(|words| it.names.contains(&words))
+                // The same words in another directory are another check.
+                it.run.as_ref().is_some_and(|ran| {
+                    let ran = (&ran.words, &ran.directory);
+                    demanded.iter().any(|it| (&it.words, &it.directory) == ran)
+                })
             };
             before.retain(|it| it.of.is_some() || !listed || named(it));
             for it in before {
@@ -1059,19 +1073,22 @@ impl Judge<'_> {
     }
 }
 
-/// Why `change` of a push that nobody reads any more isn't all its repairs': its head
-/// neither is a commit that an answer names nor makes the change of one.
+/// Why `change` of a push that nobody reads any more isn't all its repairs': it has commits
+/// that no answer names.
 fn unnamed(commits: &dyn Commits, push: &Push, change: &Touched) -> Result<Option<String>, String> {
-    let head = change.change.to.as_str();
-    for fix in push.repairs.commits() {
-        if fix == head || commits.holds(fix) && commits.same(fix, head)? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(format!(
-        "{}: after the last round nobody reads what a repair doesn't name, and no answer names {head} or the same change: take back what isn't the repair's, or name its last commit, that of a further PR in full in `change`",
-        change.change.pr
-    )))
+    let of = &change.change;
+    let now = push.repairs.revisions.iter().find(|it| it.of == of.pr);
+    let now = now.ok_or_else(|| format!("{} has no revision in the record of a push", of.pr))?;
+    let named = push.repairs.commits();
+    let mut made = commits.made(of.from.as_str(), now)?;
+    made.retain(|it| !named.contains(&it.as_str()));
+    Ok((!made.is_empty()).then(|| {
+        format!(
+            "{}: after the last round nobody reads what a repair doesn't name, and no answer names {}: take back what isn't the repair's, and name in full in `change` each further commit of the repair, and each that was taken back with the one that did it",
+            of.pr,
+            made.join(", ")
+        )
+    }))
 }
 
 /// Whether a push made `change`, as its record says, between the revisions
@@ -1108,7 +1125,8 @@ fn as_recorded(
     })
 }
 
-/// A CI failure that a landing met, a merge queue's too: no red round has it.
+/// A CI failure that a landing met, a merge queue's too, or CI that it waited for in vain:
+/// no red round has it.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LandingRed {
@@ -1148,9 +1166,40 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
         head: head.to_owned(),
         pr,
     };
-    let text = serde_json::to_string_pretty(&red).map_err(|error| error.to_string())?;
-    let file = format!("{LANDING_RED}{round}.json");
-    write_atomic(&dir.join(file), &(text + "\n"))
+    save_landing_red(dir, &format!("{LANDING_RED}{round}"), &red)
+}
+
+fn save_landing_red(dir: &Path, name: &str, red: &LandingRed) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(red).map_err(|error| error.to_string())?;
+    write_atomic(&dir.join(format!("{name}.json")), &(text + "\n"))
+}
+
+/// Keep that the CI of `pr` never started at `head`, as a failed job that the owner can
+/// repair. The file `<name>.md` tells of it.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn keep_unstarted(dir: &Path, name: &str, pr: &str, head: &str) -> Result<(), String> {
+    let red = LandingRed {
+        pr: pr.to_owned(),
+        head: head.to_owned(),
+        jobs: vec![CI_UNSTARTED.to_owned()],
+    };
+    save_landing_red(dir, name, &red)
+}
+
+/// The CI of `pr` came to `head` after all, and is green: nothing of it is to be repaired.
+///
+/// # Errors
+/// Names a record that can't be read or removed.
+pub(super) fn drop_unstarted(dir: &Path, pr: &str, head: &str) -> Result<(), String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for (name, _, red) in landing_reds(dir, &names)? {
+        if name.starts_with(CI_NEVER_CAME) && (&*red.pr, &*red.head) == (pr, head) {
+            larch_adapters::remove_file_if_present(&dir.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 /// A conflict of a PR with its target that larch met.
@@ -1224,6 +1273,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         head,
         said: format!("the red CI ({})", names.join(", ")),
         names,
+        run: None,
     };
     let mut failed = Vec::new();
     for round in rounds_in(&names, "red-") {
@@ -1236,8 +1286,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         let jobs = own.chain(others).collect();
         failed.push(red(round.subject, round.head, jobs));
     }
-    for round in rounds_in(&names, LANDING_RED) {
-        let it = landing_red(dir, round)?;
+    for (_, _, it) in landing_reds(dir, &names)? {
         failed.push(red(it.pr, it.head, it.jobs));
     }
     failed.extend(failed_checks(dir)?);
@@ -1305,8 +1354,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             });
         }
     }
-    for number in rounds_in(&names, LANDING_RED) {
-        let red = landing_red(dir, number)?;
+    for (_, file, red) in landing_reds(dir, &names)? {
         for name in red
             .jobs
             .iter()
@@ -1319,7 +1367,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             found.push(Fault {
                 name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
-                told: format!("a landing met it, and `findings-{number}.md` tells of it"),
+                told: format!("larch met it on the way to the landing, and `{file}` tells of it"),
                 url: String::new(),
             });
         }
@@ -1376,10 +1424,23 @@ fn rounds_in(names: &[String], start: &str) -> Vec<u32> {
     rounds
 }
 
-fn landing_red(dir: &Path, number: u32) -> Result<LandingRed, String> {
-    let file = format!("{LANDING_RED}{number}.json");
-    let text = read_optional(&dir.join(&file))?.unwrap_or_default();
-    serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))
+/// Each red that a landing met, the newest first, then CI that was waited for in vain, each
+/// with its own file and the one that tells of it.
+fn landing_reds(dir: &Path, names: &[String]) -> Result<Vec<(String, String, LandingRed)>, String> {
+    let reds = rounds_in(names, LANDING_RED).into_iter();
+    let reds = reds.map(|it| (format!("{LANDING_RED}{it}"), format!("findings-{it}.md")));
+    let waits = names.iter().filter_map(|name| {
+        let own = (name.strip_suffix(".json")).filter(|it| it.starts_with(CI_NEVER_CAME))?;
+        Some((own.to_owned(), format!("{own}.md")))
+    });
+    reds.chain(waits)
+        .map(|(name, told)| {
+            let file = format!("{name}.json");
+            let text = read_optional(&dir.join(&file))?.unwrap_or_default();
+            let red = serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+            Ok((file, told, red))
+        })
+        .collect()
 }
 
 /// All of `seen` that failed at the revision `last`, whose PR has `commits`: with
@@ -1487,16 +1548,20 @@ fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
             CheckVerdict::Failed | CheckVerdict::Contradictory
         );
         let words = start.command.join(" ");
-        let place = start.subject.as_ref().map(|it| it.directory.as_str());
-        let place = place.filter(|it| !it.is_empty());
+        let directory = start.subject.map_or_else(String::new, |it| it.directory);
         (failed && counts).then(|| Failed {
             of: None,
             head: start.head,
-            said: place.map_or_else(
-                || format!("the failed check `{words}`"),
-                |place| format!("the failed check `{words}` in `{place}`"),
-            ),
+            said: if directory.is_empty() {
+                format!("the failed check `{words}`")
+            } else {
+                format!("the failed check `{words}` in `{directory}`")
+            },
             names: vec![words],
+            run: Some(OwnRun {
+                words: start.command,
+                directory,
+            }),
         })
     });
     Ok(failed.collect())
@@ -1696,6 +1761,16 @@ impl Commits for Clone {
             }
         }
         Ok(false)
+    }
+
+    fn made(&self, before: &str, now: &Revision) -> Result<Vec<String>, String> {
+        for it in [before, now.base.as_str(), now.head.as_str()] {
+            self.need(it)?;
+        }
+        let runner = programs::programs();
+        let clone = ReviewClone::new(&self.dir, &runner);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        runtime.block_on(clone.made(now.base.as_str(), before, now.head.as_str()))
     }
 
     fn same(&self, before: &str, head: &str) -> Result<bool, String> {

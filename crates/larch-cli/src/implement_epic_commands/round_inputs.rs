@@ -396,6 +396,26 @@ pub(super) async fn foreign(
     Ok((!own).then(|| unshown(step, pr)))
 }
 
+/// Why no review of `step` may be posted on `change`: another step has a claim on it, or
+/// nothing but the call says that it is `step`'s. One that its review was given already
+/// was asked about then.
+///
+/// # Errors
+/// As [`foreign`].
+pub(super) async fn unproven(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    change: &ChangeRequest,
+) -> Result<Option<String>, String> {
+    let pr = &change.reference;
+    if records_name(run, step, pr)? {
+        return taken(run, step, pr);
+    }
+    let dir = run.step_dir(step)?;
+    foreign(forge, run, step, &dir, &trusted(&dir)?, change).await
+}
+
 /// The rounds' records the continuation carried into `dir` and no fetch
 /// verified. An addition to one, such as an ended call, names no PR.
 ///

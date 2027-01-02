@@ -2128,24 +2128,37 @@ pub(super) fn is_session_cancelled(dir: &Path, id: &str) -> Result<bool, String>
 
 /// Cancel the last session of `rows`, when `cancel` says so or an earlier end did: its
 /// record, then [`wind_down`]. It goes before all that can refuse the end, so that no
-/// outage leaves the session at work. Whether it is cancelled.
+/// outage leaves the session at work. Whether it is cancelled, and a `still` line for
+/// each repair that may merge all the same.
 ///
 /// # Errors
 /// Names a record that can't be read or written, and as [`wind_down`].
-fn cancels(dir: &Path, epic: &str, rows: &[LedgerRow], cancel: bool) -> Result<bool, String> {
+fn cancels(
+    dir: &Path,
+    epic: &str,
+    rows: &[LedgerRow],
+    cancel: bool,
+) -> Result<(bool, Vec<String>), String> {
+    let mut left = Vec::new();
     let Some(last) = rows.last() else {
-        return Ok(false);
+        return Ok((false, left));
     };
     if !is_session_cancelled(dir, &last.id)? {
         if !cancel && stopped(dir, rows)?.as_deref() != Some(CANCELLED) {
-            return Ok(false);
+            return Ok((false, left));
         }
         let path = dir.join(CANCELLED_RUN);
         let ids = read_optional(&path)?.unwrap_or_default();
         write_atomic(&path, &format!("{ids}{}\n", last.id))?;
     }
     wind_down(dir, epic, rows)?;
-    Ok(true)
+    // A repair may outlive the session that gave it to an agent, and that agent too.
+    for row in rows {
+        let runs = session_runs(dir, epic, row.session, &row.id)?;
+        let queued = super::red_main::withdraw(epic, &runs).into_iter();
+        left.extend(queued.map(|what| format!("still\t{}", one_line(&what))));
+    }
+    Ok((true, left))
 }
 
 /// [`conclude`], or with `relocated` [`conclude_moved`].
@@ -2164,10 +2177,9 @@ fn conclude_as(
         .len()
         .checked_sub(1)
         .ok_or_else(|| format!("{}: no session to end", dir.join(LEDGER).display()))?;
-    let n = rows[at].session;
-    let id = rows[at].id.clone();
+    let (n, id) = (rows[at].session, rows[at].id.clone());
     let limited = loop_limit(dir, &epic, &rows);
-    let cancel = cancels(dir, &epic, &rows, cancel)?;
+    let (cancel, queued) = cancels(dir, &epic, &rows, cancel)?;
     let grants = Evidence::<Grant>::read(dir)?;
     let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {
@@ -2228,6 +2240,7 @@ fn conclude_as(
         stop = Some(CANCELLED);
         lines = cancelled_lines(lines, verdict != BROKEN, resume, (dir, &epic, &rows))?;
     }
+    lines.splice(1..1, queued);
     let ended = Ended {
         dir,
         epic: &epic,

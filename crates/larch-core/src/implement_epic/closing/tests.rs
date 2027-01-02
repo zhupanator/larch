@@ -24,6 +24,7 @@ mod closing_tests {
     fn harm(name: &str) -> Harm {
         Harm {
             unshown: false,
+            due: None,
             defect: item(name),
             severity: Severity::Critical,
             findings: vec!["acme/app C1-R1-F1".parse().expect("reference")],

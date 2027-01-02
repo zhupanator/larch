@@ -185,10 +185,7 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
 /// What is still to be said of `pr` of `step`, which the forge doesn't have: nothing once the
 /// operator answered that it was deleted. They are asked once.
 fn unsaid(run: &Run, step: &str, pr: &str) -> Result<Option<String>, String> {
-    let question = format!(
-        "Was {pr} deleted? The forge doesn't show it, and no run has the review of the finished step {step}. \"{DELETED_PR}\" gives up the older defects that this review sent to be filed, and lets the epic end. With any other answer it waits."
-    );
-    let asked = ask_once(run, &[], &deciding::at_wall("access", &question)?)?;
+    let asked = ask_once(run, &[], &question(step, pr)?)?;
     let answer = answered_question(run, &asked);
     if answer.is_ok_and(|(.., answer)| says_deleted(&answer)) {
         return Ok(None);
@@ -196,6 +193,33 @@ fn unsaid(run: &Run, step: &str, pr: &str) -> Result<Option<String>, String> {
     Ok(Some(format!(
         "{pr} isn't there: {asked} asks the operator whether it was deleted. Make this call again once they answered, and settle {asked} after it"
     )))
+}
+
+/// Whether `pr` of `step` was deleted, as the operator is asked.
+fn question(step: &str, pr: &str) -> Result<String, String> {
+    let question = format!(
+        "Was {pr} deleted? The forge doesn't show it, and no run has the review of the finished step {step}. \"{DELETED_PR}\" gives up the older defects that this review sent to be filed, and lets the epic end. With any other answer it waits."
+    );
+    deciding::at_wall("access", &question)
+}
+
+/// The step whose review the operator's `answer` to the question `why` gives up, while
+/// [`seek`] hasn't taken it: settled before, it would do nothing.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn gives_up(run: &Run, why: &str, answer: Option<&str>) -> Result<Option<String>, String> {
+    if !answer.is_some_and(says_deleted) {
+        return Ok(None);
+    }
+    for step in run.table()?.steps {
+        for pr in &step.mr {
+            if question(&step.name, pr)? == why && is_missing(run, &step.name)? {
+                return Ok(Some(step.name));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// What the review of `step` sends to be filed, by the newest run of the loop that has

@@ -2837,8 +2837,14 @@ pub mod child_review_tests {
         let run = child.run.dir.display().to_string();
         verb(&["waiting-settle", "--run", &run, "--reference", &question]).expect("settled");
         file_older(&child, &[]);
-        answer(&waits()[0].reference, "Deleted.");
+        let question = waits()[0].reference.clone();
+        answer(&question, "Deleted.");
+        // Settled first, the answer would be used up and do nothing.
+        let settle = || verb(&["waiting-settle", "--run", &run, "--reference", &question]);
+        let refused = settle().expect_err("not taken yet");
+        assert!(refused.contains("file-older --step s1"), "{refused}");
         assert_eq!(file_older(&child, &["--step", "s1"]), [""; 0]);
+        settle().expect("settled");
         for _ in 0..2 {
             assert_eq!(unfiled(&child), [""; 0]);
             assert_eq!(older_waiting(&child.step_dir()), Ok(Vec::new()));

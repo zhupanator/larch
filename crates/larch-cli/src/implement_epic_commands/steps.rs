@@ -2985,6 +2985,13 @@ fn settle_after(
                 "waiting-settle: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
+        if withdrawn.is_none_or(|why| why.trim().is_empty())
+            && let Some(step) = super::review_first::gives_up(run, &row.why, answer)?
+        {
+            return Err(format!(
+                "waiting-settle: {reference} gives up what the review of {step} sent to be filed: run `file-older --step {step}` first, or --withdrawn <why> takes the question back"
+            ));
+        }
         let accepted = keep_acceptance(run, &row, answer, withdrawn)?;
         if accepted {
             super::operator_answers::mark_withdrawn(run, &row)?;

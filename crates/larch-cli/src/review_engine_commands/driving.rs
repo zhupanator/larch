@@ -36,7 +36,9 @@ use std::{
 /// A conversation's file in its reviewer's directory.
 pub const CONVERSATION: &str = "conversation.json";
 /// The files a call reads, in its directory.
-const STAGE: &str = "stage";
+pub const STAGE: &str = "stage";
+/// What a call is bound to, in its directory.
+pub const ASKED: &str = "asked.json";
 
 /// The files of a call launched so, by their paths, beside those of
 /// [`Launch::unseen`], which [`drive`] adds. The text says why the last
@@ -616,7 +618,7 @@ pub(super) fn begun_for(dir: &Path, call: &CallId, bound: &str) -> Result<Option
 }
 
 pub(super) fn asked(call: &CallId) -> String {
-    format!("{}/asked.json", below(call))
+    format!("{}/{ASKED}", below(call))
 }
 
 /// Where the answer of `id` is, below the conversation's directory, that came

@@ -647,13 +647,12 @@ pub fn contested(due: &[Due], text: &str) -> Option<Result<Vec<Contested>, Vec<S
             faults.push(format!("{} is contested without a fact", one.item));
         }
     }
-    is_contest.then(|| {
-        if faults.is_empty() {
-            Ok(all)
-        } else {
-            Err(faults)
-        }
-    })
+    let read = if faults.is_empty() {
+        Ok(all)
+    } else {
+        Err(faults)
+    };
+    is_contest.then_some(read)
 }
 
 /// The form of the answers to `due`, as [`answered`] reads them.

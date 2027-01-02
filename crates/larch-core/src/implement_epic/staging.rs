@@ -345,8 +345,15 @@ pub fn highest<'a>(texts: impl IntoIterator<Item = &'a str>) -> u32 {
 /// first, each under its author and time; the forge's system notes left out.
 #[must_use]
 pub fn issue_text(url: &str, title: &str, body: &str, comments: &[Comment]) -> String {
-    let mut text = format!("{url}\n\n# {title}\n\n{}\n", body.trim_end());
-    for comment in comments.iter().filter(|comment| !comment.system) {
+    let comments = comments_text(comments.iter());
+    format!("{url}\n\n# {title}\n\n{}\n{comments}", body.trim_end())
+}
+
+/// The `comments` of an issue as [`issue_text`] has them.
+#[must_use]
+pub fn comments_text<'a>(comments: impl Iterator<Item = &'a Comment>) -> String {
+    let mut text = String::new();
+    for comment in comments.filter(|comment| !comment.system) {
         let author = if comment.author.is_empty() {
             "an unnamed account"
         } else {

@@ -52,10 +52,24 @@ pub struct Child {
     rounds: Vec<Round>,
 }
 
+/// How the directory of a round begins; its number follows.
+const ROUND: &str = "review-";
+
 /// The directory of round `round` in `dir`, which holds a child's review.
 #[must_use]
 pub fn folder(dir: &Path, round: u8) -> PathBuf {
-    dir.join(format!("review-{round}"))
+    dir.join(format!("{ROUND}{round}"))
+}
+
+/// The directory of each round in `dir`.
+///
+/// # Errors
+/// They can't be read.
+pub fn folders(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let rounds = numbered(dir, ROUND, "")?;
+    Ok((rounds.iter())
+        .map(|round| dir.join(format!("{ROUND}{round}")))
+        .collect())
 }
 
 fn repairs_file(number: usize) -> String {
@@ -74,7 +88,7 @@ impl Child {
             first: first.clone(),
             rounds: Vec::new(),
         };
-        let mut begun = numbered(dir, "review-", "")?;
+        let mut begun = numbered(dir, ROUND, "")?;
         begun.sort_unstable();
         for (round, found) in (1..).zip(begun) {
             if usize::from(round) != found {

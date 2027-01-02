@@ -193,6 +193,13 @@ A retry in the same session is told why the form of its last answer was refused.
 The prompt gets the checker's own bounded words alone; text the fault quotes from
 the refused answer is replaced by `…`.
 
+The final review of an epic judges by the frozen texts of its issues, and a later
+comment can override what the text demands. So it is given only comments of
+accounts that the forge says can write to the issue's project
+(`authority::check_writers`), and none that larch wrote. Whether an author can
+write is read at each freeze. Where that can't be read, the evidence is missing
+and the snapshot is incomplete.
+
 Protocol 3 is inactive. Its answers and conversations are read back from comments
 under the same trust as protocol 2's round files: only the run's own accounts
 count, then the first readable comment of an answer and the conversation that goes

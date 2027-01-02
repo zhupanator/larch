@@ -1379,7 +1379,7 @@ After the list.
         let of = |it: LastRepair| Carried {
             id: ItemId::new("s1.q3").expect("an item"),
             step: None,
-            what: Handed::Repair(it),
+            what: Handed::Repair(Box::new(it)),
             demands: None,
         };
         assert!(!of(code.clone()).is_about_words());
@@ -1488,7 +1488,7 @@ After the list.
         };
         // What was left apart is settled: the record alone has it.
         // The repair's own evidence is a fact too.
-        let facts = Handed::Repair(left.repairs[0].clone()).facts();
+        let facts = Handed::Repair(Box::new(left.repairs[0].clone())).facts();
         assert!(facts.contains(&"test a test: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");

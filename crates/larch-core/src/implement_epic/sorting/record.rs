@@ -690,7 +690,7 @@ pub(crate) fn told_in_private<'a>(
     };
     said || (groups.iter())
         .filter(|group| group.claims.iter().any(|it| claims.contains(it)))
-        .any(|group| is_sensitive(&group.outcome))
+        .any(|group| group.outcome.private || is_sensitive(&group.outcome))
 }
 
 /// Whether `text`, what the `finders` said, is about security or may be. Then it

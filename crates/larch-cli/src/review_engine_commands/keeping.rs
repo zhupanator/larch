@@ -22,7 +22,7 @@ use crate::{
 use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
-        rounds::IdComment,
+        rounds::{IdComment, order_key},
         table::project_of,
     },
     review_engine::{
@@ -42,6 +42,7 @@ use larch_core::{
         verdict::Verdicts,
     },
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -62,7 +63,16 @@ pub const INPUTS: &str = "inputs.json";
 pub const DESCRIBED: &str = "descriptions.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
-const POSTED: &str = "posted.json";
+pub const POSTED: &str = "posted.json";
+/// Which comments are from before a repository of the run moved: a [`Cut`].
+pub const CUT: &str = "moved.json";
+
+/// The last comment from before, empty where there was none. `None` until the first post
+/// since the move looks for it.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Cut {
+    last: Option<String>,
+}
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
@@ -474,7 +484,9 @@ impl Keeper<'_> {
             Ok(left)
         };
         let (comments, account) = posts(forge, target).await?;
-        let there = restore(self.subject, self.unit, &comments, &[&account]);
+        self.moved(&comments)?;
+        let comments = self.counted(comments)?;
+        let there = self.restored(self.unit, &comments, &account)?;
         let due = left(&there)?;
         if !due.is_empty() {
             let mut bodies = bundle_comments(self.unit, &due)?;
@@ -527,7 +539,7 @@ impl Keeper<'_> {
                 body,
             }));
         }
-        let restored = restore(self.subject, self.unit, &comments, &[&account]);
+        let restored = self.restored(self.unit, &comments, &account)?;
         tell(
             target,
             restored.skipped.iter().filter(|it| !it.contains(HERE)),
@@ -573,9 +585,53 @@ impl Keeper<'_> {
         Ok(Ok(true))
     }
 
+    /// What `comments` of `account` have of the review `unit`.
+    fn restored(
+        &self,
+        unit: &Unit,
+        comments: &[IdComment],
+        account: &str,
+    ) -> Result<Restored, String> {
+        let counted = self.counted(comments.to_vec())?;
+        Ok(restore(self.subject, unit, &counted, &[account]))
+    }
+
+    /// Those of `comments` that count: all but what [`Self::moved`] noted.
+    fn counted(&self, mut comments: Vec<IdComment>) -> Result<Vec<IdComment>, String> {
+        if let Some(last) = self.cut()?.and_then(|cut| cut.last)
+            && !last.is_empty()
+        {
+            comments.retain(|it| order_key(0, &it.id) > order_key(0, &last));
+        }
+        Ok(comments)
+    }
+
+    fn cut(&self) -> Result<Option<Cut>, String> {
+        let file = self.answers().join(CUT);
+        let read = |text: String| {
+            serde_json::from_str(&text).map_err(|why| format!("{}: {why}", file.display()))
+        };
+        text(&file)?.map(read).transpose()
+    }
+
+    /// Note the last of `comments` as one from before a repository of the run moved, when
+    /// this is the first post since. The records here have the new name, and go there whole:
+    /// what they don't go on from is no other machine's.
+    fn moved(&self, comments: &[IdComment]) -> Result<(), String> {
+        if self.cut()?.is_none_or(|cut| cut.last.is_some()) {
+            return Ok(());
+        }
+        let last = comments.iter().max_by_key(|it| order_key(0, &it.id));
+        let cut = Cut {
+            last: Some(last.map_or_else(String::new, |it| it.id.clone())),
+        };
+        let text = serde_json::to_string(&cut).map_err(|error| error.to_string())?;
+        keep(&self.answers(), CUT, text.as_bytes())
+    }
+
     async fn read(&self, forge: &dyn RunForge, target: &str) -> Result<Restored, String> {
         let (comments, account) = posts(forge, target).await?;
-        Ok(restore(self.subject, self.unit, &comments, &[&account]))
+        self.restored(self.unit, &comments, &account)
     }
 
     #[cfg(test)]
@@ -595,8 +651,7 @@ impl Keeper<'_> {
     /// # Errors
     /// A file can't be read or written.
     fn take_over(&self, comments: &[IdComment], account: &str) -> Result<Vec<String>, String> {
-        let of = |unit: &Unit| restore(self.subject, unit, comments, &[account]);
-        let restored = of(self.unit);
+        let restored = self.restored(self.unit, comments, account)?;
         let mut lines = restored.skipped.clone();
         let records = self.records()?;
         for (name, record) in &restored.records {
@@ -621,7 +676,8 @@ impl Keeper<'_> {
             let mut conversation = conversation.clone();
             let mut there = BTreeMap::new();
             for call in conversation.calls.iter().filter(|call| call.answered()) {
-                let answer = of(&call.id.place.unit).text(&call.id);
+                let posted = self.restored(&call.id.place.unit, comments, account)?;
+                let answer = posted.text(&call.id);
                 let is_here = answer.is_some() || replied(&dir, &call.launched())?;
                 if is_here {
                     there.insert(call.id.clone(), answer);

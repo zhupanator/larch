@@ -709,9 +709,9 @@ mod review_engine_settling_tests {
     #[test]
     fn an_owner_contests_an_item_once_and_with_a_fact() {
         const FACT: &str = "src/a.rs:3 refuses an empty file before";
-        let round = Round::child(2);
+        let round = Round::child(3);
         assert!(round.contest(1, FACT).is_err(), "it isn't settled");
-        let words = format!("B001 | {SEVERE}\nB002 | {LEAVE}");
+        let words = format!("B001 | {SEVERE}\nB002 | {LEAVE}\nB003 | {SEVERE}");
         let before = round.done(&|_, _| says(&words));
         round.calls();
         for (number, fact, why) in [
@@ -738,16 +738,41 @@ mod review_engine_settling_tests {
         assert_eq!(round.calls(), both);
         assert_eq!(outcome(&held), &Outcome::Left);
         assert_eq!(held.settlement.items[0].said.len(), 4);
-        assert_eq!(held.settlement.counts, before.settlement.counts);
+        // The log has the contest, its calls and who gave way in it.
+        let line = held.line();
+        assert!(
+            line.contains("gave way: ") && line.contains(", 1 contested"),
+            "{line}"
+        );
+        assert_eq!(held.settlement.calls.len(), 2);
+        assert_ne!(line, before.line());
         assert_eq!(round.done(&nobody), held);
         let late = round
             .contest(1, "src/a.rs:2 refuses it")
             .expect_err("settled");
         assert!(late.contains("does it once"), "{late}");
 
+        // Another item may be contested after that, and gets an exchange of its own.
+        round.contest(3, FACT).expect("another item");
+        assert!(round.contest(2, FACT).is_err(), "nobody repairs that one");
+        let more = round.done(&|_, brief| {
+            assert!(!brief.contains("## B001"), "{brief}");
+            all(
+                "## B003",
+                "repair | moderate | stays | src/a.rs:3 comes too late",
+            )
+        });
+        assert_eq!(round.calls().len(), 2);
+        assert_eq!(more.settlement.calls.len(), 4);
+        assert_eq!(more.settlement.items[0], held.settlement.items[0]);
+        assert_eq!(more.settlement.items[1].said.len(), 4);
+        assert!(more.line().contains(", 2 contested"), "{}", more.line());
+        assert_eq!(round.done(&nobody), more);
+        let held = more;
+
         // The settlement that the contest gave is the answers' too.
         let path = round.dir().join("settlement-2.json");
-        let mut other: Settlement = held.settlement.clone();
+        let mut other: Settlement = held.settlement;
         other.items[0].outcome = before.settlement.items[0].outcome.clone();
         fs::write(path, write(&other).expect("written")).expect("altered");
         assert!(round.again().is_err());

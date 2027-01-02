@@ -290,6 +290,11 @@ pub mod child_review_tests {
         assert!(!has(&after, "request "), "{:?}", after.lines);
         assert_eq!(child.machine.panel.reads().len(), 2);
         assert_eq!(child.jobs.borrow().len(), 1);
+        let settled = || {
+            let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
+            log.matches("settled 0 claims").count()
+        };
+        assert_eq!(settled(), 1, "a round without a claim is a round too");
     }
 
     /// Acceptance 1, 3 and 4: a disputed finding is settled, repaired and checked by
@@ -394,6 +399,7 @@ pub mod child_review_tests {
                 log.contains("settled 1 claim (1 defect): 1 same verdict, 0 discussed"),
                 "{log}"
             );
+            assert!(log.contains(", 1 contested"), "{log}");
             let after = child.first();
             if is_left {
                 agreed(&after, 1);
@@ -2178,6 +2184,35 @@ pub mod child_review_tests {
         assert_eq!(issues(), before + 1);
         agreed(&child.first(), 1);
         assert_eq!(issues(), before + 1);
+    }
+
+    /// Contract 26: what the owner brings against an item counts too when the voices then
+    /// call it older: what is about security goes to no forge.
+    #[test]
+    fn a_contest_about_security_keeps_its_filing_here() {
+        for (fact, is_filed) in [
+            ("AGENTS.md:1 wants the second one lost", true),
+            ("AGENTS.md:1 lets an attacker steal the credential", false),
+        ] {
+            let (child, _) = Child::begun();
+            let asks = child.asked();
+            let answer = format!("## {ITEM}. contested: {fact}\n");
+            child.answers(&asks.id, &answer).expect("taken");
+            child.both_say(
+                "B001 | file | moderate | changed: AGENTS.md:1 is older | AGENTS.md:1 is older",
+            );
+            assert_eq!(child.job().code, 0);
+            let issues = || child.looped.world.forge.state().issues.len();
+            let before = issues();
+            let after = child.first();
+            agreed(&after, 1);
+            assert_eq!(
+                issues(),
+                before + usize::from(is_filed),
+                "{:?}",
+                after.lines
+            );
+        }
     }
 
     /// The session's answer to a step's filing that waits goes by the command that the

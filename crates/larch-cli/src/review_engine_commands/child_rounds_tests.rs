@@ -66,6 +66,7 @@ pub mod review_engine_child_rounds_tests {
     /// What both voices said at once.
     pub fn settled(side: Side) -> Outcome {
         Outcome {
+            private: false,
             side,
             said: ["child-generic", "child-peer"]
                 .map(|by| said(by, side, 0))
@@ -77,6 +78,7 @@ pub mod review_engine_child_rounds_tests {
     /// The settlement of `claims` with `items`.
     pub fn settlement(claims: &Inventory, items: Vec<Item>) -> Settlement {
         Settlement {
+            calls: Vec::new(),
             place: claims.place.clone(),
             claims: named(claims),
             verdicts: vec![RecordRef {

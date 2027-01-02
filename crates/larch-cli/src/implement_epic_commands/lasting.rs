@@ -85,6 +85,11 @@ pub(super) fn all_words(dir: &Path) -> Option<PathBuf> {
     Some(of_loop(dir)?.join(WORDS))
 }
 
+/// As [`steps`], of the loop in `dir`.
+pub(super) fn all_steps(dir: &Path) -> Option<PathBuf> {
+    Some(of_loop(dir)?.join(STEPS))
+}
+
 /// The folder with one for each step that [`keep`] has files of.
 pub(super) fn steps(run: &Run) -> Option<PathBuf> {
     Some(of(run)?.join(STEPS))
@@ -260,8 +265,18 @@ pub(super) fn relocate(dir: &Path, (from, to): (&Path, &Path)) -> Result<(), Str
     if from.exists() {
         own_folder(to.parent().unwrap_or(to))?;
         fs::rename(from, to).map_err(|error| failed(from, &error))?;
+        super::relocating::wrote()?;
     }
     write_atomic(&dir.join(LASTING), &format!("{}\n", to.display()))
+}
+
+/// Whether an earlier [`relocate`] broke off once the records were at `to`, and before the
+/// loop named that.
+///
+/// # Errors
+/// Nobody can tell whether one of them is there.
+pub(super) fn broke_off((from, to): (&Path, &Path)) -> Result<bool, String> {
+    Ok(!is_folder(from)? && is_folder(to)?)
 }
 
 /// As [`keep_moves`], for the place that the loop `dir` names.

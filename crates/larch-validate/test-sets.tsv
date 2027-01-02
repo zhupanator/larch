@@ -293,8 +293,6 @@ larch-cli/larch_cli	implement_epic_commands::scripted::tests::clones_made_at_the
 larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::a_move_met_by_any_read_of_a_landing_is_its_last_line	github	0.33 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::an_attempt_starts_and_a_result_is_recorded_one_at_a_time	github	0.49 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_child_that_a_person_closes_is_asked_about	github	a whole epic that is interrupted
-larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_round_that_an_earlier_build_held_goes_on_on_github	github	a whole epic that goes on from an older record
-larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_round_that_an_earlier_build_held_goes_on_on_gitlab	github	a whole epic that goes on from an older record
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_session_that_is_taken_over_while_it_looks_starts_nothing	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_stop_in_each_phase_is_gone_on_with	github	a whole epic that is interrupted
 larch-cli/larch_cli	implement_epic_commands::tests::broken_epic::broken_epic_tests::a_target_that_moves_and_a_full_epic_hold_nothing_up	github	a whole epic that is interrupted

@@ -87,6 +87,8 @@ pub enum Origin {
     /// The target branch alone.
     Target,
     Both,
+    /// Nobody can tell whether it is the change's own.
+    Unknown,
 }
 
 impl Origin {
@@ -95,6 +97,7 @@ impl Origin {
             Self::Own => "own",
             Self::Target => "target",
             Self::Both => "both",
+            Self::Unknown => "unknown",
         }
     }
 }

@@ -27,7 +27,7 @@ use crate::{
         driving::{Ledger, Out, Retries, counting, keep, text},
         keeping::DESCRIBED,
         repair_check::{self, since},
-        searching::{Ends, Searched, lines as ended, together},
+        searching::{Ends, Searched, lines as ended, nobody, together},
         settling::{self, Settled, Trees},
     },
 };
@@ -41,7 +41,7 @@ use larch_core::{
         checked::Dispute,
         claims::{Inventory, Sorting},
         confirmed::{Confirmed, Demands},
-        conversation::{ATTEMPTS, Launched, Missed, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         division::{Division, File, SINCE},
         evidence::Findings,
         left::{Gap, Gaps},
@@ -49,7 +49,7 @@ use larch_core::{
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
         repairs::{Repairs, asked},
-        rounds::{LAST_SEARCH, Next},
+        rounds::{LAST_SEARCH, Next, Round as Records},
         searching::{collect, collect_late, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
@@ -200,6 +200,9 @@ impl Round<'_> {
             }
             let child = Child::load(&self.dir, &self.place)?;
             let outside = self.outside(&child)?;
+            if hands.works {
+                self.log_settled(&child)?;
+            }
             let went = match child.history(|it| it.next(&outside))? {
                 Next::Search => self.searched(inputs, hands, said)?,
                 Next::Check { round } => self.checked(&child, inputs, round, (hands, said))?,
@@ -470,7 +473,7 @@ impl Round<'_> {
         let mut review = self.texts(child, inputs, (round - 1, round))?;
         add_rules(&mut review, inputs, &changes)?;
         let before: Vec<Inventory> = (child.rounds()[..usize::from(round) - 1].iter())
-            .filter_map(|it| it.claims.clone())
+            .filter_map(Records::as_settled)
             .collect();
         let descriptions = self.described(inputs, round, true)?;
         let mut note: String = descriptions.iter().map(|(_, text)| text.as_str()).collect();
@@ -489,6 +492,9 @@ impl Round<'_> {
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
         let demands = demands_at(self.run, self.step, &repairs.revisions);
+        if let Some(demands) = demands.as_ref().filter(|_| hands.works) {
+            confirming::keep_demands(&self.dir, &self.at(round), demands)?;
+        }
         let with = Cover {
             dir: &dir,
             panel: &self.panel,
@@ -638,6 +644,20 @@ impl Round<'_> {
         then(&material, &|name| trees.lines(name))
     }
 
+    /// Log how each settled round was settled, once: also one without a claim, and one
+    /// after which the command was stopped.
+    fn log_settled(&self, child: &Child) -> Result<(), String> {
+        for round in child.rounds() {
+            let claims = round.claims.as_ref();
+            let Some(claims) = claims.filter(|it| it.sorting != Sorting::Pending) else {
+                continue;
+            };
+            let line = settling::line(claims, round.settlement.as_ref());
+            log_once(self.run, self.step, &format!("{}: {line}", claims.place))?;
+        }
+        Ok(())
+    }
+
     /// Have the claims of round `round` settled, what the owner contests included. Its
     /// owner has no voice in it.
     fn settled(
@@ -684,9 +704,7 @@ impl Round<'_> {
         Ok(Some(match ended {
             Settled::Done(held) => {
                 if hands.works {
-                    let line = format!("{}: {}", held.settlement.place, held.line());
-                    log_once(self.run, self.step, &line)?;
-                    said.push(line);
+                    said.push(format!("{}: {}", held.settlement.place, held.line()));
                 }
                 return Ok(None);
             }
@@ -814,14 +832,6 @@ fn found_by(found: Searched) -> Result<(Vec<Findings>, Vec<Gap>), Stand> {
         Searched::SignedOut(who) => Stand::SignedOut(who),
         Searched::Uncertain(open) => Stand::Uncertain(open),
     })
-}
-
-/// Why nobody of `missed` answered.
-fn nobody(missed: &[Missed]) -> String {
-    let each = missed
-        .iter()
-        .map(|it| format!("{}: {}", it.call.reviewer, it.why));
-    each.collect::<Vec<_>>().join("; ")
 }
 
 /// The answer, or where its lack leaves the review.

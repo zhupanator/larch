@@ -179,6 +179,9 @@ pub(super) fn add_refused(path: &Path, iid: u64) -> std::io::Result<()> {
         .and_then(|mut file| file.write_all(format!("!{iid}\n").as_bytes()))
 }
 
+/// Why the auto-merge of another MR of the landing's step isn't set again.
+const OWN_LANDING: &str = "its step's landing merges it";
+
 /// One lift under way: the lock is held and the state file written.
 struct Lifting<'r, 'a> {
     run: &'r LiftRun<'a>,
@@ -196,6 +199,9 @@ struct Lifting<'r, 'a> {
     /// The recorded settings that this lift is not known to have changed. A
     /// restore of an earlier lift can't tell, and has none here.
     untouched: Vec<String>,
+    /// The other MRs of the landing's own step, whose auto-merge isn't set again: the
+    /// landing merges each itself, and a hold that came meanwhile would stop nothing.
+    own: Vec<u64>,
 }
 
 impl Lifting<'_, '_> {
@@ -247,7 +253,11 @@ impl Lifting<'_, '_> {
         if (self.run.signalled)() {
             return Err(INTERRUPTED.to_owned());
         }
-        self.state.paused.push(paused_record(&read));
+        let is_own = self.own.contains(&iid);
+        let mut record = paused_record(&read);
+        // On record before its cancel, so that no later restore sets it either.
+        record.outcome = is_own.then_some(Outcome::NotSetAgain);
+        self.state.paused.push(record);
         let written = self.save().and_then(|()| disk::read_state(&self.path));
         if !written.is_ok_and(|back| back.paused.iter().any(|paused| paused.iid == iid)) {
             self.state.paused.retain(|paused| paused.iid != iid);
@@ -281,8 +291,17 @@ impl Lifting<'_, '_> {
             },
         };
         if kept {
+            let then = if is_own {
+                self.lines.push(ReportLine::AutoMergeNotSetAgain {
+                    iid,
+                    why: OWN_LANDING.to_owned(),
+                });
+                "It isn't set again: larch merges this MR itself, in the same landing."
+            } else {
+                "It will be set again."
+            };
             let body = format!(
-                "larch paused this MR's auto-merge for an approval lift on !{}. It will be set again.\n",
+                "larch paused this MR's auto-merge for an approval lift on !{}. {then}\n",
                 self.iid
             );
             self.note(iid, &body).await;
@@ -874,6 +893,7 @@ async fn start<'r, 'a>(
         lines: Vec::new(),
         merged_window: Vec::new(),
         untouched: Vec::new(),
+        own: Vec::new(),
     })
 }
 
@@ -910,6 +930,12 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
         Ok(lifting) => lifting,
         Err(why) => return LiftReport::none(why),
     };
+    let project = split_change(pr).map(|(project, _)| project);
+    let own = request.own.iter().filter_map(|own| split_change(own));
+    lifting.own = own
+        .filter(|(of, _)| Some(*of) == project)
+        .map(|(_, iid)| iid)
+        .collect();
     if let Err(why) = (request.still_authorized)().await {
         lifting.state.restored = true;
         let _ = lifting.save();
@@ -1050,6 +1076,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         lines: Vec::new(),
         merged_window: Vec::new(),
         untouched: Vec::new(),
+        own: Vec::new(),
     };
     let left = lifting.restore().await;
     // Also those that an earlier try settled so, and never told.

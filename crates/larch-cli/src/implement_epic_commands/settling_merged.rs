@@ -28,6 +28,7 @@ use larch_core::implement_epic::{
     ops::{Op, RunLists, add, apply, remove, settled_effect},
     owed_check, protocol,
     reviewed::{LastReading, Verdict},
+    sync::SIGNATURE,
     table::{StateTable, Step, StepKind, StepState, WaitingRow, project_of},
     timeline::is_full_sha,
     unreviewed::{self, Facts, Merge},
@@ -455,7 +456,7 @@ async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<Stri
     lines.extend(rest_asked(run, name)?);
     let effect = settled_effect(&table, name);
     if let Some((issue, status)) = effect.child {
-        let text = format!("{} (/implement-epic)", unreviewed::lines(step).join("\n"));
+        let text = format!("{} {SIGNATURE}", unreviewed::lines(step).join("\n"));
         post_comment_once(forge, &issue, &text).await?;
         lines.push(write_status(forge, &issue, status).await);
     }

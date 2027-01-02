@@ -143,6 +143,15 @@ pub enum Next {
     Agree { round: u8 },
 }
 
+impl Round {
+    /// Its claims with the outcome that counts after a contest, for a reader.
+    #[must_use]
+    pub fn as_settled(&self) -> Option<Inventory> {
+        let claims = self.claims.as_ref()?;
+        Some(claims.as_settled(self.settlement.as_ref()))
+    }
+}
+
 /// Whether `call` is the frontier reviewer's, or one of a stand-in that says
 /// whom it stands for. By itself a substitute has no part in the review.
 pub(super) fn is_frontier(call: &CallId) -> bool {
@@ -500,10 +509,11 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     if claims.sorting == Sorting::Pending {
         return Ok(Some(Next::Settle { round }));
     }
-    let open = match &of.settlement {
-        None => !claims.claims.is_empty(),
-        Some(settlement) => of.contest.is_some() != settlement.contest.is_some(),
-    };
+    let contest = of.contest.as_ref().map(name).transpose()?;
+    let open = of
+        .settlement
+        .as_ref()
+        .map_or_else(|| !claims.claims.is_empty(), |it| contest != it.contest);
     if open {
         return Ok(Some(Next::Settle { round }));
     }

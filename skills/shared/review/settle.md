@@ -40,7 +40,7 @@ Test the fact in the code. Change your verdict where it is right and decides, an
 
 ## Beside the checked repairs
 
-A claim that is said to lie beside the repairs that were checked is repaired only when the code shows a severe effect. Anything smaller is `leave`.
+A claim that is said to lie beside the repairs that were checked is repaired only when the code shows a severe effect. For such a claim, and for no other, the effect is also `severe` when {{grounds}}. Anything smaller is `leave`.
 
 ## What nobody could examine
 

@@ -157,12 +157,20 @@ impl Judged {
     }
 }
 
-/// The sources that a map has to account for, each its name, title and text. An
-/// earlier child's was accounted for in its cycle.
-fn sources(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &str, &str)> {
+/// The sources that a map has to account for, each its name, title and text, and each
+/// comment of one as `<source>:comment:<n>`. What an earlier cycle read was accounted for
+/// there.
+fn sources(snapshot: &Snapshot) -> impl Iterator<Item = (String, &str, &str)> {
     let sources = snapshot.gathered.sources.iter();
-    let sources = sources.filter(|it| it.role != Role::Earlier);
-    sources.map(|it| (it.reference.as_str(), it.title.as_str(), it.body.as_str()))
+    let sources = sources.filter(|it| it.role != Role::Earlier && !it.is_settled);
+    sources.flat_map(|it| {
+        let comments = (1..).zip(&it.comments).map(|(number, one)| {
+            let name = format!("{}:comment:{number}", it.reference);
+            (name, "", one.body.as_str())
+        });
+        let text = (it.reference.clone(), it.title.as_str(), it.body.as_str());
+        std::iter::once(text).chain(comments)
+    })
 }
 
 /// All that the ledger of `snapshot`, whose id is `id`, has to account for.
@@ -816,7 +824,9 @@ fn requirements(
         let demands: Vec<Demand> = criteria.clone().map(|it| snapshot.demand(it)).collect();
         let is_own = |child: &str| {
             let mut sources = sources.iter().filter_map(|it| it.strip_prefix(child));
-            let demands = sources.any(|it| it == ":title" || it.starts_with(":body:"));
+            let demands = sources.any(|it| {
+                it == ":title" || it.starts_with(":body:") || it.starts_with(":comment:")
+            });
             let mut own = gathered.changes.iter().filter(|it| it.child == child);
             demands || own.any(|it| it.paths.iter().any(|it| evidence.contains(&it.path)))
         };

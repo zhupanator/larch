@@ -517,6 +517,35 @@ fn unread(answer: MergeResult, unrevised: bool) -> MergeResult {
 /// taken.
 pub const SENT_SECONDS: i64 = 1800;
 
+/// How a merge was sent, and what is known of it since.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SentAs {
+    /// The merge itself.
+    Merge,
+    /// To the merge queue.
+    Queue,
+    /// The queue has taken it: until it is known to be out, it can still merge.
+    Queued,
+}
+
+impl SentAs {
+    const ALL: [Self; 3] = [Self::Merge, Self::Queue, Self::Queued];
+
+    /// Its word in the file.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Queue => "queue",
+            Self::Queued => "queued",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_to_queue(self) -> bool {
+        matches!(self, Self::Queue | Self::Queued)
+    }
+}
+
 /// A merge as a landing sent it, kept in the step's directory from just
 /// before the call until its outcome is known.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -525,7 +554,7 @@ pub struct SentMerge {
     /// The head the merge named, and the head the step's review agreed to.
     pub head: String,
     pub agreed: String,
-    pub queue: bool,
+    pub how: SentAs,
     /// Unix seconds.
     pub at: i64,
 }
@@ -534,24 +563,27 @@ impl SentMerge {
     /// The file's one line.
     #[must_use]
     pub fn line(&self) -> String {
-        let kind = if self.queue { "queue" } else { "merge" };
         format!(
-            "{}\t{}\t{}\t{kind}\t{}\n",
-            self.pr, self.head, self.agreed, self.at
+            "{}\t{}\t{}\t{}\t{}\n",
+            self.pr,
+            self.head,
+            self.agreed,
+            self.how.word(),
+            self.at
         )
     }
 
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
-        let [pr, head, agreed, kind @ ("merge" | "queue"), at] = fields[..] else {
+        let [pr, head, agreed, how, at] = fields[..] else {
             return None;
         };
         Some(Self {
             pr: pr.to_owned(),
             head: head.to_owned(),
             agreed: agreed.to_owned(),
-            queue: kind == "queue",
+            how: (SentAs::ALL.into_iter()).find(|it| it.word() == how)?,
             at: at.parse().ok()?,
         })
     }

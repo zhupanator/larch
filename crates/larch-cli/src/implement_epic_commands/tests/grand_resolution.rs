@@ -32,7 +32,7 @@ mod grand_resolution_tests {
         implement_epic::{
             advance::{HEADINGS, TRANSFER_FILE, Transfer},
             already_done,
-            epic_snapshot::{Pinned, Snapshot},
+            epic_snapshot::{Pinned, Snapshot, map::Judged},
             forge::{ChangeState, Failure, FailureKind, ForgeKind},
             going_on::{Condition, Harm, LateChecked, Verified, late_place},
             grand_review::{Finding, Findings, New, operation},
@@ -251,6 +251,7 @@ mod grand_resolution_tests {
             let of = || RecordRef::of(&claims, &write(&claims).expect("text"));
             let parts = plan((&claims, of()), &nothing, Vec::new()).expect("a plan");
             let settled = Settlement {
+                calls: Vec::new(),
                 place: place.clone(),
                 claims: of(),
                 verdicts: Vec::new(),
@@ -469,7 +470,9 @@ mod grand_resolution_tests {
                 }
             }
             if options.iter().any(|it| it == "document") {
-                let criterion = after("# The exit criteria\n").split('`').nth(1);
+                let criteria = after("# The exit criteria\n");
+                assert!(criteria.contains(DECIDED), "{criteria}");
+                let criterion = criteria.split('`').nth(1);
                 let _ = writeln!(
                     text,
                     "## document\nremains: it stops\nunmet: {}",
@@ -754,6 +757,12 @@ mod grand_resolution_tests {
         fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
         fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
         let judged = own(&judged(&snapshot, &id, Status::Satisfied));
+        // The driver put into the map what a later comment on the epic decided.
+        let mut judged: Judged = serde_json::from_str(&judged).expect("answers");
+        let mut all = judged.ledger.obligations.iter_mut();
+        let exit = all.find(|it| it.id.ends_with("exit-1")).expect("the exit");
+        exit.requirement.push_str(DECIDED);
+        let judged = serde_json::to_string(&judged).expect("answers");
         let map = judged_map(&judged, &snapshot, &id, &trees).expect("a map");
         fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
         let again: Snapshot = {
@@ -765,6 +774,8 @@ mod grand_resolution_tests {
     }
 
     const LOST: &str = "a page is lost";
+    /// What stands in the map of a criterion, and not in the epic's text.
+    const DECIDED: &str = " It was decided since: at once.";
 
     /// Acceptance 1 of #9568, with the inventory frozen once.
     #[test]
@@ -1360,6 +1371,8 @@ mod grand_resolution_tests {
             let file = epic_snapshot::folder(run).join(own).join(OWING);
             let text = fs::read_to_string(file).expect("what it reads");
             let owing: Owing = read("it", &text).expect("a record");
+            let due = owing.repairs().expect("what is due").due;
+            assert!(due.iter().any(|it| it.required.ends_with(DECIDED)));
             let note = owing.note();
             assert!(note.contains("\n> it is still lost\n"), "{note}");
             assert!(note.contains("\n> The page comes.\n"), "{note}");
@@ -1442,6 +1455,31 @@ mod grand_resolution_tests {
             play.answer();
         }
         play.steps().remove(0).1
+    }
+
+    /// What a child left of its issue is a part of the remedy: nobody checks it, or goes on
+    /// to the next choice, before all of it landed.
+    #[test]
+    fn a_remedy_waits_for_what_its_child_left() {
+        let play = Play::new(ForgeKind::GitHub, Script::new());
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        let mut rest = Step::new("rest", StepKind::Issue, step.issue.as_deref());
+        rest.state = StepState::Todo;
+        table.steps.push(rest);
+        run.save_table(&table).expect("table");
+        assert!(!play.has_work());
+        play.job().expect("grand-resolve");
+        assert!(!play.answer(), "nobody is asked");
+        let rest = play.pr(n.app, 102);
+        play.set("rest", StepState::Done, std::slice::from_ref(&rest));
+        play.play();
+        assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        assert!(play.series("h1").operations[0].prs.contains(&rest));
     }
 
     /// Whoever dropped the child: no PR of it lands later, and what landed is checked.
@@ -1793,6 +1831,40 @@ none
             let told = play.told("h1");
             assert!(told.iter().any(|it| it.means == Means::Private), "{told:?}");
         }
+    }
+
+    /// What holds the rest of a note's issue ends with it when the harm becomes private.
+    #[test]
+    fn the_rest_of_a_note_that_became_private_ends_too() {
+        let mut script = Script::new();
+        script.wants = Box::new(|_, _| "");
+        let play = Play::new(ForgeKind::GitHub, script);
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        table
+            .steps
+            .push(Step::new("rest", StepKind::Issue, step.issue.as_deref()));
+        run.save_table(&table).expect("table");
+        let pr = play.pr(n.app, 102);
+        let forge = &play.epic.world.forge;
+        forge.add_change(&pr, "docs", HEAD);
+        play.set("rest", StepState::Agreed, std::slice::from_ref(&pr));
+        play.found("late-1-R1-B001", &[n.app], LOST);
+        let own = epic_snapshot::folder(run).join("@closing.late-2/outcome.json");
+        let text = fs::read_to_string(&own).expect("text");
+        let mut done: LateChecked = read("outcome.json", &text).expect("a check");
+        done.harms[0].private = true;
+        fs::write(own, write(&done).expect("text")).expect("outcome");
+        for _ in 0..2 {
+            play.job().expect("grand-resolve");
+        }
+        assert_eq!(forge.state().changes[&pr].state, ChangeState::Closed);
+        let table = run.table().expect("table");
+        assert_eq!(table.get("rest").expect("step").state, StepState::Dropped);
     }
 
     /// One project's part is private and stays as it was written, while another child

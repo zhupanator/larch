@@ -222,6 +222,7 @@ mod review_engine_tests {
 
     fn settlement() -> Settlement {
         Settlement {
+            calls: Vec::new(),
             place: place(1),
             claims: reference(&inventory()),
             verdicts: vec![reference(&verdicts())],

@@ -938,7 +938,7 @@ mod review_engine_repair_check_tests {
         let diff = runtime.block_on(clone.diff(&"a".repeat(40), &"b".repeat(40), &paths, false));
         let diff = String::from_utf8(diff.expect("the diff")).expect("text");
         assert!(diff.lines().eq(paths.iter().map(String::as_str)));
-        let calls = calls.lock().expect("calls");
+        let calls = calls.lock().expect("calls").clone();
         assert!(
             calls.len() > 1 && calls.iter().all(|it| *it <= 128 * 1024),
             "{calls:?}"

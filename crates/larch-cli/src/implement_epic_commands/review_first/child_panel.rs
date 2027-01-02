@@ -43,6 +43,7 @@ use crate::{
     },
     review_engine_commands::{
         child_rounds::Child,
+        confirming::keep_demands,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
@@ -66,7 +67,7 @@ use larch_core::{
         division::WHOLE,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
-        rounds::ROUNDS,
+        rounds::{ROUNDS, Round as Records},
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -95,6 +96,8 @@ const POST_SECONDS: u64 = 5;
 
 /// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
 const WHOLE_REVIEW: &str = "review.json";
+/// How the line begins that says why the review can't go on.
+pub(in super::super) const BLOCKED: &str = "blocked ";
 
 /// How a call begins, ends and is made: [`Ledger::admit`], [`Ledger::leave`]
 /// and the launch.
@@ -292,7 +295,7 @@ pub fn look(
         }
         Stand::Asks => 0,
         Stand::Blocked(why) => {
-            lines.push(format!("blocked {}", one_line(why)));
+            lines.push(format!("{BLOCKED}{}", one_line(why)));
             REFUSED_EXIT
         }
         Stand::Agreed(number) => match round.ended(&inputs, *number) {
@@ -301,7 +304,7 @@ pub fn look(
                 0
             }
             Err(why) => {
-                lines.push(format!("blocked {}", one_line(&why)));
+                lines.push(format!("{BLOCKED}{}", one_line(&why)));
                 let outcome = Outcome::with_code(lines, REFUSED_EXIT);
                 return Ok(Looked::over(outcome, Stand::Blocked(why)));
             }
@@ -550,7 +553,7 @@ impl<'a> Round<'a> {
         let checks: Vec<_> = (rounds.iter())
             .filter_map(|it| it.verdicts().cloned())
             .collect();
-        let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
+        let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
         let line = figures(&repairs, &checks, &judged)?.line();
         if let Some(line) = line {
             note_once(self.run, self.step, &line)?;
@@ -808,6 +811,9 @@ impl<'a> Round<'a> {
         let demands = demands
             .flatten()
             .filter(|_| place.round == 1 && of.division.parts.is_empty());
+        if let Some(demands) = &demands {
+            keep_demands(&self.dir, place, demands)?;
+        }
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;

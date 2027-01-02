@@ -6,13 +6,14 @@ use super::{
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
+use larch_adapters::GixRepository;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision as GitRevision,
     implement_epic::staging::listed_paths,
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        confirmed::{Demands, split},
+        confirmed::{Demands, own},
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
@@ -20,7 +21,10 @@ use larch_core::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// What is to be checked, by whom and where.
 pub struct Asked<'a> {
@@ -105,11 +109,8 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                // Only who was asked for more can have added it.
-                let own = asked.demands.and_then(|_| split(&reply.answer));
-                let own = own.map(|(own, _)| own);
-                let own = own.as_ref().unwrap_or(&reply.answer);
-                let checked = read_answer(&reply.of.call, repairs, &revisions, own)?;
+                let own = own(asked.demands, &reply.answer);
+                let checked = read_answer(&reply.of.call, repairs, &revisions, &own)?;
                 let dispute = asked.dispute.cloned();
                 Ok(Checked { dispute, ..checked })
             },
@@ -150,9 +151,94 @@ pub async fn since(
     if heads.last() != Some(&now.head) {
         heads.push(now.head.clone());
     }
-    let (pushes, goes_on) = history(clone, (reviewed, now), &heads)?;
-    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
+    let own = |head: &Commit| vec![(now.base.clone(), head.clone())];
+    let history = history(clone, (reviewed, now), &heads, (own, Origin::Target))?;
     let files = moved_files(clone, (reviewed, now)).await?;
+    let [base, from, to] = [&now.base, &reviewed.head, &now.head].map(Commit::as_str);
+    let resolutions = clone.resolutions(base, from, to).await?;
+    apart(clone, (reviewed, now), history, (files, resolutions)).await
+}
+
+/// What an epic landed in a target branch since it was read last.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Ours {
+    /// The commit before each landing, and its last.
+    pub ranges: Vec<(Commit, Commit)>,
+    /// Whether the rest is other people's. Otherwise nobody can tell whose it is.
+    pub is_all: bool,
+}
+
+/// What changed in a target branch since it was read last, and whose it is.
+///
+/// # Errors
+/// As [`since`].
+pub async fn since_landed(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    ours: &Ours,
+) -> Result<PrChange, String> {
+    let rest = if ours.is_all {
+        Origin::Target
+    } else {
+        Origin::Unknown
+    };
+    let mut landed = ours.ranges.clone();
+    let repository = clone.repository()?;
+    let mut place = BTreeMap::new();
+    for (_, last) in &landed {
+        let mut before = 0;
+        for (_, other) in &landed {
+            before += usize::from(
+                repository
+                    .is_ancestor(&id(&repository, other)?, &id(&repository, last)?)
+                    .map_err(|error| format!("cannot compare the commits: {error}"))?,
+            );
+        }
+        place.insert(last.clone(), before);
+    }
+    landed.sort_by_key(|(_, last)| place.get(last).copied());
+    let (mut own, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+    let mut resolutions = String::new();
+    let mut from = &reviewed.head;
+    for (before, last) in &landed {
+        theirs.extend(changed(clone, from.as_str(), before.as_str()).await?);
+        own.extend(changed(clone, before.as_str(), last.as_str()).await?);
+        if ours.is_all {
+            let [before, last] = [before, last].map(Commit::as_str);
+            resolutions.push_str(&clone.resolutions(before, before, last).await?);
+        }
+        from = last;
+    }
+    theirs.extend(changed(clone, from.as_str(), now.head.as_str()).await?);
+    if !ours.is_all {
+        let [base, from, to] = [&now.base, &reviewed.head, &now.head].map(Commit::as_str);
+        resolutions = clone.resolutions(base, from, to).await?;
+    }
+    let heads = std::slice::from_ref(&now.head);
+    let ranges = |_: &Commit| landed.clone();
+    let history = history(clone, (reviewed, now), heads, (ranges, rest))?;
+    let files = changed(clone, reviewed.head.as_str(), now.head.as_str()).await?;
+    let files = files.into_iter().map(|path| {
+        let origin = match (own.contains(&path), theirs.contains(&path)) {
+            (true, true) => Origin::Both,
+            (true, false) => Origin::Own,
+            (false, _) => rest,
+        };
+        (origin, path)
+    });
+    let files = files.collect();
+    apart(clone, (reviewed, now), history, (files, resolutions)).await
+}
+
+/// The patches of `files` by whose they are, with the `pushes` and whether the history
+/// goes on, and what its `resolutions` are.
+async fn apart(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    (pushes, goes_on): (Vec<Push>, bool),
+    (files, resolutions): (Vec<(Origin, String)>, String),
+) -> Result<PrChange, String> {
+    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
     let of = |is_target: bool| -> Vec<String> {
         let own = (files.iter()).filter(|(origin, _)| (*origin == Origin::Target) == is_target);
         own.map(|(_, path)| format!(":(top,literal){path}"))
@@ -177,7 +263,7 @@ pub async fn since(
         files,
         own,
         target,
-        resolutions: clone.resolutions(now.base.as_str(), from, to).await?,
+        resolutions,
     })
 }
 
@@ -249,19 +335,23 @@ async fn changed(
         .collect()
 }
 
+fn id(repository: &GixRepository, commit: &Commit) -> Result<ObjectId, String> {
+    repository
+        .resolve_revision(&GitRevision::new(commit.as_str()))
+        .map_err(|error| format!("cannot read {commit} in the clone: {error}"))
+}
+
 /// Each push with the commits it added, and whether the reviewed commit is
-/// still below the last.
+/// still below the last. `ours` gives the ranges of the change's own commits below a
+/// head, and what the other commits are.
 fn history(
     clone: &ReviewClone<'_>,
     (reviewed, now): (&Revision, &Revision),
     heads: &[Commit],
+    (ours, rest): (impl Fn(&Commit) -> Vec<(Commit, Commit)>, Origin),
 ) -> Result<(Vec<Push>, bool), String> {
     let repository = clone.repository()?;
-    let id = |commit: &Commit| -> Result<ObjectId, String> {
-        repository
-            .resolve_revision(&GitRevision::new(commit.as_str()))
-            .map_err(|error| format!("cannot read {commit} in the clone: {error}"))
-    };
+    let id = |commit: &Commit| id(&repository, commit);
     let past = |from: &Commit, to: &Commit| {
         repository
             .walk_commits_range(&id(from)?, &id(to)?, usize::MAX)
@@ -270,16 +360,17 @@ fn history(
     let mut pushes = Vec::new();
     let mut from = &reviewed.head;
     for head in heads {
-        let own: BTreeSet<String> = (past(&now.base, head)?.iter())
-            .map(|commit| commit.id.to_hex())
-            .collect();
+        let mut own = BTreeSet::new();
+        for (from, to) in ours(head) {
+            own.extend(past(&from, &to)?.iter().map(|commit| commit.id.to_hex()));
+        }
         let commits = (past(from, head)?.iter().rev())
             .map(|commit| {
                 let name = commit.id.to_hex();
                 let origin = if own.contains(&name) {
                     Origin::Own
                 } else {
-                    Origin::Target
+                    rest
                 };
                 let subject = String::from_utf8_lossy(&commit.subject).trim().to_owned();
                 Ok((origin, Commit::new(&name)?, subject))

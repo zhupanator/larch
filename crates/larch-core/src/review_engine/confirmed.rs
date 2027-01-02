@@ -115,6 +115,14 @@ pub struct Opinion {
     pub why: String,
 }
 
+/// What `answer` says without the part that [`Demands::join`] asked for, if it did: who
+/// wasn't asked for more can't have added it.
+#[must_use]
+pub fn own(demands: Option<&Demands>, answer: &str) -> String {
+    let parted = demands.and_then(|_| split(answer));
+    parted.map_or_else(|| answer.to_owned(), |(own, _)| own)
+}
+
 /// Part the `answer` of a call that was asked for more by [`Demands::join`]: its own, and
 /// the one about the demanded checks, which has the same heads. `None` where it has none.
 #[must_use]
@@ -224,8 +232,15 @@ impl Demands {
     /// # Errors
     /// It can't be written.
     pub fn digest(&self) -> Result<Digest, String> {
-        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
-        Ok(Digest::of(&text))
+        Ok(Digest::of(&self.text()?))
+    }
+
+    /// The text that [`Self::digest`] is of.
+    ///
+    /// # Errors
+    /// They can't be written.
+    pub fn text(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|error| error.to_string())
     }
 
     /// The files of a call launched as `launch`, without secrets. `refused` says why

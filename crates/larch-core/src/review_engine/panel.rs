@@ -206,10 +206,7 @@ impl Role {
     }
 
     fn specialty_name(&self) -> &'static str {
-        match self.specialty {
-            Some(specialty) => specialty.as_str(),
-            None => "generic",
-        }
+        self.specialty.map_or("generic", Specialty::as_str)
     }
 
     fn rights_text(&self) -> String {

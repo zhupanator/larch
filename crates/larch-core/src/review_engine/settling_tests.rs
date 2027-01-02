@@ -2,17 +2,19 @@
 mod review_engine_settling_tests {
     use super::super::{
         call::{CallId, Duty},
+        checked::ultra_serious,
         claims::{Group, Inventory, Outcome, Proposal, Sorting},
         record::{RecordRef, write},
         settled::{Contest, Contested, Said, Settled, Settlement},
         settling::{
-            Ask, Done, Given, Ground, Material, Next, PART, Plan, Question, Table, places, plan,
-            smaller_beside,
+            Ask, Done, Earlier, Given, Ground, Material, Next, PART, Plan, Question, Table, places,
+            plan, smaller_beside,
         },
         subject::{
-            Assignment, ClaimId, Commit, Digest, FindingRef, Party, Place, Revision, Severity, Unit,
+            Assignment, ClaimId, Commit, Digest, FindingRef, ItemId, Party, Place, Revision,
+            Severity, Unit,
         },
-        verdict::{CONTEST, Form, Grade, Lines, Side, Verdict, Verdicts, read_answer},
+        verdict::{Back, CONTEST, Form, Grade, Lines, Side, Verdict, Verdicts, read_answer},
     };
     use crate::implement_epic::{
         panel_answer::{CLOSE, OPEN},
@@ -327,6 +329,13 @@ mod review_engine_settling_tests {
             last.len() == 2 && item.said.len() == 6,
             "all of it is on record"
         );
+        // One that calls it older doesn't give up that it is severe.
+        let older = "file | severe | stays | src/f001.rs:1 is older";
+        let first = "file | severe | src/f001.rs:1 is older";
+        let words = [[first, LEAVE], [older, STILL_LEFT], [older, STILL_LEFT]];
+        let played = course(&place(), &words);
+        let item = &done(&played).items[0];
+        assert!(matches!(item.outcome, Settled::Repair { .. }));
         // Without a place in the work, severe alone starts no repair.
         let severe_leave = "leave | severe | stays | src/a.rs:3 comes first";
         let left = course(
@@ -351,7 +360,13 @@ mod review_engine_settling_tests {
                 course(&place(), &[words])
             };
             let severe = "leave | severe | src/a.rs:3 comes first";
-            for (word, repaired) in [(REPAIR, true), (severe, true), (LEAVE, false)] {
+            let older = "file | severe | src/a.rs:3 is older";
+            for (word, repaired) in [
+                (REPAIR, true),
+                (severe, true),
+                (older, true),
+                (LEAVE, false),
+            ] {
                 let played = alone(word);
                 let done = done(&played);
                 assert_eq!(played.asked.len(), 2);
@@ -370,6 +385,15 @@ mod review_engine_settling_tests {
             let later = course(&place(), &[[REPAIR, LEAVE], words]);
             let side = done(&later).groups[0].outcome.side;
             assert_eq!(side == Side::Repair, silent == 1);
+            // What the silent one called severe with its last word still stands.
+            let mut first = [LEAVE; 2];
+            first[silent] = SEVERE;
+            let mut words = [STILL_LEFT; 2];
+            words[silent] = "-";
+            let later = course(&place(), &[first, words]);
+            let item = &done(&later).items[0];
+            assert!(matches!(item.outcome, Settled::Repair { .. }));
+            assert!(item.apart.as_ref().is_some_and(|it| it.contains("severe")));
         }
         assert!(
             course(&place(), &[["-", "-"]]).end.is_err(),
@@ -526,7 +550,7 @@ mod review_engine_settling_tests {
                     .split(' ')
                     .filter(|it| !it.is_empty());
                 let same = same.map(|it| {
-                    let (one, other) = it.split_once('=').expect("a pair");
+                    let (one, other) = it.split_once('~').expect("a pair");
                     format!("B00{one} | SAME | B00{other} | one cause\n")
                 });
                 Some(words.chain(same).collect())
@@ -542,10 +566,113 @@ mod review_engine_settling_tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(groups(["2=1", "2=1"]), ["B001+B002", "B003", "B004"]);
-        assert_eq!(groups(["2=1", ""]), ["B001", "B002", "B003", "B004"]);
-        assert_eq!(groups(["2=1 3=2", "3=1 2=3"]), ["B001+B002+B003", "B004"]);
-        assert_eq!(groups(["2=1 3=2", "3=1"]), ["B001+B003", "B002", "B004"]);
+        assert_eq!(groups(["2~1", "2~1"]), ["B001+B002", "B003", "B004"]);
+        assert_eq!(groups(["2~1", ""]), ["B001", "B002", "B003", "B004"]);
+        assert_eq!(groups(["2~1 3~2", "3~1 2~3"]), ["B001+B002+B003", "B004"]);
+        assert_eq!(groups(["2~1 3~2", "3~1"]), ["B001+B003", "B002", "B004"]);
+    }
+
+    /// The same: one voice alone joins nothing, so neither verdict falls on a claim that
+    /// its voice didn't judge.
+    #[test]
+    fn one_voice_alone_joins_no_claims() {
+        let played = play(&claims_at(&place(), 2), None, Vec::new(), &|ask, _| {
+            is_first(ask)
+                .then(|| format!("B001 | {LEAVE}\nB002 | {REPAIR}\nB002 | SAME | B001 | one cause"))
+        });
+        let sides: Vec<Side> = (done(&played).groups.iter())
+            .map(|it| it.outcome.side)
+            .collect();
+        assert_eq!(sides, [Side::Leave, Side::Repair]);
+    }
+
+    /// An answer counts in whatever order its lines stand.
+    #[test]
+    fn the_order_of_an_answer_is_free() {
+        let played = play(&claims_at(&place(), 2), None, Vec::new(), &|_, _| {
+            Some(format!("B002 | {REPAIR}\nB001 | {LEAVE}"))
+        });
+        let items = &played.given[0].verdicts.items;
+        assert_eq!([&items[0].claim, &items[1].claim], [&id(1), &id(2)]);
+    }
+
+    /// Contract 26: what a voice said of one claim alone counts for all that are one
+    /// defect with it, and an earlier private defect stays private as `file` too.
+    #[test]
+    fn a_filing_keeps_what_was_said_of_each_claim_private() {
+        const OLD: &str = "file | moderate | src/a.rs:3 is older";
+        let inventory = claims_at(&place(), 2);
+        let private = |why: &str| {
+            let played = play(&inventory, None, Vec::new(), &|_, _| {
+                Some(format!(
+                    "B001 | file | moderate | src/a.rs:3 {why}\nB002 | {OLD}\nB002 | SAME | B001 | one cause"
+                ))
+            });
+            to_file(&settled(&inventory, &played).0).expect("filings")[0].private
+        };
+        assert!(private("lets a command injection in"));
+        assert!(!private("is older"));
+        for private in [false, true] {
+            let inventory = claims_at(&place(), 1);
+            let mut plan = planned(&inventory);
+            let first = ItemId::new("R1-B009").expect("an item");
+            plan.earlier = vec![Earlier {
+                id: first.clone(),
+                title: "an earlier one".to_owned(),
+                failure: "it is lost".to_owned(),
+                required: "it is kept".to_owned(),
+                claims: Vec::new(),
+                private,
+            }];
+            let given = plan.voices.clone().map(|voice| {
+                let ask = Ask {
+                    exchange: 0,
+                    part: 1,
+                    voice,
+                };
+                let verdicts = Verdicts {
+                    call: ask.call(&place()).expect("call"),
+                    claims: plan.claims.clone(),
+                    shown: Vec::new(),
+                    items: vec![Verdict {
+                        claim: id(1),
+                        side: Side::File,
+                        grade: Grade::Moderate,
+                        why: "src/a.rs:3 is older".to_owned(),
+                        changed: None,
+                    }],
+                    same: Vec::new(),
+                    back: vec![Back {
+                        claim: id(1),
+                        of: first.clone(),
+                        why: "one cause".to_owned(),
+                    }],
+                };
+                let record = RecordRef::of(&verdicts, &write(&verdicts).expect("a record"));
+                Given {
+                    voice: ask.voice,
+                    record,
+                    verdicts,
+                }
+            });
+            let table = Table {
+                inventory: &inventory,
+                plan: &plan,
+                given: &given,
+                silent: &BTreeSet::new(),
+                contest: None,
+            };
+            let Next::Settled(end) = table.next().expect("a step") else {
+                panic!("it isn't settled");
+            };
+            let played = Played {
+                given: given.to_vec(),
+                asked: Vec::new(),
+                end: Ok(*end),
+            };
+            let claims = settled(&inventory, &played).0;
+            assert_eq!(to_file(&claims).expect("filings")[0].private, private);
+        }
     }
 
     /// One answer stands for all claims of one defect, and the discussion asks it once.
@@ -592,6 +719,7 @@ mod review_engine_settling_tests {
             ..inventory.clone()
         };
         let settlement = Settlement {
+            calls: Vec::new(),
             place: inventory.place.clone(),
             claims: RecordRef::of(&claims, &write(&claims).expect("claims")),
             verdicts: played.given.iter().map(|it| it.record.clone()).collect(),
@@ -610,14 +738,14 @@ mod review_engine_settling_tests {
         const FACT: &str = "src/a.rs:8 refuses it before";
         let inventory = claims_at(&place(), 1);
         let before = course(&place(), &[[SEVERE, LEAVE], [STILL_SEVERE, CONVINCED]]);
-        let (_, settlement) = settled(&inventory, &before);
+        let (claims, settlement) = settled(&inventory, &before);
         let contest = Contest {
             place: place(),
             settlement: RecordRef::of(&settlement, &write(&settlement).expect("settled")),
-            items: vec![Contested {
+            exchanges: vec![vec![Contested {
                 item: settlement.items[0].id.clone(),
                 fact: FACT.to_owned(),
-            }],
+            }]],
         };
         let again = |words: [&'static str; 2]| {
             play(
@@ -645,7 +773,34 @@ mod review_engine_settling_tests {
                 Settled::Repair { .. }
             ));
         }
+        // A voice that falls silent in it hasn't given up what it called severe.
+        let silent = again(["-", GAVE_WAY]);
+        let item = &done(&silent).items[0];
+        assert!(matches!(item.outcome, Settled::Repair { .. }));
+        let other = again([GAVE_WAY, "-"]);
+        assert_eq!(done(&other).items[0].outcome, Settled::Left);
+        // Who gave way in it counts too, and every reader sees what became of the item.
+        let counts = &done(&dropped).counts;
+        assert_eq!((counts.contested, counts.apart), (1, 0));
+        let gave = |who: &str| counts.gave_way.get(&party(who)).copied();
+        assert_eq!(
+            (gave("child-generic"), gave("child-peer")),
+            (Some(1), Some(2))
+        );
+        assert!(
+            counts.line().ends_with(", 1 contested"),
+            "{}",
+            counts.line()
+        );
+        let last = Settlement {
+            items: done(&dropped).items.clone(),
+            ..settlement.clone()
+        };
+        let read = claims.as_settled(Some(&last));
+        assert_eq!(read.routed().expect("settled").left.len(), 1);
+        assert_eq!(claims.routed().expect("settled").repair.len(), 1);
         let apart = again([STILL, GAVE_WAY]);
+        assert_eq!(done(&apart).counts.apart, 1);
         assert_eq!(
             done(&apart).items[0].outcome,
             Settled::Left,
@@ -785,9 +940,13 @@ mod review_engine_settling_tests {
                 Some(format!("B001 | {}", words[usize::from(!is_first(ask))]))
             });
             assert_eq!(played.asked.len(), 2, "{words:?}");
+            // The voices go by the checker's own grounds.
+            let brief = &played.asked[0].1;
+            assert!(brief.contains(&ultra_serious()), "{brief}");
             let (claims, settlement) = settled(&inventory, &played);
             assert_eq!(settlement.items.len(), usize::from(side == Side::Repair));
-            assert!(claims.routed().expect("settled").file.is_empty());
+            let filed = claims.routed().expect("settled").file.len();
+            assert_eq!(filed, 0);
             let told = smaller_beside(&claims).expect("settled");
             assert_eq!(told.len(), named, "{words:?}: {told:?}");
         }
@@ -942,6 +1101,7 @@ mod review_engine_settling_tests {
         let groups = (1..).zip(sides).map(|(number, side)| Group {
             claims: vec![id(number)],
             outcome: Outcome {
+                private: false,
                 side: *side,
                 said: ["child-generic", "child-peer"]
                     .map(|by| Said {

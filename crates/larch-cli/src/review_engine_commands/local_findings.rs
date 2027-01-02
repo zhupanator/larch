@@ -278,9 +278,9 @@ pub fn withheld(earlier: &[Inventory]) -> Result<Vec<&Claim>, String> {
     for round in earlier {
         let routed = round.routed()?;
         let stood = routed.repair.iter().chain(&routed.file);
-        let stood: BTreeSet<&ClaimId> = stood.flat_map(|it| &it.claims).collect();
-        let claims = round.claims.iter().filter(|it| stood.contains(&it.id));
-        all.extend(claims.filter(|it| told_in_private(round, [&it.id])));
+        let private = stood.filter(|it| told_in_private(round, &it.claims));
+        let claims = private.flat_map(|it| &it.claims);
+        all.extend(claims.filter_map(|it| round.claim(it)));
     }
     Ok(all)
 }

@@ -484,6 +484,23 @@ pub mod review_engine_verifying_tests {
             _ => agrees(call, stage),
         });
         assert!(done.harms[0].private);
+        // Also of an earlier focused check.
+        let cycle = Cycle::new();
+        cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => says_of_all(call, stage, word),
+        });
+        let next = Subject {
+            place: late_place(EPIC, 2),
+            ..cycle.late()
+        };
+        let door = LOCK.replace("leaves the lock", "shuts the door");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, &door),
+            _ => agrees(call, stage),
+        };
+        let stand = cycle.with(&says, |merged, calls| merged.late(&next, calls));
+        assert!(stand.expect("a stand").expect("the end").harms[0].private);
         let other = Cycle::new();
         let done = other.late_to_the_end(&|call, stage| match call.duty {
             Duty::Check => checks(stage, |_| true, LOCK),

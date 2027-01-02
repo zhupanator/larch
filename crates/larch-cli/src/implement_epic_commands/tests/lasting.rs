@@ -192,10 +192,10 @@ mod lasting_tests {
         whole.costs_add_up();
         whole.did(&[
             ("search s1 ", 2),
-            ("search 1-1 ", 7),
+            ("search 1-1 ", 6),
             ("verdict 1-1 ", 2),
             ("check @repairs-1 ", 2),
-            ("search 2-1 ", 7),
+            ("search 2-1 ", 6),
             ("check @repairs-2 ", 2),
             ("search 3-1 ", 0),
             ("check @repairs-3 ", 2),
@@ -409,7 +409,7 @@ mod lasting_tests {
         }
         let calls = whole.plot.lock().expect("the plot").calls.clone();
         let searches = calls.iter().filter(|it| it.starts_with("search 1-1 "));
-        assert_eq!(searches.count(), 3 * 7, "{calls:?}");
+        assert_eq!(searches.count(), 3 * 6, "{calls:?}");
     }
 
     #[test]
@@ -449,7 +449,7 @@ mod lasting_tests {
         whole.costs_add_up();
         let calls = whole.plot.lock().expect("the plot").calls.clone();
         let searches = calls.iter().filter(|it| it.starts_with("search 1-1 "));
-        assert_eq!(searches.count(), 2 * 7, "{calls:?}");
+        assert_eq!(searches.count(), 2 * 6, "{calls:?}");
     }
 
     #[test]

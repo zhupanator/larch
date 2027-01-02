@@ -274,8 +274,9 @@ impl Merged<'_> {
             repairs: self.changes,
             only_repairs: of.repairs.only_repairs,
         };
-        // It reads what is kept private too, also of earlier rounds.
-        let marked = marked(&earlier)?;
+        // It reads what is kept private too, also of earlier rounds and focused checks.
+        let mut marked = marked(&earlier)?;
+        marked.extend(known[earlier.len()..].iter().cloned());
         let withheld = withheld(&marked)?;
         let kept = |it: &Raised| {
             let older = it.older.as_deref().unwrap_or_default();

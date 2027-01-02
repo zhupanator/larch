@@ -74,7 +74,6 @@ pub mod filing_tests {
             older: Some("the base has it".to_owned()),
             beside: None,
             carried: std::collections::BTreeSet::new(),
-            unseen: None,
             kept: false,
         };
         let group = |(number, (.., side)): (u32, &(&str, &str, Side))| Group {

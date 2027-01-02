@@ -1,9 +1,9 @@
 //! The panel of an epic's review (#9564): it has the whole epic searched once, by
 //! the assignments of [`grand_panel`](larch_core::implement_epic::grand_panel).
 //!
-//! The assignments are on record before the first call. What an answer leaves out
-//! is asked again in the same round, while attempts are left for it. Asked again
-//! itself, this goes on from the records and repeats no answered call.
+//! The assignments are on record before the first call. What an answer of the generic
+//! reviewer leaves out of its list is asked once more, in the same conversation. Asked
+//! again itself, this goes on from the records and repeats no answered call.
 
 use super::{
     covering::Covered,
@@ -70,16 +70,21 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
         match searched(given, &revisions, &batch)? {
             Ok((found, gaps)) => {
                 answers.extend(found);
-                missing.extend(gaps.into_iter().flat_map(|gap| unanswered(&batch, gap)));
+                // What nobody said of a thing when asked once more stays open by its name.
+                let again = |gap: &Gap| {
+                    let mut all = batch.iter();
+                    all.any(|it| it.part.kind == Kind::Again && it.assignment == gap.assignment)
+                };
+                missing.extend(gaps.into_iter().filter(|it| !again(it)));
             }
             Err(held) => return Ok(Discovered::Held(held)),
         }
         let seen = looked(given, &answers);
         let own = by_assignment(&plan, &answers, &seen)?;
-        let next = plan.next(&own)?;
+        let next = plan.next(&own);
         if next.is_empty() {
-            // What an answer couldn't tell holds nobody up: the caller looks at who else
-            // examined it. Only an assignment without an answer does.
+            // What an answer couldn't tell holds nobody up. Only an assignment without
+            // an answer does.
             if !missing.is_empty() {
                 return Ok(Discovered::Held(Held::Incomplete(missing)));
             }
@@ -182,7 +187,7 @@ fn planned(given: &Discovering<'_>) -> Result<Option<Assignments>, String> {
         return Ok(None);
     };
     let plan = Assignments::first(
-        (given.place, &given.snapshot.paths()),
+        (given.place, given.snapshot),
         (given.map, map),
         given.panel,
         &nearest,
@@ -265,9 +270,8 @@ fn searched(
     let ends = at_once(&both, |(it, brief)| {
         let end = brief.ask(given, (it, revisions), &begin)?;
         Ok(match end {
-            // What an answer left out is a gap where nobody looks again. It takes
-            // no review away.
-            Covered::NoReviewer(missed) if it.part.kind == Kind::Gap => {
+            // The conversation has answered once, so there is a review.
+            Covered::NoReviewer(missed) if it.part.kind == Kind::Again => {
                 let whys = missed.iter().map(|one| one.why.as_str());
                 Covered::Gap(Gap {
                     reviewer: it.reviewer.clone(),
@@ -287,22 +291,6 @@ fn searched(
     })
 }
 
-/// `gap`, an assignment without an answer. One that was to close gaps leaves each of
-/// them open.
-fn unanswered(batch: &[&Assigned], gap: Gap) -> Vec<Gap> {
-    let own = batch.iter().find(|it| {
-        it.part.kind == Kind::Gap && it.reviewer == gap.reviewer && it.assignment == gap.assignment
-    });
-    let Some(own) = own else {
-        return vec![gap];
-    };
-    let open = own.part.owes.iter().map(|what| Gap {
-        what: Some(what.clone()),
-        ..gap.clone()
-    });
-    open.collect()
-}
-
 fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
     Ok(Err(match together(ends)? {
         Searched::Done { answers, gaps, .. } => return Ok(Ok((answers, gaps))),
@@ -316,7 +304,7 @@ fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
 
 /// The first call that `it` can come to.
 fn first(given: &Discovering<'_>, it: &Assigned) -> Result<CallId, String> {
-    let mut call = first_call(given.place, &it.reviewer, &it.assignment);
+    let mut call = first_call(given.place, &it.reviewer, &it.assignment, it.ask);
     if it.attempts[0] == 0
         && let Some(second) = given.panel.substitute(&it.reviewer)
     {
@@ -357,12 +345,8 @@ impl Brief {
                 earlier(given.place, given.earlier, &it.reviewer)?,
             ));
         }
-        let whole = it.part.kind == Kind::Whole;
         let about = it.paths(given.map);
-        let own = |paths: &[Touched]| {
-            let mut paths = paths.iter();
-            whole || paths.any(|one| about.contains(&one.path))
-        };
+        let own = |paths: &[Touched]| paths.iter().any(|one| about.contains(&one.path));
         let mut lacks = Vec::new();
         for name in given.snapshot.patches(own) {
             match text(&given.changes.join(&name))? {
@@ -390,6 +374,7 @@ impl Brief {
             keeper: given.keeper,
             place: given.place,
             finders: std::slice::from_ref(&finder),
+            part: it.ask,
             division: None,
             material: &Material {
                 scope: &self.scope,
@@ -418,7 +403,7 @@ impl Brief {
 /// itself, and the others as they are after it.
 fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
     let about = it.paths(given.map);
-    let is_own = |path: &TreePath| it.part.kind == Kind::Whole || about.contains(path);
+    let is_own = |path: &TreePath| about.contains(path);
     let changed = by_tree(given.snapshot, &is_own);
     let found: Vec<Revision> = (given.snapshot.revisions.iter())
         .map(Pinned::revision)
@@ -593,7 +578,9 @@ fn by_assignment<'a>(
         let call = &answer.call;
         let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
         let mut all = plan.all();
-        let own = all.find(|it| it.reviewer == *role && it.assignment == call.assignment);
+        let own = all.find(|it| {
+            it.reviewer == *role && it.assignment == call.assignment && it.ask == call.part
+        });
         let own = own.ok_or_else(|| format!("{call} has no assignment"))?;
         Ok((own, call, seen.as_slice()))
     };

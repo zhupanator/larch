@@ -1376,6 +1376,30 @@ After the list.
         }
     }
 
+    /// However a place is written, its file is the same.
+    #[test]
+    fn two_places_in_one_file_are_told() {
+        for (one, other, is_it) in [
+            ("src/a.rs:1", "`src/a.rs`:30-32", true),
+            ("src/a.rs:1, src/b.rs:2", "src/b.rs", true),
+            ("**src/a_b.rs:24**", "src/a_b.rs:30", true),
+            ("[src/a.rs:24](src/a.rs#L24)", "src/a.rs#L30", true),
+            ("src/a.rs:1", "src/a.rss:1", false),
+            (
+                "app/[[...slug]]/page.tsx:24",
+                "app/[[...slug]]/page.tsx:30",
+                true,
+            ),
+            ("src/page (1).tsx:4", "src/page (1).tsx:9", true),
+            ("the rule in Makefile", "the text in src/a.rs", false),
+            ("Makefile", "a~app@main/Makefile:3", true),
+            ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
+            ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
+        ] {
+            assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
+        }
+    }
+
     /// What is about the words of a PR, and what lies on such an item.
     #[test]
     fn a_repair_is_about_words_where_nothing_else_was_shown() {
@@ -1438,23 +1462,6 @@ After the list.
             ("cuts of it", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
-        }
-        for (one, other, is_it) in [
-            ("src/a.rs:1", "`src/a.rs`:30-32", true),
-            ("src/a.rs:1, src/b.rs:2", "src/b.rs", true),
-            ("src/a.rs:1", "src/a.rss:1", false),
-            (
-                "app/[[...slug]]/page.tsx:24",
-                "app/[[...slug]]/page.tsx:30",
-                true,
-            ),
-            ("src/page (1).tsx:4", "src/page (1).tsx:9", true),
-            ("the rule in Makefile", "the text in src/a.rs", false),
-            ("Makefile", "a~app@main/Makefile:3", true),
-            ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
-            ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
-        ] {
-            assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
         }
         // A check that finds it unmet hands on what was shown too.
         let verdict = Checked {

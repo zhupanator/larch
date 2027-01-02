@@ -1105,6 +1105,23 @@ mod relocating_tests {
         stopped.goes_on();
     }
 
+    /// Records under the new name that no relocation put there are another run's: they stay
+    /// so, and the loop goes on naming its own.
+    #[test]
+    fn records_of_another_run_are_not_taken() {
+        let stopped = stopped();
+        lasting::begin(&stopped.old, &key(stopped.looped.epic)).expect("a lasting place");
+        let named = || fs::read_to_string(stopped.old.join("lasting")).expect("the name");
+        let was = named();
+        fs::remove_dir_all(was.trim()).expect("gone");
+        let other = epic_dir(&format!("new/r#{}", stopped.number)).join("records");
+        fs::create_dir_all(&other).expect("another's");
+        let why = stopped.relocate("new/r", false).expect_err("another's");
+        assert!(why.contains("holds records already"), "{why}");
+        assert_eq!(named(), was);
+        assert_eq!(fs::read_dir(&other).expect("another's").count(), 0);
+    }
+
     /// A step's repository moved, and the epic's did not: the loop keeps its
     /// name and place, and only that repository's is changed.
     #[test]

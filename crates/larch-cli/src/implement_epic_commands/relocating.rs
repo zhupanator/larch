@@ -756,6 +756,16 @@ impl Change {
             self.lines.push(format!("account\t{now}"));
         }
         let records = lasting::to_move(dir, (&key_of(epic)?, &key_of(now)?))?;
+        if !self.begun
+            && let Some((from, to)) = &records
+            && lasting::broke_off((from, to))
+        {
+            return Err(format!(
+                "{} holds records already, and no relocation was begun that put them there: those of this loop aren't in {}",
+                to.display(),
+                from.display()
+            ));
+        }
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }

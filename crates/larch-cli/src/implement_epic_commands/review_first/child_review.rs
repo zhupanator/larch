@@ -714,7 +714,6 @@ impl Round<'_> {
         if let Some(confirmed) = ended {
             return self.confirmed(round, &demands, &confirmed);
         }
-        confirming::keep_demands(&self.dir, &self.at(round), &demands)?;
         let books = Books::of(self)?;
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;

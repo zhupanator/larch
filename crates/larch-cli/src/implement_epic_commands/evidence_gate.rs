@@ -336,6 +336,8 @@ pub(super) async fn unconfirmed(
     if let Some(why) = not_green(forge, &now, &demands.left, When::Agreed).await? {
         return Ok(Err(why));
     }
+    // Before anybody is asked about them, and beside an answer that came back.
+    confirming::keep_demands(&dir, agreed.place(), &demands)?;
     let open = confirming::confirmed(&dir, agreed.place(), &demands).is_err();
     Ok(Ok(open.then_some(demands)))
 }

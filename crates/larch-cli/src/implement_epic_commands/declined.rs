@@ -340,6 +340,23 @@ pub(super) fn keep(
     Ok(())
 }
 
+/// What the line of an owner's recording begins with that says which call was declined.
+pub(super) const SAID: &str = "escalate declined ";
+
+/// The call that `said` names, and why it was declined. A call can have colons of its own:
+/// its end is the colon before a blank, or the one behind the last backtick: a reason that
+/// has one too makes another call of it at most, which is asked about anew.
+pub(super) fn named_and_why(said: &str) -> (&str, &str) {
+    let said = said.trim();
+    let quoted = said.strip_prefix('`').and_then(|it| it.rsplit_once("`:"));
+    if let Some((named, why)) = quoted {
+        return (named, why.trim());
+    }
+    let (named, why) = said.split_once(": ").unwrap_or((said, "-"));
+    let inner = (named.strip_prefix('`')).and_then(|it| it.strip_suffix('`'));
+    (inner.unwrap_or(named), why.trim())
+}
+
 /// Take `escalate declined <call>: <why>` of `step`'s owner, whose text is `said`. The next
 /// session asks the owner once more. The same call declined again, the step is given up. One
 /// hand-back, whose digest the record has, counts once, however often it is taken.
@@ -347,7 +364,7 @@ pub(super) fn keep(
 /// # Errors
 /// Names a record that can't be read or written.
 pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> {
-    let (named, why) = said.split_once(':').unwrap_or((said, "-"));
+    let (named, why) = named_and_why(said);
     // Its name alone may be public, and no argument.
     let name = named.split_whitespace().next().unwrap_or_default();
     let name = name.trim_matches('`');
@@ -356,8 +373,14 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let handback = run.dir.join("steps").join(step).join("handback.md");
     let handback = fs::read(&handback).map_err(|why| format!("{}: {why}", handback.display()))?;
     let of = Of::act(&format!("{OWNER}{step}:owner {}", digest(&handback)));
+    // The whole call makes it the same one. It may not be public, so its digest stands for it.
+    let whole = digest(named.as_bytes());
+    let of = Of {
+        about: format!("{} {whole}", of.about),
+        ..of
+    };
     let mut same = all(run)?;
-    same.retain(|one| one.of.about == of.about && one.call == name);
+    same.retain(|one| one.of.about == of.about);
     if same.iter().any(|one| one.of.key == of.key) {
         return Ok(());
     }
@@ -375,6 +398,22 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
         holds: &holds,
     };
     keep(run, of, None, &call)
+}
+
+/// The owner of `step` handed back with no declined call: what it was asked to call once
+/// more went through, and a later decline of it is a first one.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn went_through(run: &Run, step: &str) -> Result<(), String> {
+    let mut all = all(run)?;
+    let had = all.len();
+    let own = format!("{OWNER}{step}:owner ");
+    all.retain(|one| one.question != BACK || !one.of.about.starts_with(&own));
+    if all.len() == had {
+        return Ok(());
+    }
+    save(run, &all)
 }
 
 /// The lines of the inbox whose action was declined. An answer among them didn't come too

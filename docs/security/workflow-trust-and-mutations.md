@@ -1636,6 +1636,16 @@ Under protocol 3, which no epic can choose yet, the session runs as
 `larch:epic-session`, with Agent and SendMessage and no Edit, and a step's owner
 as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
 Bash is no sandbox here either.
+An owner's or a fixer's handle is refused by each verb that writes the state
+tables, the waiting list or the run's limits, or that files for the epic: those
+are the session's. That keeps an honest agent to its step. It is no sandbox,
+since the explicit arguments stay open to who has Bash.
+
+Where the final review's resolution takes a remedy back, larch closes the step's
+open PRs alone: those of its row, its transfer and its rounds' records, and of
+its reservations and its review's inputs each one that something else shows to be
+the step's too. A PR that two steps claim closes nothing: the command names it.
+
 What an owner writes about a rule of its repository becomes an issue in the
 step's own project alone. `found --outside` refuses another project, and the
 operator is asked. What reads like a security matter, and all that comes from a

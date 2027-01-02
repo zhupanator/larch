@@ -322,9 +322,15 @@ pub(super) async fn finish(
     if !view.open {
         return wrote(run, (&text, &for_all), format!("already-closed {epic}"));
     }
-    // Another session may have gone on meanwhile.
+    // Another session may have gone on meanwhile, or somebody gave the epic more work.
     let now = read().await?;
     revision::check(run, &parts::unfold(forge, &epic, &now.body).await?)?;
+    let children = forge.epic_children(&epic).await;
+    let children = children.map_err(|error| error.to_string())?;
+    let came = still_open(forge, run, (&now, &children), &table).await?;
+    if !came.is_empty() {
+        return Ok(Outcome::with_code(came, 1));
+    }
     close(forge, &epic).await?;
     wrote(run, (&text, &for_all), format!("closed {epic}"))
 }
@@ -363,17 +369,7 @@ async fn open(
     (table, progress): (&StateTable, &Progress),
     review: &Result<Review, String>,
 ) -> Result<Vec<String>, String> {
-    let epic = run.epic();
-    let mut lines = open_work(run, table, children)?;
-    if view.open {
-        let (_, nested) = forge
-            .every_child(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        lines.extend(nested.iter().map(|it| {
-            format!("open epic {it}: larch closes no epic that holds another: move {it} out of {epic}, or close {epic} by hand and run `finish` again")
-        }));
-    }
+    let mut lines = still_open(forge, run, (view, children), table).await?;
     if let Some(landed) = landed::of_run(run)? {
         let owed = owed(table, &landed).into_iter();
         lines.extend(owed.map(|(step, pr)| format!("missing landing record of {pr} ({step})")));
@@ -388,6 +384,28 @@ async fn open(
     }) = review
     {
         lines.extend(unread(forge, resolved).await?);
+    }
+    Ok(lines)
+}
+
+/// What of the epic's own work is open, by its `children` as they are now, and each epic
+/// that it holds.
+async fn still_open(
+    forge: &dyn RunForge,
+    run: &Run,
+    (view, children): (&EpicView, &[Issue]),
+    table: &StateTable,
+) -> Result<Vec<String>, String> {
+    let epic = run.epic();
+    let mut lines = open_work(run, table, children)?;
+    if view.open {
+        let (_, nested) = forge
+            .every_child(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        lines.extend(nested.iter().map(|it| {
+            format!("open epic {it}: larch closes no epic that holds another: move {it} out of {epic}, or close {epic} by hand and run `finish` again")
+        }));
     }
     Ok(lines)
 }

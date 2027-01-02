@@ -80,7 +80,12 @@ fn split_keys(text: &str, single_keys: &[&str], repeated_keys: &[&str]) -> Resul
     let mut single = BTreeMap::new();
     let mut repeated: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, value) in key_value_lines(text)? {
-        let value = strip_comment(value);
+        // A declined call is kept whole: another one may differ in that part alone.
+        let value = if value.starts_with("declined ") {
+            value
+        } else {
+            strip_comment(value)
+        };
         if repeated_keys.contains(&key) {
             if value != "none" {
                 repeated

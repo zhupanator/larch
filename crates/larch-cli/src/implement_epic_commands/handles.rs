@@ -14,9 +14,7 @@
 use super::{
     ImplementEpicCommand, Run, all_file_names,
     allowance::issued_runs,
-    bindings, call_forms,
-    cleaning::CLONES,
-    file_names, fixing,
+    bindings, call_forms, file_names, fixing,
     ledger::{
         LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, run_root_dirs, session_of,
         started_in,
@@ -559,7 +557,9 @@ fn stands_for(
             .get_positionals()
             .any(|argument| argument.get_id() == "step")
     };
-    if step.is_some() && (brief::STATE_VERBS.contains(&verb) || by_place()) {
+    // It settles the question about a post, which an owner's own post never does.
+    let settles = verb == "round-post" && gives("--answered");
+    if step.is_some() && (brief::STATE_VERBS.contains(&verb) || settles || by_place()) {
         return Err(format!("{verb} is the session's to run, by its own handle"));
     }
     let step_dir = |step: &str| record.run.join("steps").join(step);
@@ -684,12 +684,9 @@ fn put_short(line: &str, long: &str, short: &str) -> String {
     out + rest
 }
 
-/// A line a call by handle prints: a command it names takes the same handle,
-/// and a path under its run's `steps/`, which such a call takes back, is
-/// relative to the run. Each path that the caller opens itself stays
-/// absolute: the run's own files, a clone and a job's files. So does a
-/// `--dir`, and a line with an agent's prompt or a command that runs without
-/// the handle is left as it is.
+/// A line a call by handle prints: a command it names takes the same handle. Every path
+/// stays absolute, since the caller works elsewhere and may open it itself. A line with an
+/// agent's prompt or a command that runs without the handle is left as it is.
 pub(super) fn shown(line: &str) -> String {
     let Some(given) = BY_HANDLE.with_borrow(Clone::clone) else {
         return line.to_owned();
@@ -700,39 +697,12 @@ pub(super) fn shown(line: &str) -> String {
     let Given { name, run, step } = given;
     let short = format!("{FLAG} {name}");
     let whole = shell_quote(&run);
-    let line = if step == NO_STEP {
-        put_short(line, &format!("--run {whole}"), &short)
-    } else {
-        let by_step = put_short(line, &format!("--run {whole} --step {step}"), &short);
-        let dir = shell_quote(&format!("{run}/steps/{step}"));
-        put_short(&by_step, &format!("--dir {dir}"), &short)
-    };
-    let base = format!("{run}/");
-    let mut out = String::new();
-    let mut rest = line.as_str();
-    while let Some((before, after)) = rest.split_once(&base) {
-        out.push_str(before);
-        let mut parts = after.split('/');
-        // [`expand`] takes no path with a space in it. Only a quoted one has any.
-        let has_space = before.ends_with('\'') && {
-            // How `shell_quote` writes a quote within the quotes.
-            let after = after.replace(r#"'"'"'"#, "");
-            let (path, _) = after.split_once('\'').unwrap_or((&after, ""));
-            path.contains(char::is_whitespace)
-        };
-        let taken_back = parts.next() == Some("steps")
-            && !matches!(parts.nth(1), Some(CLONES | "bgjob"))
-            && !has_space;
-        if !taken_back
-            || before.ends_with("--dir ")
-            || before.ends_with("--dir '")
-            || before.ends_with(|last: char| last.is_alphanumeric() || last == '/')
-        {
-            out.push_str(&base);
-        }
-        rest = after;
+    if step == NO_STEP {
+        return put_short(line, &format!("--run {whole}"), &short);
     }
-    out + rest
+    let by_step = put_short(line, &format!("--run {whole} --step {step}"), &short);
+    let dir = shell_quote(&format!("{run}/steps/{step}"));
+    put_short(&by_step, &format!("--dir {dir}"), &short)
 }
 
 /// The words of a brief's example as [`expand`] would put them, its handle a

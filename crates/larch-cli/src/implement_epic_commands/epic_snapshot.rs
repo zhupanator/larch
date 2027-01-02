@@ -53,7 +53,7 @@ use larch_core::{
     review_engine::{
         left::{Gap, Left},
         record::{self, Record},
-        subject::{Commit, Digest, Obligation, Place, SEARCHES, Unit},
+        subject::{Commit, Digest, LIMIT, Obligation, Place, SEARCHES, Unit},
     },
 };
 use std::{
@@ -188,19 +188,21 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
 }
 
-/// What the reviewers of any cycle read and not everyone in the projects can. `None` before
-/// a snapshot is whole.
+/// The issues that the reviewers of any cycle read, also those that were open to everyone
+/// then. `None` before a snapshot is whole.
 ///
 /// # Errors
 /// As [`of_cycle`].
-pub(super) fn closed(run: &Run) -> Result<Option<Vec<String>>, String> {
-    let mut all: Option<Vec<String>> = None;
-    for cycle in 1..=SEARCHES {
+pub(super) fn read_by_reviewers(run: &Run) -> Result<Option<Vec<String>>, String> {
+    let mut all: Option<BTreeSet<String>> = None;
+    // An earlier larch searched in each.
+    for cycle in 1..=LIMIT {
         if let Some((snapshot, _)) = of_cycle(run, cycle)? {
-            all.get_or_insert_default().extend(snapshot.closed);
+            let read = snapshot.gathered.sources.into_iter();
+            (all.get_or_insert_default()).extend(read.map(|it| it.reference));
         }
     }
-    Ok(all)
+    Ok(all.map(|it| it.into_iter().collect()))
 }
 
 /// The PRs in the code that the cycles of `snapshots` searched.

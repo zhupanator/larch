@@ -19,11 +19,7 @@ use crate::{
 };
 use larch_adapters::{runtime::LarchRuntime, vendor_reviewers::PanelCall};
 use larch_core::{
-    implement_epic::{
-        panel_pins::Cli,
-        settings::ProbeLimits,
-        staging::{lines_prompt, prompt},
-    },
+    implement_epic::{panel_pins::Cli, settings::ProbeLimits, staging::prompt},
     review_engine::{
         call::{CallId, Duty},
         conversation::Launch,
@@ -156,7 +152,7 @@ impl<'a> Launching<'a> {
             model: &setup.model,
             effort: setup.effort.as_deref().unwrap_or("-"),
             workdir: &clone,
-            prompt: &told(call.duty, &stage, &clone),
+            prompt: &prompt(&stage.to_string_lossy(), &clone.to_string_lossy()),
             session: session.as_ref(),
             limits: self.limits_of(call.duty),
             output_dir: &output,
@@ -202,17 +198,6 @@ impl<'a> Launching<'a> {
 
     fn ready(&self) -> std::sync::MutexGuard<'_, BTreeMap<CallId, Ready>> {
         self.ready.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// What a call of `duty` is told beside its brief: of markers only where that
-/// brief names them.
-fn told(duty: Duty, stage: &Path, clone: &Path) -> String {
-    let (stage, clone) = (stage.to_string_lossy(), clone.to_string_lossy());
-    if duty.has_markers() {
-        prompt(&stage, &clone)
-    } else {
-        lines_prompt(&stage, &clone)
     }
 }
 

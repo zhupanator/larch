@@ -81,9 +81,9 @@ mod by_reviewer_tests {
             call
         };
         let part = CallId {
-            duty: Duty::Sort,
+            duty: Duty::Position,
             part: 2,
-            ..call("epic-judge", WHOLE)
+            ..call("epic-generic", WHOLE)
         };
         for (call, name) in [
             (call("epic-data", WHOLE), "findings-1-epic-data.md"),
@@ -99,7 +99,7 @@ mod by_reviewer_tests {
                 stands(call("epic-generic-substitute", "for"), "epic-generic"),
                 "findings-1-epic-generic-substitute.for.for.epic-generic.md",
             ),
-            (part, "sort-1-2-epic-judge.md"),
+            (part, "position-1-2-epic-generic.md"),
         ] {
             let file = AnswerFile::of(&call);
             assert_eq!(file.to_string(), name);
@@ -136,7 +136,7 @@ mod by_reviewer_tests {
         for role in ROLES {
             for (duty, assignment) in [
                 (Duty::Search, WHOLE),
-                (Duty::Sort, WHOLE),
+                (Duty::Position, WHOLE),
                 (Duty::Discuss, "interfaces"),
             ] {
                 let mut call = call(role.id, assignment);

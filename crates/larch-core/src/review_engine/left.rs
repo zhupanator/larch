@@ -1,10 +1,10 @@
 //! What is left when a review's last round has ended.
 
 use super::{
-    position::{Condition, Required, View, Wording},
+    claims::Inventory,
     record::Record,
     repairs::{Due, Fix, Shown},
-    settled::{Disagreement, Settled},
+    settled::{Condition, Item, Said, Settled},
     subject::{
         Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Place,
         Revision, Severity, distinct, filled,
@@ -131,7 +131,7 @@ impl Change {
     }
 }
 
-/// A disagreement that goes on with its item, every text in full.
+/// An item on which the two voices ended apart, with both their last words.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
@@ -139,28 +139,28 @@ pub struct Carried {
     /// The place and title of each claim in it.
     pub about: Vec<String>,
     pub outcome: Settled,
-    pub disagreement: Disagreement,
+    /// Each voice's last word.
+    pub said: Vec<Said>,
+    pub decided_by: String,
 }
 
 impl Carried {
-    /// The grade of its outcome, else the highest that a side gives it.
+    /// What goes on of `item`, whose claims `inventory` has; `None` where the voices
+    /// agreed, or one alone answered.
     #[must_use]
-    pub fn severity(&self) -> Option<Severity> {
-        let outcome = match &self.outcome {
-            Settled::Repair { severity, .. } => Some(*severity),
-            Settled::NotNeeded { severity } | Settled::File { severity } => *severity,
-            Settled::Refuted => None,
-        };
-        let sides = self
-            .disagreement
-            .views
-            .iter()
-            .filter_map(|it| match &it.view {
-                View::Repair { severity, .. } => Some(*severity),
-                View::Older { severity } | View::NotNeeded { severity, .. } => *severity,
-                View::NoDefect => None,
-            });
-        outcome.or_else(|| sides.max())
+    pub fn of(item: &Item, inventory: &Inventory) -> Option<Self> {
+        let last = item.split()?;
+        let about = item.claims.iter().filter_map(|of| {
+            let claim = inventory.claim(&of.claim)?;
+            Some(format!("{}: {}", claim.at, claim.title))
+        });
+        Some(Self {
+            item: item.id.clone(),
+            about: about.collect(),
+            outcome: item.outcome.clone(),
+            said: last.into_iter().cloned().collect(),
+            decided_by: item.apart.clone()?,
+        })
     }
 }
 
@@ -236,32 +236,25 @@ impl Left {
             }
         });
         let disagreements = self.disagreements.iter().map(|it| {
-            let severity = it.severity();
             let outcome = match &it.outcome {
                 Settled::Repair { severity, .. } => Settled::Repair {
                     severity: *severity,
-                    condition: Wording::Text(Box::new(Condition {
+                    condition: Condition {
                         failure: kept(),
-                        required: Required::Text(kept()),
+                        required: kept(),
                         cases: Vec::new(),
                         proof: kept(),
-                        contract: None,
-                    })),
-                    choice: None,
+                        ways: Vec::new(),
+                    },
                 },
-                Settled::Refuted => Settled::Refuted,
-                Settled::NotNeeded { .. } => Settled::NotNeeded { severity },
-                Settled::File { .. } => Settled::File { severity },
+                other => other.clone(),
             };
             Carried {
                 item: it.item.clone(),
                 about: Vec::new(),
                 outcome,
-                disagreement: Disagreement {
-                    views: Vec::new(),
-                    decided_by: kept(),
-                    refuted_by: Vec::new(),
-                },
+                said: Vec::new(),
+                decided_by: kept(),
             }
         });
         Self {
@@ -302,7 +295,7 @@ impl Left {
 
 impl Record for Left {
     const KIND: &'static str = "review-left";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     type Id = Place;
 
     fn id(&self) -> Place {

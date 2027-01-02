@@ -201,6 +201,16 @@
         "diff",
         "--no-ext-diff",
         "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
+        "bf99c92e6abb42b7f7ea11566d6b69e0362ef0c1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 9276487..3c01b4f 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-20\n+22\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
         "bf99c92e6abb42b7f7ea11566d6b69e0362ef0c1",
         "--",
         ":(top,literal)src/a.rs"

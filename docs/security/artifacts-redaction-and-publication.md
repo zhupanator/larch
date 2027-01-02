@@ -968,7 +968,7 @@ review found in each project where the epic landed, on an issue or PR of that
 project. The owner of the posts is
 `crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
 records are made is in [Protocol 3's
-discussion](../implement-epic.md#protocol-3s-discussion).
+settling of claims](../implement-epic.md#protocol-3s-settling-of-claims).
 
 Words go only where each reader of the target can already read their source. A
 project, an issue or an epic whose readers the forge doesn't tell counts as
@@ -978,7 +978,8 @@ words where its reviewers read more than everyone in that project can. What a
 child's PR doesn't show of its review is private in the epic's review too, and so
 is a finding in a file that such a repair changed, also when a check finds the
 repair unmet. Of the claims of earlier rounds, the private ones are shown to the
-security specialist alone.
+security specialist alone, and a finding in a file where one of them stood is
+private.
 
 A project's record holds nothing of another project of the epic. Where there
 are several, or not everyone in the one can read each text that the reviewers
@@ -992,7 +993,7 @@ nothing by themselves.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
-finding, of its claims, of what a negotiator said or of the words for any project
+finding, of its claims, of what a voice said or of the words for any project
 is enough, or that the security specialist raised it, or that a checker gave it the
 ground `private` or `security` in its line `beside:` (#10655). The decision is one for the
 defect: it holds in every project, and each time the defect comes back.

@@ -15,9 +15,6 @@ mod covering_tests;
 pub mod discovering;
 #[cfg(test)]
 mod discovering_tests;
-pub mod discussing;
-#[cfg(test)]
-mod discussing_tests;
 pub mod driving;
 pub mod grand;
 #[cfg(test)]
@@ -36,9 +33,9 @@ mod repair_check_tests;
 pub mod searching;
 #[cfg(test)]
 mod searching_tests;
-pub mod sorting;
+pub mod settling;
 #[cfg(test)]
-mod sorting_tests;
+mod settling_tests;
 pub mod verifying;
 #[cfg(test)]
 pub mod verifying_tests;

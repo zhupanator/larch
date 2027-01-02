@@ -12,7 +12,8 @@ use larch_core::{
         GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType, GitLabLabel,
         GitLabLabelId, GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath,
         GitLabStateEventInput, GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild,
-        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate,
+        is_for_members, parse_iid,
     },
 };
 use reqwest::Method;

@@ -911,6 +911,7 @@ pub(super) mod epic_snapshot_tests {
                     item: ItemId::new(item).expect("an item"),
                     severity: Severity::Blocking,
                     why: "nobody repaired it".to_owned(),
+                    changed: Vec::new(),
                 })
                 .to_vec(),
             gaps: Vec::new(),

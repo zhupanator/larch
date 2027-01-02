@@ -7,12 +7,13 @@
 
 use super::{Change, names_in, text_of, unfinished::RECORDING, write_atomic, wrote};
 use crate::{
-    implement_epic_commands::{lasting, red_round::PASSED, review_first::child_review::MATERIAL},
+    implement_epic_commands::{lasting, red_round::PASSED},
     review_engine_commands::{
         child_rounds::folders,
         confirming::{DEMANDED, DEMANDED_MERGE},
         driving::{ASKED, STAGE},
         keeping::{CUT, Cut, POSTED, REVIEWS},
+        settling::MATERIAL,
     },
 };
 use larch_core::{
@@ -152,7 +153,7 @@ fn below(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
 }
 
 /// Take the file at `path` if it is a record: all of them are JSON, whatever the name, but
-/// for what a call is bound to and the text of a judge's material.
+/// for what a call is bound to and the text of what the claims are settled by.
 fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
     let Some(was) = text_of(path)? else {
         return Ok(());

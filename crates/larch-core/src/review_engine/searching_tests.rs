@@ -286,6 +286,38 @@ mod review_engine_searching_tests {
 
     /// Acceptance 2: only an explicit clean answer is one.
     #[test]
+    fn who_read_nothing_reviewed_nothing() {
+        let generic = call("child-generic");
+        for none in [
+            "none",
+            "None: the clone is empty",
+            "`none`",
+            "nothing",
+            "n/a",
+        ] {
+            let why = read(
+                &generic,
+                0,
+                &format!("result: none\nread: {none}\nfindings: 0"),
+            );
+            let why = why.expect_err(none);
+            assert!(why.contains("names no file"), "{none}: {why}");
+        }
+        let why = read(
+            &generic,
+            0,
+            "unread: the clone is empty\nresult: none\nread: a.rs\nfindings: 0",
+        );
+        assert!(why.expect_err("unread").contains("could not read"));
+        let some = read(
+            &generic,
+            0,
+            "result: none\nread: none.rs, no/a.rs\nfindings: 0",
+        );
+        assert!(some.is_ok(), "{some:?}");
+    }
+
+    #[test]
     fn a_clean_answer_says_so() {
         let call = call("child-proposer");
         let clean = read(&call, 0, "result: none\nread: src/a.rs\nfindings: 0").expect("clean");
@@ -293,7 +325,7 @@ mod review_engine_searching_tests {
         for (body, why) in [
             ("read: src/a.rs\nfindings: 0", "no `result: none`"),
             ("result: none\nfindings: 0", "no `read:` line"),
-            ("result: none\nread:\nfindings: 0", "names nothing"),
+            ("result: none\nread:\nfindings: 0", "names no file"),
             ("result: none\nread: a", "`findings: <count>`"),
             ("result: none\nread: a\nfindings: 1", "differs from the 0"),
             (

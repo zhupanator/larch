@@ -12,10 +12,9 @@ use super::{
     confirmed::Confirmed,
     conversation::{Conversation, ConversationId, review_of},
     evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
-    panel::{ROLES, Role},
-    position::Positions,
     record::{Record, RecordRef, read, take, write},
     subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
+    verdict::Verdicts,
 };
 use crate::{
     implement_epic::{
@@ -94,12 +93,12 @@ fn scrub(value: &mut Value) -> Result<(), Fault> {
     }
 }
 
-/// A record that is the answer of a reviewer or negotiator.
+/// A record that is the answer of a reviewer.
 pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The one file that holds it.
     fn file(&self) -> AnswerFile;
 
-    /// The attempts that gave it. None gave the lead's own positions.
+    /// The attempts that gave it.
     fn calls(&self) -> &[CallId];
 
     /// What it was given about, where the record tells.
@@ -110,7 +109,7 @@ pub trait Answer: Record + Clone + PartialEq + Send + Sync {
         Vec::new()
     }
 
-    /// Whether it is `earlier` with more parts answered. It counts in its place.
+    /// Whether it counts in the place of `earlier`.
     fn extends(&self, _earlier: &Self) -> bool {
         false
     }
@@ -187,25 +186,13 @@ impl Answer for Confirmed {
     }
 }
 
-impl Answer for Positions {
+impl Answer for Verdicts {
     fn file(&self) -> AnswerFile {
-        AnswerFile {
-            duty: if self.exchange == 1 {
-                Duty::Position
-            } else {
-                Duty::Discuss
-            },
-            round: self.place.round,
-            part: 1,
-            reviewer: self.by.clone(),
-            assignment: (self.calls.first())
-                .map_or_else(Assignment::whole, |call| call.assignment.clone()),
-            stands_for: self.stands_for.as_ref().map(|it| it.role.clone()),
-        }
+        AnswerFile::of(&self.call)
     }
 
     fn calls(&self) -> &[CallId] {
-        &self.calls
+        std::slice::from_ref(&self.call)
     }
 
     fn needs(&self) -> Vec<&RecordRef> {
@@ -216,17 +203,8 @@ impl Answer for Positions {
         &[]
     }
 
-    fn extends(&self, earlier: &Self) -> bool {
-        self.items.len() > earlier.items.len()
-            && (self.file(), self.needs(), &self.stands_for)
-                == (earlier.file(), earlier.needs(), &earlier.stands_for)
-            && earlier.items.iter().all(|it| self.items.contains(it))
-            && self.calls.len() > earlier.calls.len()
-            && earlier.calls.iter().all(|it| self.calls.contains(it))
-    }
-
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
-        &restored.positions
+        &restored.verdicts
     }
 }
 
@@ -456,8 +434,7 @@ pub fn answer_comments<T: Answer>(answer: &T) -> Result<Vec<String>, String> {
     }
     let what = match file.duty {
         Duty::Search => "Findings",
-        Duty::Sort | Duty::Join => "Decisions",
-        Duty::Position | Duty::Discuss => "Positions",
+        Duty::Position | Duty::Discuss => "Verdicts",
         Duty::Check => "Check of the repairs by",
         Duty::Confirm => "Confirmation of the demanded checks by",
     };
@@ -783,19 +760,6 @@ fn unbundled<'a>(one: Held<'a>, held: &mut Vec<Held<'a>>) {
     held.extend(files);
 }
 
-/// The file that holds what `call` answered. `None` for a judge's, which is in
-/// the round's claims.
-#[must_use]
-pub fn answer_file(call: &CallId) -> Option<AnswerFile> {
-    let file = AnswerFile::of(call);
-    match call.duty {
-        Duty::Search | Duty::Check | Duty::Confirm => Some(file),
-        // Those of all parts are one record.
-        Duty::Position | Duty::Discuss => Some(AnswerFile { part: 1, ..file }),
-        Duty::Sort | Duty::Join => None,
-    }
-}
-
 /// What a review's comments hold.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Restored {
@@ -803,7 +767,7 @@ pub struct Restored {
     pub findings: BTreeMap<AnswerFile, Findings>,
     pub checks: BTreeMap<AnswerFile, Checked>,
     pub confirmed: BTreeMap<AnswerFile, Confirmed>,
-    pub positions: BTreeMap<AnswerFile, Positions>,
+    pub verdicts: BTreeMap<AnswerFile, Verdicts>,
     /// Of each conversation, the record that goes on from every other one.
     pub conversations: BTreeMap<ConversationFile, Conversation>,
     /// Why each other comment of the review doesn't count.
@@ -1026,10 +990,8 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
             }),
             Duty::Position | Duty::Discuss => text.and_then(|text| {
                 let answer = restored.answer(&place, &file, &text)?;
-                first(&mut restored.positions, file, answer)
+                first(&mut restored.verdicts, file, answer)
             }),
-            // The judge's decisions are in the round's claims.
-            Duty::Sort | Duty::Join => continue,
         };
         if let Err(why) = taken {
             restored.skip(one, &why);
@@ -1077,7 +1039,7 @@ impl Restored {
         of(&self.findings, call)
             .or_else(|| of(&self.checks, call))
             .or_else(|| of(&self.confirmed, call))
-            .or_else(|| of(&self.positions, call))
+            .or_else(|| of(&self.verdicts, call))
     }
 
     /// Whether `file` is there, or what goes on from it, with nothing left to post.
@@ -1121,8 +1083,7 @@ impl Restored {
                 Duty::Search => of(&self.findings, &answer, text)?,
                 Duty::Check => of(&self.checks, &answer, text)?,
                 Duty::Confirm => of(&self.confirmed, &answer, text)?,
-                Duty::Position | Duty::Discuss => of(&self.positions, &answer, text)?,
-                Duty::Sort | Duty::Join => None,
+                Duty::Position | Duty::Discuss => of(&self.verdicts, &answer, text)?,
             }
         };
         found.ok_or_else(|| format!("another {name} is there, and this one doesn't go on from it"))
@@ -1132,8 +1093,8 @@ impl Restored {
     #[must_use]
     pub fn holds(&self, name: &RecordRef) -> bool {
         let digest = |text: &String| Digest::of(text) == name.digest;
-        let mut positions = self.positions.values().filter_map(|it| write(it).ok());
-        self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
+        let mut verdicts = self.verdicts.values().filter_map(|it| write(it).ok());
+        self.records.get(&name.file()).is_some_and(digest) || verdicts.any(|text| digest(&text))
     }
 
     /// Take one that is no answer. Its name is one that [`RecordRef::file`] can give, and
@@ -1160,21 +1121,16 @@ impl Restored {
     /// The answer that `text` holds: that of `file` at `place` alone.
     fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
         let answer: T = read_answer(place, file, text)?;
-        self.counts(file, &answer)?;
+        self.counts(&answer)?;
         Ok(answer)
     }
 
-    /// Whether `answer`, that of `file`, counts here: its conversation is there
+    /// Whether `answer` counts here: its conversation is there
     /// and took it.
     ///
     /// # Errors
     /// Why it doesn't.
-    fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
-        // The lead alone answers without a call.
-        let is_called = |role: &Role| role.id == file.reviewer.as_str();
-        if answer.calls().is_empty() && ROLES.iter().any(is_called) {
-            return Err("it names no call that gave it".to_owned());
-        }
+    fn counts<T: Answer>(&self, answer: &T) -> Result<(), String> {
         for call in answer.calls() {
             let id = ConversationId::of(call);
             let whose = ConversationFile {

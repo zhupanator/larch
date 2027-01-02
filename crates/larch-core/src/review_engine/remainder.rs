@@ -6,11 +6,11 @@
 
 use super::{
     left::{Carried, LastRepair, Left},
-    position::{Required, View, Wording},
     record::{Fault, read, write},
     repairs::inset,
-    settled::{Settled, Stand},
-    subject::{Digest, Evidence, Place, Severity, Unit},
+    settled::Settled,
+    settling::word,
+    subject::{Digest, Place, Severity, Unit},
 };
 use crate::{
     implement_epic::rounds::longest_backtick_run, private_key_line, redact_issue_text_outbound,
@@ -379,90 +379,20 @@ fn apart(text: &mut String, carried: &Carried) {
         let _ = writeln!(text, "- {}", inset(about));
     }
     let outcome = match &carried.outcome {
-        Settled::Repair { severity, .. } => format!("a repair, {}", grade(Some(*severity))),
-        Settled::Refuted => "no defect".to_owned(),
-        Settled::NotNeeded { severity } => format!("not needed here, {}", grade(*severity)),
-        Settled::File { severity } => format!("filed as older, {}", grade(*severity)),
+        Settled::Repair {
+            severity: Severity::Critical,
+            ..
+        } => "a repair, critical",
+        Settled::Repair { .. } => "a repair, blocking",
+        Settled::Left => "left without a repair",
+        Settled::File => "filed as older",
     };
-    let disagreement = &carried.disagreement;
     let _ = writeln!(
         text,
         "\noutcome: {outcome}\ndecided by: {}",
-        inset(&disagreement.decided_by)
+        inset(&carried.decided_by)
     );
-    for stand in &disagreement.views {
-        position(text, stand);
-    }
-}
-
-fn position(text: &mut String, stand: &Stand) {
-    let (view, wants) = match &stand.view {
-        View::Repair {
-            severity,
-            condition,
-        } => (
-            format!("a repair is needed, {}", grade(Some(*severity))),
-            wanted(condition),
-        ),
-        View::Older { severity } => (format!("older, {}", grade(*severity)), None),
-        View::NotNeeded { severity, why } => (
-            format!("not needed here, {}: {}", grade(*severity), inset(why)),
-            None,
-        ),
-        View::NoDefect => ("no defect".to_owned(), None),
-    };
-    let _ = writeln!(text, "\n### {}\n\nview: {view}", stand.by);
-    if let Some((failure, required)) = wants {
-        let _ = writeln!(
-            text,
-            "failure: {}\nrequired: {}",
-            inset(failure),
-            inset(required)
-        );
-    }
-    let mut lines = |label: &str, evidence: &Evidence, judgment: Option<&str>| {
-        let _ = write!(
-            text,
-            "{label}: {} {}: {}",
-            evidence.kind.word(),
-            inset(&evidence.reference),
-            inset(&evidence.shows)
-        );
-        let _ = writeln!(
-            text,
-            "{}",
-            judgment.map_or_else(String::new, |why| format!(". {}", inset(why)))
-        );
-    };
-    for one in &stand.evidence {
-        lines("evidence", one, None);
-    }
-    for one in &stand.refutations {
-        lines("refutes", &one.evidence, Some(&one.judgment));
-    }
-    for one in &stand.against {
-        lines(&format!("against {}", inset(&one.to)), &one.evidence, None);
-    }
-    if let Some(one) = &stand.changed {
-        lines("changed by", one, None);
-    }
-}
-
-/// The failure and the result required, where the record holds them in full.
-fn wanted(condition: &Wording) -> Option<(&str, &str)> {
-    let Wording::Text(condition) = condition else {
-        return None;
-    };
-    let Required::Text(required) = &condition.required else {
-        return None;
-    };
-    Some((&condition.failure, required))
-}
-
-const fn grade(severity: Option<Severity>) -> &'static str {
-    match severity {
-        Some(Severity::Critical) => "critical",
-        Some(Severity::Blocking) => "blocking",
-        None => "not serious",
+    for said in &carried.said {
+        let _ = writeln!(text, "\n### {}\n\n{}", said.by, inset(&word(&said.verdict)));
     }
 }

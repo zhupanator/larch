@@ -1,96 +1,115 @@
-//! What the negotiators settled, item by item.
+//! What the two voices settled, item by item.
 //!
 //! A repair, its check, a landing, the rounds after it and an epic's final
 //! review all read an item from here.
 
 use super::{
-    checked::named,
-    claims::{Claim, Group, Inventory, Outcome},
-    decision::Decision,
-    discussion::is_beside,
-    position::{Answer, Refutation, Same, View, Wording},
+    call::CallId,
+    claims::Inventory,
     record::{Record, RecordRef},
-    searching::{ARCHITECTURE, is_architecture},
     subject::{
         ClaimRef, Evidence, FindingRef, ItemId, Party, Place, Severity, check_evidence, distinct,
         filled,
     },
+    verdict::{CONTEST, Side, Verdict, Verdicts},
 };
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt::Write as _};
 
-/// A round's settled items.
+/// A round's settled items: those to repair, and those on which the voices ended apart.
+/// What both leave or file is in the [`Inventory`] alone.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settlement {
     pub place: Place,
-    /// The [`Inventory`] settled.
+    /// The [`Inventory`], with what became of each claim.
     pub claims: RecordRef,
-    /// The [`super::position::Positions`] it was made of.
-    pub positions: Vec<RecordRef>,
-    /// The lead's [`Choices`], where no repair had two supporters.
-    pub choices: Option<RecordRef>,
+    /// The [`Verdicts`] it was made of.
+    pub verdicts: Vec<RecordRef>,
+    /// The owner's [`Contest`] that reopened some of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contest: Option<RecordRef>,
+    /// The voices' calls on what was contested, the failed ones too. Those before are in
+    /// the [`Inventory`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallId>,
+    pub counts: Counts,
     pub items: Vec<Item>,
 }
 
-/// What the lead decided where no repair had two supporters (contract 18). It
-/// is no exchange: everyone's last position is given.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// How a round was settled. Claims of one defect count once, but in `claims`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Choices {
-    pub place: Place,
-    pub claims: RecordRef,
-    /// All positions of the discussion.
-    pub positions: Vec<RecordRef>,
-    pub by: Party,
-    pub items: Vec<Chose>,
+pub struct Counts {
+    pub claims: usize,
+    pub defects: usize,
+    /// Settled by two separate verdicts that said the same.
+    pub same: usize,
+    pub discussed: usize,
+    /// How often each reviewer changed its side.
+    pub gave_way: BTreeMap<Party, usize>,
+    /// Those on which the voices ended apart.
+    pub apart: usize,
+    /// Those that one voice alone answered to the end.
+    pub alone: usize,
+    /// Those that the child's owner contested.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub contested: usize,
 }
 
-impl Choices {
-    /// The architecture entries that the lead rules a repair out by.
-    pub fn broken(&self) -> impl Iterator<Item = &Broken> {
-        self.items.iter().flat_map(|it| match &it.chosen {
-            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => breaks.as_slice(),
-            Chosen::Supported { .. } | Chosen::ByDriver { .. } => &[],
-        })
-    }
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
+const fn is_none(count: &usize) -> bool {
+    *count == 0
 }
 
-/// The lead's choice for one item.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Chose {
-    pub item: ItemId,
-    pub chosen: Chosen,
-}
-
-impl Record for Choices {
-    const KIND: &'static str = "review-choices";
-    const VERSION: u32 = 1;
-    type Id = Place;
-
-    fn id(&self) -> Place {
-        self.place.clone()
-    }
-
-    fn check(&self) -> Result<(), String> {
-        let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
-        if !self.claims.is_of::<super::claims::Inventory>(&self.place)
-            || !self.positions.iter().all(own)
-        {
-            return Err("the choices name a record of another round".to_owned());
-        }
-        distinct("a chosen item", self.items.iter().map(|it| &it.item))?;
-        self.items.iter().try_for_each(|one| {
-            let what = format!("item {}", one.item);
-            match &one.chosen {
-                Chosen::Supported { .. } => {
-                    Err(format!("{what}: nobody chooses a repair that two support"))
-                }
-                Chosen::ByDriver { .. } => Ok(()),
-                Chosen::Written { repair, .. } => filled(&what, "repair", repair),
-                Chosen::Infeasible { why, .. } => filled(&what, "reason", why),
+impl Counts {
+    /// Count who changed its side between the words `before` and `now` of both voices.
+    pub(super) fn give_way(&mut self, before: &[Option<Said>; 2], now: &[Option<Said>; 2]) {
+        for pair in before.iter().zip(now) {
+            if let (Some(before), Some(now)) = pair
+                && before.verdict.side != now.verdict.side
+            {
+                *self.gave_way.entry(now.by.clone()).or_default() += 1;
             }
-        })
+        }
+    }
+
+    /// Count that the item `before` was contested and is `now` another.
+    pub(super) fn contest(&mut self, before: &Item, now: &Item) {
+        self.contested += 1;
+        let is_apart = |it: &Item| usize::from(it.apart.is_some() && it.split().is_some());
+        let is_alone = |it: &Item| usize::from(it.apart.is_some() && it.split().is_none());
+        self.apart = self.apart + is_apart(now) - is_apart(before).min(self.apart);
+        self.alone = self.alone + is_alone(now) - is_alone(before).min(self.alone);
+    }
+
+    /// The counts in one line for a log.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let count = |number: usize, what: &str| {
+            format!("{number} {what}{}", if number == 1 { "" } else { "s" })
+        };
+        let mut text = format!(
+            "{} ({}): {}, {} discussed",
+            count(self.claims, "claim"),
+            count(self.defects, "defect"),
+            count(self.same, "same verdict"),
+            self.discussed
+        );
+        if !self.gave_way.is_empty() {
+            let gave: Vec<String> = (self.gave_way.iter())
+                .map(|(who, times)| format!("{who} {times}"))
+                .collect();
+            let _ = write!(text, ", gave way: {}", gave.join(", "));
+        }
+        let _ = write!(text, ", {} left open", self.apart);
+        if self.contested > 0 {
+            let _ = write!(text, ", {} contested", self.contested);
+        }
+        if self.alone > 0 {
+            let _ = write!(text, ", {} answered by one voice alone", self.alone);
+        }
+        text
     }
 }
 
@@ -104,48 +123,24 @@ pub struct Item {
     pub finders: Vec<FindingRef>,
     pub outcome: Settled,
     pub evidence: Vec<Evidence>,
-    /// Whether the judge gave no decision on it: it came here undecided.
-    pub unfiltered: bool,
-    /// The claims to be filed that were marked as perhaps the same. One that is
-    /// this defect is among `claims`; any other goes its own way.
-    pub beside: Vec<Same>,
-    /// Set when the negotiators ended apart.
-    pub disagreement: Option<Disagreement>,
-    /// The defect of an earlier round that two negotiators take it for. It is
+    /// Everything that the voices said of it, in order.
+    pub said: Vec<Said>,
+    /// Why it was settled so, where no two voices said the same.
+    pub apart: Option<String>,
+    /// The defect of an earlier round that the voices take it for. It is
     /// that one come back, and no new defect.
     pub known: Option<ItemId>,
 }
 
-/// The claims of `inventory` beside the repairs of a check that are real and not
-/// ultra-serious by the judge or by `settlement`, a line each.
-///
-/// # Errors
-/// Claims that no judge's work has ended on.
-pub fn smaller_beside(
-    settlement: &Settlement,
-    inventory: &Inventory,
-) -> Result<Vec<String>, String> {
-    let minor = |it: &&&Group| {
-        let decided = &it.outcome;
-        matches!(decided, Outcome::Decided { decision, .. } if *decision == Decision::DiscardMinor)
-    };
-    let routed = inventory.routed()?;
-    let judged = routed.discarded.iter().filter(minor);
-    let judged = judged.map(|it| it.claims.iter().collect::<Vec<_>>());
-    let settled = settlement.items.iter();
-    let settled = settled.filter(|it| matches!(it.outcome, Settled::NotNeeded { .. }));
-    let settled = settled.map(|it| it.claims.iter().map(|it| &it.claim).collect());
-    let mut all = Vec::new();
-    for ids in judged.chain(settled) {
-        let claims: Vec<&Claim> = ids
-            .into_iter()
-            .filter_map(|it| inventory.claim(it))
-            .collect();
-        if let Some(first) = claims.first().filter(|_| is_beside(claims.iter().copied())) {
-            all.push(named(&first.at, &first.title, &first.texts[0]));
-        }
-    }
-    Ok(all)
+/// One voice's word on an item.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Said {
+    /// Who answered, which can be a stand-in.
+    pub by: Party,
+    /// 0 for the separate verdict, then the number of the exchange.
+    pub exchange: u32,
+    pub verdict: Verdict,
 }
 
 /// What becomes of an item.
@@ -154,246 +149,90 @@ pub fn smaller_beside(
 pub enum Settled {
     Repair {
         severity: Severity,
-        condition: Wording,
-        /// The repair chosen, where negotiators choose one (contract 18). None
-        /// in a child's review, whose owner chooses.
-        choice: Option<Box<Choice>>,
+        condition: Condition,
     },
-    /// The evidence refutes it.
-    Refuted,
-    /// It is right, and this change need not repair it. Without a severity it
-    /// isn't serious.
-    NotNeeded { severity: Option<Severity> },
+    /// Nobody repairs it, and it gets no issue.
+    Left,
     /// Older and outside the required work: it goes to the filing route.
-    /// Without a severity it isn't serious.
-    File { severity: Option<Severity> },
+    File,
 }
 
-/// The repairs that were proposed, and the one chosen.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Choice {
-    pub candidates: Vec<Candidate>,
-    pub chosen: Chosen,
-}
-
-/// One proposed repair and who is for it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Candidate {
-    pub repair: String,
-    /// Those who want this one.
-    pub supported_by: Vec<Party>,
-    /// Those who call it adequate and want another.
-    pub adequate_to: Vec<Party>,
-}
-
-/// How the repair was chosen. A candidate goes by its place in the list,
-/// from 0.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Chosen {
-    /// Two negotiators or more support it.
-    Supported { candidate: usize },
-    /// None had two supporters: the driver chose among the adequate ones.
-    ByDriver { candidate: usize },
-    /// None was adequate: the driver wrote this one. `breaks` rules out each candidate
-    /// that somebody calls adequate all the same.
-    Written {
-        repair: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        breaks: Vec<Broken>,
-    },
-    /// None was adequate, as above, and none is possible: the defect stays open.
-    Infeasible {
-        why: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        breaks: Vec<Broken>,
-    },
-}
-
-/// The architecture entry that a candidate breaks, by its file and line.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Broken {
-    pub candidate: usize,
-    pub file: String,
-    pub line: usize,
-    pub why: String,
-}
-
-impl Choice {
-    /// The candidate that two negotiators or more want.
-    pub(super) fn wanted(candidates: &[Candidate]) -> Option<usize> {
-        let most = (candidates.iter().map(|it| it.supported_by.len())).max()?;
-        let first = || {
-            candidates
-                .iter()
-                .position(|it| it.supported_by.len() == most)
-        };
-        (most >= 2).then(first).flatten()
-    }
-
-    /// Whether `chosen` is one that these candidates leave.
-    pub(super) fn leaves(candidates: &[Candidate], chosen: &Chosen) -> bool {
-        let wanted = Self::wanted(candidates);
-        match chosen {
-            Chosen::Supported { candidate } => wanted == Some(*candidate),
-            Chosen::ByDriver { candidate } => wanted.is_none() && *candidate < candidates.len(),
-            // Each candidate is one that somebody calls adequate, so each needs what
-            // rules it out.
-            Chosen::Written { breaks, .. } | Chosen::Infeasible { breaks, .. } => {
-                wanted.is_none()
-                    && breaks.len() == candidates.len()
-                    && (0..)
-                        .zip(breaks)
-                        .all(|(at, it)| it.candidate == at && it.is_whole())
-            }
-        }
-    }
-
-    /// The text of the chosen repair, `None` where none is possible.
+impl Settled {
     #[must_use]
-    pub fn repair(&self) -> Option<&str> {
-        match &self.chosen {
-            Chosen::Supported { candidate } | Chosen::ByDriver { candidate } => {
-                self.candidates.get(*candidate).map(|it| it.repair.as_str())
-            }
-            Chosen::Written { repair, .. } => Some(repair),
-            Chosen::Infeasible { .. } => None,
-        }
-    }
-
-    fn check(&self, what: &str) -> Result<(), String> {
-        let all = &self.candidates;
-        distinct(
-            &format!("a repair of {what}"),
-            all.iter().map(|it| &it.repair),
-        )?;
-        for one in all {
-            filled(what, "repair", &one.repair)?;
-            distinct(
-                &format!("a negotiator for a repair of {what}"),
-                one.supported_by.iter().chain(&one.adequate_to),
-            )?;
-            if one.supported_by.is_empty() && one.adequate_to.is_empty() {
-                return Err(format!("{what}: a repair is adequate to nobody"));
-            }
-        }
-        distinct(
-            &format!("a supporter among the repairs of {what}"),
-            all.iter().flat_map(|it| &it.supported_by),
-        )?;
-        match &self.chosen {
-            Chosen::Written { repair, .. } => filled(what, "driver's repair", repair)?,
-            Chosen::Infeasible { why, .. } => filled(what, "reason without a repair", why)?,
-            Chosen::Supported { .. } | Chosen::ByDriver { .. } => {}
-        }
-        if Self::leaves(all, &self.chosen) {
-            Ok(())
-        } else {
-            Err(format!("{what}: its repair wasn't chosen as it says"))
+    pub const fn side(&self) -> Side {
+        match self {
+            Self::Repair { .. } => Side::Repair,
+            Self::Left => Side::Leave,
+            Self::File => Side::File,
         }
     }
 }
 
-impl Broken {
-    /// Read `<number> <file>:<line>: <why>`, where the number is from 1.
-    pub(super) fn parse(text: &str) -> Option<Self> {
-        let (number, entry) = text.split_once(' ')?;
-        // A directory's name can have a colon.
-        let ends = ARCHITECTURE.iter().filter_map(|name| {
-            let at = entry.find(&format!("{name}:"))?;
-            Some(at + name.len())
-        });
-        let (file, rest) = entry.split_at(ends.min()?);
-        let (line, why) = rest.strip_prefix(':')?.split_once(':')?;
-        let one = Self {
-            candidate: number.parse::<usize>().ok()?.checked_sub(1)?,
-            file: file.trim().to_owned(),
-            line: line.trim().parse().ok()?,
-            why: why.trim().to_owned(),
-        };
-        one.is_whole().then_some(one)
-    }
-
-    fn is_whole(&self) -> bool {
-        is_architecture(&self.file) && self.line > 0 && !self.why.trim().is_empty()
-    }
-}
-
-/// Positions that stayed apart to the end.
+/// What a repair must achieve. Its author chooses how.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Disagreement {
-    /// Each negotiator's last view and its evidence.
-    pub views: Vec<Stand>,
-    /// What decided the outcome all the same.
-    pub decided_by: String,
-    /// The refutations that decided it, from either exchange.
-    pub refuted_by: Vec<Refutation>,
+pub struct Condition {
+    /// The concrete failure.
+    pub failure: String,
+    /// The result required in its place.
+    pub required: String,
+    /// The cases it covers.
+    pub cases: Vec<String>,
+    /// What tells a real repair from a superficial one.
+    pub proof: String,
+    /// The ways to do it that the finders named. They bind nobody.
+    pub ways: Vec<String>,
 }
 
-/// One negotiator's side of a disagreement, by its role.
+/// The items that a child's owner contests, each once and with a fact that the discussion
+/// didn't have.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Stand {
-    pub by: Party,
-    pub view: View,
-    pub evidence: Vec<Evidence>,
-    /// What it refuted in either exchange, with its judgment.
-    pub refutations: Vec<Refutation>,
-    /// What it holds against the others' refutations.
-    pub against: Vec<Answer>,
-    /// What changed its mind.
-    pub changed: Option<Evidence>,
-    /// Whether it takes each claim beside the item for the same defect, and what
-    /// it says so of other items.
-    pub same: Vec<Same>,
+pub struct Contest {
+    pub place: Place,
+    /// The [`Settlement`] of the discussion, before anything was contested.
+    pub settlement: RecordRef,
+    /// What each exchange after it reopens, in order.
+    pub exchanges: Vec<Vec<Contested>>,
 }
 
-impl Item {
-    fn check(&self) -> Result<(), String> {
-        let what = format!("item {}", self.id);
-        if self.claims.is_empty() || self.finders.is_empty() {
-            return Err(format!("{what} has no claim or no finder"));
+impl Contest {
+    /// As it was with its first `count` exchanges.
+    #[must_use]
+    pub fn until(&self, count: usize) -> Self {
+        Self {
+            exchanges: self.exchanges.iter().take(count).cloned().collect(),
+            ..self.clone()
         }
-        distinct(&format!("a claim of {what}"), &self.claims)?;
-        distinct(&format!("a finder of {what}"), &self.finders)?;
-        if let Settled::Repair {
-            condition, choice, ..
-        } = &self.outcome
-        {
-            if let Some(choice) = choice {
-                choice.check(&what)?;
-            }
-            condition.check(&what)?;
-        }
-        if let Some(apart) = &self.disagreement {
-            distinct(
-                &format!("a negotiator of {what}"),
-                apart.views.iter().map(|it| &it.by),
-            )?;
-            if apart.views.len() < 2 {
-                return Err(format!("{what}: one position alone is no disagreement"));
-            }
-            filled(&what, "reason that decided", &apart.decided_by)?;
-        }
-        for one in &self.beside {
-            if one.one_defect != self.claims.contains(&one.claim) {
-                return Err(format!(
-                    "{what}: claim {} is on record as both one defect with it and another",
-                    one.claim.claim
-                ));
-            }
-        }
-        check_evidence(&what, &self.evidence, true)
+    }
+
+    /// Everything that was contested.
+    pub fn items(&self) -> impl Iterator<Item = &Contested> {
+        self.exchanges.iter().flatten()
+    }
+
+    /// The number of its last exchange, and what that reopens.
+    #[must_use]
+    pub fn last(&self) -> (u32, &[Contested]) {
+        let before = self.exchanges.len().saturating_sub(1);
+        let items = self.exchanges.last().map_or(&[][..], Vec::as_slice);
+        (
+            CONTEST + u32::try_from(before).unwrap_or(u32::MAX - CONTEST),
+            items,
+        )
     }
 }
 
-impl Record for Settlement {
-    const KIND: &'static str = "review-settlement";
-    const VERSION: u32 = 2;
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contested {
+    pub item: ItemId,
+    pub fact: String,
+}
+
+impl Record for Contest {
+    const KIND: &'static str = "review-contest";
+    const VERSION: u32 = 1;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -401,18 +240,76 @@ impl Record for Settlement {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.claims.is_of::<super::claims::Inventory>(&self.place) {
+        if !self.settlement.is_of::<Settlement>(&self.place) {
+            return Err("the contest is against another round's settlement".to_owned());
+        }
+        if self.exchanges.is_empty() || self.exchanges.iter().any(Vec::is_empty) {
+            return Err("nothing is contested".to_owned());
+        }
+        distinct("a contested item", self.items().map(|it| &it.item))?;
+        (self.items())
+            .try_for_each(|it| filled(&format!("item {}", it.item), "fact against it", &it.fact))
+    }
+}
+
+impl Condition {
+    fn check(&self, what: &str) -> Result<(), String> {
+        filled(what, "failure", &self.failure)?;
+        filled(what, "required result", &self.required)?;
+        filled(what, "proof of a repair", &self.proof)?;
+        (self.cases.iter()).try_for_each(|case| filled(what, "case", case))?;
+        (self.ways.iter()).try_for_each(|way| filled(what, "way to repair it", way))
+    }
+}
+
+impl Item {
+    /// Both voices' last words, where they ended apart.
+    #[must_use]
+    pub fn split(&self) -> Option<[&Said; 2]> {
+        let [.., one, other] = self.said.as_slice() else {
+            return None;
+        };
+        (one.exchange == other.exchange && one.verdict.side != other.verdict.side)
+            .then_some([one, other])
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let what = format!("item {}", self.id);
+        if self.claims.is_empty() || self.finders.is_empty() || self.said.is_empty() {
+            return Err(format!("{what} has no claim, no finder or no verdict"));
+        }
+        distinct(&format!("a claim of {what}"), &self.claims)?;
+        distinct(&format!("a finder of {what}"), &self.finders)?;
+        if let Settled::Repair { condition, .. } = &self.outcome {
+            condition.check(&what)?;
+        }
+        if let Some(apart) = &self.apart {
+            filled(&what, "reason that decided", apart)?;
+        }
+        check_evidence(&what, &self.evidence, false)
+    }
+}
+
+impl Record for Settlement {
+    const KIND: &'static str = "review-settlement";
+    const VERSION: u32 = 3;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !self.claims.is_of::<Inventory>(&self.place) {
             return Err("the settlement answers no inventory of its round".to_owned());
         }
-        let own = |it: &RecordRef| it.is_of::<super::position::Positions>(&self.place);
-        if !self.positions.iter().all(own) {
-            return Err("the settlement names a position of another round".to_owned());
+        if self.verdicts.is_empty() != (self.counts.claims == 0)
+            || !self.verdicts.iter().all(RecordRef::names::<Verdicts>)
+        {
+            return Err("the settlement doesn't name its verdicts".to_owned());
         }
-        if (self.choices.as_ref()).is_some_and(|it| !it.is_of::<Choices>(&self.place)) {
-            return Err("the settlement names another round's choices".to_owned());
-        }
-        if self.positions.is_empty() && !self.items.is_empty() {
-            return Err("items are settled without a position".to_owned());
+        if (self.contest.as_ref()).is_some_and(|it| !it.is_of::<Contest>(&self.place)) {
+            return Err("the settlement names another round's contest".to_owned());
         }
         distinct("an item", self.items.iter().map(|it| &it.id))?;
         self.items.iter().try_for_each(Item::check)

@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod review_engine_discovering_tests {
     use super::super::{
+        child_rounds_tests::review_engine_child_rounds_tests::settled,
         discovering::discover,
         driving::{Brought, CONVERSATION, Ledger, Out},
         grand::{Calls, Discovered, Discovering, Held, description_file, material},
@@ -11,16 +12,13 @@ mod review_engine_discovering_tests {
         searching::first_call,
     };
     use larch_core::{
-        implement_epic::{
-            epic_snapshot::{
-                Carried, Handed, LaterEdit, Touched, TreePath,
-                map::{Drawn, Interface, Judged, Kind, Map},
-            },
-            sorting::Decision,
+        implement_epic::epic_snapshot::{
+            Carried, Handed, LaterEdit, Touched, TreePath,
+            map::{Drawn, Interface, Judged, Kind, Map},
         },
         review_engine::{
             call::{CallId, Duty},
-            claims::{Claim, Examined, Group, Inventory, Outcome, Sorting},
+            claims::{Claim, Examined, Group, Inventory, Sorting},
             conversation::{Conversation, Launch, Ran, RunsOn},
             costs::{conversation, rows},
             evidence::{AnswerFile, Findings},
@@ -29,6 +27,7 @@ mod review_engine_discovering_tests {
             panel::Reviewer,
             record::write,
             subject::{Commit, Digest, ItemId, Obligation, Place, Severity},
+            verdict::Side,
         },
     };
     use larch_test_support::git;
@@ -707,8 +706,6 @@ mod review_engine_discovering_tests {
         first.sorting = Sorting::Ended {
             calls: Vec::new(),
             groups: Vec::new(),
-            maybe_same: Vec::new(),
-            same: Vec::new(),
         };
         panel.launched();
         let says = |call: &CallId, launch: &Launch, stage: &Path| {
@@ -737,14 +734,14 @@ mod review_engine_discovering_tests {
     /// kept too: its reviewer isn't shown that one, so can't tell that it is the same.
     #[test]
     fn a_finding_beside_a_withheld_one_is_kept() {
-        let harm = Decision::KeepHarm;
         let secret = "an attacker steals the credential";
-        for (decision, fact, file, is_kept) in [
-            (harm, secret, "part1/a.rs", true),
-            (harm, secret, "part2/a.rs", false),
-            (harm, "it is lost", "part1/a.rs", false),
+        for (side, fact, file, is_kept) in [
+            (Side::Repair, secret, "part1/a.rs", true),
+            (Side::File, secret, "part1/a.rs", true),
+            (Side::Repair, secret, "part2/a.rs", false),
+            (Side::Repair, "it is lost", "part1/a.rs", false),
             // What didn't stand is nothing to keep.
-            (Decision::DiscardMinor, secret, "part1/a.rs", false),
+            (Side::Leave, secret, "part1/a.rs", false),
         ] {
             let panel = Panel::new(200, Vec::new());
             let one = |call: &CallId, _: &Launch, stage: &Path| {
@@ -753,18 +750,12 @@ mod review_engine_discovering_tests {
             };
             let mut first = searched(panel.goes(&one));
             first.claims[0].at = format!("{TREE}/{file}:1");
-            let group = Group {
-                claims: vec![first.claims[0].id.clone()],
-                outcome: Outcome::Decided {
-                    decision,
-                    fact: fact.to_owned(),
-                },
-            };
+            let mut outcome = settled(side);
+            fact.clone_into(&mut outcome.said[0].verdict.why);
+            let claims = vec![first.claims[0].id.clone()];
             first.sorting = Sorting::Ended {
                 calls: Vec::new(),
-                groups: vec![group],
-                maybe_same: Vec::new(),
-                same: Vec::new(),
+                groups: vec![Group { claims, outcome }],
             };
             let again = |call: &CallId, launch: &Launch, stage: &Path| {
                 let mut said = one(call, launch, stage);
@@ -778,10 +769,10 @@ mod review_engine_discovering_tests {
         }
     }
 
-    /// An agreed repair that still fails is no new claim: no judge sees it, and it
-    /// goes to the discussion. What nobody had reviewed is one.
+    /// An agreed repair that still fails is settled like any other claim, and keeps the
+    /// name of what it is.
     #[test]
-    fn a_failed_repair_goes_to_no_judge() {
+    fn a_failed_repair_keeps_the_name_of_its_defect() {
         let gap = Handed::Gap(Gap {
             reviewer: party("child-generic"),
             assignment: assignment("whole"),
@@ -794,14 +785,14 @@ mod review_engine_discovering_tests {
             why: "the tail is lost".to_owned(),
             changed: Vec::new(),
         });
-        for (what, is_new, name) in [
-            (open.clone(), false, "s1.F1"),
-            (gap.clone(), true, "s1.F1"),
-            (open.clone(), false, "kept-private.s1.F1"),
-            (gap, true, "kept-private.s1.F1"),
-            (open.clone(), false, "cycle-1.open.C1-R1-B001"),
+        for (what, is_known, name) in [
+            (open.clone(), true, "s1.F1"),
+            (gap.clone(), false, "s1.F1"),
+            (open.clone(), true, "kept-private.s1.F1"),
+            (gap, false, "kept-private.s1.F1"),
+            (open.clone(), true, "cycle-1.open.C1-R1-B001"),
             // Nothing that a lost review agreed on counts.
-            (open, true, "review-1.acme-app-C1-R1-F1"),
+            (open, false, "review-1.acme-app-C1-R1-F1"),
         ] {
             let id = ItemId::new(name).expect("id");
             let named = format!("`{name}`");
@@ -835,12 +826,11 @@ mod review_engine_discovering_tests {
             };
             let found = searched(panel.goes(&says));
             assert_eq!(found.claims.len(), 1);
-            assert_eq!(found.claims[0].is_new(), is_new);
             assert_eq!(found.claims[0].kept, name.starts_with("kept-"), "{name}");
-            assert_eq!(found.sorting == Sorting::Pending, is_new);
-            if !is_new {
+            assert_eq!(found.sorting, Sorting::Pending);
+            assert_eq!(!found.claims[0].carried.is_empty(), is_known);
+            if is_known {
                 assert_eq!(found.claims[0].carried.first(), Some(&id));
-                assert_eq!(found.routed().expect("routed").kept.len(), 1);
                 // It names the answer as it is kept.
                 let from = &found.claims[0].from[0];
                 assert_eq!(from.record, panel.kept(from.assignment.as_str()));

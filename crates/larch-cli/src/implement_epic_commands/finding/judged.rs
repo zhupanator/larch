@@ -28,8 +28,8 @@ use larch_core::{
     },
     review_engine::{
         claims::Inventory,
-        discussion::{Earlier, Sources},
         settled::Settlement,
+        settling::Earlier,
         subject::{Digest, Unit},
     },
 };
@@ -179,27 +179,20 @@ impl<'a> Due<'a> {
         self.filings.iter().any(|one| looked.is_of(one))
     }
 
-    /// What the judge of `inventory` sent, and once it is `settled` also what the
-    /// settlement released or found. `known` are the earlier defects that its
-    /// discussion was shown.
+    /// What `inventory` sends, and once it is `settled` also what a contest found to be
+    /// older, with the earlier defects that its voices were shown.
     ///
     /// # Errors
-    /// Claims not sorted to the end, a settlement of others, and an item that is
+    /// Claims not settled, a settlement of others, and an item that is
     /// an earlier defect which isn't among the known.
     pub fn of(
         inventory: &'a Inventory,
-        settled: Option<(&Settlement, &Sources<'_>, &[Earlier])>,
+        settled: Option<(&Settlement, &[Earlier])>,
     ) -> Result<Self, String> {
-        let own = match settled {
-            Some((settlement, sources, known)) if sources.inventory == inventory => {
-                settled_to_file(settlement, sources, known)?
-            }
-            Some(_) => return Err("the settlement is of other claims".to_owned()),
-            None => Vec::new(),
-        };
-        let released = settled.map(|(settlement, ..)| settlement.released());
-        let mut filings = to_file(inventory, released.as_deref())?;
-        filings.extend(own);
+        let mut filings = to_file(inventory)?;
+        if let Some((settlement, known)) = settled {
+            filings.extend(settled_to_file(settlement, inventory, known)?);
+        }
         let read = None;
         Ok(Self {
             inventory,
@@ -256,9 +249,7 @@ pub async fn file_judged(
         }
         let looked = looked.iter().find(|it| it.is_of(one));
         let (found, is_open) = &there[project];
-        let why = if one.shared {
-            Some("its report holds more than this defect")
-        } else if of_several {
+        let why = if of_several {
             Some("the epic is of several projects")
         } else {
             (!is_open).then_some("the reviewers read what not everyone there may read")

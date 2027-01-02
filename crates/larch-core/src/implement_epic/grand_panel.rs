@@ -683,7 +683,7 @@ pub fn earlier(place: &Place, rounds: &[Inventory], reviewer: &Party) -> Result<
     let again: Vec<&ClaimRef> = here.flat_map(|it| &it.known).map(|it| &it.claim).collect();
     for round in rounds {
         let routed = round.routed()?;
-        let is_kept = |id| routed.kept.iter().any(|it| it.claims.contains(id));
+        let is_kept = |id| routed.repair.iter().any(|it| it.claims.contains(id));
         for claim in &round.claims {
             if reviewer.as_str() != SECURITY && told_in_private(round, [&claim.id]) {
                 withheld += 1;
@@ -764,9 +764,9 @@ mod tests {
         review_engine::{
             call::Duty,
             claims::{Claim, Group, Known, Outcome, Sorting},
-            decision::Decision,
             ledger::{Answer, Ledger},
             subject::{ClaimId, FindingRef, Unit},
+            verdict::Side,
         },
     };
 
@@ -1104,26 +1104,27 @@ mod tests {
                         claims: vec![claim],
                         outcome,
                     }],
-                    maybe_same: Vec::new(),
-                    same: Vec::new(),
                 },
             }
         };
-        let discarded = || Outcome::Decided {
-            decision: Decision::DiscardMinor,
-            fact: "it heals".to_owned(),
-        };
+        // One voice wanted it repaired, and it was left.
+        let mut apart = Outcome::tested(Side::Leave);
+        apart.said[0].verdict.side = Side::Repair;
         let party = |name: &str| Party::new(name).expect("party");
         let rounds = [
-            of(1, "kept before", Outcome::Unfiltered),
-            of(1, "closed before", discarded()),
-            of(2, "kept here", Outcome::Unfiltered),
+            of(1, "kept before", Outcome::tested(Side::Repair)),
+            of(1, "closed before", Outcome::tested(Side::Leave)),
+            of(1, "filed before", Outcome::tested(Side::File)),
+            of(1, "apart and left", apart),
+            of(2, "kept here", Outcome::tested(Side::Repair)),
         ];
         let text = earlier(&cycle(2, 2), &rounds, &party("epic-data")).expect("text");
         let (closed, repaired) = text.split_once("# Kept in an earlier").expect("both");
         assert!(closed.contains("closed before") && closed.contains("kept here"));
+        assert!(closed.contains("filed before") && closed.contains("apart and left"));
         assert!(repaired.contains("kept before"));
         assert!(!closed.contains("kept before") && !repaired.contains("closed"));
+        assert!(!repaired.contains("filed") && !repaired.contains("apart"));
 
         // Raised again in this cycle, it is on these trees too.
         let mut rounds = rounds;
@@ -1141,12 +1142,12 @@ mod tests {
                 claim: ClaimId::new("B001").expect("claim"),
             },
         };
-        rounds[2].known.push(known);
+        rounds[4].known.push(known);
         let text = earlier(&cycle(2, 2), &rounds[..], &party("epic-data")).expect("text");
         assert!(!text.contains("# Kept in an earlier"), "{text}");
 
         // Only whose every finding is private sees a private one.
-        rounds[2].claims[0].texts = vec!["an attacker reads it".to_owned()];
+        rounds[4].claims[0].texts = vec!["an attacker reads it".to_owned()];
         for (reviewer, sees) in [("epic-data", false), ("epic-security", true)] {
             let text = earlier(&cycle(2, 2), &rounds, &party(reviewer)).expect("text");
             assert_eq!(text.contains("kept here"), sees, "{text}");

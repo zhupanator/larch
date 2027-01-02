@@ -13,10 +13,10 @@ mod told_tests {
         claims::{Claim, Known, Sorting},
         left::Cause,
         localizing::{Audience, request, take},
-        position::{Answer, Condition, Position, Positions, Required, View, Wording},
         record::{RecordRef, write},
-        settled::{Candidate, Item},
+        settled::{Condition, Counts, Item, Said},
         subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
+        verdict::{Grade, Side, Verdict},
     };
 
     const APP: &str = "acme/app";
@@ -75,8 +75,6 @@ mod told_tests {
         known: Vec<Earlier>,
         /// What not everyone in its projects can read.
         closed: Vec<String>,
-        /// What a negotiator said of its items.
-        said: Vec<Position>,
     }
 
     impl Round {
@@ -109,41 +107,37 @@ mod told_tests {
                 finders: vec![finding("epic-data", at)],
                 outcome: Settled::Repair {
                     severity: Severity::Blocking,
-                    condition: Wording::Text(Box::new(Condition {
+                    condition: Condition {
                         failure: (*text).to_owned(),
-                        required: Required::Text("nothing is lost".to_owned()),
+                        required: "nothing is lost".to_owned(),
                         cases: Vec::new(),
                         proof: "cut it at every byte".to_owned(),
-                        contract: None,
-                    })),
-                    choice: Some(Box::new(Choice {
-                        candidates: vec![Candidate {
-                            repair: "keep the tail".to_owned(),
-                            supported_by: vec![party("driver"), party("epic-peer")],
-                            adequate_to: Vec::new(),
-                        }],
-                        chosen: Chosen::Supported { candidate: 0 },
-                    })),
+                        ways: vec!["keep the tail".to_owned()],
+                    },
                 },
                 evidence: vec![evidence(projects[0])],
-                unfiltered: false,
-                beside: Vec::new(),
-                disagreement: None,
+                said: vec![said("epic-generic", "src/a.rs:3 drops the tail")],
+                apart: None,
                 known: None,
             });
             let settlement = Settlement {
+                calls: Vec::new(),
                 place: at.clone(),
                 claims: RecordRef {
                     record: Inventory::KIND.to_owned(),
                     place: at.clone(),
                     digest: Digest::of("claims"),
                 },
-                positions: vec![RecordRef {
-                    record: "review-positions".to_owned(),
+                verdicts: vec![RecordRef {
+                    record: "review-verdicts".to_owned(),
                     place: at.clone(),
-                    digest: Digest::of("positions"),
+                    digest: Digest::of("verdicts"),
                 }],
-                choices: None,
+                contest: None,
+                counts: Counts {
+                    claims: texts.len(),
+                    ..Counts::default()
+                },
                 items: items.collect(),
             };
             Self {
@@ -151,35 +145,17 @@ mod told_tests {
                 settlement,
                 known: Vec::new(),
                 closed: Vec::new(),
-                said: Vec::new(),
             }
         }
 
-        fn sources<T>(&self, then: impl FnOnce(&Sources<'_>) -> T) -> T {
-            then(&Sources {
-                inventory: &self.inventory,
-                positions: &|_| {
-                    Ok(Positions {
-                        place: self.settlement.place.clone(),
-                        exchange: 1,
-                        by: party("epic-generic"),
-                        calls: Vec::new(),
-                        stands_for: None,
-                        claims: self.settlement.claims.clone(),
-                        shown: Vec::new(),
-                        items: self.said.clone(),
-                    })
-                },
-            })
-        }
-
         fn findings(&self, locals: Option<&Locals>) -> Result<Vec<Findings>, String> {
-            self.sources(|it| findings(&self.settlement, it, (locals, &self.closed), &self.known))
+            let told = (locals, &self.closed[..]);
+            findings(&self.settlement, &self.inventory, told, &self.known)
         }
 
         /// What it confirmed, for the next round.
         fn earlier(&self, told: &[Findings]) -> Result<Vec<Earlier>, String> {
-            self.sources(|it| earlier(&[(&self.settlement, Sources { ..*it })], told))
+            earlier(&[(&self.settlement, &self.inventory)], told)
         }
 
         /// With the call that raised its claims.
@@ -215,8 +191,7 @@ mod told_tests {
         fn request(&self) -> Option<Request> {
             let projects = self.projects();
             let audience = self.audience(&projects);
-            self.sources(|it| request(&self.settlement, it, audience))
-                .expect("request")
+            request(&self.settlement, &self.inventory, audience).expect("request")
         }
 
         fn words(&self, answer: &str) -> Result<Locals, String> {
@@ -233,17 +208,19 @@ mod told_tests {
             );
             taken.map_err(|it| it.to_string())
         }
+    }
 
-        fn choose(&mut self, item: usize, grade: Severity, choice: Choice) {
-            if let Settled::Repair {
-                severity,
-                choice: own,
-                ..
-            } = &mut self.settlement.items[item].outcome
-            {
-                *severity = grade;
-                *own = Some(Box::new(choice));
-            }
+    fn said(by: &str, why: &str) -> Said {
+        Said {
+            by: party(by),
+            exchange: 0,
+            verdict: Verdict {
+                claim: ClaimId::new("B001").expect("claim"),
+                side: Side::Repair,
+                grade: Grade::Moderate,
+                why: why.to_owned(),
+                changed: None,
+            },
         }
     }
 
@@ -287,12 +264,7 @@ mod told_tests {
             ("d", "Defect 2")
         );
         assert_eq!(told.due.cause, Cause::Item(id(&second, 2)));
-        assert_eq!(
-            told.repair,
-            Repair::Agreed {
-                text: "keep the tail".to_owned()
-            }
-        );
+        assert_eq!(told.repair, "keep the tail");
         for other in [
             "acme/app C3-R1-F1",
             "acme/app C2-R1-F3",
@@ -351,7 +323,7 @@ mod told_tests {
             .map(|(of, it)| of.reference(it.number).to_string())
             .collect();
         assert_eq!(names, ["acme/app C1-R1-F2", "acme/app-web C1-R1-F2"]);
-        let new = new_defects(&round.settlement).expect("count");
+        let new = new_defects(&round.settlement);
         assert_eq!(
             (new.critical, new.blocking),
             (0, 3),
@@ -410,7 +382,7 @@ mod told_tests {
             ),
             (
                 good.replace("proof:", "judgment:"),
-                "takes no `judgment:` line",
+                "begins with no label of the form",
             ),
             (
                 good.replace("C1-R1-B001", "C1-R1-B002"),
@@ -514,60 +486,28 @@ mod told_tests {
         let new = || Round::new(&at, &[APP, WEB], &["it is slow"]);
         assert!(!private(&new(), "it is late"));
         assert!(private(&new(), &word), "one project's words");
-        let changes: [fn(&mut Round, String); 7] = [
-            // Said against a refutation, and left out of the settlement.
+        let changes: [fn(&mut Round, String); 8] = [
+            // Said by a voice that gave way, and by why it did.
             |round, word| {
-                let item = &round.settlement.items[0];
-                let mut shown = evidence(APP);
-                shown.shows = word;
-                round.said = vec![Position {
-                    item: item.id.clone(),
-                    claims: item.claims.clone(),
-                    regrouped: None,
-                    view: View::NoDefect,
-                    repairs: Vec::new(),
-                    evidence: Vec::new(),
-                    refutations: Vec::new(),
-                    against: vec![Answer {
-                        to: "test a.rs::cut".to_owned(),
-                        evidence: shown,
-                    }],
-                    changed: None,
-                    same: Vec::new(),
-                    known: None,
-                }];
+                round.settlement.items[0]
+                    .said
+                    .insert(0, said("epic-peer", &word));
             },
+            |round, word| round.settlement.items[0].said[0].verdict.changed = Some(word),
+            |round, word| round.settlement.items[0].apart = Some(word),
             |round, word| round.inventory.claims[0].at = word,
             |round, word| round.inventory.claims[0].older = Some(word),
             |round, word| round.settlement.items[0].evidence[0].shows = word,
             |round, word| {
                 let item = &mut round.settlement.items[0].outcome;
                 if let Settled::Repair { condition, .. } = item {
-                    let Wording::Text(own) = condition else {
-                        panic!("a text");
-                    };
-                    own.proof = word;
+                    condition.proof = word;
                 }
             },
             |round, word| {
-                let choice = Choice {
-                    candidates: Vec::new(),
-                    chosen: Chosen::Written {
-                        repair: word,
-                        breaks: Vec::new(),
-                    },
-                };
-                round.choose(0, Severity::Blocking, choice);
-            },
-            |round, word| {
-                let choice = Choice {
-                    candidates: Vec::new(),
-                    chosen: Chosen::Infeasible {
-                        why: word,
-                        breaks: Vec::new(),
-                    },
-                };
-                round.choose(0, Severity::Blocking, choice);
+                if let Settled::Repair { condition, .. } = &mut round.settlement.items[0].outcome {
+                    condition.ways.push(word);
+                }
             },
         ];
         for (number, change) in changes.iter().enumerate() {
@@ -630,15 +570,8 @@ mod told_tests {
         let mut two = Round::new(&second, &[APP], &["new"]);
         two.inventory.known = again(&second);
         told.extend(two.findings(None).expect("second"));
-        let known = one.sources(|a| {
-            two.sources(|b| {
-                let rounds = [
-                    (&one.settlement, Sources { ..*a }),
-                    (&two.settlement, Sources { ..*b }),
-                ];
-                earlier(&rounds, &told)
-            })
-        });
+        let rounds = [&one, &two].map(|it| (&it.settlement, &it.inventory));
+        let known = earlier(&rounds, &told);
         let mut three = back(&third);
         three.known = known.expect("known");
         let private: Vec<bool> = three.known.iter().map(|it| it.private).collect();
@@ -667,29 +600,6 @@ mod told_tests {
         }
     }
 
-    /// An item that the driver split off may demand what the claim of another item
-    /// proposed.
-    #[test]
-    fn a_demand_taken_from_another_claim_is_read() {
-        let at = place(1, 1);
-        let mut round = Round::new(&at, &[APP], &["it is slow", "it is late"]);
-        round.inventory.claims[1]
-            .texts
-            .push("any user may exploit it".to_owned());
-        let Settled::Repair {
-            condition: Wording::Text(condition),
-            ..
-        } = &mut round.settlement.items[0].outcome
-        else {
-            panic!("a repair in words");
-        };
-        condition.required = Required::Proposal {
-            claim: claim_ref(&at, 2).claim,
-            text: 1,
-        };
-        assert!(round.findings(None).expect("findings")[0].findings[0].private);
-    }
-
     /// Two items of one round may both be the same earlier defect.
     #[test]
     fn one_round_withholds_a_defect_in_each_of_its_items() {
@@ -707,25 +617,23 @@ mod told_tests {
         assert_eq!(private, [true, true, false]);
     }
 
-    /// Acceptance 5 of #9565: what the discussion settles as older and serious is
-    /// to be filed in its one project, and anything about security isn't.
+    /// Acceptance 5 of #9565: what the voices settle as older is to be
+    /// filed in its one project, and anything about security isn't.
     #[test]
     fn an_older_defect_that_was_settled_on_is_filed_in_its_project() {
         let at = place(1, 1);
-        let texts = ["it is slow", "any user may exploit it", "small", "late"];
+        let texts = ["it is slow", "any user may exploit it", "late"];
         let mut round = Round::new(&at, &[APP, WEB], &texts);
-        let blocking = Some(Severity::Blocking);
-        let ways = [blocking, blocking, None, blocking];
-        for (item, severity) in round.settlement.items.iter_mut().zip(ways) {
-            item.outcome = Settled::File { severity };
+        for item in &mut round.settlement.items {
+            item.outcome = Settled::File;
         }
         for (number, claim) in (1..).zip(&mut round.inventory.claims) {
             claim.from[0].number = number;
             "acme~app@main/src/a.rs:3 and acme~app@main/b/c.py:7".clone_into(&mut claim.at);
         }
-        "acme~app-web@main/a.py:1".clone_into(&mut round.inventory.claims[3].at);
+        "acme~app-web@main/a.py:1".clone_into(&mut round.inventory.claims[2].at);
         round.searched();
-        let older = |round: &Round| round.sources(|it| settled_to_file(&round.settlement, it, &[]));
+        let older = |round: &Round| settled_to_file(&round.settlement, &round.inventory, &[]);
         let refused = older(&round).expect_err("not these claims");
         assert!(refused.contains("settles other claims"), "{refused}");
         round.bind();
@@ -741,8 +649,8 @@ mod told_tests {
         assert_eq!(told, own);
         let files: Vec<&str> = all[0].files.iter().map(String::as_str).collect();
         assert_eq!(files, ["b/c.py", "src/a.rs"]);
-        assert!(all[0].older.line.contains("settled as older and blocking"));
-        // What a negotiator said counts too.
+        assert!(all[0].older.line.contains("older | not repaired here"));
+        // What a voice said counts too.
         let mut said = evidence(APP);
         said.shows = "a credential is printed".to_owned();
         round.settlement.items[0].evidence = vec![said];
@@ -759,13 +667,11 @@ mod told_tests {
             .earlier(&one.findings(None).expect("findings"))
             .expect("known");
         let mut two = Round::new(&second, &[APP], &["it is slow"]);
-        two.settlement.items[0].outcome = Settled::File {
-            severity: Some(Severity::Blocking),
-        };
+        two.settlement.items[0].outcome = Settled::File;
         two.searched();
         two.bind();
         let older = |round: &Round, known: &[_]| {
-            round.sources(|it| settled_to_file(&round.settlement, it, known))
+            settled_to_file(&round.settlement, &round.inventory, known)
         };
         assert!(!older(&two, &known).expect("a new one")[0].private);
         two.settlement.items[0].known = Some(id(&first, 1));
@@ -806,7 +712,7 @@ mod told_tests {
             from: finding("epic-state", &second),
             claim: claim_ref(&first, 2),
         }];
-        let count = |of: &Round| new_defects(&of.settlement).expect("count").blocking;
+        let count = |of: &Round| new_defects(&of.settlement).blocking;
         assert_eq!((count(&one), count(&two)), (2, 1));
         let mut told = one.findings(None).expect("findings");
         let refused = two.findings(None).expect_err("not shown");
@@ -818,20 +724,9 @@ mod told_tests {
         let again = back(&two.inventory, Some(&two.settlement), &[&one.settlement]);
         let all = [(id(&first, 1), false), (id(&first, 2), false)];
         assert_eq!(again, all.into());
-        let names = one.sources(|a| {
-            two.sources(|b| {
-                let rounds = [
-                    (&one.settlement, Sources { ..*a }),
-                    (&two.settlement, Sources { ..*b }),
-                ];
-                let known = earlier(&rounds, &told);
-                known
-                    .expect("known")
-                    .into_iter()
-                    .map(|it| it.id)
-                    .collect::<Vec<_>>()
-            })
-        });
+        let rounds = [&one, &two].map(|it| (&it.settlement, &it.inventory));
+        let known = earlier(&rounds, &told).expect("known");
+        let names: Vec<_> = known.into_iter().map(|it| it.id).collect();
         assert_eq!(names, [id(&first, 1), id(&first, 2), id(&second, 2)]);
     }
 
@@ -1109,40 +1004,33 @@ mod told_tests {
         assert_eq!(told, all.into());
     }
 
+    /// Nobody prescribes the repair: its author is told every way that a finder named.
     #[test]
-    fn a_repair_of_the_driver_has_to_be_checked() {
+    fn a_finding_names_the_finders_ways_to_repair_it() {
         let at = place(1, 1);
-        let mut round = Round::new(&at, &[APP], &["a", "b", "c"]);
-        let one = Candidate {
-            repair: "way a".to_owned(),
-            supported_by: vec![party("epic-peer")],
-            adequate_to: Vec::new(),
-        };
-        let by_driver = Chosen::ByDriver { candidate: 0 };
-        let written = Chosen::Written {
-            breaks: Vec::new(),
-            repair: "way d".to_owned(),
-        };
-        let open = Chosen::Infeasible {
-            breaks: Vec::new(),
-            why: "the format is fixed".to_owned(),
-        };
-        for (item, candidates, chosen) in [
-            (0, vec![one], by_driver),
-            (1, Vec::new(), written),
-            (2, Vec::new(), open),
-        ] {
-            let choice = Choice { candidates, chosen };
-            round.choose(item, Severity::Critical, choice);
+        let mut round = Round::new(&at, &[APP], &["a", "b"]);
+        for (item, own) in round
+            .settlement
+            .items
+            .iter_mut()
+            .zip([&["one", "two"][..], &[]])
+        {
+            if let Settled::Repair {
+                severity,
+                condition,
+            } = &mut item.outcome
+            {
+                *severity = Severity::Critical;
+                condition.ways = own.iter().map(|it| (*it).to_owned()).collect();
+            }
         }
         let all = round.findings(None).expect("findings");
-        let repairs: Vec<(&str, bool)> = (all[0].findings.iter())
-            .filter_map(|it| it.told.as_ref())
-            .map(|it| (it.repair.text(), it.repair.needs_check()))
+        let repairs: Vec<&str> = (all[0].findings.iter())
+            .filter_map(|it| Some(it.told.as_ref()?.repair.as_str()))
             .collect();
-        let why = "the format is fixed";
-        assert_eq!(repairs, [("way a", true), ("way d", true), (why, false)]);
-        let new = new_defects(&round.settlement).expect("count");
-        assert_eq!((new.critical, new.blocking), (3, 0));
+        assert_eq!(repairs[0], "one\n\ntwo");
+        assert!(repairs[1].contains("chooses how"), "{}", repairs[1]);
+        let new = new_defects(&round.settlement);
+        assert_eq!((new.critical, new.blocking), (2, 0));
     }
 }

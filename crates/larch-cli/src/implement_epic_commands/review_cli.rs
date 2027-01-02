@@ -67,7 +67,7 @@ use larch_core::{
         conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
         cost::prices::Billing,
-        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge, for_review},
         inputs,
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
@@ -110,6 +110,28 @@ use apart::{Apart, Held, Unheld};
 
 /// Most bytes of one diff kept; a longer one is refused, never cut.
 const DIFF_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The most bytes of the paths that one call of git gets, well below what a system lets
+/// a program have beside its environment.
+const PATHS_LIMIT: usize = 128 * 1024;
+
+/// `paths` in parts that one call may have each, and one empty part where there are none.
+fn by_length(paths: &[String]) -> Vec<&[String]> {
+    let (mut parts, mut from, mut length) = (Vec::new(), 0, 0);
+    for (at, path) in paths.iter().enumerate() {
+        if length + path.len() >= PATHS_LIMIT && at > from {
+            parts.push(&paths[from..at]);
+            (from, length) = (at, 0);
+        }
+        length += path.len() + 1;
+    }
+    parts.push(&paths[from..]);
+    parts
+}
+
+fn passes_limit(base: &str, head: &str) -> String {
+    format!("the diff of {base} and {head} passes {DIFF_LIMIT} bytes")
+}
 
 /// The exit of a call stopped by a signal.
 const STOPPED_EXIT: u8 = 143;
@@ -2427,6 +2449,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         .comments(&issue_ref)
         .await
         .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let (comments, _) = for_review(comments);
     let context = context::of_round(
         forge,
         run,
@@ -3041,8 +3064,26 @@ impl<'a> ReviewClone<'a> {
         Ok(())
     }
 
-    /// `git diff <base> <head>`, limited to `paths` when given.
+    /// `git diff <base> <head>`, limited to `paths` when given. Many paths are more than
+    /// one call may have, so each call gets a part of them.
     pub async fn diff(
+        &self,
+        base: &str,
+        head: &str,
+        paths: &[String],
+        numstat: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut whole = Vec::new();
+        for part in by_length(paths) {
+            whole.extend(self.diff_of(base, head, part, numstat).await?);
+            if whole.len() > DIFF_LIMIT {
+                return Err(passes_limit(base, head));
+            }
+        }
+        Ok(whole)
+    }
+
+    async fn diff_of(
         &self,
         base: &str,
         head: &str,
@@ -3073,9 +3114,7 @@ impl<'a> ReviewClone<'a> {
             .await
             .map_err(|error| failed(&format!("diff {base} and {head}"), &error))?;
         if result.truncated() {
-            return Err(format!(
-                "the diff of {base} and {head} passes {DIFF_LIMIT} bytes"
-            ));
+            return Err(passes_limit(base, head));
         }
         Ok(result.output().stdout().to_vec())
     }

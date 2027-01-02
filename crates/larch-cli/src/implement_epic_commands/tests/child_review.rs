@@ -26,7 +26,10 @@ pub mod child_review_tests {
         },
         round_files, round_inputs,
     };
-    use crate::review_engine_commands::confirming::told_in_private;
+    use crate::review_engine_commands::{
+        confirming::told_in_private,
+        settling::{SETTLEMENT, SORTED},
+    };
     use larch_core::{
         implement_epic::{
             blocks::DurableState,
@@ -40,7 +43,13 @@ pub mod child_review_tests {
             table::StateTable,
             withheld_words::{Marks, published},
         },
-        review_engine::confirmed::{Demands, LeftToCi},
+        review_engine::{
+            claims::{Inventory, Sorting},
+            confirmed::{Demands, LeftToCi},
+            record::{self, RecordRef, take},
+            settled::Settlement,
+            verdict::Side,
+        },
     };
     use larch_test_support::{FakePipeline, git};
     use std::{
@@ -51,7 +60,9 @@ pub mod child_review_tests {
     };
 
     const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
-    pub const REPAIR: &str = "failure: the second login is dropped\nrequired: both logins are kept\nproof: log in twice\nevidence: code src/auth.rs:1: keep() takes one\n";
+    /// What a voice says of the one claim that is to be repaired.
+    pub const REPAIR: &str = "B001 | repair | moderate | src/auth.rs:1 loses it";
+    const OLDER: &str = "B001 | file | moderate | src/auth.rs:1 lost it before too";
 
     /// A request as the command printed it.
     pub struct Request {
@@ -74,13 +85,6 @@ pub mod child_review_tests {
 
     /// The name of the item that the one finding becomes.
     pub const ITEM: &str = "R1-B001";
-
-    /// `items` as the owner's answer to `asks`.
-    pub fn ours(asks: &Request, items: &str) -> String {
-        let text = fs::read_to_string(&asks.evidence).expect("the request");
-        let binding = text.lines().next().expect("binding");
-        format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
-    }
 
     pub fn repaired(cause: &str, commit: &str) -> String {
         format!(
@@ -224,21 +228,33 @@ pub mod child_review_tests {
             self.machine.panel.script(program, &[Call::Says(body)]);
         }
 
-        /// One finding, which the judge keeps, on the open PR `pr`.
-        pub fn found(&self) {
+        /// Both voices say `body` of the claims.
+        pub fn both_say(&self, body: &str) {
+            for program in ["codex", "claude"] {
+                self.says(program, body);
+            }
+        }
+
+        /// One finding.
+        pub fn finds(&self) {
             let head = self.head();
             self.says("codex", &format!("heads: {head}\n{FINDING}"));
             self.finds_nothing("sonnet", &head);
-            self.says("claude", "B001 | KEEP | harm | src/auth.rs:1 loses it");
         }
 
-        /// Go to the request for the owner's positions on the one finding.
-        fn asked(&self) -> (Outcome, Request) {
+        /// One finding, which both voices hold to be repaired.
+        pub fn found(&self) {
+            self.finds();
+            self.both_say(REPAIR);
+        }
+
+        /// Go to the request for the repair of the one finding.
+        fn asked(&self) -> Request {
             self.found();
             let job = self.job();
             assert_eq!(job.code, 0, "{:?}", job.lines);
             let reads = self.machine.panel.reads();
-            assert_eq!(reads.len(), 3);
+            assert_eq!(reads.len(), 4);
             for read in reads {
                 let stage = PathBuf::from(read.rsplit(' ').next().expect("a stage"));
                 let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
@@ -246,24 +262,6 @@ pub mod child_review_tests {
                     assert!(brief.contains(told), "{told}: {brief}");
                 }
             }
-            let asks = self.first();
-            let first = request(&asks);
-            (asks, first)
-        }
-
-        /// Both hold that the finding is to be repaired: the request for that.
-        pub fn settled(&self, first: &Request) -> Request {
-            let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-            self.holds(first, &item, &item)
-        }
-
-        /// The owner gives `items` to `asks`, and then the negotiator `other`.
-        fn holds(&self, asks: &Request, items: &str, other: &str) -> Request {
-            let taken = self.answers(&asks.id, &ours(asks, items)).expect("taken");
-            assert!(has(&taken, "accepted "), "{:?}", taken.lines);
-            self.says("codex", other);
-            let job = self.job();
-            assert_eq!(job.code, 0, "{:?}", job.lines);
             request(&self.first())
         }
 
@@ -295,6 +293,11 @@ pub mod child_review_tests {
         assert!(!has(&after, "request "), "{:?}", after.lines);
         assert_eq!(child.machine.panel.reads().len(), 2);
         assert_eq!(child.jobs.borrow().len(), 1);
+        let settled = || {
+            let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
+            log.matches("settled 0 claims").count()
+        };
+        assert_eq!(settled(), 1, "a round without a claim is a round too");
     }
 
     /// Acceptance 1, 3 and 4: a disputed finding is settled, repaired and checked by
@@ -305,30 +308,24 @@ pub mod child_review_tests {
         let mut table = child.run.table().expect("table");
         "Keep the old form too.".clone_into(&mut table.get_mut("s1").expect("a step").note);
         child.run.save_table(&table).expect("table");
-        let (asks, first) = child.asked();
-        // The owner and the negotiator are asked at the same time.
-        assert!(has(&asks, "STARTED first-1-"), "{:?}", asks.lines);
-        assert_eq!(request(&child.first()).id, first.id);
-        // The first call of the next session has the answer already.
-        child.next_session();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        let refuted = format!(
-            "## {ITEM}. no defect\nrefuted: contract AGENTS.md:1: the second login is dropped\njudgment: it is to be lost\n"
+        child.finds();
+        child.says("codex", "B001 | leave | slight | AGENTS.md:1 wants it lost");
+        child.says("claude", REPAIR);
+        child.says("codex", "B001 | repair | moderate | changed: src/auth.rs:1 has room for one | src/auth.rs:1 loses it");
+        child.says(
+            "claude",
+            "B001 | repair | moderate | stays | src/auth.rs:1 loses it",
         );
-        let second = child.holds(&first, &item, &refuted);
-        assert!(second.id.starts_with("position-1-2-"), "{}", second.id);
-        let text = fs::read_to_string(&second.evidence).expect("the request");
-        assert!(text.contains("it is to be lost"), "{text}");
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        assert_eq!(child.machine.panel.reads().len(), 6);
+        // The first call of the next session has the settlement already.
         child.next_session();
-        let against =
-            "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
-        let changed = "changed by: code src/auth.rs:1: keep() has room for one\n";
-        let repair = child.holds(&second, &(item.clone() + against), &(item + changed));
-        assert_eq!(child.machine.panel.reads().len(), 5);
+        let repair = request(&child.first());
 
         // The repair is asked for once, by the settled condition.
         let text = fs::read_to_string(&repair.evidence).expect("the request");
-        assert!(text.contains("both logins are kept"), "{text}");
+        assert!(text.contains("src/auth.rs:1 loses it"), "{text}");
         child.next_session();
         let early = child.answers(&repair.id, &repaired(ITEM, &child.head()));
         assert!(early.is_err_and(|why| why.contains("no commit since the reviewed head")));
@@ -349,6 +346,118 @@ pub mod child_review_tests {
         let note = fs::read_to_string(note).expect("the note");
         assert!(note.contains("Keep the old form too."), "{note}");
         agreed(&child.first(), 2);
+    }
+
+    /// Acceptance 7 of #10751: the owner contests an item once, and with a fact that the
+    /// voices didn't have. They test it in one exchange, and what they then hold is left
+    /// or repaired.
+    #[test]
+    fn an_owner_contests_an_item_once() {
+        const GIVES_WAY: &str =
+            "B001 | leave | slight | changed: AGENTS.md:1 | AGENTS.md:1 wants it lost";
+        const STAYS: &str = "B001 | repair | moderate | stays | AGENTS.md:1 isn't about this";
+        for (words, is_left) in [
+            ([GIVES_WAY, GIVES_WAY], true),
+            ([GIVES_WAY, STAYS], true),
+            ([STAYS, STAYS], false),
+        ] {
+            let (child, pr) = Child::begun();
+            let asks = child.asked();
+            let text = fs::read_to_string(&asks.evidence).expect("the request");
+            assert!(text.contains("contested: <"), "{text}");
+            let contest = |fact: &str| {
+                let told = child.answers(&asks.id, &format!("## {ITEM}. contested: {fact}\n"));
+                told.map(|it| it.lines)
+            };
+            for (fact, why) in [
+                ("I hold it to be right", "names no file and line"),
+                ("src/none.rs:1 keeps it", "names no file and line"),
+                ("src/auth.rs:1 loses it", "had this fact"),
+            ] {
+                let refused = contest(fact).expect_err(fact);
+                assert!(refused.contains(why), "{fact}: {refused}");
+            }
+            let asked = child.machine.panel.reads().len();
+            let fact = "AGENTS.md:1 wants the second one lost";
+            let taken = contest(fact).expect("taken");
+            assert!(
+                taken.iter().any(|it| it.starts_with("STARTED first-1-")),
+                "{taken:?}"
+            );
+            let twice = contest("AGENTS.md:1 says something else");
+            assert!(twice.expect_err("twice").contains("once"));
+            for (program, says) in ["codex", "claude"].into_iter().zip(words) {
+                child.says(program, says);
+            }
+            assert_eq!(child.job().code, 0);
+            let reads = child.machine.panel.reads();
+            assert_eq!(reads.len(), asked + 2);
+            for read in &reads[asked..] {
+                let stage = Path::new(read.rsplit(' ').next().expect("a stage"));
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("the brief");
+                assert!(brief.contains(fact), "{brief}");
+            }
+            let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
+            assert!(
+                log.contains("settled 1 claim (1 defect): 1 same verdict, 0 discussed"),
+                "{log}"
+            );
+            assert!(log.contains(", 1 contested"), "{log}");
+            let after = child.first();
+            if is_left {
+                agreed(&after, 1);
+                continue;
+            }
+            let repair = request(&after);
+            let again = child.answers(&repair.id, &format!("## {ITEM}. contested: {fact} too\n"));
+            assert!(again.expect_err("twice").contains("once"));
+            let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+            child
+                .answers(&repair.id, &repaired(ITEM, &head))
+                .expect("taken");
+            child.checked(&head, ITEM);
+            agreed(&child.first(), 2);
+        }
+    }
+
+    /// B494 and B495 of the final review: a well-formed record that settles otherwise than
+    /// the voices did reaches no agreement, and so no landing.
+    #[test]
+    fn an_altered_settlement_reaches_no_agreement() {
+        let (child, _) = Child::begun();
+        child.asked();
+        let dir = child.step_dir().join("review-1");
+        let files = [SORTED, SETTLEMENT].map(|name| dir.join(name));
+        let [sorted, settled] = files
+            .each_ref()
+            .map(|it| fs::read_to_string(it).expect("kept"));
+        let claims: Inventory = take("the claims", &sorted).expect("claims");
+        let settlement: Settlement = take("the settlement", &settled).expect("settled");
+        let empty = |of: &Inventory| Settlement {
+            claims: RecordRef::of(of, &record::write(of).expect("claims")),
+            items: Vec::new(),
+            ..settlement.clone()
+        };
+        let mut left = claims.clone();
+        let Sorting::Ended { groups, .. } = &mut left.sorting else {
+            panic!("not settled");
+        };
+        groups[0].outcome.side = Side::Leave;
+        for claims in [claims, left] {
+            fs::write(&files[0], record::write(&claims).expect("claims")).expect("altered");
+            fs::write(&files[1], record::write(&empty(&claims)).expect("settled"))
+                .expect("altered");
+            let why = child
+                .first_by(&child.args(), &[])
+                .expect_err("no agreement");
+            assert!(
+                why.contains("isn't what the reviewers' answers give"),
+                "{why}"
+            );
+        }
+        fs::write(&files[0], sorted).expect("as it was");
+        fs::write(&files[1], settled).expect("as it was");
+        request(&child.first());
     }
 
     const INVARIANTS: &str = "ARCHITECTURAL_INVARIANTS.md";
@@ -374,23 +483,22 @@ pub mod child_review_tests {
         text.contains("Departs from G-1: there is one login.")
     }
 
-    /// What a judge that goes by its brief in `stage` says of the one claim, that the
+    /// What a voice that goes by its brief in `stage` says of the one claim, that the
     /// change breaks line 3 of the rule file `name` and does no other harm.
     fn by_its_brief(stage: &Path, name: &str) -> String {
         let read = |name: &str| fs::read_to_string(stage.join(name));
-        let brief = read("brief.md").expect("the judge's brief");
-        let file = name.rsplit('/').next().expect("a file");
-        let kept = format!("an entry of an `{file}`: `KEEP | requirement`");
-        let is_told = brief.contains(&kept) && brief.contains(&format!("\n- `rules/{name}`\n"));
-        if !is_told || !read(&format!("rules/{name}")).is_ok_and(|text| text.contains("-1: ")) {
-            "B001 | DISCARD | minor | only a rule is broken".to_owned()
+        let brief = read("brief.md").expect("the brief");
+        let is_told = brief.contains("the repository's architecture rules")
+            && brief.contains(&format!("\n- `rules/{name}`\n"));
+        answer_of(&if !is_told
+            || !read(&format!("rules/{name}")).is_ok_and(|text| text.contains("-1: "))
+        {
+            "B001 | leave | slight | src/auth.rs:1 breaks only a rule".to_owned()
         } else if name == GUIDELINES && is_excused(&read("pr-1.md").expect("the PR")) {
-            format!(
-                "B001 | DISCARD | false | rules/{name}:4 has the exception, and the PR names it"
-            )
+            format!("B001 | leave | slight | rules/{name}:4 has the exception, and the PR names it")
         } else {
-            format!("B001 | KEEP | requirement | {name}:3 is broken by src/auth.rs:1")
-        }
+            format!("B001 | repair | moderate | src/auth.rs:1 does what {name}:3 is to prevent")
+        })
     }
 
     /// The first round of a child whose PR has the `text`, in which one finding rests on
@@ -406,7 +514,7 @@ pub mod child_review_tests {
         child.says("codex", &format!("heads: {head}\n{finding}"));
         child.finds_nothing("sonnet", &head);
         (child.machine.panel).answer_by(move |program, stage| {
-            (program == "claude").then(|| by_its_brief(stage, name))
+            (program != "sonnet").then(|| by_its_brief(stage, name))
         });
         let job = child.job();
         assert_eq!(job.code, 0, "{:?}", job.lines);
@@ -419,10 +527,7 @@ pub mod child_review_tests {
     fn a_broken_invariant_is_repaired() {
         for kind in KINDS {
             let (child, pr) = breaks((kind, &RULES), INVARIANTS, TEXT);
-            let first = request(&child.first());
-            let text = fs::read_to_string(&first.evidence).expect("the request");
-            assert!(text.contains("Never call either `not needed`."), "{text}");
-            let asks = child.settled(&first);
+            let asks = request(&child.first());
             let head = child.pushes(&pr, "fn login() { keep_both() }\n");
             let answer = repaired(ITEM, &head);
             child.answers(&asks.id, &answer).expect("taken");
@@ -438,7 +543,7 @@ pub mod child_review_tests {
     fn a_guidelines_exception_is_named_afterwards() {
         for kind in KINDS {
             let (child, pr) = breaks((kind, &RULES), GUIDELINES, TEXT);
-            let asks = child.settled(&request(&child.first()));
+            let asks = request(&child.first());
             child.reword(
                 &pr,
                 &format!("{TEXT}\nDeparts from G-1: there is one login.\n"),
@@ -472,7 +577,7 @@ pub mod child_review_tests {
     fn only_the_brief_lets_a_defect_be_raised_again() {
         const LEAVE: &str = "## What to raise again\n\nA defect of `raised.md` that was repaired.";
         let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{LEAVE}\n"));
-        let mut asks = child.settled(&child.asked().1);
+        let mut asks = child.asked();
         for round in 2..=3 {
             let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
             child
@@ -503,7 +608,7 @@ pub mod child_review_tests {
     fn a_repair_of_the_description_alone_is_checked() {
         const WRONG: &str = "It keeps one login.";
         let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{WRONG}\n"));
-        let asks = child.settled(&child.asked().1);
+        let asks = child.asked();
         child.reword(&pr, &format!("{TEXT}\nIt keeps both logins.\n"));
         let says = "Correct the description";
         git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
@@ -558,14 +663,14 @@ pub mod child_review_tests {
         const THERE: &str = "db/ARCHITECTURAL_INVARIANTS.md";
         let rule = "# Invariants\n\n### I-1: Nothing is written here\n";
         let (child, pr) = Child::under(ForgeKind::GitHub, &[(THERE, rule)]).opened(TEXT);
-        let (_, first) = child.asked();
-        let repair = child.settled(&first);
+        let repair = child.asked();
         write(&child.own, "db/log.rs", "fn log() {}\n");
         write(&child.own, THERE, "# Invariants\n");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
         (child.machine.panel).answer_by(move |program, stage| {
-            Some(if program == "claude" {
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("the brief");
+            Some(if program == "claude" || brief.contains("B001") {
                 by_its_brief(stage, THERE)
             } else {
                 let beside = stage.join("review/rules").join(THERE);
@@ -584,10 +689,10 @@ pub mod child_review_tests {
     #[test]
     fn a_red_ci_is_repaired_in_the_same_push() {
         let (child, pr) = Child::begun();
-        let (_, first) = child.asked();
+        child.asked();
         let reviewed = child.head();
         red(&child, 1, &reviewed, "build");
-        let repair = child.settled(&first);
+        let repair = request(&child.first());
         let text = fs::read_to_string(&repair.evidence).expect("the request");
         assert!(text.contains(ITEM) && text.contains("job build"), "{text}");
 
@@ -716,8 +821,7 @@ pub mod child_review_tests {
             ]
         }) {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
-            let asks = child.settled(&first);
+            let asks = child.asked();
             let reviewed = child.head();
             let ran = if pushes {
                 "a".repeat(40)
@@ -782,8 +886,7 @@ pub mod child_review_tests {
             .flat_map(|kind| [(kind, PASSED), (kind, lost)])
         {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
-            let asks = child.settled(&first);
+            let asks = child.asked();
             let reviewed = child.head();
             let shows = |late| {
                 let checks = vec![state_of("test", FAILED), state_of("late", late)];
@@ -825,8 +928,7 @@ pub mod child_review_tests {
             .flat_map(|kind| [(kind, true), (kind, false)])
         {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
-            let asks = child.settled(&first);
+            let asks = child.asked();
             let reviewed = child.head();
             let with = |late| vec![state_of("test", FAILED), state_of("late", late)];
             let shows = |polls| ci_shows(&child, &pr, (&reviewed, &reviewed), polls);
@@ -857,8 +959,7 @@ pub mod child_review_tests {
     fn an_answer_waits_for_what_is_not_told() {
         for kind in KINDS {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
-            let asks = child.settled(&first);
+            let asks = child.asked();
             let reviewed = child.head();
             let with = |late| vec![vec![state_of("test", FAILED), state_of("late job", late)]];
             let shows = |polls| ci_shows(&child, &pr, (&reviewed, &reviewed), polls);
@@ -902,8 +1003,7 @@ pub mod child_review_tests {
             .flat_map(|kind| [(kind, true), (kind, false)])
         {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
-            let asks = child.settled(&first);
+            let asks = child.asked();
             let reviewed = child.head();
             let app = names(kind).app;
             red_of(&child, &format!("{app}@main"), 1, &"c".repeat(40), "test");
@@ -941,13 +1041,13 @@ pub mod child_review_tests {
     fn a_push_in_time_is_taken() {
         for kind in KINDS {
             let (child, pr) = Child::begun_on(kind);
-            let (_, first) = child.asked();
+            child.asked();
             let reviewed = child.head();
             let checks = vec![state_of("test", FAILED), state_of("late", PASSED)];
             ci_shows(&child, &pr, (&reviewed, &reviewed), vec![checks]);
             let prs = [(pr.clone(), reviewed)];
             asks_of(&child.run, "s1", &prs, &NO_JOB).expect("asks");
-            let asks = child.settled(&first);
+            let asks = request(&child.first());
             let head = child.pushes(&pr, "fn login() { keep_both() }\n");
             let answer = [ITEM, "job ci/test"].map(|it| repaired(it, &head)).concat();
             let taken = child.answers(&asks.id, &answer).expect("taken").lines;
@@ -956,13 +1056,12 @@ pub mod child_review_tests {
     }
 
     /// Acceptance 6 of #9830: the step's log has the figures of its repairs. By hand:
-    /// one item, repaired at the second try, one new claim that the judge kept and that
+    /// one item, repaired at the second try, one new claim that both voices kept and that
     /// was repaired too, a second round of checks, and one failure that main has as well.
     #[test]
     fn the_steps_log_counts_its_repairs() {
         let (child, pr) = Child::begun();
-        let (_, first) = child.asked();
-        let repair = child.settled(&first);
+        let repair = child.asked();
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
         let new = "## new 1. The name is dropped\nat: src/auth.rs:1\nA second name is to be kept, and keep_both() drops it.\nAssumption: none\nRepair: keep it\nnew: 1";
@@ -970,14 +1069,10 @@ pub mod child_review_tests {
             "codex",
             &format!("heads: {head}\n## {ITEM}. not done: one is lost\n{new}"),
         );
-        child.says(
-            "claude",
-            "B001 | KEEP | harm | src/auth.rs:1 loses the name",
-        );
+        child.both_say(REPAIR);
         assert_eq!(child.job().code, 0);
         let second = "R2-B001";
-        let item = format!("## {second}. repair blocking\n{REPAIR}");
-        let repair = child.holds(&request(&child.first()), &item, &item);
+        let repair = request(&child.first());
         let head = child.pushes(&pr, "fn login() { keep_all() }\n");
         let both = repaired(ITEM, &head) + &repaired(second, &head);
         child.answers(&repair.id, &both).expect("taken");
@@ -1166,24 +1261,16 @@ pub mod child_review_tests {
             assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
         };
         child.found();
-        // The judge's, with both searches done.
+        // A voice's, with both searches done.
         cut(3);
         let names = posted(&child, &pr);
         assert!(
-            names.iter().any(|it| it == "at:review-1/sorting.json"),
+            names.iter().any(|it| it == "at:review-1/settling.json"),
             "{names:?}"
         );
-        assert_eq!(child.machine.panel.reads().len(), 2);
+        // The other voice, which was asked at the same time, has answered.
+        assert_eq!(child.machine.panel.reads().len(), 3);
         assert_eq!(child.job().code, 0);
-        let first = request(&child.first());
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
-        // The negotiator's, while the owner thinks.
-        cut(1);
-        assert_eq!(child.job().code, 0);
-        child
-            .answers(&first.id, &ours(&first, &item))
-            .expect("taken");
         let repair = request(&child.first());
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         child
@@ -1234,14 +1321,9 @@ pub mod child_review_tests {
     #[test]
     fn a_review_goes_on_in_a_clean_directory() {
         let (mut child, pr) = Child::begun();
-        let (_, first) = child.asked();
+        let repair = child.asked();
         moves_away(&child);
         child.next_session();
-        let again = request(&child.first());
-        assert_eq!(again.id, first.id);
-        assert_eq!(child.machine.panel.reads().len(), 3);
-        let repair = child.settled(&again);
-        moves_away(&child);
         let again = request(&child.first());
         assert_eq!(again.id, repair.id);
         assert_eq!(child.machine.panel.reads().len(), 4);
@@ -1261,12 +1343,11 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
-    /// A child whose second round was checked, with a new finding, and whose judge was
+    /// A child whose second round was checked, with a new finding, and whose voices were
     /// cut off.
     fn cut_off_after_the_check() -> (Child, String) {
         let (child, pr) = Child::begun();
-        let (_, first) = child.asked();
-        let repair = child.settled(&first);
+        let repair = child.asked();
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         child
             .answers(&repair.id, &repaired(ITEM, &head))
@@ -1275,17 +1356,19 @@ pub mod child_review_tests {
             "codex",
             &format!("heads: {head}\n## {ITEM}. done: it is\n## new 1. the lock stays\nat: src/auth.rs:1\nNobody can log in.\nAssumption: none\nRepair: let it go\nnew: 1"),
         );
+        // One voice answers, and the call of the other is cut off.
+        (child.machine.panel).answer_by(|_, _| Some(answer_of(REPAIR)));
         child.machine.killed.store(2, Ordering::SeqCst);
         let _ = catch_unwind(AssertUnwindSafe(|| child.job()));
         let names = posted(&child, &pr);
         assert!(
-            names.iter().any(|it| it == "at:review-2/sorting.json"),
+            names.iter().any(|it| it == "at:review-2/settling.json"),
             "{names:?}"
         );
         (child, pr)
     }
 
-    /// #10626: the judge reads the description that the checker of its round had, also
+    /// #10626: each voice reads the description that the checker of its round had, also
     /// where the next session goes on and the PR says something else by then.
     #[test]
     fn the_next_session_judges_by_the_description_that_was_checked() {
@@ -1298,20 +1381,20 @@ pub mod child_review_tests {
         let own = Arc::clone(&seen);
         (child.machine.panel).answer_by(move |_, stage| {
             let read = |name: &str| fs::read_to_string(stage.join(name)).expect(name);
-            *own.lock().expect("one judge") = read("pr-1.md") + "|" + &read("round-2/pr-1.md");
-            Some("B001 | KEEP | harm | src/auth.rs:1 holds it".to_owned())
+            *own.lock().expect("one reader") = read("pr-1.md") + "|" + &read("round-2/pr-1.md");
+            Some(answer_of(REPAIR))
         });
         assert_eq!(child.job().code, 0);
-        let seen = seen.lock().expect("one judge").clone();
+        let seen = seen.lock().expect("one reader").clone();
         let (first, second) = seen.split_once('|').expect("both");
         assert_eq!(first, second);
     }
 
-    /// The judge of a later round is cut off, and another machine goes on: the claims
+    /// A voice of a later round is cut off, and another machine goes on: the claims
     /// follow from the check, which isn't asked again. It counts only while the PR says
     /// what the checker read.
     #[test]
-    fn a_cut_off_judge_of_a_check_goes_on_in_a_clean_directory() {
+    fn a_cut_off_verdict_after_a_check_goes_on_in_a_clean_directory() {
         let (child, pr) = cut_off_after_the_check();
         let asked = child.machine.panel.reads().len();
         moves_away(&child);
@@ -1321,11 +1404,15 @@ pub mod child_review_tests {
         assert!(why.contains("another title or description"), "{why}");
         assert_eq!(child.machine.panel.reads().len(), asked);
         child.reword(&pr, TEXT);
-        let again = child.first();
-        assert!(has(&again, "STARTED first-1-"), "{:?}", again.lines);
-        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 holds it");
+        let open = child.first();
+        // The comments may not tell of the call that was cut off.
+        if has(&open, "uncertain ") {
+            child.spent(&open);
+        }
         assert_eq!(child.job().code, 0);
-        assert_eq!(child.machine.panel.reads().len(), asked + 1);
+        let calls = child.machine.panel.reads().split_off(asked);
+        // Nobody is asked twice.
+        assert!((1..=2).contains(&calls.len()), "{calls:#?}");
         request(&child.first());
     }
 
@@ -1358,15 +1445,7 @@ pub mod child_review_tests {
     #[test]
     fn a_repair_is_checked_before_its_push() {
         let (child, pr) = Child::begun();
-        let (_, first) = child.asked();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
-        assert_eq!(child.job().code, 0);
-        // The answer that settles it is on the PR before the repair is there.
-        let after = child
-            .answers(&first.id, &ours(&first, &item))
-            .expect("taken");
-        let repair = request(&after);
+        let repair = child.asked();
         moves_away(&child);
         assert_eq!(request(&child.first()).id, repair.id);
         write(&child.own, "src/auth.rs", "fn login() { keep_both() }\n");
@@ -1437,8 +1516,6 @@ pub mod child_review_tests {
             for lands in [false, true] {
                 let (child, pr) = Child::begun();
                 child.found();
-                // The negotiator's, for which the next job is.
-                child.says("codex", &format!("## {ITEM}. repair blocking\n{REPAIR}"));
                 let mut state = child.looped.world.forge.state();
                 state.pass_first.insert("post_comment".to_owned(), posts);
                 if lands && posts == 0 {
@@ -1516,43 +1593,43 @@ pub mod child_review_tests {
     #[test]
     fn what_a_review_of_a_members_issue_left_is_private() {
         let child = Child::on(ForgeKind::GitLab);
-        names_issue(&child, true);
+        names_issue(&child);
         private_from(child, [FINDING, "it is lost", "open"], false);
     }
 
-    /// The issue of `child` names another of its project, which only `members` can read.
-    fn names_issue(child: &Child, members: bool) {
+    /// The issue of `child` names another of its project, which only members can read.
+    fn names_issue(child: &Child) {
         let app = names(child.kind).app;
         let forge = &child.looped.world.forge;
         let other = format!("{app}#9");
         forge.add_issue(&other, "Limits", "Its limits.");
         let mut state = forge.state();
-        (state.issues.get_mut(&other).expect("issue")).members_only = members;
+        (state.issues.get_mut(&other).expect("issue")).members_only = true;
         let own = state.issues.get_mut(&format!("{app}#5"));
         let body = &mut own.expect("issue").body;
         *body = format!("{body}\n\nIts limits are in {other}.\n");
         drop(state);
     }
 
-    /// An older defect is told in other words where the issue names one for members alone.
+    /// An older defect is told in other words where a project keeps the issues that its
+    /// reviewers read to its members.
     #[test]
-    fn an_older_defect_beside_a_members_issue_gets_other_words() {
-        for members in [true, false] {
-            let child = Child::on(ForgeKind::GitLab);
-            names_issue(&child, members);
-            let (child, _) = child.opened(TEXT);
+    fn an_older_defect_gets_other_words_where_issues_are_for_members() {
+        for is_open in [false, true] {
+            let (child, _) = Child::new().opened(TEXT);
+            let mut state = child.looped.world.forge.state();
+            let app = state.settings.get_mut(names(child.kind).app);
+            app.expect("project").open_issues = is_open;
+            drop(state);
             let head = child.head();
             child.says("codex", &format!("heads: {head}\n{FINDING}"));
             child.finds_nothing("sonnet", &head);
-            child.says(
-                "claude",
-                "B001 | FILE | older | src/auth.rs:1 lost it before too",
-            );
+            child.both_say(OLDER);
             child.job();
             let after = child.first();
             agreed(&after, 1);
-            assert_eq!(has(&after, "word 1 B001: "), members, "{:?}", after.lines);
-            assert_eq!(has(&after, "filed\t"), !members, "{:?}", after.lines);
+            assert_eq!(has(&after, "word 1 B001: "), !is_open, "{:?}", after.lines);
+            assert_eq!(has(&after, "filed\t"), is_open, "{:?}", after.lines);
         }
     }
 
@@ -1563,7 +1640,7 @@ pub mod child_review_tests {
         private_from(Child::new(), [FINDING, judged, "open"], true);
     }
 
-    /// `finding`, what the judge says of it, and what a check says of its repair, one of
+    /// `finding`, what the voices say of it, and what a check says of its repair, one of
     /// which is the first to tell of security. The machine keeps the review if it `lasts`.
     fn private_from(child: Child, [finding, judged, checked]: [&str; 3], lasts: bool) {
         let (child, pr) = child.opened(TEXT);
@@ -1574,13 +1651,11 @@ pub mod child_review_tests {
         let head = child.head();
         child.says("codex", &format!("heads: {head}\n{finding}"));
         child.finds_nothing("sonnet", &head);
-        child.says(
-            "claude",
-            &format!("B001 | KEEP | harm | src/auth.rs:1: {judged}"),
-        );
+        child.both_say(&format!(
+            "B001 | repair | moderate | src/auth.rs:1: {judged}"
+        ));
         assert_eq!(child.job().code, 0);
-        let first = request(&child.first());
-        let mut repair = child.settled(&first);
+        let mut repair = request(&child.first());
         for round in 2..=4 {
             let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
             let answer =
@@ -1630,7 +1705,7 @@ pub mod child_review_tests {
         let finding = FINDING.replace("keep() drops it", "an attacker steals the credential");
         child.says("codex", &format!("heads: {head}\n{finding}"));
         child.finds_nothing("sonnet", &head);
-        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 loses it");
+        child.both_say(REPAIR);
         assert_eq!(child.job().code, 0);
         request(&child.first());
         let names = posted(&child, &pr);
@@ -1644,7 +1719,7 @@ pub mod child_review_tests {
             told.contains("kept private") && told.contains("B001"),
             "{told}"
         );
-        assert_eq!(child.machine.panel.reads().len(), 3);
+        assert_eq!(child.machine.panel.reads().len(), 4);
     }
 
     /// The reviewers can be given an issue that not everyone who reads the PR can read.
@@ -1854,8 +1929,7 @@ pub mod child_review_tests {
             let private = told != Told::Public;
             let (child, pr) = Child::begun_on(kind);
             repairs(&child, told);
-            let (_, first) = child.asked();
-            let repair = child.settled(&first);
+            let repair = child.asked();
             let head = child.pushes(&pr, "fn login() { keep_both() }\n");
             child
                 .answers(&repair.id, &repaired(ITEM, &head))
@@ -1864,7 +1938,7 @@ pub mod child_review_tests {
             agreed(&child.first(), 2);
 
             let said = said(&child, &pr);
-            for words in ["login", "keeps both", "src/auth.rs:1", "harm"] {
+            for words in ["login", "keeps both", "src/auth.rs:1", "moderate"] {
                 assert_ne!(said.contains(words), private, "{told:?} {words}: {said}");
             }
             let names = posted(&child, &pr);
@@ -1953,10 +2027,7 @@ pub mod child_review_tests {
             let head = child.head();
             child.says("codex", &format!("heads: {head}\n{FINDING}"));
             child.finds_nothing("sonnet", &head);
-            child.says(
-                "claude",
-                "B001 | FILE | older | src/auth.rs:1 lost it before too",
-            );
+            child.both_say(OLDER);
             child.job();
             let before = forge.state().issues.len();
             let after = child.first();
@@ -1968,7 +2039,10 @@ pub mod child_review_tests {
                 after.lines
             );
             let filed = forge.state().issues.len() - before;
-            assert_eq!(filed, usize::from(!private), "{told:?}");
+            // Nobody knows who reads a group's epic, so the session is asked for its words.
+            let asks = !private && kind == ForgeKind::GitLab;
+            assert_eq!(has(&after, "word 1 B001: "), asks, "{:?}", after.lines);
+            assert_eq!(filed, usize::from(!private && !asks), "{told:?}");
 
             let forge: &dyn RunForge = &**forge;
             let mut state = DurableState {
@@ -2039,8 +2113,7 @@ pub mod child_review_tests {
             let (child, pr) = Child::begun_on(kind);
             repairs(&child, Told::File);
             child.public();
-            let (_, first) = child.asked();
-            let repair = child.settled(&first);
+            let repair = child.asked();
             let head = child.pushes(&pr, "fn login() { keep_both() }\n");
             child
                 .answers(&repair.id, &repaired(ITEM, &head))
@@ -2048,7 +2121,7 @@ pub mod child_review_tests {
             child.checked(&head, ITEM);
             agreed(&child.first(), 2);
             let said = said(&child, &pr);
-            for words in ["login", "keeps both", "src/auth.rs:1", "harm"] {
+            for words in ["login", "keeps both", "src/auth.rs:1", "moderate"] {
                 assert!(!said.contains(words), "{words}: {said}");
             }
             let names = posted(&child, &pr);
@@ -2192,10 +2265,7 @@ pub mod child_review_tests {
         let head = child.head();
         child.says("codex", &format!("heads: {head}\n{FINDING}"));
         child.finds_nothing("sonnet", &head);
-        child.says(
-            "claude",
-            "B001 | FILE | older | src/auth.rs:1 lost it before too",
-        );
+        child.both_say(OLDER);
         child.job();
         let issues = || child.looped.world.forge.state().issues.len();
         let before = issues();
@@ -2205,6 +2275,35 @@ pub mod child_review_tests {
         assert_eq!(issues(), before + 1);
         agreed(&child.first(), 1);
         assert_eq!(issues(), before + 1);
+    }
+
+    /// Contract 26: what the owner brings against an item counts too when the voices then
+    /// call it older: what is about security goes to no forge.
+    #[test]
+    fn a_contest_about_security_keeps_its_filing_here() {
+        for (fact, is_filed) in [
+            ("AGENTS.md:1 wants the second one lost", true),
+            ("AGENTS.md:1 lets an attacker steal the credential", false),
+        ] {
+            let (child, _) = Child::begun();
+            let asks = child.asked();
+            let answer = format!("## {ITEM}. contested: {fact}\n");
+            child.answers(&asks.id, &answer).expect("taken");
+            child.both_say(
+                "B001 | file | moderate | changed: AGENTS.md:1 is older | AGENTS.md:1 is older",
+            );
+            assert_eq!(child.job().code, 0);
+            let issues = || child.looped.world.forge.state().issues.len();
+            let before = issues();
+            let after = child.first();
+            agreed(&after, 1);
+            assert_eq!(
+                issues(),
+                before + usize::from(is_filed),
+                "{:?}",
+                after.lines
+            );
+        }
     }
 
     /// The session's answer to a step's filing that waits goes by the command that the
@@ -2223,10 +2322,7 @@ pub mod child_review_tests {
             forge.add_issue(&like, "The login is slow", "See src/auth.rs.");
             child.says("codex", &format!("heads: {head}\n{FINDING}"));
             child.finds_nothing("sonnet", &head);
-            child.says(
-                "claude",
-                "B001 | FILE | older | src/auth.rs:1 lost it before too",
-            );
+            child.both_say(OLDER);
             child.job();
             let before = forge.state().issues.len();
             let after = child.first();
@@ -2247,7 +2343,13 @@ pub mod child_review_tests {
             fs::write(&file, "## 1 B009\nat: a/app#8\n").expect("looked");
             let why = verb(&looked).expect_err("no such claim");
             assert!(why.contains("sends no such defect"), "{why}");
-            fs::write(&file, format!("## 1 B001\nat: {like}\n")).expect("looked");
+            let mut answer = format!("## 1 B001\nat: {like}\n");
+            // Nobody knows who reads a group's epic, so the issue has the session's words.
+            if kind == ForgeKind::GitLab {
+                let words = "title: a login drops its key\nfailure: a login drops its key\nevidence: code g~app@main/src/auth.rs:1: it returns early\n";
+                answer.push_str(words);
+            }
+            fs::write(&file, answer).expect("looked");
             let filed = verb(&looked).expect("filed").lines;
             assert!(
                 filed.len() == 1 && filed[0].starts_with("filed\t"),
@@ -2306,14 +2408,12 @@ pub mod child_review_tests {
         let pr = child.open(TEXT);
         child.served();
         child.listed(&pr);
-        // It has waited for the PR, and goes on with the judge.
+        // It has waited for the PR, and goes on with the verdicts.
         assert!(has(&child.first(), "STARTED first-1-"));
         assert_eq!(child.job().code, 0);
-        let positions = request(&child.first());
-        let text = fs::read_to_string(&positions.evidence).expect("the request");
-        assert!(text.contains("The login is dropped"), "{text}");
-        let repair = child.settled(&positions);
+        let repair = request(&child.first());
         let text = fs::read_to_string(&repair.evidence).expect("the request");
+        assert!(text.contains("The login is dropped"), "{text}");
         for due in [ITEM, "## job make lint"] {
             assert!(text.contains(due), "{due}: {text}");
         }

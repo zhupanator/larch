@@ -8,9 +8,8 @@
 use super::{
     driving::{load, written},
     grand::{RESULT, round_dir},
-    keeping::Keeper,
     local_findings::{Before, past},
-    sorting::{CLAIMS, SORTED},
+    settling::SORTED,
 };
 use larch_core::{
     implement_epic::{
@@ -21,7 +20,7 @@ use larch_core::{
         resolution::{Resolution, carrying::Owing},
     },
     review_engine::{
-        claims::{Inventory, Sorting},
+        claims::Inventory,
         evidence::unit_name,
         subject::{LIMIT, Place, Unit},
     },
@@ -72,41 +71,12 @@ impl<'a> Records<'a> {
         }
     }
 
-    /// The folder of its discussion.
-    #[must_use]
-    pub fn discussion(&self, place: &Place) -> PathBuf {
-        let keeper = Keeper {
-            root: self.root,
-            subject: &place.subject,
-            unit: &place.unit,
-        };
-        keeper.discussion(place.round)
-    }
-
     /// The claims of `place` as far as they are decided for good.
     ///
     /// # Errors
     /// A record that can't be read, or is another place's.
     pub fn claims(&self, place: &Place) -> Result<Option<Inventory>, String> {
-        let dir = self.dir(place);
-        if let Some(sorted) = load::<Inventory>(&dir, SORTED, place)? {
-            return Ok(Some(sorted));
-        }
-        // Nobody sorts a round without a claim.
-        let claims = load::<Inventory>(&dir, CLAIMS, place)?;
-        Ok(claims.filter(|it| it.sorting != Sorting::Pending))
-    }
-
-    /// The file of the claims of `place`.
-    #[must_use]
-    pub fn claims_file(&self, place: &Place) -> PathBuf {
-        let dir = self.dir(place);
-        let sorted = dir.join(SORTED);
-        if sorted.is_file() {
-            sorted
-        } else {
-            dir.join(CLAIMS)
-        }
+        load(&self.dir(place), SORTED, place)
     }
 
     /// The changes of name that lie between `then`, a place as it was written, and
@@ -192,11 +162,10 @@ impl<'a> Records<'a> {
         verified: Option<Verified>,
     ) -> Result<Before<'a>, String> {
         let moves = self.moved(then, place)?;
-        let claims = self.claims(then)?;
-        let claims = claims.ok_or_else(|| format!("the claims of {place} are gone"))?;
         Ok(Before {
-            dir: self.discussion(then),
-            claims,
+            dir: self.dir(then),
+            root: self.root,
+            place: then.clone(),
             verified,
             moves,
         })
@@ -252,7 +221,7 @@ impl<'a> Records<'a> {
             }
             read.rounds.push(Round {
                 place: one.settlement.place.clone(),
-                new: new_defects(&one.settlement)?,
+                new: new_defects(&one.settlement),
                 back: one.back.into_keys().collect(),
             });
         }

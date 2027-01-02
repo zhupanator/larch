@@ -1,6 +1,6 @@
 # Voting Process
 
-The voting protocol is used by `/design` (plan review) and `/review` (code review) to adjudicate review findings. It replaces the older Negotiation Protocol for these skills. Under `/implement-epic`'s protocol 3 nobody votes: two reviewers answer each claim separately and then discuss what differs ([how claims are settled](implement-epic.md#protocol-3s-settling-of-claims)). (`/research` continues using the Negotiation Protocol — see [`skills/shared/external-reviewers.md`](../skills/shared/external-reviewers.md).)
+The voting protocol is used by `/design` (plan review) and `/review` (code review) to adjudicate review findings. It replaces the older Negotiation Protocol for these skills. Under `/implement-epic`'s protocol 3 nobody votes: two reviewers answer each claim separately and then discuss what differs ([how claims are settled](implement-epic.md#the-settling-of-claims)). (`/research` continues using the Negotiation Protocol — see [`skills/shared/external-reviewers.md`](../skills/shared/external-reviewers.md).)
 
 ## Overview
 

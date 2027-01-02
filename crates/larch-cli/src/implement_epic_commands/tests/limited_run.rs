@@ -55,7 +55,10 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
             let refused = looped
                 .start_limited(&looped.scratch(), Some("1"), &[], None, Some("2"))
                 .expect_err("protocol 1");
-            assert!(refused.contains("PROTOCOL must be 2 or unset"), "{refused}");
+            assert!(
+                refused.contains("PROTOCOL must be 2, 3 or unset"),
+                "{refused}"
+            );
             assert!(!looped.dir().exists(), "nothing was written");
         }
     }

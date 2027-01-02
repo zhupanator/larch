@@ -3,12 +3,14 @@
 //!
 //! Code asks for the behavior it is about and never compares the protocol's
 //! number. Protocol 1 is version 58's, whose records are still read. Protocol
-//! 2 runs. Protocol 3 can be reached from tests only: it gives protocol 2's
-//! answer until the leaf of #10465 that changes a behavior changes its answer.
+//! 3 is what a new epic takes. Protocol 2 goes on with the epics begun on it.
 
-/// The protocol that a new epic takes, and the newest that a released larch
-/// runs.
-pub const ACTIVE: u8 = 2;
+/// The protocol that a new epic takes. A release that goes back to protocol 2
+/// changes this number alone: an epic on 3 still finishes on 3.
+pub const ACTIVE: u8 = 3;
+
+/// The newest protocol that this larch runs.
+pub const NEWEST: u8 = 3;
 
 /// The oldest protocol that this larch runs.
 const OLDEST: u8 = 2;
@@ -16,7 +18,9 @@ const OLDEST: u8 = 2;
 /// What the larch that runs can go on with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Runs {
-    /// The newest protocol it runs, which a new epic takes.
+    /// The protocol that a new epic takes.
+    pub active: u8,
+    /// The newest protocol it runs.
     pub newest: u8,
     /// Its version, for the messages.
     pub version: String,
@@ -29,7 +33,9 @@ impl Runs {
     /// # Errors
     /// Names the protocol, the version of this larch and what to do.
     pub fn check(&self, what: &str, protocol: u8) -> Result<(), String> {
-        let Self { newest, version } = self;
+        let Self {
+            newest, version, ..
+        } = self;
         if (OLDEST..=*newest).contains(&protocol) {
             return Ok(());
         }
@@ -212,7 +218,7 @@ const fn since_two(protocol: u8) -> bool {
 /// and a later one's belong to a later larch.
 #[must_use]
 pub const fn runs(protocol: u8) -> bool {
-    protocol == ACTIVE
+    OLDEST <= protocol && protocol <= NEWEST
 }
 
 /// The records' forms: tables read by column name, with every column, waiting

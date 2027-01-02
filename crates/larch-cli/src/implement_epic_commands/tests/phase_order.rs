@@ -13,6 +13,7 @@ mod phase_order_tests {
     use crate::implement_epic_commands::{
         GrandTurnArgs, Run,
         binding::Pace,
+        bindings::runs,
         closing::reviewed,
         epic_check,
         epic_driver::{self, turn_at},
@@ -776,6 +777,7 @@ mod phase_order_tests {
         let job = whole.halts_in(Phase::GrandReview).expect("a job");
         whole.host.lose_job(&job);
         turned_back();
+        assert_eq!(runs().active, 2);
         whole.host.agent_of(1, "s1", Says::Ended);
         whole.host.followed(2, "\tbroken\t");
         whole.review.borrow_mut().epic.run = whole.host.run.clone();

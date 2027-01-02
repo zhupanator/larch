@@ -6,12 +6,14 @@ pub(super) mod phases_tests {
     use super::super::{
         ODD_FOLDER, block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
-        names, words,
+        names,
+        whole_run::scenario_k::install,
+        words,
     };
     use crate::implement_epic_commands::{
         FileArgs, ImplementEpicCommand, Run, StartRunArgs,
         binding::Pace,
-        bindings::{TEST_NEWEST_PROTOCOL, runs, set_test_var, state_dir},
+        bindings::{TEST_ACTIVE_PROTOCOL, TEST_NEWEST_PROTOCOL, runs, set_test_var, state_dir},
         carrying,
         checkpoint::{checkpoint_with, start_run},
         dispatch,
@@ -23,7 +25,7 @@ pub(super) mod phases_tests {
         blocks::{self, parts},
         forge::{Branch, Comment, ForgeKind, RunForge as _},
         phases::{Phase, Position, Progress, Responsible},
-        settings::protocol_setting,
+        protocol::ACTIVE,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
@@ -41,11 +43,10 @@ pub(super) mod phases_tests {
     }
 
     /// From here on this larch begins new epics on protocol 2, and goes on with those
-    /// of protocol 3 (#9577). Until #10602 reads the second setting, a new epic takes
-    /// the newest protocol.
+    /// of protocol 3 (#9577).
     pub(in crate::implement_epic_commands::tests) fn turned_back() {
         larch_runs(3);
-        set_test_var("active protocol of this test", "2");
+        set_test_var(TEST_ACTIVE_PROTOCOL, "2");
     }
 
     /// A loop of larch 99.1.0, on an epic with one child.
@@ -204,8 +205,7 @@ pub(super) mod phases_tests {
             for limit in [None, Some("2")] {
                 let mut looped = begun(Loop::in_folder(kind, ODD_FOLDER));
                 larch_runs(3);
-                let start =
-                    |it: &Loop| it.start_limited(&it.scratch(), Some("2"), &[], None, limit);
+                let start = |it: &Loop| it.start_limited(&it.scratch(), None, &[], None, limit);
                 let brief = looped.dir().join("session-1-brief.md");
                 let transcript = std::mem::replace(&mut looped.transcript, PathBuf::from("-"));
                 let why = start(&looped).expect_err("no transcript");
@@ -227,14 +227,12 @@ pub(super) mod phases_tests {
                 let brief = super::super::expanded(&brief);
                 let call = |it: &&str| it.contains(" implement-epic start-run ");
                 let call = brief.lines().find(call).expect("the command");
-                // The parser takes protocol 3 only once new epics begin on it (#9577).
-                let call = call.replace("--protocol 3", "--protocol 2");
-                let call = words(&call).expect("larch and its words");
+                let call = words(call).expect("larch and its words");
                 let verb = Line::try_parse_from(&call[1..]).expect("a call").verb;
-                let ImplementEpicCommand::StartRun(mut args) = verb else {
+                let ImplementEpicCommand::StartRun(args) = verb else {
                     panic!("{call:?}");
                 };
-                args.protocol = 3;
+                assert_eq!(args.protocol, 3);
                 assert_eq!(args.transcript.as_ref(), Some(&looped.transcript));
                 assert_eq!(args.scratch, looped.scratch());
                 assert_eq!(args.loop_dir.as_ref(), Some(&looped.dir()));
@@ -589,24 +587,60 @@ pub(super) mod phases_tests {
         verb: ImplementEpicCommand,
     }
 
-    /// Acceptance 5: no argument, setting or variable leads to protocol 3.
+    /// #9577: the packaged plugin begins a new epic on protocol 3 and leaves a
+    /// running one on 2. Without a brief of the review or an assignment it begins
+    /// none.
     #[test]
-    fn a_user_can_not_reach_protocol_three() {
-        let looped = looped(ForgeKind::GitHub);
-        assert_eq!(runs().newest, 2);
-        for name in ["PROTOCOL", "NEWEST_PROTOCOL"] {
-            set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), "3");
+    fn the_packaged_plugin_begins_on_protocol_three_or_not_at_all() {
+        for kind in KINDS {
+            let packaged = || {
+                let looped = looped(kind);
+                install(looped.root(), "99.1.0");
+                set_test_var(TEST_ACTIVE_PROTOCOL, &ACTIVE.to_string());
+                looped
+            };
+            let older = packaged();
+            set_test_var(TEST_ACTIVE_PROTOCOL, "2");
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            set_test_var(TEST_ACTIVE_PROTOCOL, &ACTIVE.to_string());
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            assert_eq!(value(&packaged().start(), "protocol"), "3");
+
+            let no_brief = packaged();
+            let brief = no_brief.root().join("skills/shared/review/settle.md");
+            fs::remove_file(brief).expect("the voices' brief");
+            refused(&no_brief, &["settle.md is missing"], || {
+                no_brief.start_in_scratch()
+            });
+            let no_row = packaged();
+            let table = no_row.root().join("skills/implement-epic/panel.tsv");
+            let rows = fs::read_to_string(&table).expect("table");
+            let rows = rows.lines().filter(|row| !row.starts_with("child-peer\t"));
+            let rows = rows.collect::<Vec<_>>().join("\n");
+            fs::write(&table, rows).expect("table");
+            refused(&no_row, &["no row assigns child-peer"], || {
+                no_row.start_in_scratch()
+            });
+            assert!(!no_brief.dir().exists() && !no_row.dir().exists());
         }
-        assert_eq!(runs().newest, 2);
-        assert!(protocol_setting(|_| Some("3".to_owned())).is_err());
-        let line = "implement-epic start-run --scratch s --epic acme/app#1 --session 1 --protocol";
-        let parsed = |protocol| {
-            Line::try_parse_from(line.split(' ').chain(std::iter::once(protocol))).is_ok()
-        };
-        assert!(parsed("2") && !parsed("3"));
-        looped.start();
-        refused(&looped, &["is of protocol 3"], || {
-            start_run_of(&looped, 1, "20260101T000000Z-ab12", 3)
-        });
+    }
+
+    /// #9577: what the shipped larch begins, and what it goes on with, also once a
+    /// release turned the switch back.
+    #[test]
+    fn a_new_epic_takes_the_active_protocol_and_a_running_one_keeps_its_own() {
+        for kind in KINDS {
+            let begins = |active: u8| set_test_var(TEST_ACTIVE_PROTOCOL, &active.to_string());
+            let older = looped(kind);
+            begins(2);
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            begins(ACTIVE);
+            assert_eq!(value(&older.start(), "protocol"), "2");
+            let newer = looped(kind);
+            begins(ACTIVE);
+            session(&newer, 1, 3);
+            begins(2);
+            assert_eq!(value(&newer.start(), "protocol"), "3");
+        }
     }
 }

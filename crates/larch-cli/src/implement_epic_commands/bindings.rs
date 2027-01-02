@@ -56,21 +56,33 @@ pub fn set_test_var(name: &str, value: &str) {
     });
 }
 
-/// What a test sets with [`set_test_var`] to run protocol 3, which nothing
-/// else can.
+/// What a test sets with [`set_test_var`] to be a larch that runs protocols up to
+/// this one, and begins new epics on it unless [`TEST_ACTIVE_PROTOCOL`] says another.
 #[cfg(test)]
 pub const TEST_NEWEST_PROTOCOL: &str = "newest protocol of this test";
 
-/// The protocols this larch runs: up to the active one. No flag, setting or
-/// variable of a released larch changes that.
+/// What a test sets to be a larch that begins new epics on this protocol and runs
+/// every one that the shipped larch runs. Without it a test's larch begins them on
+/// 2, as most tests are of protocol 2's epics, which go on.
+#[cfg(test)]
+pub const TEST_ACTIVE_PROTOCOL: &str = "active protocol of this test";
+
+/// The protocols that this larch runs, and the one that a new epic takes.
 #[must_use]
 pub fn runs() -> Runs {
-    let newest = protocol::ACTIVE;
+    let (active, newest) = (protocol::ACTIVE, protocol::NEWEST);
     #[cfg(test)]
-    let newest = test_env()
-        .and_then(|values| values.get(TEST_NEWEST_PROTOCOL)?.parse().ok())
-        .unwrap_or(newest);
+    let (active, newest) = {
+        let set = |name| test_env()?.get(name)?.parse().ok();
+        let only = set(TEST_NEWEST_PROTOCOL);
+        let begun = set(TEST_ACTIVE_PROTOCOL).or(only);
+        (
+            begun.unwrap_or_else(|| active.min(2)),
+            only.unwrap_or(newest),
+        )
+    };
     Runs {
+        active,
         newest,
         version: super::version::Identity::running().version,
     }

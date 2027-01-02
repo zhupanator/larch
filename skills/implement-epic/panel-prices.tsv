@@ -1,4 +1,4 @@
-# /implement-epic protocol 3 prices: one row per model and billing mode (docs/implement-epic.md, "Prices"). Not in use before protocol 3 is.
+# /implement-epic protocol 3 prices: one row per model and billing mode (docs/implement-epic.md, "Prices").
 # List prices, in dollars per million tokens, read 2026-12-21; gpt-6.3-astra's metered row read 2026-12-22.
 # Every model of skills/implement-epic/panel.tsv has its rows here, and so has every Claude model a session's own agents may run on.
 # The columns are those of prices.tsv, which protocol 2 keeps.

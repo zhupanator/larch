@@ -242,6 +242,7 @@ mod parts_tests {
             crate::implement_epic::blocks::read_state(
                 &written,
                 &crate::implement_epic::protocol::Runs {
+                    active: 2,
                     newest: 2,
                     version: "1.2.3".to_owned(),
                 }

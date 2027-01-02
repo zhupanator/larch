@@ -172,7 +172,7 @@ mod found_v2_tests {
         let mut cases: Vec<(FoundArgs, &str)> = Vec::new();
         let mut missing = args(&world, kind, "A leak");
         missing.against = None;
-        cases.push((missing, "`--against` is required under protocol 2"));
+        cases.push((missing, "`--against` is required"));
         let mut malformed = args(&world, kind, "A leak");
         malformed.against = Some("s 1".to_owned());
         cases.push((

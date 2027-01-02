@@ -3034,10 +3034,7 @@ fn settle_after(
         return Err(if answerable(row.kind) {
             "--answer: a question's answer is the operator's recorded words".to_owned()
         } else {
-            format!(
-                "--answer: {} rows take no answer under protocol 2",
-                row.kind
-            )
+            format!("--answer: {} rows take no answer", row.kind)
         });
     }
     let settled = if answerable(row.kind) {

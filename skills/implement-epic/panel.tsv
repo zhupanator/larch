@@ -1,4 +1,4 @@
-# /implement-epic protocol 3 reviewers: one row per role (docs/implement-epic.md, "Protocol 3's reviewers"). Not in use before protocol 3 is.
+# /implement-epic protocol 3 reviewers: one row per role (docs/implement-epic.md, "The reviewers").
 # Written 2026-12-30. A run keeps the rows of the installation it started with.
 # reviewer, specialty, rights and covers are fixed by larch, and a row that says otherwise is refused. cli, model and effort are the assignment, and changing it changes no right.
 # covers names the role a substitute stands in for, and only while that one is out.

@@ -17,7 +17,13 @@ mod protocol_tests {
     fn a_lost_pin_is_no_guess() {
         let advice = |newest| {
             let version = "99.1.0".to_owned();
-            Runs { newest, version }.pin_refused("the loop", "is missing")
+            let active = newest;
+            Runs {
+                active,
+                newest,
+                version,
+            }
+            .pin_refused("the loop", "is missing")
         };
         assert!(advice(2).contains("or `2` if no record names one"));
         let several = advice(3);
@@ -83,7 +89,7 @@ mod protocol_tests {
         assert!(check_vote(3).is_err_and(|why| why.contains("no vote")));
         assert_eq!(check_end_path(2), Ok(()));
         assert!(check_end_path(3).is_err_and(|why| why.contains("ends by itself")));
-        assert_eq!([1, 2, 3].map(runs), [false, true, false]);
+        assert_eq!([1, 2, 3, 4].map(runs), [false, true, true, false]);
         assert_eq!([2, 3].map(briefs), ["v2", "v3"]);
         let source = include_str!("../protocol.rs");
         let asked = source.matches("pub const fn ").count();
@@ -97,10 +103,12 @@ mod protocol_tests {
     #[test]
     fn an_epic_goes_on_only_in_a_larch_that_runs_its_protocol() {
         let runs = |newest| Runs {
+            active: newest,
             newest,
             version: "1.2.3".to_owned(),
         };
-        assert_eq!(ACTIVE, 2);
+        // What the release that goes back sets to 2: see `ACTIVE`.
+        assert_eq!((ACTIVE, NEWEST), (3, 3));
         for (newest, protocol) in [(2, 2), (3, 2), (3, 3)] {
             assert_eq!(runs(newest).check("it", protocol), Ok(()));
         }
@@ -302,6 +310,10 @@ mod protocol_tests {
         let mut files = vec![commands.with_extension("rs")];
         sources(&commands, &mut files);
         sources(&crates.join("larch-core/src/implement_epic"), &mut files);
+        sources(&crates.join("larch-core/src/review_engine"), &mut files);
+        let engine = crates.join("larch-cli/src/review_engine_commands");
+        files.push(engine.with_extension("rs"));
+        sources(&engine, &mut files);
         let mut readers = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).expect("source");

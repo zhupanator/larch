@@ -28,6 +28,7 @@ const DIRECT_FILES: &[&str] = &[
     "docs/github-service-inventory.md",
     "docs/gitlab-service-inventory.md",
     "docs/google-service-inventory.md",
+    "docs/implement-epic-protocol-2.md",
     "docs/implement-epic.md",
     "docs/installation-and-setup.md",
     "docs/issue-anchored-plan.md",

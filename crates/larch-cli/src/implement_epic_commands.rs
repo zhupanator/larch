@@ -1075,8 +1075,8 @@ pub struct StartRunArgs {
     epic: String,
     #[arg(long)]
     session: u32,
-    /// The run's protocol, which must be given as 2.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    /// The run's protocol, which must be given: the one that `loop-start` printed.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
     protocol: u8,
     /// Protocol 2: the loop driver's transcript (`<id>.jsonl`), as
     /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.

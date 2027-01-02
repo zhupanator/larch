@@ -233,7 +233,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "`spend`",
             "`limit` and `tripwire`, each when it isn't `none`",
             "`skill`, when it says `older than the run's` or `stale`",
-            "each `panel<TAB><cli><TAB>unavailable<TAB><why>` line",
+            "each `panel<TAB><reviewer><TAB>unavailable<TAB><why>` line",
         ] {
             assert!(
                 text.contains(&format!("- {key}")),
@@ -285,7 +285,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
                 looped.start_limited(&looped.scratch(), Some("1"), &[], None, Some("3")),
             ) {
                 Act::Stop(why) => {
-                    assert!(why.contains("PROTOCOL must be 2 or unset"), "{why}");
+                    assert!(why.contains("PROTOCOL must be 2, 3 or unset"), "{why}");
                 }
                 Act::Go(printed) => panic!("loop-start ran: {printed:?}"),
                 Act::Relay(why) => panic!("a refused loop-start went on: {why}"),

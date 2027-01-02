@@ -8,7 +8,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use crate::implement_epic_commands::{
         Run, StartRunArgs,
         binding::{Pace, with_forge},
-        bindings::bindings_dir,
+        bindings::{TEST_ACTIVE_PROTOCOL, bindings_dir, set_test_var},
         checkpoint::start_run,
         debugging::from_debugger,
         ledger::{self, RUN_TSV, StartedBy, read_pairs, v2_loop_dir},
@@ -223,7 +223,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         pub(in crate::implement_epic_commands::tests) fn start_in_scratch(
             &self,
         ) -> Result<Vec<String>, String> {
-            self.start_in(&self.scratch(), Some("2"), &[], None)
+            self.start_in(&self.scratch(), None, &[], None)
         }
 
         pub(in crate::implement_epic_commands::tests) fn end(&self) -> Vec<String> {
@@ -389,46 +389,40 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         files
     }
 
-    /// #9212 acceptance 3: `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused like
-    /// every other value than `2`, writing no loop directory.
+    /// #9212 acceptance 3 and #9577: the setting chooses the protocol of a new
+    /// epic, unset or blank larch does. A protocol that larch doesn't run is
+    /// refused, and writes no loop directory.
     #[test]
-    fn the_setting_one_is_refused_as_removed() {
+    fn the_setting_chooses_the_protocol_of_a_new_epic() {
         let kind = ForgeKind::GitHub;
-        let looped = Loop::new(kind);
-        assert_eq!(
-            looped.start_in(&looped.scratch(), Some("1"), &[], None),
-            Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 2 or unset".to_owned())
-        );
-        assert!(!looped.old_dir().exists());
-        assert!(!looped.dir().exists());
-    }
-
-    /// #9211 acceptance 3 and #9212 acceptance 3: with the setting unset,
-    /// blank or `2`, a new loop is pinned to protocol 2; with it `3`,
-    /// `loop-start` is refused as larch refuses any malformed setting, and
-    /// no loop is pinned.
-    #[test]
-    fn the_setting_unset_or_blank_pins_two_and_a_malformed_one_is_refused() {
-        let kind = ForgeKind::GitHub;
-        for setting in [None, Some(""), Some(" "), Some("2")] {
-            let looped = Loop::new(kind);
-            let printed = looped
-                .start_in(&looped.scratch(), setting, &[], None)
-                .expect("start");
-            assert_eq!(printed[0], "protocol\t2", "{setting:?}");
-            assert_eq!(
-                fs::read_to_string(looped.dir().join("protocol")).expect("pin"),
-                "2\n"
-            );
-            assert!(!looped.old_dir().exists());
+        for active in [2, 3] {
+            for (setting, protocol) in [
+                (None, active),
+                (Some(" "), active),
+                (Some("2"), 2),
+                (Some("3"), 3),
+            ] {
+                let looped = Loop::new(kind);
+                set_test_var(TEST_ACTIVE_PROTOCOL, &active.to_string());
+                let start = |setting| looped.start_in(&looped.scratch(), setting, &[], None);
+                let printed = start(setting).expect("start");
+                assert_eq!(value(&printed, "protocol"), protocol.to_string());
+                let pin = fs::read_to_string(looped.dir().join("protocol")).expect("pin");
+                assert_eq!(pin, format!("{protocol}\n"));
+                assert!(!looped.old_dir().exists());
+                // An epic that has begun keeps its own.
+                let printed = start(Some(if protocol == 2 { "3" } else { "2" })).expect("start");
+                assert_eq!(value(&printed, "protocol"), protocol.to_string());
+            }
         }
-        let looped = Loop::new(kind);
-        assert_eq!(
-            looped.start_in(&looped.scratch(), Some("3"), &[], None),
-            Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 2 or unset".to_owned())
-        );
-        assert!(!looped.dir().join("protocol").exists());
-        assert!(!looped.old_dir().join("protocol").exists());
+        for unknown in ["1", "4", "two"] {
+            let looped = Loop::new(kind);
+            assert_eq!(
+                looped.start_in(&looped.scratch(), Some(unknown), &[], None),
+                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 2, 3 or unset".to_owned())
+            );
+            assert!(!looped.old_dir().exists() && !looped.dir().exists());
+        }
     }
 
     /// Acceptance 3: two epics never share a directory; another epic's is
@@ -1935,7 +1929,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         );
         assert_eq!(
             settle(&next, "o/r#5", Some("x")),
-            Err("--answer: approval rows take no answer under protocol 2".to_owned())
+            Err("--answer: approval rows take no answer".to_owned())
         );
         assert_eq!(file(&next, "waiting.tsv"), listed);
         assert_eq!(file(&looped.dir(), "answered.tsv"), recorded);

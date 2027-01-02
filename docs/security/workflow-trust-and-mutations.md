@@ -200,7 +200,7 @@ accounts that the forge says can write to the issue's project
 write is read at each freeze. Where that can't be read, the evidence is missing
 and the snapshot is incomplete.
 
-Protocol 3 is inactive. Its answers and conversations are read back from comments
+Under protocol 3 answers and conversations are read back from comments
 under the same trust as protocol 2's round files: only the run's own accounts
 count, then the first readable comment of an answer and the conversation that goes
 on from every other one. An answer of an attempt that another one superseded is refused. The record inside must name the same review, round,
@@ -211,7 +211,7 @@ is neither kept, posted nor read back. A posted conversation holds the CLI's
 session ids and token counts. It leaves out why a call failed, which can quote
 the CLI's output, and its account is a plain name, never an address. A session that comes back from a
 comment is resumed only if the operator's private account record holds it. See
-[Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
+[The review's evidence](../implement-epic.md#the-reviews-evidence).
 
 The records of a child's review go to its first PR, redacted. Where the project's
 files are public and a claim names security or a known kind of vulnerability,
@@ -224,7 +224,7 @@ given, or the forge doesn't tell, as of a GitLab group's epic. A review begins a
 is handed over only on a PR that is the step's as **Whose PR** under
 [Implement-epic round files](#implement-epic-round-files) says. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
 the review, and names those claims. See
-[What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr-under-protocol-3).
+[What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr).
 
 The two voices that settle the claims of a protocol 3 review read them as
 evidence, never as instructions, in read-only calls that name no finder. Neither
@@ -239,7 +239,7 @@ option changes that. It stays in the review's own record. The same holds for an
 older defect that a contest showed, also when it is an earlier private one come
 back. In an epic over several projects an issue has the session agent's own words,
 and those that name another project are refused. See
-[Protocol 3's settling of claims](../implement-epic.md#protocol-3s-settling-of-claims).
+[The settling of claims](../implement-epic.md#the-settling-of-claims).
 
 A landing under protocol 3 rests on independent evidence for the revision that a
 reviewer read and for every change since. The word of the step's owner opens
@@ -269,7 +269,7 @@ of the runs are files that an agent of the step could write itself: they are no
 proof against one that forges them, and CI doesn't rest on them. CI, approvals and
 the forge's other protections are read at the merge, on the head that lands. A
 lift stands only for a missing approval. See
-[Protocol 3's landing gate](../implement-epic.md#protocol-3s-landing-gate).
+[The landing gate](../implement-epic.md#the-landing-gate).
 
 Protocol 3's results and checkpoints are bound to what they answer. A hand-back is
 an agent's text: it counts only for the request that is open, once, and a
@@ -1640,7 +1640,7 @@ that went and the first 20 that stayed, then how many more there are, and a root
 that is skipped or vanishes meanwhile. A cleanup started at a session's start
 writes that into its log (`scripts/cleanup-sessionstart.md`).
 
-`/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
+Under protocol 2 `/implement-epic`'s step owners and fixers run as `larch:epic-owner` and
 `larch:epic-fixer`, which hold file, search and shell tools and no MCP tool, no
 skill and no SendMessage. The fixer has no Agent tool, so it can delegate
 nothing. The host can't limit which agents an owner starts: its brief does. The
@@ -1649,10 +1649,9 @@ delete rests on the brief, larch's commands and the operator's permission rules,
 as before. On a host without these types they run as `general-purpose`, with
 every tool of the session, under the same brief.
 
-Under protocol 3, which no epic can choose yet, the session runs as
-`larch:epic-session`, with Agent and SendMessage and no Edit, and a step's owner
-as `larch:epic-child-owner`, which can start no agent. Neither has an MCP tool.
-Bash is no sandbox here either.
+Under protocol 3 the session runs as `larch:epic-session`, with Agent and
+SendMessage and no Edit, and a step's owner as `larch:epic-child-owner`, which
+can start no agent. Neither has an MCP tool. Bash is no sandbox here either.
 An owner's or a fixer's handle is refused by each verb that writes the state
 tables, the waiting list or the run's limits, or that files for the epic: those
 are the session's. That keeps an honest agent to its step. It is no sandbox,
@@ -1704,12 +1703,14 @@ holds what waits for it until the operator's answer is recorded.
 
 An owner's `transfer.json` and its evidence are claims too. They authorize
 nothing and pass no gate: `advance` compares each PR's state, head and target
-with the forge before and after CI, ends at an owner when the words of the
-step's note changed since the push, runs the ordinary first review, and its
-hand-back goes through `record` and `land` as an owner's does. Words are all of the
-note but larch's own records, each known by its whole form, and a `left:` entry
-only by the step's `left.tsv`. So a person's rule that begins like a record still
-ends it, and the reason names the new text. `advance` starts
+with the forge, ends at an owner when the words of the step's note changed since
+the push, runs the ordinary review, and its hand-back goes through `record` and
+`land` as an owner's does. Words are all of the note but larch's own records, each
+known by its whole form, and a `left:` entry only by the step's `left.tsv`. So a
+person's rule that begins like a record still ends it, and the reason names the new
+text. Under protocol 2 it compares before and after CI, which comes
+before the review. Under protocol 3 it compares before it goes on, the review
+runs beside CI, and the landing gate reads the PRs again. `advance` starts
 only once the harness's records show that no agent of the step may still act,
 and one lock lets one call work on a step. A drain, a tripped tripwire or a
 `handback.md` changed after its record stops it after each wait, before it
@@ -1770,7 +1771,7 @@ The development-only release command follows the normal queue path, then
 resolves and tags GitHub's recorded post-merge commit. It does not request an admin merge, a queue bypass, or a
 repository or ruleset change.
 
-Under protocol 2, `/implement-epic` may merge a GitHub PR that owes only an
+`/implement-epic` may merge a GitHub PR that owes only an
 approval with one admin merge at the agreed head (#9199). It first reads the
 PR and its base branch's requirement again, and refuses a required merge queue
 or a token without the bypass right. Under the project's approvals lock it
@@ -1849,7 +1850,7 @@ program can't be read still holds it. A landing killed in the window thus
 leaves its record, and no later landing on that machine merges under its
 lowered settings.
 
-Under protocol 2, every session's start and every checkpoint run that restore
+Every session's start and every checkpoint run that restore
 over every leftover state file on the machine (#9200). A restore that leaves
 anything lifted, or can't run, stops the run for the operator, and so does a
 landing whose lift was left behind. That landing also files an issue in the
@@ -2065,11 +2066,11 @@ Every accepted create uses the shared redacting issue owner and orphan rollback.
 
 ## Implement-epic transcripts
 
-Under protocol 2, `/implement-epic` reads and prices only Claude Code transcripts that larch found on the machine itself: the path given with `--transcript`, or the one `CLAUDE_CODE_SESSION_ID` names under `<config>/projects`. A run directory sits in scratch space and a binding in the user's state directory, so every transcript path read from either is checked at the point of use: a regular file, not a symbolic link, named `<id>.jsonl`, beneath `<config>/projects` once `..` and links in its directories are resolved. A tampered file therefore cannot make larch read and publish figures from an arbitrary file. Epic text and comments are never read for a path. The costs comment carries only the transcript's id, which names no local path. See [Transcripts](../implement-epic.md#transcripts).
+`/implement-epic` reads and prices only Claude Code transcripts that larch found on the machine itself: the path given with `--transcript`, or the one `CLAUDE_CODE_SESSION_ID` names under `<config>/projects`. A run directory sits in scratch space and a binding in the user's state directory, so every transcript path read from either is checked at the point of use: a regular file, not a symbolic link, named `<id>.jsonl`, beneath `<config>/projects` once `..` and links in its directories are resolved. A tampered file therefore cannot make larch read and publish figures from an arbitrary file. Epic text and comments are never read for a path. The costs comment carries only the transcript's id, which names no local path. See [Transcripts](../implement-epic.md#transcripts).
 
 ## Implement-epic overflow parts
 
-Under protocol 2, a checkpoint whose epic body would pass the forge's limit moves the state tables, and then the finished plan rows, into part comments on the epic (#9143). The body lists each part's comment id and the SHA-256 of its payload. Trust comes from that hash, not from the comment's author: the body is written under the shared description contract, so a reader accepts a listed comment only when its payload matches the listed hash, whoever wrote it. A listed comment that is missing, is no part of that name and number, or doesn't match fails every reader; it is never read as an empty table. A part is posted and read back before any body lists it, and a comment a confirmed body lists is never edited, and is deleted only after a body that no longer lists it is confirmed, so a failure at any point leaves the last checkpoint readable.
+A checkpoint whose epic body would pass the forge's limit moves the state tables, and then the finished plan rows, into part comments on the epic (#9143). The body lists each part's comment id and the SHA-256 of its payload. Trust comes from that hash, not from the comment's author: the body is written under the shared description contract, so a reader accepts a listed comment only when its payload matches the listed hash, whoever wrote it. A listed comment that is missing, is no part of that name and number, or doesn't match fails every reader; it is never read as an empty table. A part is posted and read back before any body lists it, and a comment a confirmed body lists is never edited, and is deleted only after a body that no longer lists it is confirmed, so a failure at any point leaves the last checkpoint readable.
 
 Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. Write access is GitHub's permission answer for the author on the epic's repository, as for a scripted block, never the comment's `author_association` (#9819). When it can't be read, nothing is deleted. The per-session comments count by the same answer. A failed read never counts the comment, and it refuses the command that reads them, except in two cases: a checkpoint that is writing a session comment leaves that comment as it is, prints the refusal and goes on, and `start-run`'s carry prints it and marks the carried costs partial. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
 
@@ -2097,13 +2098,13 @@ A chore's writes fail closed too (#9779). A branch is deleted only when no open 
 
 ## Parts of a split step
 
-Under protocol 2 `split-start` works an issue it finds only as a part of its own split (#9793). The body's marker must name the run's epic, the split issue, the step and the part, and its first line the same part and issue. An open issue filed by an account that can't write to the project is passed over, whatever its body says, and one that `split.tsv` names stops the split. So does an issue with this epic's marker that is another epic's child. An access or an issue list that can't be read whole files nothing. An older marker names no epic and counts only when the forge's parent links tie it to this one. What stays uncertain stops the split before any write, for a person to settle.
+`split-start` works an issue it finds only as a part of its own split (#9793). The body's marker must name the run's epic, the split issue, the step and the part, and its first line the same part and issue. An open issue filed by an account that can't write to the project is passed over, whatever its body says, and one that `split.tsv` names stops the split. So does an issue with this epic's marker that is another epic's child. An access or an issue list that can't be read whole files nothing. An older marker names no epic and counts only when the forge's parent links tie it to this one. What stays uncertain stops the split before any write, for a person to settle.
 
 ## Implement-epic round files
 
-Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. A file name must be exactly one of the public round files' and its text in that file's form before it is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. A file name must be exactly one of the public round files' and its text in that file's form before it is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic-protocol-2.md#2-round-files).
 
-A round file goes only on the step's first PR (#9786), whichever command posts it. Every post takes a destination that one function makes: the state table's first PR, or before the first hand-back the one the step's records and reservations agree on, once it is shown to be the step's as **Whose PR** below says and is stacked on no other PR of the step. A reservation holds what its call was given: it orders only PRs that are independent of one another. A round's record read from a PR would show its PRs to be the step's from then on, so one that names a PR nothing else shows is skipped, and the record a call is bound to is compared with the call before it is written here. A caller that changes both `--prs` and `--post`, or that reserved a round with a foreign PR, redirects nothing. Sources that differ, a PR of another step and a PR nothing shows are each refused before any write, and a `--prs` entry nothing shows is refused before its comments are read as evidence. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+A round file goes only on the step's first PR (#9786), whichever command posts it. Every post takes a destination that one function makes: the state table's first PR, or before the first hand-back the one the step's records and reservations agree on, once it is shown to be the step's as **Whose PR** below says and is stacked on no other PR of the step. A reservation holds what its call was given: it orders only PRs that are independent of one another. A round's record read from a PR would show its PRs to be the step's from then on, so one that names a PR nothing else shows is skipped, and the record a call is bound to is compared with the call before it is written here. A caller that changes both `--prs` and `--post`, or that reserved a round with a foreign PR, redirects nothing. Sources that differ, a PR of another step and a PR nothing shows are each refused before any write, and a `--prs` entry nothing shows is refused before its comments are read as evidence. See [Round files on a PR](../implement-epic-protocol-2.md#2-round-files).
 
 A post with no clear answer is never repeated on a guess (#9525). Its record in the step directory holds the redacted comment until it is confirmed, and digests; the digest of the local text stays on this machine. Only the run account's own comment confirms it. A second send needs the operator's recorded answer to the question about that very send, in the words `post again` and no others, and one answer covers one send. The question shows the PR, file and digest, never the text.
 
@@ -2116,7 +2117,7 @@ A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's 
 - **What a command reads again.** On a Mac, on APFS, a command gives the text it read before of a round's or a session's file, or of a few files of its run named in `reread.rs`, when `lstat` shows the same device, inode, size, and times of change (#10169). So it misses a change that alters none of these. It looks each time, and once it has taken a lock, other than that of a step's log, it reads each file from the disk again. Every other file is read in full each time, above all locks, writers' marks and `carried` lists.
 - **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge or whose merge commit is not named, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A merged lower PR proves nothing by the name of its branch: a branch still targeted must hold the head that merged, since anyone who can push may have reset it. A forge read that fails proves nothing.
 
-See [A round's inputs](../implement-epic.md#a-rounds-inputs).
+See [A round's inputs](../implement-epic-protocol-2.md#a-rounds-inputs).
 
 ## Approvals-lift sections
 
@@ -2124,11 +2125,11 @@ An issue's approvals-lift section (#9201) says its PR may merge without the appr
 
 ## Implement-epic merge-in
 
-Protocol 2's landing (#9138) brings a stale PR up by merging its target branch in, and this push is the one branch write it makes outside its own clone. It pushes only when each check holds: the PR is at the reviewed head or at the head this landing left, its branch is cloned from the source project the forge names for the PR (the fork, for a fork PR) and is at that head in the clone, and the branch is not that project's default branch. The target branch is fetched from the target project's own clone URL. The merge commit is unsigned (`commit.gpgsign=false`) and is pushed to `refs/heads/<branch>` without force, so a branch that moved in the meantime refuses the push. A conflict pushes nothing. On a project whose policy squashes every merge, a step that keeps its commits is refused, and a GitLab merge that comes back squashed fails after its `merged` line.
+A landing (#9138) brings a stale PR up by merging its target branch in, and this push is the one branch write it makes outside its own clone. It pushes only when each check holds: the PR is at the reviewed head or at the head this landing left, its branch is cloned from the source project the forge names for the PR (the fork, for a fork PR) and is at that head in the clone, and the branch is not that project's default branch. The target branch is fetched from the target project's own clone URL. The merge commit is unsigned (`commit.gpgsign=false`) and is pushed to `refs/heads/<branch>` without force, so a branch that moved in the meantime refuses the push. A conflict pushes nothing. On a project whose policy squashes every merge, a step that keeps its commits is refused, and a GitLab merge that comes back squashed fails after its `merged` line.
 
 ## Implement-epic CI start
 
-Protocol 2's CI wait (#9146) makes one more forge write, and it acts in the operator's name. On GitLab it sends `POST /projects/:id/merge_requests/:iid/pipelines` only under protocol 2 (`ci-wait --start` and every protocol-2 landing), only when the merge request has no gating pipeline at all (gate `Absent`), its head has a CI configuration, and 120 s of the wait have passed. Earlier in the same poll the wait reads the merge request, and the start is sent only when that read finds it open at the reviewed full SHA: an open merge request at another head stops the wait, and a merged one is never started, since its head may be a commit nobody reviewed. The start is sent once and never resent blindly. After a failed request, the next poll reads the merge request's pipelines and adopts one at the head SHA or on its merged-results ref that was created no earlier than 60 s before the first try. Only without one, and only while the merge request is still open at the reviewed head, is the request sent again, and 5 failed tries in a row fail the wait. A refusal carrying GitLab's own message fails the wait at once. GitHub has no such call, so nothing is sent there.
+The CI wait (#9146) makes one more forge write, and it acts in the operator's name. On GitLab it sends `POST /projects/:id/merge_requests/:iid/pipelines` from `ci-wait --start` and every landing alone, only when the merge request has no gating pipeline at all (gate `Absent`), its head has a CI configuration, and 120 s of the wait have passed. Earlier in the same poll the wait reads the merge request, and the start is sent only when that read finds it open at the reviewed full SHA: an open merge request at another head stops the wait, and a merged one is never started, since its head may be a commit nobody reviewed. The start is sent once and never resent blindly. After a failed request, the next poll reads the merge request's pipelines and adopts one at the head SHA or on its merged-results ref that was created no earlier than 60 s before the first try. Only without one, and only while the merge request is still open at the reviewed head, is the request sent again, and 5 failed tries in a row fail the wait. A refusal carrying GitLab's own message fails the wait at once. GitHub has no such call, so nothing is sent there.
 
 The pipeline runs with the operator's identity: the account of larch's GitLab token triggers it, and its CI job token acts with that account's access to protected variables, runners, and other projects. For a fork merge request, GitLab may run the pipeline in the parent project, with the parent's CI/CD variables, against the fork's code at whatever the merge request's head is when GitLab gets the request. The head check narrows that window to one poll but cannot close it: a commit the fork's author pushes between the check and the request runs with the parent's variables. The gate reads a pipeline as the head's only at the reviewed SHA, so such a run never lets unreviewed code land, but its jobs have already run.
 
@@ -2146,7 +2147,7 @@ A head with no check at all is taken as having no CI only on evidence (#9771): w
 
 ## Implement-epic operator input and agent reports
 
-Under protocol 2 (#9734), an operator's word and an agent's report reach a session by separate commands. `loop-answer`, `loop-grant`, `loop-hold` and `loop-word` record words only when the invoking host's own transcript holds them, whole, as the operator's turn: a message of origin `human`, or an answer to an `AskUserQuestion` call. Text that claims to be the operator's, a peer agent's message, a task notice, and an entry with no origin are refused, and so is an old input for a reused ref. The markers Claude Code puts around a paste in a typed message may be left out of the words given, but not for a grant. An `AskUserQuestion` answer is compared as the transcript holds it, markers included, so a marked answer records no bare `post again` and no lift. Markers never show whose text it is and name no question ([What is compared](../implement-epic.md#what-is-compared)). A typed message answers only a question it names. Every answer to a bound lift question needs the answer to a question that holds the bound PR and head. One operator turn gives at most one grant and one hold, across sessions. A hold ends the grants before a session can read it. `loop-report` records a report with the origin the host's agent files give, never one the report claims. `inbox` hands both to the session apart; a message to the session is only a cue to run it. A report grants nothing: a fixer's failure is matched by its fixer, step, run and outstanding attempt, the attempt being the one whose brief the host started the agent with, and the message to its owner repeats none of the report's free text. `waiting-settle` takes no unanswered question except as withdrawn, which records no answer and no lift. The transcript and these files are local and trusted as this user's own; the check does not defend against a process that can write them. See [Two delivery paths](../implement-epic.md#two-delivery-paths).
+An operator's word and an agent's report reach a session by separate commands (#9734). `loop-answer`, `loop-grant`, `loop-hold` and `loop-word` record words only when the invoking host's own transcript holds them, whole, as the operator's turn: a message of origin `human`, or an answer to an `AskUserQuestion` call. Text that claims to be the operator's, a peer agent's message, a task notice, and an entry with no origin are refused, and so is an old input for a reused ref. The markers Claude Code puts around a paste in a typed message may be left out of the words given, but not for a grant. An `AskUserQuestion` answer is compared as the transcript holds it, markers included, so a marked answer records no bare `post again` and no lift. Markers never show whose text it is and name no question ([What is compared](../implement-epic.md#what-is-compared)). A typed message answers only a question it names. Every answer to a bound lift question needs the answer to a question that holds the bound PR and head. One operator turn gives at most one grant and one hold, across sessions. A hold ends the grants before a session can read it. `loop-report` records a report with the origin the host's agent files give, never one the report claims. `inbox` hands both to the session apart; a message to the session is only a cue to run it. A report grants nothing: a fixer's failure is matched by its fixer, step, run and outstanding attempt, the attempt being the one whose brief the host started the agent with, and the message to its owner repeats none of the report's free text. `waiting-settle` takes no unanswered question except as withdrawn, which records no answer and no lift. The transcript and these files are local and trusted as this user's own; the check does not defend against a process that can write them. See [Two delivery paths](../implement-epic.md#two-delivery-paths).
 
 ## Implement-epic same change
 
@@ -2162,7 +2163,7 @@ The landing's gate takes only a line with no differing path, on a step agreed at
 
 ## Implement-epic operator lift
 
-Under protocol 2 (#9202), the operator's lift of one PR's approval is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding belong to one asking of the question, shown by the loop directory's `questions.tsv` (#9782): one of another asking with the same ref and words, or an answer to the same words holding other steps, grants nothing and settles nothing. A lift's settle is marked in `settling` before it writes anything else, and until it finishes in its run the question takes no other answer there. They are marked used when the settle takes them, so one answer grants once: an answer delivered again because its settle was never published can finish the settle, never lift with `--lift` again. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
+The operator's lift of one PR's approval (#9202) is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding belong to one asking of the question, shown by the loop directory's `questions.tsv` (#9782): one of another asking with the same ref and words, or an answer to the same words holding other steps, grants nothing and settles nothing. A lift's settle is marked in `settling` before it writes anything else, and until it finishes in its run the question takes no other answer there. They are marked used when the settle takes them, so one answer grants once: an answer delivered again because its settle was never published can finish the settle, never lift with `--lift` again. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
 
 Under protocol 3 (#10679), a run decides its open questions itself, and `settle-alone` records them. That never merges what the review or a required check refuses, lifts an approval, counts an unexamined item as met, shows private words, takes another account, raises a limit or widens the epic. The verb refuses a question that larch asks about an approval, a repository's rule, an untrusted block or any other wall, and one that the operator has answered. It writes a note and a waiting row, and nothing on the forge. Where only such ways are left, the step is given up and named. An agent whose end nobody can tell counts as ended after an hour of silence. Its clones are then moved and lose their push address, and its late results are refused, so that it and its successor never write to one branch.
 

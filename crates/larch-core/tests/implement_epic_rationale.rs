@@ -4,23 +4,28 @@
 
 const PAGE: &str = include_str!("../../../docs/implement-epic-rationale.md");
 
-/// The reasons rule 8 of #9212 lists, one section each.
-const REASONS: [&str; 15] = [
+/// The reasons, one section each: those of both protocols or of protocol 3,
+/// then those of protocol 2 alone.
+const REASONS: [&str; 19] = [
     "Why the owner writes its own code",
     "Why a panel of other vendors",
+    "Why the review runs beside CI",
     "Why one session a member a step",
-    "Why only contested items are discussed",
-    "Why the caps of 2 and 3",
-    "Why one check after agreement",
-    "Why decisions are taken alone and none escalated",
-    "Why the fixer and successor limits",
-    "Why one wait a message",
-    "Why nothing is left running",
-    "Why the session agent never stops an owner",
+    "Why nobody votes",
+    "Why two rounds and one last resort",
+    "Why the epic is reviewed as a whole",
     "Why round files are trusted from the run's account alone",
     "Why a lift needs the operator's recorded word",
-    "Why protocol 3 has two rounds and one last resort",
     "Why a protocol is pinned to the epic",
+    "Protocol 2: why a judge filters new findings",
+    "Protocol 2: why only contested items are discussed",
+    "Protocol 2: why the caps of 2 and 3",
+    "Protocol 2: why one check after agreement",
+    "Protocol 2: why decisions are taken alone and none escalated",
+    "Protocol 2: why the fixer and successor limits",
+    "Protocol 2: why one wait a message",
+    "Protocol 2: why nothing is left running",
+    "Protocol 2: why the session agent never stops an owner",
 ];
 
 /// Each `## ` section of the page: its heading and its text.

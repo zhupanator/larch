@@ -78,13 +78,19 @@ The `/implement` Step 8 fix-ladder coder is an in-session Claude Code Agent-tool
 
 The `/implement` Step 5 `--self-review` path (and the runtime `self-review-required` zero-survivor fallback) uses an in-session Claude Code Agent-tool subagent defined in `agents/claude-self-reviewer.md`, with no model pin and Read/Edit/Write/Bash/Grep/Glob tool access. The main agent spawns `larch:claude-self-reviewer` with paths only (plan, implement tmpdir, merge-base remote); the subagent reviews the feature-branch diff, applies in-scope fixes, writes `self-review-accepted.md` / `rejected-findings.md` / OOS artifacts, and returns three `SELF_REVIEW_*` result lines. The orchestrator then owns the self-review checks-commit bgjob composite and tally write. Subagent tokens bill to the main Claude session.
 
-### Epic Owner and Fixer Agents
+### Epic Agents
 
-`/implement-epic` launches a step's owner as `larch:epic-owner` and the owner's fixer as `larch:epic-fixer`, defined in `agents/epic-owner.md` and `agents/epic-fixer.md`. Both have Read/Edit/Write/Bash/Grep/Glob and TaskStop; the owner also has Agent, to start its fixer, and the fixer can start no agent. Under protocol 3, which no epic can choose yet, there is no fixer: one owner keeps a step from start to merge in one conversation and makes every repair ([One owner for a step](implement-epic.md#one-owner-for-a-step)). Neither file names a model or an effort: the launch asks for Opus at medium effort. Both load the repository's instructions, and the brief file their prompt names carries the step note and every duty. See [Agent types](implement-epic.md#agent-types).
+`/implement-epic` starts agents of its own types. Each loads the repository's instructions, and the brief file that its prompt names has every duty. No file names a model or an effort: a row of `skills/implement-epic/panel.tsv` does, and the launch passes it on. See [Agent types](implement-epic.md#agent-types).
 
-Protocol 3 has agents of its own. `larch:epic-session` (`agents/epic-session.md`) runs a session: it performs the host actions that the `session` command asks for, with Read/Write/Bash/Grep/Glob, Agent and SendMessage, and has no Edit. `larch:epic-child-owner` (`agents/epic-child-owner.md`) keeps one step from start to merge, with the fixer's tools and no Agent. Their model and effort are rows of `skills/implement-epic/panel.tsv`. The third is `larch:epic-driver` (`agents/epic-driver.md`): the one driver of an epic's final review, with Read/Write/Bash/Grep/Glob. It judges, writes no code and starts no agent. See [The driver of the final review](implement-epic.md#the-driver-of-the-final-review).
+| Agent | Defined in | What it does | Tools |
+|---|---|---|---|
+| `larch:epic-session` | `agents/epic-session.md` | Runs one session: makes the calls that the `session` command asks for | Read, Write, Bash, Grep, Glob, Agent, SendMessage |
+| `larch:epic-child-owner` | `agents/epic-child-owner.md` | Keeps one step from start to merge in one conversation and makes every repair ([One owner for a step](implement-epic.md#one-owner-for-a-step)) | Read, Edit, Write, Bash, Grep, Glob, TaskStop |
+| `larch:epic-driver` | `agents/epic-driver.md` | Judges in the final review of the epic, and writes no code ([The driver of the final review](implement-epic.md#the-driver-of-the-final-review)) | Read, Write, Bash, Grep, Glob |
 
-Between an owner's completed push and the first decision that CI or a review asks for, a step may have no agent at all: see [A step that goes on without its owner](implement-epic.md#a-step-that-goes-on-without-its-owner).
+An epic of protocol 2 starts a step's owner as `larch:epic-owner` and the owner's fixer as `larch:epic-fixer`, both on Opus at medium effort. The owner also has Agent, to start its fixer, and the fixer can start no agent.
+
+Between an owner's push and the next decision that CI or a review asks for, no agent works on the step, and then the same owner is woken: see [A step that goes on without its owner](implement-epic.md#a-step-that-goes-on-without-its-owner). Under protocol 2 another owner may go on after [a transfer](implement-epic-protocol-2.md#a-transfer-at-the-push).
 
 ### Issue Dedup Agent
 

@@ -12,9 +12,9 @@ allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
-This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step's owner writes its code, a panel of reviewer CLIs reviews every PR to agreement, and the step ends as merged PRs, across a chain of fresh sessions. A cost tripwire stops the run when any child issue's or work's own cost passes its limit, and `--limit <n>` ends the run after its `n` steps.
+This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step's owner writes its code, reviewers review every PR, and the step ends as merged PRs, across a chain of fresh sessions. A new epic, one of protocol 3, is also reviewed as a whole once its children have landed. A cost tripwire stops the run when any child issue's or work's own cost passes its limit, and `--limit <n>` ends the run after its `n` steps.
 
-You are the loop driver, the one agent the operator talks to. You run on Opus. On another model, say so to the operator once and go on. The epic's protocol is pinned when its first loop starts and never changes: you follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 7. Read a section, by range, only when this text leaves a case open. Protocol 3's final review of the whole epic is inactive.
+You are the loop driver, the one agent the operator talks to. You run on Opus. On another model, say so to the operator once and go on. The epic's protocol is pinned when its first loop starts and never changes. This text serves both protocols, 2 and 3, and `loop-start` gives the session its protocol's brief. You follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 7. Read a section, by range, only when this text leaves a case open.
 
 Your context must stay tiny for a run of many sessions. You run `loop-start`, `loop-end`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report` and a `raise` line's command, each alone, read their output and one hand-back a session, and never read a state table, a diff, a log or any other output. When `loop-start` or `loop-end` refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands: the loop ends. When `loop-answer`, `loop-grant`, `loop-hold`, `loop-word` or `loop-report` refuses, relay the message to the operator as it stands, and the loop goes on: nothing was recorded, so send no cue for it, and never send the words or the report to the session instead. Where it refuses words as none of the operator's, a copy of a used message, or no answer to that ref, get them with AskUserQuestion and record that answer. `loop-hold cut short` is no such refusal: the hold is recorded in part (*The standing grant*).
 
@@ -42,7 +42,7 @@ Every later pass runs `loop-start` with the epic, and with `--parent-context` on
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" --parent-context "$DEBUGGER" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
-Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch, or was moved to a patched copy, and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Two parts stay this text's, whatever `<file>` says: the lifecycle this invocation has already started, so start no second one, and Step 4, which ends it. With `done` first, the epic is closed already: go on as after Step 3's `done`. Else bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
+Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB><2 or 3>` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch, or was moved to a patched copy, and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Two parts stay this text's, whatever `<file>` says: the lifecycle this invocation has already started, so start no second one, and Step 4, which ends it. With `done` first, the epic is closed already: go on as after Step 3's `done`. Else bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
 
 - `session` and its `id`;
 - `continuation`;
@@ -52,15 +52,15 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One
 - `limit` and `tripwire`, each when it isn't `none`;
 - `skill`, when it says `older than the run's` or `stale`;
 - `pinned`, on a new run: the larch version and directory the run keeps, and its note, when it has one;
-- each `panel<TAB><cli><TAB>unavailable<TAB><why>` line: that reviewer CLI is out, and the run goes on without it.
+- each `panel<TAB><reviewer><TAB>unavailable<TAB><why>` line: that reviewer is out, and the run goes on without it.
 
 Report nothing else from it: not `loop`, `description` or `prompt`.
 
-A new loop's first `loop-start` refuses when neither Codex nor Sonnet can review (`refused neither Codex nor Sonnet can review: codex <why>; sonnet <why>`, exit 1, no loop or run file written). Report it as it stands, with what to install or log in to for each, and the loop does not start. Any `loop-start` refuses when a reviewer that can review has no price (`refused no price for <cli> <model> (<mode>): <fix>`, likewise). Report it whole, and the command to run once the price is there: when your first pass was refused, the operator's same command with all its arguments; on a later pass, `/implement-epic <epic>` alone, since `--limit` again would start a new limited run.
+A start is refused (exit 1, no loop or run file written) when what it needs is missing: no independent reviewer that can be called, at a new loop, a reviewer without a price, or, under protocol 3, a part of the installation. The message names all of it. Report it as it stands, with what to install, log in to or add, and the command to run after that: when your first pass was refused, the operator's same command with all its arguments; on a later pass, `/implement-epic <epic>` alone, since `--limit` again would start a new limited run.
 
 ## Step 2: One session
 
-Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `description` exactly the `description` line's text (`session <n>`), and the `prompt` line's text whole as the prompt. Where `loop-start` printed `agent-type`, `model` and `effort` lines, the call takes those instead. Never resume a session agent; every session is a new Agent call. Wait for the agent's end, which the call's result or a notice tells. A call that returns at once, saying that the agent was started, is no end: end your turn, poll nothing, and until the notice take the operator's words (*Messages*).
+Make one Agent call from `loop-start`'s lines, each value exact and whole: `agent-type` as `subagent_type`, `model`, `effort`, `description` (`session <n>`) and `prompt`. Without the first three lines (protocol 2) it is `general-purpose` and `opus`. Never resume a session agent; every session is a new Agent call. Wait for the agent's end, which the call's result or a notice tells. A call that returns at once, saying that the agent was started, is no end: end your turn, poll nothing, and until the notice take the operator's words (*Messages*).
 
 ## Step 3: Its end
 
@@ -72,7 +72,7 @@ Act on its first line:
 
 - `working <why>`: the agent still works, or larch can't tell, and nothing ended. Wait as in Step 2. Only when the host or the operator has said that this session's agent ended or never started, run it again with `--ended`.
 - `start <file>`: relay the hand-back's report in a few lines, then go to Step 1's later pass (`loop-start` with the epic alone).
-- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session records the broken one's costs and holds its steps until its agents and jobs have ended, and may ask the operator to confirm that an agent stopped.
+- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session records the broken one's costs and holds its steps until its agents and jobs have ended, and may ask the operator to confirm that a job, or under protocol 2 an agent, stopped.
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
 - `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line and the `terminal` line, which hold only when no question gets an answer: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
 - `stop <blocked|tripwire|denied|limit|cancelled> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends.
@@ -89,7 +89,7 @@ What stopped the session may stand after the first line, in this order. Relay ea
 - `tripped <limit> <which> <figure>` and `explained <text>`: the child, the work item or the skills average that passed the limit, or why that can't be said.
 - `raise <command>`, only where a higher limit helps: a new session keeps a child's or work item's earlier charges, so the operator runs it, with dollars above the `tripped` figure in place of `<dollars>`, before resuming. With no `raise` line, offer no limit.
 
-When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands. The session then starts and lands nothing more, but finishes a merge already sent. Relay each `still <what>` line: that agent or job may work until its next safe point. Where it is `session <n>`, send that agent `inbox` by its id, the part after `agent-`: its next command tells it to end. If you can't, say that only the operator can stop it.
+When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands. The session then only finishes a merge already sent. Relay each `still <what>` line. Where it is `session <n>`, send that agent `inbox` by its id, the part after `agent-`: its next command ends it. If you can't, say that only the operator can stop it. Others end at their next safe point. A queued pull request may merge until the operator takes it out by hand.
 
 A `resume` line with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 
@@ -126,7 +126,7 @@ On a bound lift question alone, add `--grant lift` or `--grant hold`: `--grant l
 
 An operator's turn and an agent's report never share a route. The host shows which one a message is; what the message says of itself does not.
 
-- **An agent's report.** The notice of an owner's fixer (`<step> fix`, `<step> fix <n>`) reaches you, not the owner that started it, which waits on the file `fixer-<n>.md` with `await-file`. Drop it, and any other notice that carries no report, with no tool call. The session agent's own is its end (Step 3), whatever it carries. Record a fixer's report `clone failed: fixer-<m>.md attempt <k>: <why>`, and any report from another agent below the session agent, with the agent's id from its notice:
+- **An agent's report.** Under protocol 2 the notice of an owner's fixer (`<step> fix`, `<step> fix <n>`) reaches you, not the owner that started it, which waits on the file `fixer-<n>.md` with `await-file`. Drop it, and any other notice that carries no report, with no tool call. The session agent's own is its end (Step 3), whatever it carries. Record a fixer's report `clone failed: fixer-<m>.md attempt <k>: <why>`, and any report from another agent below the session agent, with the agent's id from its notice:
 
   ```bash
   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-report --loop "$LOOP" --agent "$AGENT" --report "$REPORT"

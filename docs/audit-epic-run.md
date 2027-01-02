@@ -512,18 +512,18 @@ They split the dollars of `agents.tsv`, as recorded. With no row there, each sec
 
 ### The context tables
 
-They stand under *Context* and read the same rows, and the timeline where a table needs it. With no row in `agents.tsv`, each section says so in one sentence instead. Their limits are `/implement-epic`'s defaults: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which it hands back. No record holds a run's own limits, so the tables are cut there whatever a run set.
+They stand under *Context* and read the same rows, and the timeline where a table needs it. With no row in `agents.tsv`, each section says so in one sentence instead. Their limits are the defaults of protocol 2: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which it hands back. No record holds a run's own limits, so the tables are cut there whatever a run set. Protocol 3 replaces no owner by its context: there a figure past a limit tells what the long conversation cost, and shows no fault.
 
 - ***Context***: a row for each role over the sessions covered. *Over 200k*, the peaks and *Past 150,000* are `-` for a CLI call, which has no context of its own; its recorded peak is the tokens of a whole command. *Past 150,000* is `-` for the drivers too, which the fixer limit does not bind.
 - ***Written again, by session***: the contexts written to the cache again after they lapsed, for each session and role that had one.
-- ***Agents past the fixer limit (150,000)*** and ***Agents started more than once***: the agents themselves, without drivers. An agent started more than once was resumed, which `/implement-epic` forbids.
+- ***Agents past the fixer limit (150,000)*** and ***Agents started more than once***: the agents themselves, without drivers. An agent started more than once was resumed by its starter, which `/implement-epic` forbids. Under protocol 3 the session wakes an owner or the review's driver by a message, which is allowed and adds no start to its row. A wake by a later session begins a row of its own with one start.
 - ***Notice turns***: the notices that an agent's own background work still runs, each a turn that carries no decision. A session whose rows have no notices column has no row.
 - ***Requests by context***: each role's requests by the size of the context they were sent with.
 - ***Contexts written again, by the operation before***: what an owner waited on as its context lapsed: the phase of its own last timeline line, or `review` when its next line is a review's. `unknown` when no line or no time tells it.
 
 **What a context written again costs.** *Their cost, estimated* prices the tokens written again at the write prices of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes. It is `-` for a role with an agent whose model has no price row. An agent that sent no request needs none.
 
-**What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. An owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
+**What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. Under protocol 2 an owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
 
 Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
 
@@ -587,7 +587,7 @@ One row for each step, in the state's order:
 **A step counts as reviewed** when both hold:
 
 - its `review` in the state isn't `-`, its `rounds` are above 0, or its state is `review`;
-- some session of the epic, named by `--session` or not, charged a review to it: a review agent (`review`, or `review/sub` for one that it started) a reviewer's CLI review call (`review-<reviewer>`), or a search by one of protocol 3's reviewers (`search-<reviewer>`).
+- some session of the epic, named by `--session` or not, charged a review to it: a review agent (`review`, or `review/sub` for one that it started), a reviewer's CLI review call (`review-<reviewer>`), or a search by one of protocol 3's reviewers (`search-<reviewer>`).
 
 The second rule leaves out a step that a session moved through review with no reviewer: the state has review figures for it, and nobody reviewed it.
 
@@ -666,7 +666,7 @@ How each reviewer's command-line calls went, a row for each reviewer of the tabl
 
 A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
-A launch under protocol 3, which is inactive, has a key of its own form ([What protocol 3's reviewers cost](implement-epic.md#what-protocol-3s-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
+A launch under protocol 3 has a key of its own form ([What the reviewers cost](implement-epic.md#what-the-reviewers-cost)). `read` takes its row, the cost tables count it, and neither table by reviewer does.
 
 A cost row whose `cli:` key has yet another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
@@ -983,7 +983,7 @@ A session with no cost row at all, as one whose costs comment or its agents tabl
 | `Driver's share` | the driver's dollars of the total |
 | `Agents, the driver apart` | its cost rows but the drivers' and the CLI calls' |
 | `Dollars an agent`, `Mean peak of an agent` | the means of those agents that recorded one |
-| `Agents past 150,000` | those whose peak passed the fixer limit |
+| `Agents past 150,000` | those whose peak passed protocol 2's fixer limit |
 | `Agents started more than once` | those with more than one start |
 | `Paid CLI calls`, `Paid CLI calls, dollars` | the CLI calls that cost more than $0, and their sum |
 | `Items its agents were charged to` | the distinct items of its agents and CLI calls. A session agent's number is no item. `-` for a session recorded late that charged none |
@@ -1163,7 +1163,7 @@ A refusal prints `refused <why>` on stderr and exits 1. These come before any CL
 
 ### The reviewers
 
-The models and efforts are the `review` rows, and for a vote the `discuss` rows, of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
+The models and efforts are the `review` rows, and for a vote the `discuss` rows, of `/implement-epic`'s [pins](implement-epic-protocol-2.md#4-the-panel-and-review), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models that protocol 2 reviews a step with. The calls go through `/implement-epic`'s [reviewer transport](implement-epic-protocol-2.md#3-reviewer-calls), which gives each CLI read-only tools.
 
 Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the review's pinned model. One that is down is not called: the line is `failed unavailable <why>`.
 

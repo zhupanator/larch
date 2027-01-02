@@ -95,7 +95,16 @@ impl Named {
             if text.starts_with('*') || text.starts_with('#') && !text.starts_with("#[") {
                 return 0;
             }
-            let ends = ["//", "/*", " # "].iter().filter_map(|it| line.find(it));
+            // A name of several words can have such a mark itself.
+            let marks = ["//", "/*", " # "];
+            if marks.iter().any(|it| name.contains(it)) {
+                return line.len();
+            }
+            let ends = marks.iter().flat_map(|it| line.match_indices(it));
+            // `https://` begins none.
+            let ends = ends
+                .map(|(at, _)| at)
+                .filter(|at| !line[..*at].ends_with(':'));
             ends.min().unwrap_or(line.len())
         };
         text.lines().map(|line| &line[..code(line)]).any(|line| {
@@ -132,6 +141,13 @@ mod lasting_changes_tests {
             assert_eq!(list.map(|it| it.tests.len()), Ok(1), "{item}");
         }
         assert!(!list.tests[0].is_in("fn another() {} // cut_between_note_and_push"));
+        let named = |name: &str| Named {
+            path: "a.ts".to_owned(),
+            name: name.to_owned(),
+        };
+        let line = "it('asks https://example.org again', () => {}) // not yet";
+        assert!(named("asks https://example.org again").is_in(line));
+        assert!(named("again").is_in(line) && !named("yet").is_in(line));
         // Another section on them is no list.
         let other = "## Why no lasting changes are needed\n\n- Nothing outlives the process.\n";
         assert_eq!(listed(other), Ok(Listed::default()));

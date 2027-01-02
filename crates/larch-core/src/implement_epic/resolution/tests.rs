@@ -56,6 +56,7 @@ mod resolution_tests {
         crate::implement_epic::going_on::Harm {
             prs: Vec::new(),
             unshown: false,
+            due: None,
             defect: ItemId::new(name).expect("item"),
             severity: Severity::Critical,
             private: false,

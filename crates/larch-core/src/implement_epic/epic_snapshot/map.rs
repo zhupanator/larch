@@ -906,6 +906,18 @@ impl Carried {
         }
     }
 
+    /// Whether the thing that a gap names is what has that name in `map`, the map of
+    /// `snapshot`, which has this. An obligation's id goes by where it stands.
+    #[must_use]
+    pub fn names_same(&self, snapshot: &Snapshot, map: &Map) -> bool {
+        let mut now = self.clone();
+        now.bind(snapshot, map);
+        match (&self.demands, &now.demands) {
+            (Some(was), Some(now)) => was == now || now.iter().any(|it| was.contains(it)),
+            _ => true,
+        }
+    }
+
     /// The obligation that a gap names.
     fn obligation(&self) -> Option<&str> {
         match &self.what {

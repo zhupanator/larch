@@ -560,6 +560,34 @@ pub mod review_engine_verifying_tests {
         assert_eq!(cycle.late_to_the_end(&nobody), done);
     }
 
+    /// What a focused check found first is back too when a later one repeats it, with
+    /// the condition that it was settled with. A check that goes on gives the same.
+    #[test]
+    fn a_defect_of_a_focused_check_that_is_back_is_serious() {
+        let cycle = Cycle::new();
+        let first = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        let next = Subject {
+            place: late_place(EPIC, 2),
+            ..cycle.late()
+        };
+        let says = |call: &CallId, stage: &Path| {
+            assert_eq!(call.duty, Duty::Check);
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            let again = "- The lock stays, at a~app@main/src/a.rs:2";
+            assert!(brief.contains(again), "{brief}");
+            checks(stage, |_| true, LOCK)
+        };
+        for says in [&says as &Says<'_>, &nobody] {
+            let stand = cycle.with(says, |merged, calls| merged.late(&next, calls));
+            let done = stand.expect("a stand").expect("the end");
+            assert_eq!(done.harms, first.harms);
+        }
+        assert_eq!(first.harms.len(), 1);
+    }
+
     /// Beside the repeat the checker raises the defect in other words, and that claim is
     /// turned down. The repeat counts all the same.
     #[test]

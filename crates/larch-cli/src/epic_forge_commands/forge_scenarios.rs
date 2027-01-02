@@ -1189,6 +1189,16 @@ mod epic_forge_scenarios {
             refused.map(drop).map_err(|refusal| refusal.reason),
             Err("blocking-links-unavailable")
         );
+        // So no edge is filed there, and the blocked leaf's body alone names its blocker.
+        let drafted = crate::epic_commands::explained(BATCH, "1\t2\tits page\n").expect("drafted");
+        let filed = source.filed(drafted.clone());
+        assert_eq!((&filed.batch, filed.deps.as_str()), (&drafted.batch, ""));
+        assert!(filed.batch.contains(": its page\n"), "{}", filed.batch);
+        let links = GitLabSource {
+            blocking_links: true,
+            ..source.clone()
+        };
+        assert_eq!(links.filed(drafted.clone()), drafted);
         // Nothing was created: the next epic the forge makes is its first.
         let created = block_on(create(&no_links, &source, BATCH, "", |_, _| Ok(())))
             .expect("a batch without edges files");

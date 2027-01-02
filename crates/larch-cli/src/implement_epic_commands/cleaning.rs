@@ -26,6 +26,7 @@ use super::{
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
+    recovering::CLONES_LEFT,
     removing::{Entry, Opened},
     replying, reviewing, round_inputs,
 };
@@ -194,8 +195,13 @@ impl Found {
 /// The `kept` line of a directory on the way that is a symlink or no
 /// directory, or that cannot be read.
 fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
+    clones_in(root, step, CLONES)
+}
+
+/// [`clones_under`], of the `folder` of the step's directory.
+fn clones_in(root: &Path, step: &str, folder: &str) -> Result<Vec<PathBuf>, String> {
     let mut path = root.to_path_buf();
-    for part in ["steps", step, CLONES] {
+    for part in ["steps", step, folder] {
         path.push(part);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_dir() => {}
@@ -224,8 +230,13 @@ fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
 /// and the places that can't be read: a successor goes on in the clone of the owner
 /// before it.
 pub(super) fn clones_of(run: &Run, step: &str) -> (Vec<PathBuf>, Vec<String>) {
+    clones_among(scratch_roots(run), step)
+}
+
+/// The clones of `step` under `roots`, and the places there that can't be read.
+fn clones_among(roots: Vec<PathBuf>, step: &str) -> (Vec<PathBuf>, Vec<String>) {
     let (mut clones, mut unread) = (Vec::new(), Vec::new());
-    for root in scratch_roots(run) {
+    for root in roots {
         match clones_under(&root, step) {
             Ok(found) => clones.extend(found),
             Err(kept) => unread.push(kept.trim_start_matches("kept ").to_owned()),
@@ -233,6 +244,35 @@ pub(super) fn clones_of(run: &Run, step: &str) -> (Vec<PathBuf>, Vec<String>) {
     }
     clones.retain(|path| !path.is_symlink());
     (clones, unread)
+}
+
+/// The clones of `step` in every run of the epic, also of one whose pin is another's or
+/// damaged: to move a clone aside deletes nothing.
+///
+/// # Errors
+/// Names each place that can't be read and may have such a clone: a directory that
+/// isn't named as a run of the epic has none.
+pub(super) fn clones_to_leave(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let epic = run.epic();
+    let (mut roots, mut unread) = (vec![run.dir.clone()], Vec::new());
+    if let Some(parent) = run.dir.parent() {
+        let (runs, places) = roots_in(parent, &epic);
+        roots.extend(runs.into_iter().filter(|root| *root != run.dir));
+        let named = format!("{}-", ledger::run_slug(&epic));
+        let beside = format!("{}/", parent.display());
+        let may_be = |place: &String| {
+            let name = place.strip_prefix(&beside);
+            name.is_none_or(|name| name.starts_with(&named))
+        };
+        unread.extend(places.into_iter().filter(may_be));
+    }
+    let (clones, places) = clones_among(roots, step);
+    unread.extend(places);
+    if unread.is_empty() {
+        Ok(clones)
+    } else {
+        Err(unread.join("; "))
+    }
 }
 
 /// Whether a cleaning of `step` can find anything in `roots`: a clone, or a
@@ -1703,13 +1743,10 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
         // Nothing is deleted of a run of another protocol or a damaged pin.
         let foreign = check_pin(root).err();
         for step in steps {
-            let clones = match clones_under(root, &step) {
-                Ok(clones) => clones,
-                Err(kept) => {
-                    left.push((0, kept.trim_start_matches("kept ").to_owned()));
-                    continue;
-                }
-            };
+            let clones = clones_under(root, &step).unwrap_or_else(|kept| {
+                left.push((0, kept.trim_start_matches("kept ").to_owned()));
+                Vec::new()
+            });
             let state = read
                 .as_ref()
                 .map(|(_, table)| table.get(&step).map(|row| row.state));
@@ -1728,6 +1765,15 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
                     bytes,
                     format!("{} {bytes} {part}{}", clone.display(), one_line(&why)),
                 ));
+            }
+            match clones_in(root, &step, CLONES_LEFT) {
+                Ok(aside) => left.extend(aside.iter().map(|clone| {
+                    let (bytes, whole) = tree_bytes(clone);
+                    let part = if whole { "" } else { "at least, " };
+                    let why = "its agent fell silent, and it may have work that was never pushed";
+                    (bytes, format!("{} {bytes} {part}{why}", clone.display()))
+                })),
+                Err(kept) => left.push((0, kept.trim_start_matches("kept ").to_owned())),
             }
         }
     }

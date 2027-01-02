@@ -55,6 +55,7 @@ use larch_core::{
         EpicChildren, EpicForge, EpicForgeError, EpicForgeErrorKind, ForgeProject, ItemState,
     },
     epic_parts::{GITLAB_DESCRIPTION_LIMIT, block_marker, check_description},
+    epic_reasons::ExplainedDraft,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
@@ -420,6 +421,15 @@ struct GitLabSource {
 }
 
 impl GitLabSource {
+    /// What of `draft` can be filed in the group: no edge where nothing shows that it
+    /// offers blocking links. Each blocked leaf's body names its blockers all the same.
+    fn filed(&self, mut draft: ExplainedDraft) -> ExplainedDraft {
+        if !self.blocking_links {
+            draft.deps.clear();
+        }
+        draft
+    }
+
     fn render(&self) -> String {
         let mut text = json!({
             "version": SNAPSHOT_VERSION,
@@ -1041,6 +1051,7 @@ fn create_with_paths(
         crate::epic_commands::emit_figures(&record);
         return Ok(None);
     }
+    let draft = source.filed(draft);
     let origin = gitlab_origin()?;
     if source.project != origin.project {
         return Err(Refusal::new("stale-snapshot"));

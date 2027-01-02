@@ -7,13 +7,11 @@ use super::{
     binding::with_forge,
     bindings,
     checkpoint::under_way,
-    deciding_alone::tell,
-    holding,
+    deciding_alone::tell_of,
     landing::{
-        MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, note_lifts, proven_landed, reviewed_gate,
-        unchanged_since_asked, unstarted,
+        MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge, note_lifts, proven_landed,
+        reviewed_gate, unchanged_since_asked, unstarted,
     },
-    ledger::{CANCELLATION, is_cancelled},
     locks::lock_dir,
     recording::modified,
     steps::parked,
@@ -24,7 +22,7 @@ use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
     attempt::AttemptVerb,
     elsewhere,
-    forge::{ChangeState, RunForge},
+    forge::{ChangeState, Failure, RunForge},
     handback::{
         recording::{digest, utc_nanos},
         unfinished::LandingEffects,
@@ -466,60 +464,80 @@ pub(super) async fn reconciled(
     Ok(unproven.map_or(Ok((output, None)), Err))
 }
 
+/// What became of a PR in the merge queue whose step is held.
+enum Queued {
+    /// It was out already.
+    Out,
+    TakenOut,
+    /// It merged before it was out.
+    Merged,
+}
+
 /// Take out of the merge queue what a landing that ended, or was cut off, left there of
 /// `step`, once something holds the step: no landing starts under a hold. What the forge
-/// doesn't do is told once, and asked again at the next look.
+/// doesn't do is told, and asked again at the next look.
 ///
 /// # Errors
-/// The run's own files that can't be read or written.
+/// Nobody can tell what was sent or whether a landing runs, and the run's own files that
+/// can't be written.
 pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(), String> {
     // One that didn't start has none, and gets none here.
     let dir = run.path("steps").join(&step.name);
-    let sent = read_optional(&dir.join(MERGE_SENT))?.and_then(|text| SentMerge::parse(&text));
-    let Some(sent) = sent.filter(|sent| sent.queue) else {
+    let file = dir.join(MERGE_SENT);
+    let Some(text) = read_optional(&file)? else {
         return Ok(());
     };
-    let (Ok(Some(why)) | Err(why)) = stopped(run, table, step) else {
+    let (Ok(Some(why)) | Err(why)) = may_not_merge(run, table, step) else {
         return Ok(());
     };
-    // A landing that is there does it itself.
+    let sent = SentMerge::parse(&text)
+        .ok_or_else(|| format!("{}: not a sent merge, and {why}", file.display()))?;
+    if !sent.how.is_to_queue() {
+        return Ok(());
+    }
     let (jobs, unread) = live_jobs(&dir);
+    if let Some(unread) = unread {
+        return Err(unread);
+    }
+    // A landing that is there does it itself.
     let lands = |job: &String| AttemptVerb::of_job(job) == Some(AttemptVerb::Land);
-    if unread.is_some() || jobs.iter().any(lands) {
+    if jobs.iter().any(lands) {
         return Ok(());
     }
     let pr = &sent.pr;
-    let left = with_forge(&run.epic(), async |forge, _| {
-        if forge.queued(pr).await == Ok(false) {
-            return Ok(Ok(false));
-        }
-        Ok(leave_queue(forge, pr).await.map(|()| true))
-    })?;
-    match left {
-        Ok(false) => Ok(()),
-        Ok(true) => run.log(
-            &step.name,
-            &waiting::log_line(
-                &utc_now(),
-                "note",
-                &one_line(&format!("{pr} taken out of the merge queue: {why}")),
-            ),
-        ),
-        Err(failure) => tell(
-            run,
-            &format!(
-                "{TOO_LATE}{pr}: {why}, but it may still be in the forge's merge queue: {failure}"
-            ),
-        ),
+    let left = with_forge(&run.epic(), async |forge, _| Ok(taken_out(forge, pr).await))?;
+    let told = match &left {
+        Ok(Queued::Out | Queued::TakenOut) => None,
+        Ok(Queued::Merged) => Some(format!("{why}, but it had merged")),
+        Err(failure) => Some(format!(
+            "{why}, but it may still be in the forge's merge queue: {failure}"
+        )),
+    };
+    // One line for each PR: the newest.
+    tell_of(run, &format!("{TOO_LATE}{pr}: "), told.as_deref())?;
+    if matches!(left, Ok(Queued::TakenOut)) {
+        let note = format!("{pr} taken out of the merge queue: {why}");
+        let line = waiting::log_line(&utc_now(), "note", &one_line(&note));
+        run.log(&step.name, &line)?;
     }
+    Ok(())
 }
 
-/// Why `step` may not merge now.
-fn stopped(run: &Run, table: &StateTable, step: &Step) -> Result<Option<String>, String> {
-    if is_cancelled(run)? {
-        return Ok(Some(CANCELLATION.to_owned()));
+/// Take `pr` out of the merge queue, unless it is closed, merged or out of it.
+async fn taken_out(forge: &dyn RunForge, pr: &str) -> Result<Queued, Failure> {
+    let before = forge.read_change(pr).await?.state;
+    if before == ChangeState::Open {
+        if forge.queued(pr).await == Ok(false) {
+            return Ok(Queued::Out);
+        }
+        leave_queue(forge, pr).await?;
     }
-    holding::holds(run, table, step)
+    // The queue can have merged it first: it is out then too.
+    Ok(match forge.read_change(pr).await?.state {
+        ChangeState::Merged => Queued::Merged,
+        _ if before == ChangeState::Open => Queued::TakenOut,
+        _ => Queued::Out,
+    })
 }
 
 /// Whether what was `sent` merged at the head that it was sent for, by `landed`, the step at

@@ -165,6 +165,21 @@ pub(super) fn tell(run: &Run, line: &str) -> Result<(), String> {
     run.write(ALONE, &told)
 }
 
+/// Keep `told` for the hand-back as the one line that begins with `about`, in place of
+/// what was said of that before. `None` takes it back.
+pub(super) fn tell_of(run: &Run, about: &str, told: Option<&str>) -> Result<(), String> {
+    let before = run.read_kept(ALONE)?;
+    let others = before.lines().filter(|had| !had.starts_with(about));
+    let line = told.map(|told| one_line(&format!("{about}{told}")));
+    let now: String = (others.map(str::to_owned).chain(line))
+        .map(|line| line + "\n")
+        .collect();
+    if now == before {
+        return Ok(());
+    }
+    run.write(ALONE, &now)
+}
+
 /// What was decided or given up of no step, by this loop's sessions.
 fn of_no_step(run: &Run) -> Result<String, String> {
     loop_of(run).map_or_else(

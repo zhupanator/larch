@@ -19,7 +19,7 @@ mod attempts_tests {
         ci::Conclusion,
         forge::{Branch, ChangeState, ChildStatus, ForgeKind, MergeResult, Mergeability, Moved},
         handback::recording::digest,
-        landing::SentMerge,
+        landing::{SentAs, SentMerge},
         last_line,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
@@ -242,8 +242,7 @@ mod attempts_tests {
                 pr: pr(&world, 11),
                 head: sha(11),
                 agreed: sha(11),
-                queue,
-                taken: false,
+                how: if queue { SentAs::Queue } else { SentAs::Merge },
                 at: 0,
             };
             fs::write(step.join("merge-sent.tsv"), sent.line()).expect("sent");

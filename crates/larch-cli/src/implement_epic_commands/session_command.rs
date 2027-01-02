@@ -767,6 +767,9 @@ impl Driver<'_> {
         if let Some(ending) = Ending::begun(self.run)?
             && !self.run.exists(SUPERSEDED)
         {
+            for (step, why) in self.leave_queues() {
+                notes.push(format!("note {step}: {}", one_line(&why)));
+            }
             return self.give(&self.conclude(ending)?, &notes);
         }
         // The forge may have settled what a step waits for. A record that can't
@@ -1859,6 +1862,10 @@ impl Driver<'_> {
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
         self.asked.take();
+        for (step, why) in self.leave_queues() {
+            let why = format!("what the merge queue has of it isn't known: {why}");
+            view.fail(&step, &why);
+        }
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             let looked = |act| Act {
@@ -1871,10 +1878,6 @@ impl Driver<'_> {
         }
         for (step, why) in self.keep_holds()? {
             view.fail(&step, &why);
-        }
-        let table = self.run.table()?;
-        for step in table.steps.iter().filter(|it| !it.state.is_finished()) {
-            landing_left::leave_held(self.run, &table, step)?;
         }
         pass.began |= self.unissued(view)?;
         let mut lines = self.scheduled()?;
@@ -2041,6 +2044,22 @@ impl Driver<'_> {
             }
         }
         Ok(failed)
+    }
+
+    /// Take out of the merge queue what is there of each held step, also while something
+    /// keeps the scheduler back: an operator's word that isn't read yet holds too. The
+    /// steps of which that isn't known, each with why.
+    fn leave_queues(&self) -> Vec<(String, String)> {
+        // Without a state the pass asks for it.
+        let Ok(table) = self.run.table() else {
+            return Vec::new();
+        };
+        let open = table.steps.iter().filter(|it| !it.state.is_finished());
+        open.filter_map(|step| {
+            let left = landing_left::leave_held(self.run, &table, step);
+            left.err().map(|why| (step.name.clone(), why))
+        })
+        .collect()
     }
 
     /// What must be settled before the scheduler may start anything: its acts,

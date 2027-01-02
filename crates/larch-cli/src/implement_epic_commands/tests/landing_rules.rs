@@ -13,7 +13,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
             Branch, ChangeState, DefaultCi, Failure, ForgeKind, MergeResult, Mergeability, Moved,
             RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
         },
-        landing::{MergeCall, SENT_SECONDS, SentMerge, settle_merge},
+        landing::{MergeCall, SENT_SECONDS, SentAs, SentMerge, settle_merge},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -666,8 +666,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
                     pr: pr.clone(),
                     head: head.clone(),
                     agreed: head,
-                    queue,
-                    taken: false,
+                    how: if queue { SentAs::Queue } else { SentAs::Merge },
                     at: world.pace.now() - SENT_SECONDS,
                 };
                 std::fs::write(&path, sent.line()).expect("write");
@@ -707,8 +706,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
                     pr: pr.clone(),
                     head: head.clone(),
                     agreed: head,
-                    queue: false,
-                    taken: false,
+                    how: SentAs::Merge,
                     at: world.pace.now() - age,
                 };
                 let path = sent_file(&world);
@@ -906,7 +904,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
                     let path = sent_file(&world);
                     let text = std::fs::read_to_string(&path).expect("sent");
                     let mut sent = SentMerge::parse(&text).expect("a sent merge");
-                    sent.queue = true;
+                    sent.how = SentAs::Queue;
                     std::fs::write(&path, sent.line()).expect("write");
                     let mut state = world.forge.state();
                     state.changes.get_mut(&pr).expect("pr").state = ChangeState::Open;

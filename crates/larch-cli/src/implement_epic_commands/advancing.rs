@@ -15,6 +15,7 @@ use super::{
     replying::{modified, newest_owner, newest_owner_of, open_fixers},
     review_cli::sorting::UNCERTAIN_EXIT,
     review_first::{
+        child_panel,
         dispatch::{EFFECTS, Effects},
         review_first_at,
     },
@@ -671,7 +672,7 @@ fn asks_operator(run: &Run, step: &str, end: &End) -> Result<(), String> {
     if !protocol::keeps_owner(run.protocol()?) {
         return Ok(());
     }
-    super::review_first::child_panel::asked_operator(run, step, &end.handback)
+    child_panel::asked_operator(run, step, &end.handback)
 }
 
 /// Keep `made` for the operation. The same push handed over again is one of its own.
@@ -824,8 +825,8 @@ fn again(why: &str) -> Ending {
 /// The operator's question in `why`, about a post that nobody knows the end of:
 /// alone, or after the `blocked`, the `pending` and the names that a command puts before it.
 pub(super) fn asked(why: &str) -> Option<Ending> {
-    let why = why.strip_prefix("blocked ").unwrap_or(why);
-    let from = if why.starts_with("pending ") || why.starts_with("pending: ") {
+    let why = why.strip_prefix(child_panel::BLOCKED).unwrap_or(why);
+    let from = if why.starts_with("pending ") || why.starts_with(posting::PENDING) {
         why.find("Whether ")?
     } else {
         0

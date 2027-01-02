@@ -23,6 +23,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         outcomes,
         owed_checks::keep_red,
         progress,
+        red_main::TEST_NOW,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -294,6 +295,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
             };
             let acted = |verb| match verb {
                 ImplementEpicCommand::Next(_) => {
+                    TEST_NOW.set(Some(pace.now()));
                     let mut done = acted(&self.root, verb)?;
                     done.lines.splice(0..0, self.first.borrow().clone());
                     Ok(done)

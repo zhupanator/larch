@@ -642,9 +642,11 @@ impl Owing {
     }
 }
 
-/// The defect `harm` that a check found in the change of `prs`, or of those of them that
-/// it came with, for each of their projects. Its words are for all of `projects`: where
-/// there are several, none is told them.
+/// The defect `harm` that a check found in the change of `prs`, for each of their
+/// projects.
+///
+/// Only those PRs count that it came with, where that is known. Its words are for all of
+/// `projects`: where there are several, none is told them.
 #[must_use]
 pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open> {
     let prs = if harm.prs.is_empty() { prs } else { &harm.prs };

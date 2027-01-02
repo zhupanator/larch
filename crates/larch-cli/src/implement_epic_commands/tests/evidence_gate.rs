@@ -1536,8 +1536,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     }
 
     /// What the owner left of the issue is asked of the session also when the step that
-    /// settles such a merge is cut off at any write: once the merge is recorded, nothing
-    /// looks at the step again.
+    /// settles such a merge is cut off before it can write that: once the merge is recorded,
+    /// nothing looks at the step again.
     #[test]
     fn a_cut_settlement_keeps_the_request_for_the_rest() {
         for kind in KINDS {
@@ -1562,6 +1562,36 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             assert!(table.get("s1").expect("s1").state.is_landed());
             let asked = fs::read_to_string(&asked).expect("what is asked");
             assert_eq!(asked.matches("remainder add").count(), 1, "{asked}");
+        }
+    }
+
+    /// The loop's folder is lost once a step is agreed, and with it the request for the
+    /// rest of the issue. It is made again once, before the step lands, unless the step that
+    /// the note names is there.
+    #[test]
+    fn a_lost_request_for_the_rest_is_made_again_once() {
+        let rows = [None, Some(StepState::Todo), Some(StepState::Done)];
+        for (kind, rest) in KINDS.into_iter().flat_map(|it| rows.map(|row| (it, row))) {
+            let step = Reviewed::new(kind);
+            step.publish();
+            step.state(StepState::Agreed);
+            let run = &step.world.run;
+            let mut table = run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.note = "a word; left: the docs, in step s1-rest".to_owned();
+            if let Some(state) = rest {
+                let mut holder = Step::new("s1-rest", StepKind::Issue, row.issue.as_deref());
+                holder.state = state;
+                table.steps.push(holder);
+            }
+            run.save_table(&table).expect("table");
+            fs::write(step.dir().join("rest.md"), "the docs\n").expect("rest");
+            let settled = || own_merge::settled(run, "s1", &Pace::fake(0));
+            assert_eq!([settled(), settled()], [Ok(rest.is_none()), Ok(false)]);
+            let asked = fs::read_to_string(step.dir().join(OUTCOME)).unwrap_or_default();
+            let asks = usize::from(rest.is_none());
+            assert_eq!(asked.matches("remainder add s1-rest ").count(), asks);
+            assert_eq!(asked.matches("remainder add").count(), asks, "{asked}");
         }
     }
 

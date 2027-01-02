@@ -14,7 +14,7 @@ use super::{
     recording::StateLock,
     review_first::child_panel,
     reviewing,
-    settling_merged::{free, keep_rest, rest_asked},
+    settling_merged::{ask_lost_rest, free, keep_rest, rest_asked},
     steps::note_once,
 };
 use larch_core::implement_epic::{
@@ -67,7 +67,8 @@ pub(super) fn is_done_by(run: &Run, step: &Step, pr: &str) -> Result<bool, Strin
 }
 
 /// End the step `name` when its PRs merged and no record says so. Whether it did: then no
-/// owner and no landing is due for it.
+/// owner and no landing is due for it. Nor is one while the session has yet to hear of a
+/// rest that a lost loop left.
 ///
 /// # Errors
 /// What can't be read or written, so nobody knows yet.
@@ -77,6 +78,9 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
         return Ok(false);
     }
     let (dir, told_as) = (run.step_dir(name)?, format!("{name}:merged"));
+    if step.state == StepState::Agreed && ask_lost_rest(run, &step, &told_as)? {
+        return Ok(true);
+    }
     let found = with_forge(&run.epic(), async |forge, _| {
         let Some(heads) = merged(forge, &step).await? else {
             return Ok(Found::Other);

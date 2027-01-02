@@ -283,6 +283,21 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
     }
 }
 
+/// The steps that the entry of `text` in `note` names, which [`noted`] wrote.
+#[must_use]
+pub fn noted_steps(note: &str, text: &str) -> Option<Vec<String>> {
+    let entry = entry_start(text);
+    let at = if note.starts_with(&entry) {
+        0
+    } else {
+        note.rfind(&format!("{NOTE_BOUNDARY}{entry}"))? + NOTE_BOUNDARY.len()
+    };
+    let steps = &note[at + entry.len()..];
+    let steps = steps.split(NOTE_BOUNDARY).next()?.trim().split(',');
+    let steps: Vec<String> = steps.map(str::to_owned).collect();
+    steps.iter().all(|step| is_token(step)).then_some(steps)
+}
+
 /// `note` without each entry that [`noted`] wrote, by the texts that `tsv`, the
 /// step's `left.tsv`, keeps: a text may have a `; ` of its own.
 #[must_use]

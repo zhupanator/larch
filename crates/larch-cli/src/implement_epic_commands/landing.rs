@@ -3809,6 +3809,16 @@ fn owe_repair(
     one_owner::owe(&dir, &due)
 }
 
+/// As a landing does, when another wait for the CI of `pr` ended in `stop`, if that is that
+/// it never started.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn owe_stopped(run: &Run, name: &str, pr: &str, stop: &CiStop) -> Result<(), String> {
+    let output = format!("{UNSTARTED}{pr} {}\nblocked {}", stop.shown, stop.why);
+    unstarted(&output).map_or(Ok(()), |digest| owe_unstarted(run, name, &output, &digest))
+}
+
 /// The step's owner owes what brings the CI that the landing of `output` waited for in
 /// vain. Its evidence, of `digest`, is the PR's own text, so a file has it.
 fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<(), String> {

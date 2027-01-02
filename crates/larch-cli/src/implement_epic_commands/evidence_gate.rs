@@ -1183,6 +1183,20 @@ pub(super) fn keep_unstarted(dir: &Path, name: &str, pr: &str, head: &str) -> Re
     save_landing_red(dir, name, &red)
 }
 
+/// The CI of `pr` came to `head` after all, and is green: nothing of it is to be repaired.
+///
+/// # Errors
+/// Names a record that can't be read or removed.
+pub(super) fn drop_unstarted(dir: &Path, pr: &str, head: &str) -> Result<(), String> {
+    let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for (name, _, red) in landing_reds(dir, &names)? {
+        if name.starts_with(CI_NEVER_CAME) && (&*red.pr, &*red.head) == (pr, head) {
+            larch_adapters::remove_file_if_present(&dir.join(name))?;
+        }
+    }
+    Ok(())
+}
+
 /// A conflict of a PR with its target that larch met.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1267,7 +1281,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         let jobs = own.chain(others).collect();
         failed.push(red(round.subject, round.head, jobs));
     }
-    for (_, it) in landing_reds(dir, &names)? {
+    for (_, _, it) in landing_reds(dir, &names)? {
         failed.push(red(it.pr, it.head, it.jobs));
     }
     failed.extend(failed_checks(dir)?);
@@ -1335,7 +1349,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             });
         }
     }
-    for (file, red) in landing_reds(dir, &names)? {
+    for (_, file, red) in landing_reds(dir, &names)? {
         for name in red
             .jobs
             .iter()
@@ -1348,7 +1362,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             found.push(Fault {
                 name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
-                told: format!("a landing met it, and `{file}` tells of it"),
+                told: format!("larch met it on the way to the landing, and `{file}` tells of it"),
                 url: String::new(),
             });
         }
@@ -1405,9 +1419,9 @@ fn rounds_in(names: &[String], start: &str) -> Vec<u32> {
     rounds
 }
 
-/// Each red that a landing met, the newest first, then CI that one waited for in vain, each
-/// with the file that tells of it.
-fn landing_reds(dir: &Path, names: &[String]) -> Result<Vec<(String, LandingRed)>, String> {
+/// Each red that a landing met, the newest first, then CI that was waited for in vain, each
+/// with its own file and the one that tells of it.
+fn landing_reds(dir: &Path, names: &[String]) -> Result<Vec<(String, String, LandingRed)>, String> {
     let reds = rounds_in(names, LANDING_RED).into_iter();
     let reds = reds.map(|it| (format!("{LANDING_RED}{it}"), format!("findings-{it}.md")));
     let waits = names.iter().filter_map(|name| {
@@ -1419,7 +1433,7 @@ fn landing_reds(dir: &Path, names: &[String]) -> Result<Vec<(String, LandingRed)
             let file = format!("{name}.json");
             let text = read_optional(&dir.join(&file))?.unwrap_or_default();
             let red = serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
-            Ok((told, red))
+            Ok((file, told, red))
         })
         .collect()
 }

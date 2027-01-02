@@ -5,6 +5,7 @@ use super::{
     Outcome, Run, Verb, all_file_names,
     binding::Pace,
     checks::read_optional,
+    evidence_gate::drop_unstarted,
     landing::{fetch_changed, patient},
     round_files, write_atomic,
 };
@@ -420,6 +421,7 @@ pub(super) const PASSED: &str = "passed-ci";
 /// # Errors
 /// Names a record that can't be read or written.
 pub(super) fn keep_passed(dir: &Path, subject: &str, head: &str) -> Result<(), String> {
+    drop_unstarted(dir, subject, head)?;
     let before = earlier(dir, u32::MAX, subject, head)?;
     let last = (before.iter()).rfind(|red| red.is_of(subject, head).is_ok());
     let Some(last) = last else {

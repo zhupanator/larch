@@ -774,6 +774,7 @@ impl Known {
         let landed = landings(run)?;
         let Unit::Repairs { cycle, .. } = subject.place.unit else {
             let mut works = Vec::new();
+            let mut is_whole = true;
             for Late { pr, step } in self.late.iter().filter(|it| late.contains(&it.pr)) {
                 let read = in_git(|| touched(&landed, frozen, step, std::slice::from_ref(pr)));
                 let read = read.map_err(|why| {
@@ -782,7 +783,12 @@ impl Known {
                 if late.len() > 1 {
                     subject.paths.insert(pr.clone(), read);
                 }
+                is_whole &= landed.outermost(pr).is_some_and(Landing::is_whole);
                 works.push((step.as_str(), pr.as_str()));
+            }
+            if !is_whole {
+                // What nobody knows of one can lie in any file.
+                subject.paths.clear();
             }
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;

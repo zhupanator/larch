@@ -88,12 +88,15 @@ mod grand_resolution_tests {
         meets: bool,
         /// A new claim, by its title.
         new: &'static str,
+        /// What it adds to each answer.
+        why: &'static str,
     }
 
     const GOOD: Said = Said {
         holds: true,
         meets: true,
         new: "",
+        why: "",
     };
     const FAILS: Said = Said {
         holds: false,
@@ -387,7 +390,7 @@ mod grand_resolution_tests {
                         said.meets
                     };
                     let word = if done { "done" } else { "not done" };
-                    let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                    let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}{}", said.why);
                 }
             }
             if !said.new.is_empty() {
@@ -1664,6 +1667,7 @@ mod grand_resolution_tests {
             _ => "g~app@main/src/a.rs",
         };
         script.says = Box::new(|number| Said {
+            why: "",
             new: if number == 2 { HARMFUL[0] } else { "" },
             ..GOOD
         });
@@ -1932,6 +1936,7 @@ none
         // The other tests play both forges.
         let mut script = Script::new();
         script.says = Box::new(|number| Said {
+            why: "",
             holds: number % 2 == 0,
             new: if number % 2 == 0 {
                 ""
@@ -2106,6 +2111,16 @@ none
             play.play();
             let told = (Choice::Document, "told");
             assert_eq!(play.went("h1"), [told, told]);
+            // What was there before the note is no harm of it, and is told of alone.
+            let before = play.series("h1");
+            play.found("closing-late-3-R1-B001", &[n.app], LOST);
+            play.rewrites(3, |it| {
+                it.prs = prs.to_vec();
+                it.harms[0].older = true;
+            });
+            play.job().expect("grand-resolve");
+            assert_eq!(play.series("h1").harm, before.harm);
+            assert_eq!(play.series("l1").change, None);
         }
     }
 
@@ -2166,6 +2181,11 @@ none
         let trees = epic_snapshot::cycle_dir(&play.epic.world.run, 1).join("trees");
         let its = other.join("cycle-1/trees/a~app@main");
         fs::rename(its, trees.join(&play.since[0].of)).expect("the tree");
+        lands_in(&play.epic.world.run.dir, new);
+    }
+
+    /// The record says since now that the epic landed in `new`.
+    fn lands_in(run: &Path, new: &str) {
         let landed = Landed {
             targets: vec![Target {
                 project: new.to_owned(),
@@ -2176,7 +2196,44 @@ none
             }],
             ..Landed::default()
         };
-        fs::write(play.epic.world.run.path("landed"), landed.render()).expect("landed");
+        fs::write(run.join("landed"), landed.render()).expect("landed");
+    }
+
+    /// The epic of `play`, on GitHub, has its first project alone.
+    fn is_alone(play: &mut Play) {
+        play.snapshot.revisions.truncate(1);
+        let cycle = epic_snapshot::cycle_dir(&play.epic.world.run, 1);
+        let text = write(&play.snapshot).expect("text");
+        let id = Digest::of(&text);
+        fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
+        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
+        let judged = judged(&play.snapshot, &id, Status::Satisfied);
+        let map = judged_map(&judged, &play.snapshot, &id, &cycle.join("trees"));
+        let map = write(&map.expect("a map")).expect("text");
+        fs::write(cycle.join(MAP), map).expect("map");
+    }
+
+    /// The epic can go into another project while a check runs, which reads that one too.
+    #[test]
+    fn a_check_keeps_the_words_on_a_project_that_came_meanwhile() {
+        let mut play = Play::new(ForgeKind::GitHub, Script::new());
+        is_alone(&mut play);
+        let run = play.epic.world.run.dir.clone();
+        play.script.says = Box::new(move |number| {
+            if number > 1 {
+                return GOOD;
+            }
+            lands_in(&run, "a/new");
+            Said {
+                why: ": src/b.rs of a/new drops the page",
+                ..FAILS
+            }
+        });
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        play.play();
+        assert_eq!(play.went("h1")[0], (Choice::Repair, "failed"));
+        assert!(play.series("h1").harm.open[0].finding.private);
     }
 
     /// Two plans that change one file of a project that no search read go one after

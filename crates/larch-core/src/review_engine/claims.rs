@@ -247,13 +247,19 @@ pub(super) fn failure(text: &str) -> String {
 /// The files that `claim` lies in, whole and without their lines, or its
 /// requirement.
 fn files(claim: &Claim) -> BTreeSet<&str> {
+    files_of(&claim.at)
+}
+
+/// The files of the places `at`, as a claim names them.
+#[must_use]
+pub fn files_of(at: &str) -> BTreeSet<&str> {
     fn file(at: &str) -> &str {
         let at = at.trim().trim_matches('`');
         let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
         let parts = at.rsplit_once(':').filter(|(_, line)| is_line(line));
         parts.map_or(at, |(file, _)| file)
     }
-    claim.at.split(", ").map(file).collect()
+    at.split(", ").map(file).collect()
 }
 
 /// Claims of one defect.

@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(super) mod lift_carry_tests {
     use super::super::{
-        World,
+        World, block_on,
         evidence_gate::evidence_gate_tests::reviewed_clean,
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -12,7 +12,7 @@ pub(super) mod lift_carry_tests {
         phases::phases_tests,
     };
     use crate::implement_epic_commands::{
-        Run, Verb, WaitingAddArgs,
+        Run, Verb, WaitingAddArgs, authorizing,
         lift_carry::{Bare, LiftCarryArgs, lift_carry},
         programs::set_test_programs,
         steps::waiting_add,
@@ -402,6 +402,27 @@ pub(super) mod lift_carry_tests {
                 let why = format!(": not carried: no reviewer of the step has read {to}");
                 assert!(printed[0].ends_with(&why), "{printed:?}");
             }
+        }
+    }
+
+    /// A review of protocol 3 can read the same head in a later round, so its "no" isn't
+    /// kept for it.
+    #[test]
+    fn a_later_round_of_the_review_carries_a_lift_that_an_earlier_one_did_not() {
+        for kind in KINDS {
+            let (world, repos, to, pr) = conflicted(kind);
+            reviewed_clean(&world, "s1", &[(&pr, &to)]);
+            let from = &repos.from;
+            let dir = world.run.step_dir("s1").expect("dir");
+            let no = format!("carry {pr} {from} {to}: not carried: no reviewer has read it\n");
+            fs::write(dir.join("carry-1.txt"), no).expect("record");
+            let step = Step::new("s1", StepKind::Issue, None);
+            let forge = world.dyn_forge();
+            let now = block_on(authorizing::carried(
+                forge, &world.run, &step, &pr, from, &to,
+            ));
+            assert!(now.is_ok());
+            assert!(dir.join("carry-2.txt").exists());
         }
     }
 

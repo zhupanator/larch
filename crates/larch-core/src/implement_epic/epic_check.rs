@@ -16,7 +16,7 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
-    claims::{Claim, Inventory},
+    claims::{Claim, Inventory, files_of},
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
@@ -302,15 +302,9 @@ impl Subject {
     /// one that changed a file where it lies.
     #[must_use]
     pub fn late_harm(&self, found: Confirmed) -> Harm {
-        let lies_in = |path: &TreePath| {
-            let mut all = found.at.iter();
-            all.any(|at| {
-                let rest = at.trim().strip_prefix(path.as_str());
-                rest.is_some_and(|it| it.is_empty() || it.starts_with(':'))
-            })
-        };
+        let files: BTreeSet<&str> = found.at.iter().flat_map(|it| files_of(it)).collect();
         let all = self.paths.iter();
-        let mut of = all.filter(|(_, paths)| paths.iter().any(lies_in));
+        let mut of = all.filter(|(_, paths)| paths.iter().any(|it| files.contains(it.as_str())));
         let prs = match (of.next(), of.next()) {
             (Some((pr, _)), None) if !found.older => vec![pr.clone()],
             _ => Vec::new(),

@@ -320,11 +320,6 @@ pub(super) fn resolve_at(
     let now = through_outages(run, (cycle, &dir), WORK, pace, |before| {
         let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
         let (snapshot, map) = read(run, cycle, &moves)?;
-        let landed = landed::of_run(run)?.unwrap_or_default();
-        let searched = snapshot.revisions.iter().map(|it| it.project.clone());
-        // The epic can have gone into another one since that search.
-        let projects = searched.chain(landed.targets.into_iter().map(|it| it.project));
-        let projects: BTreeSet<String> = projects.collect();
         let job = Job {
             run,
             cycle,
@@ -333,7 +328,6 @@ pub(super) fn resolve_at(
             folder,
             snapshot,
             map,
-            projects: projects.into_iter().collect(),
             moves,
             panel: Panel::shipped()?,
             does,
@@ -421,8 +415,6 @@ struct Job<'a> {
     root: PathBuf,
     snapshot: Snapshot,
     map: Map,
-    /// Every project that the epic lands in.
-    projects: Vec<String>,
     moves: Vec<(String, String)>,
     panel: Panel,
     does: &'a Does<'a>,
@@ -632,6 +624,16 @@ impl Job<'_> {
         }))
     }
 
+    /// The epic's projects by now: those of its last search, and each that it has gone into
+    /// since, also while this job runs.
+    fn projects(&self) -> Result<Vec<String>, String> {
+        let landed = landed::of_run(self.run)?.unwrap_or_default();
+        let searched = self.snapshot.revisions.iter().map(|it| it.project.clone());
+        let all = searched.chain(landed.targets.into_iter().map(|it| it.project));
+        let all: BTreeSet<String> = all.collect();
+        Ok(all.into_iter().collect())
+    }
+
     fn audience<'p>(&'p self, projects: &'p [String]) -> Audience<'p> {
         Audience {
             projects,
@@ -642,6 +644,7 @@ impl Job<'_> {
     /// What of `left` each project was told.
     fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
         let read = self.records().read()?;
+        let projects = self.projects()?;
         let mut all = Vec::new();
         for harm in left {
             if harm.findings.is_empty() {
@@ -652,7 +655,7 @@ impl Job<'_> {
                 let repairs = repairs.into_iter().flat_map(|it| &it.repairs);
                 let mut prs: Vec<String> = repairs.flat_map(|it| it.prs.clone()).collect();
                 prs.extend(late.into_iter().flat_map(|it| it.prs.clone()));
-                all.extend(found_late(harm, &prs, self.audience(&self.projects)));
+                all.extend(found_late(harm, &prs, self.audience(&projects)));
                 continue;
             }
             for reference in &harm.findings {
@@ -688,6 +691,7 @@ impl Job<'_> {
     /// Take in what the checks of late work found since.
     fn discoveries(&self, mut ledger: Resolution) -> Result<Resolution, String> {
         let all = late(self.run)?;
+        let projects = self.projects()?;
         for (at, one) in all.iter().enumerate().skip(taken_late(self.run)?) {
             for harm in &one.harms {
                 let prs = if harm.prs.is_empty() {
@@ -695,21 +699,28 @@ impl Job<'_> {
                 } else {
                     &harm.prs
                 };
-                let open = found_late(harm, &one.prs, self.audience(&self.projects));
+                let open = found_late(harm, &one.prs, self.audience(&projects));
                 let state = ledger.state()?;
                 let open = state.news(open);
                 if open.is_empty() {
                     continue;
                 }
+                // What was there before, or that nobody could tell, was brought by nothing.
+                let is_brought = !harm.older && !harm.unshown;
+                let of = if is_brought {
+                    self.note_of(&state, prs)?
+                } else {
+                    None
+                };
                 let found = Event::Found {
-                    of: self.note_of(&state, prs)?,
+                    of,
                     harm: Harm {
                         open,
                         // Nobody has said where it lies.
                         touches: BTreeSet::new(),
                     },
                     change: match &prs[..] {
-                        [only] if !harm.older && !harm.unshown => Some(only.clone()),
+                        [only] if is_brought => Some(only.clone()),
                         _ => None,
                     },
                 };
@@ -1205,7 +1216,9 @@ impl Job<'_> {
             let before = past(&self.records().before(Some(&place))?)?;
             let before: Vec<_> = before.into_iter().flat_map(|it| it.findings).collect();
             let owing = renamed(owing, since)?;
-            let audience = self.audience(&self.projects);
+            // Read after the check's branches, so none that it read is missing.
+            let projects = self.projects()?;
+            let audience = self.audience(&projects);
             let events = owing.events(number, told, &before, (state, audience))?;
             return Ok(Said::Events(events));
         }
@@ -1275,10 +1288,11 @@ impl Job<'_> {
             // One of its projects became private since, and has no child any more.
             return Ok(Some(steps));
         }
+        let projects = self.projects()?;
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
-            projects: &self.projects,
+            projects: &projects,
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
@@ -1554,9 +1568,10 @@ impl Job<'_> {
         if progress::review(self.run)? == 1 {
             return Ok(String::new());
         }
+        let projects = self.projects()?;
         let mut text = String::new();
         with_forge(&self.epic, async |forge, _| {
-            for project in &self.projects {
+            for project in &projects {
                 let open = forge.open_issues(project).await;
                 let open = open.map_err(|why| format!("{project}: {why}"))?;
                 for one in self.left_before(forge, &open).await? {
@@ -1584,7 +1599,7 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let alone = !self.audience(&self.projects).has_others();
+        let alone = !self.audience(&self.projects()?).has_others();
         let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,

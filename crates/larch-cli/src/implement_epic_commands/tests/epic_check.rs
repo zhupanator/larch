@@ -1308,6 +1308,45 @@ pub(super) mod epic_check_tests {
         assert_eq!(epic.checked(), ["done"]);
     }
 
+    /// A new defect is of the one late PR that changed its file, unless another's commits
+    /// aren't all known: what is missing may have changed it too.
+    #[test]
+    fn a_late_defect_is_of_no_pr_while_anothers_commits_are_missing() {
+        for is_whole in [true, false] {
+            let mut epic = Reviewed::new();
+            epic.to_the_end(1, || epic.review(false));
+            for phase in [Phase::Resolution, Phase::Closing] {
+                epic.moved(phase, (1, 1));
+            }
+            epic.lands("late", 13, "one\nlate\n");
+            let app = epic.epic.app();
+            epic.epic.squashed(app, 14, &[("b.txt", "b\n")]);
+            let mut row = epic.epic.step("later", StepKind::Issue, &[14]);
+            row.state = StepState::Done;
+            let mut steps = epic.epic.run.table().expect("table").steps;
+            steps.push(row);
+            epic.epic.save(steps);
+            let mut landed = epic.epic.record();
+            if !is_whole {
+                let one = landed.landings.iter_mut().find(|it| it.pr == "a/app#14");
+                let one = one.expect("the landing");
+                one.how = How::Rebase;
+                one.sure = Sure::Partly("1 of the PR's commits are not found".to_owned());
+                let run = &epic.epic.run;
+                run.write("landed", &landed.render()).expect("landings");
+            }
+            (epic.new, epic.holds) = (LOCK, true);
+            epic.to_the_end(1, || epic.checked());
+            let due = epic.due();
+            let [Action::Resolve(harms)] = due.as_slice() else {
+                panic!("{due:?}");
+            };
+            let new = harms.iter().find(|it| it.defect.as_str().contains("-B001"));
+            let expected: &[&str] = if is_whole { &["a/app#13"] } else { &[] };
+            assert_eq!(new.expect("the defect").prs, expected);
+        }
+    }
+
     /// The check of late work says whether its step's review is kept on this machine, be
     /// there something that it left or not.
     #[test]

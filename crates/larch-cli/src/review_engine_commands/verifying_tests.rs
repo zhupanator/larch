@@ -12,7 +12,7 @@ pub mod review_engine_verifying_tests {
     };
     use larch_core::{
         implement_epic::{
-            epic_check::{Owed, Subject},
+            epic_check::{Confirmed, Owed, Subject},
             epic_snapshot::{Carried, Handed, TreePath, map::Map},
             going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
@@ -23,9 +23,10 @@ pub mod review_engine_verifying_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             conversation::Ran,
-            left::Open,
+            left::{Cause, Open},
             material::{Origin, PrChange},
             record::{take, write},
+            repairs::Due,
             subject::{Commit, ItemId, Place, Revision, Severity},
         },
     };
@@ -613,6 +614,32 @@ pub mod review_engine_verifying_tests {
             cycle.late = [(app.clone(), path(of_app)), (lib.clone(), path(of_lib))].into();
             let harms = cycle.late_to_the_end(&says).harms;
             assert_eq!(harms[0].prs, expected);
+        }
+        // A defect of both is of neither, whichever it names first.
+        let both = ["a~app@main/src/a.rs", "a~lib@main/src/b.rs"];
+        for (one, other) in [(0, 1), (1, 0)] {
+            let places = format!("{}:1, `{}:2-3`", both[one], both[other]);
+            let found = Confirmed {
+                defect: ItemId::new("late-1-R1-B001").expect("item"),
+                known: false,
+                private: false,
+                title: "it is lost".to_owned(),
+                due: Due {
+                    cause: Cause::Item(ItemId::new("late-1-R1-B001").expect("item")),
+                    severity: Severity::Blocking,
+                    failure: "it is lost".to_owned(),
+                    required: "it is there".to_owned(),
+                    cases: Vec::new(),
+                    proof: "read it".to_owned(),
+                    evidence: Vec::new(),
+                },
+                older: false,
+                at: vec![places],
+            };
+            let path = |it: &str| [TreePath::new(it).expect("a path")].into();
+            let mut cycle = Cycle::new();
+            cycle.late = [(app.clone(), path(both[0])), (lib.clone(), path(both[1]))].into();
+            assert_eq!(cycle.late().late_harm(found).prs, Vec::<String>::new());
         }
     }
 

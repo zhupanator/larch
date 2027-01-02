@@ -917,8 +917,8 @@ mod beside_ci_tests {
     fn a_kept_review_comes_back_under_the_new_name() {
         for (kind, is_late) in [
             (ForgeKind::GitHub, false),
+            (ForgeKind::GitHub, true),
             (ForgeKind::GitLab, false),
-            (ForgeKind::GitLab, true),
         ] {
             let (mut child, pr) = Child::begun_on(kind);
             let epic = child.looped.epic;

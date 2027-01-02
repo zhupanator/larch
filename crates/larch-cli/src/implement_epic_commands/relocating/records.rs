@@ -192,20 +192,27 @@ fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
 }
 
 /// `files` with the parts of each whole review as one again. It is written as early as its
-/// part that is first.
+/// part that is first. One that changed says that what its change shows is from before.
 fn together(files: Vec<File>) -> Result<Vec<File>, String> {
-    let mut wholes: BTreeMap<PathBuf, (usize, Vec<(String, String)>)> = BTreeMap::new();
+    let mut wholes: BTreeMap<PathBuf, Vec<File>> = BTreeMap::new();
     let mut all = Vec::new();
     for file in files {
-        if let Some(name) = file.part {
-            let (pass, parts) = wholes.entry(file.path).or_default();
-            *pass = file.pass.max(*pass);
-            parts.push((name, file.now));
+        if file.part.is_some() {
+            wholes.entry(file.path.clone()).or_default().push(file);
         } else {
             all.push(file);
         }
     }
-    for (path, (pass, parts)) in wholes {
+    for (path, files) in wholes {
+        let pass = files.iter().map(|it| it.pass).max().unwrap_or_default();
+        let is_changed = files.iter().any(|it| it.was != it.now);
+        let parts = (files.into_iter()).filter_map(|it| it.part.map(|name| (name, it.now)));
+        let mut parts: Vec<(String, String)> = parts.collect();
+        if is_changed {
+            let cut = serde_json::to_string(&Cut::default()).map_err(|error| error.to_string())?;
+            parts.retain(|(name, _)| name != CUT);
+            parts.push((CUT.to_owned(), cut));
+        }
         let now = serde_json::to_string(&parts).map_err(|error| error.to_string())?;
         all.push(File {
             path,

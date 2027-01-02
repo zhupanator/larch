@@ -473,7 +473,9 @@ impl Keeper<'_> {
             whole.clone()
         };
         if files != whole {
-            let all: Vec<_> = whole.iter().map(|it| (&it.name, &it.text)).collect();
+            let all = whole.iter().map(|it| (it.name.clone(), it.text.clone()));
+            let cut = text(&self.answers().join(CUT))?.map(|it| (CUT.to_owned(), it));
+            let all: Vec<_> = all.chain(cut).collect();
             keep_whole(&serde_json::to_string(&all).map_err(|error| error.to_string())?)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
@@ -536,29 +538,31 @@ impl Keeper<'_> {
         let kept: Vec<(String, String)> = (whole.map(serde_json::from_str).transpose())
             .map_err(|why| format!("what this machine kept of the review: {why}"))?
             .unwrap_or_default();
+        let (cut, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(name, _)| name == CUT);
         let kept: Vec<Posted> = (kept.into_iter())
             .map(|(name, text)| Posted { name, text })
             .collect();
+        // What `target` has from before a move doesn't count beside this, here as there.
+        if let Some((_, cut)) = cut.first() {
+            let answers = self.answers();
+            fs::create_dir_all(&answers)
+                .map_err(|error| format!("{}: {error}", answers.display()))?;
+            keep(&answers, CUT, cut.as_bytes())?;
+            self.moved(&comments)?;
+        }
         if !kept.is_empty() {
-            // Read as if it had been posted there. Of an answer the first comment counts and
-            // of a round's file the last, so it stands at both ends: after a move the PR has
-            // the old names.
-            for body in bundle_comments(self.unit, &kept)? {
-                comments.extend([FIRST, HERE].map(|id| IdComment {
-                    id: id.to_owned(),
-                    author: account.clone(),
-                    body: body.clone(),
-                }));
-            }
+            // Read as if it had been posted there.
+            let bodies = bundle_comments(self.unit, &kept)?.into_iter();
+            comments.extend(bodies.map(|body| IdComment {
+                id: HERE.to_owned(),
+                author: account.clone(),
+                body,
+            }));
         }
         let restored = self.restored(self.unit, &comments, &account)?;
         tell(
             target,
-            (restored.skipped.iter()).filter(|it| {
-                [FIRST, HERE]
-                    .iter()
-                    .all(|id| !it.contains(&format!(" comment {id}:")))
-            }),
+            restored.skipped.iter().filter(|it| !it.contains(HERE)),
         );
         let inputs = format!("review-1/{INPUTS}");
         let withheld = Posted::at(&inputs, String::new()).name;
@@ -773,10 +777,8 @@ pub async fn records_of_all<T: Record>(
     Ok(all)
 }
 
-/// What stands for the id of a comment where the text is from this machine: after every
-/// posted one, and before.
+/// What stands for the id of a comment where the text is from this machine.
 const HERE: &str = "kept here";
-const FIRST: &str = "0";
 
 /// What was `restored` without a comment that should hold a record, and why.
 fn skipped_records(restored: &Restored) -> impl Iterator<Item = &String> {

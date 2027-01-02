@@ -2518,6 +2518,7 @@ pub mod child_review_tests {
     fn a_pr_elsewhere_names_the_epic_by_a_digest() {
         let (child, pr) = Child::begun_on(ForgeKind::GitLab);
         let n = names(ForgeKind::GitLab);
+        outlasts(&child.run);
         let repair = child.asked();
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");

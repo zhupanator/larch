@@ -1067,7 +1067,7 @@ pub const HANDBACK_KEYS: [&str; 22] = [
 
 /// The verbs that write the state tables, the waiting list or the run's limits,
 /// or that file for the epic, which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 31] = [
+pub const STATE_VERBS: [&str; 37] = [
     "add",
     "checkpoint",
     "continuation",
@@ -1077,12 +1077,15 @@ pub const STATE_VERBS: [&str; 31] = [
     "file-older",
     "finish",
     "found",
+    "found-sorted",
     "grand-check",
     "grand-resolve",
     "grand-review",
     "land-record",
     "move",
+    "next",
     "parallel",
+    "post-merge",
     "record",
     "recover",
     "reformat-record",
@@ -1096,9 +1099,12 @@ pub const STATE_VERBS: [&str; 31] = [
     "split",
     "split-start",
     "step",
+    "sync",
     "tripwire",
     "waiting-add",
+    "waiting-check",
     "waiting-settle",
+    "work-round",
 ];
 
 /// Programs other than larch's verbs that a brief's code spans run.

@@ -2528,6 +2528,9 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
         .unwrap_or(1)
 }
 
+/// What a skill step's agent writes just before its skill starts.
+pub(super) const CALLED: &str = "called";
+
 /// Whether the step's directory shows that a skill agent of the step was
 /// given its Agent call (#9208): `called`, which the skill-step brief has
 /// every agent write first, before it runs or resumes its skill; a
@@ -2539,7 +2542,7 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
 /// never had its skill started and may go back to `todo`.
 fn skill_agent_called(dir: &Path) -> bool {
     [
-        "called",
+        CALLED,
         "handback.md",
         "skill-run",
         "targets",

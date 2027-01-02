@@ -18,6 +18,7 @@ mod grand_resolution_tests {
             progress,
         },
         review_engine_commands::{
+            child_rounds,
             driving::Brought,
             grand::{Calls, MAP, judged_map},
             grand_tests::review_engine_grand_tests::{brought, frozen, judged, positions, runs_on},
@@ -1030,7 +1031,7 @@ mod grand_resolution_tests {
             let forge = &play.epic.world.forge;
             let issue = step.issue.clone().expect("an issue");
             let number = issue.rsplit('#').next().expect("a number");
-            let [others, held, read] = [71, 72, 73].map(|it| play.pr(n.app, it));
+            let [others, held, read, given] = [71, 72, 73, 74].map(|it| play.pr(n.app, it));
             for (pr, name) in [(&others, "theirs"), (&held, "held"), (&read, "read")] {
                 forge.add_change(pr, &format!("{number}-{name}"), &"b".repeat(40));
                 let mut state = forge.state();
@@ -1038,16 +1039,27 @@ mod grand_resolution_tests {
                 change.description = format!("part of {issue}");
                 drop(state);
             }
+            forge.add_change(&given, "x", &"b".repeat(40));
             let mut table = run.table().expect("table");
             table.get_mut("s1").expect("another step").mr = vec![others.clone()];
             run.save_table(&table).expect("table");
             let dir = run.step_dir(&step.name).expect("its folder");
             let reserved = format!("2027-01-01T00:00:00Z\t{others},{held}\n");
             fs::write(dir.join("round-1"), reserved).expect("a reservation");
-            review_of(run, &step.name, &read);
-            play.job().expect("grand-resolve");
+            review_of(run, &step.name, &[&others, &read, &given]);
             let state = |pr: &String| forge.state().changes[pr].state;
-            assert_eq!(state(&others), ChangeState::Open);
+            // While another review has it too, nobody can tell whose it is.
+            review_of(run, "s1", &[&read]);
+            let waits = play.job().expect("grand-resolve");
+            let why = &waits.lines[0];
+            assert_eq!(waits.code, 1);
+            assert!(why.contains(&read) && why.contains("step s1's"), "{why}");
+            assert_eq!([&held, &read].map(state), [ChangeState::Open; 2]);
+            let s1 = run.step_dir("s1").expect("its folder");
+            fs::remove_dir_all(child_rounds::folder(&s1, 1)).expect("gone");
+            play.job().expect("grand-resolve");
+            // The review was given another step's PR, and one that nothing shows to be its own.
+            assert_eq!([&others, &given].map(state), [ChangeState::Open; 2]);
             assert_eq!([&held, &read].map(state), [ChangeState::Closed; 2]);
         }
     }

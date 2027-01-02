@@ -340,6 +340,20 @@ pub(super) fn keep(
     Ok(())
 }
 
+/// What the line of an owner's recording begins with that says which call was declined.
+pub(super) const SAID: &str = "escalate declined ";
+
+/// The call that `said` names, and why it was declined. A call can have colons of its own:
+/// its end is the colon before a blank, or the one behind the backtick that closes it.
+fn named_and_why(said: &str) -> (&str, &str) {
+    let said = said.trim();
+    let quoted = said.strip_prefix('`').and_then(|it| it.split_once("`:"));
+    let (named, why) = quoted
+        .or_else(|| said.split_once(": "))
+        .unwrap_or((said, "-"));
+    (named.trim().trim_matches('`'), why.trim())
+}
+
 /// Take `escalate declined <call>: <why>` of `step`'s owner, whose text is `said`. The next
 /// session asks the owner once more. The same call declined again, the step is given up. One
 /// hand-back, whose digest the record has, counts once, however often it is taken.
@@ -347,7 +361,7 @@ pub(super) fn keep(
 /// # Errors
 /// Names a record that can't be read or written.
 pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> {
-    let (named, why) = said.split_once(':').unwrap_or((said, "-"));
+    let (named, why) = named_and_why(said);
     // Its name alone may be public, and no argument.
     let name = named.split_whitespace().next().unwrap_or_default();
     let name = name.trim_matches('`');
@@ -357,8 +371,7 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let handback = fs::read(&handback).map_err(|why| format!("{}: {why}", handback.display()))?;
     let of = Of::act(&format!("{OWNER}{step}:owner {}", digest(&handback)));
     // The whole call makes it the same one. It may not be public, so its digest stands for it.
-    let whole: Vec<&str> = named.split_whitespace().collect();
-    let whole = digest(whole.join(" ").trim_matches('`').as_bytes());
+    let whole = digest(named.as_bytes());
     let of = Of {
         about: format!("{} {whole}", of.about),
         ..of

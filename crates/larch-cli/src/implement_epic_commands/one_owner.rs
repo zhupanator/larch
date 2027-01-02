@@ -589,9 +589,22 @@ pub(super) async fn known_prs(
     if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
         named.extend(Transfer::parse(&text)?.prs);
     }
-    // The review has what its call was given, which can be another step's.
-    for pr in round_inputs::reviewed(&dir, &row.name)? {
-        if !round_inputs::is_anothers(run, &row.name, &pr)? {
+    for pr in reviewed(run, &dir, &row.name)? {
+        if all.contains(&pr) || named.contains(&pr) {
+            continue;
+        }
+        // The review has what its call was given: another step's review can have it too, and
+        // nothing may show it to be this step's.
+        for other in run.table()?.steps.iter().filter(|it| it.name != row.name) {
+            let theirs = run.dir.join("steps").join(&other.name);
+            if round_inputs::reviewed(&theirs, &other.name)?.contains(&pr) {
+                return Err(round_inputs::claimed_by_both(&row.name, &pr, &other.name));
+            }
+        }
+        let change = forge.read_change(&pr).await;
+        let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        let foreign = round_inputs::foreign(forge, run, &row.name, &dir, &files, &change).await?;
+        if foreign.is_none() {
             named.push(pr);
         }
     }
@@ -601,6 +614,18 @@ pub(super) async fn known_prs(
         }
     }
     Ok(all)
+}
+
+/// The PRs that the review of `step` was given, but for those of another step by its row or
+/// its rounds' records.
+fn reviewed(run: &Run, dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    let mut prs = Vec::new();
+    for pr in round_inputs::reviewed(dir, step)? {
+        if !round_inputs::is_anothers(run, step, &pr)? {
+            prs.push(pr);
+        }
+    }
+    Ok(prs)
 }
 
 /// The step `row` with its PRs, those of its last transfer too, at the heads
@@ -632,8 +657,12 @@ pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<(Step, Vec<St
     }
     let own = known.mr.clone();
     // With none at all, those of a record stand in below.
-    if row.mr.is_empty() && !own.is_empty() {
-        let read = last_read(dir, &row.name)?;
+    if !own.is_empty() {
+        let read = if row.mr.is_empty() {
+            last_read(dir, &row.name)?
+        } else {
+            reviewed(run, dir, &row.name)?
+        };
         known
             .mr
             .extend(read.into_iter().filter(|pr| !own.contains(pr)));

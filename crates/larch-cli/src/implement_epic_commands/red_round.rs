@@ -557,13 +557,15 @@ pub(super) async fn red_until(
     };
     let file = full_file(round);
     write_atomic(&dir.join(&file), &now.full())?;
+    // A caller works elsewhere: what is printed for it names whole paths.
+    let whole = |name: &str| dir.join(name).display().to_string();
     let short = now.short(&file);
     if now.end == End::Open {
         let mut lines = vec![format!(
             "open: {} still to end, so no push repairs round {round} yet",
             now.running.len()
         )];
-        lines.extend(short.lines().map(str::to_owned));
+        lines.extend(now.short(&whole(&file)).lines().map(str::to_owned));
         lines.extend(gone(dir, &now));
         return Ok(Outcome::with_code(lines, OPEN));
     }
@@ -580,9 +582,9 @@ pub(super) async fn red_until(
     }
     let word = write_findings(dir, round, &short)?;
     let mut lines = vec![
-        format!("{word} findings-{round}.md"),
+        format!("{word} {}", whole(&format!("findings-{round}.md"))),
         format!("blocking: {}   not blocking: 0", now.groups().len()),
-        format!("all that was read: {file}"),
+        format!("all that was read: {}", whole(&file)),
     ];
     lines.extend(incomplete(&now));
     if now.end == End::Limit {

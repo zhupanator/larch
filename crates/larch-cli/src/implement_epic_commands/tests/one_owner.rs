@@ -769,7 +769,7 @@ mod one_owner_tests {
             let clone = left_clone(&dir, "a-1", "2-b");
             left_clone(&dir, "review-astra-1", "2-b");
             if is_reviewed {
-                review_of(&host.run, "a", &pr);
+                review_of(&host.run, "a", &[&pr]);
             }
             assert!(!has(&told(&host), "clone "), "it has its own");
             answer(&host, "wakes", "implement the rest");
@@ -785,6 +785,38 @@ mod one_owner_tests {
             assert_eq!(looks, !is_reviewed, "{lines:?}");
             let clones: Vec<&String> = lines.iter().filter(|it| it.starts_with("clone ")).collect();
             assert_eq!(clones, [&format!("clone {} on 2-b", clone.display())]);
+        }
+    }
+
+    /// B247: a PR that only the review was given is shown beside those of the state, unless
+    /// it is another step's.
+    #[test]
+    fn an_owner_is_shown_each_pr_that_the_review_was_given() {
+        for kind in KINDS {
+            let (n, head) = (names(kind), "b".repeat(40));
+            let host = begun(kind, "wakes");
+            let [listed, read, others] = [7, 8, 9].map(|it| format!("{}{}{it}", n.app, n.change));
+            for pr in [&listed, &read, &others] {
+                host.looped.world.forge.add_change(pr, "2-b", &head);
+            }
+            host.row("a", |row| {
+                row.mr = vec![listed.clone()];
+                row.head = vec![head.clone()];
+            });
+            let mut table = host.run.table().expect("table");
+            let mut b = Step::new("b", StepKind::Issue, Some(&format!("{}#3", n.app)));
+            b.mr = vec![others.clone()];
+            table.steps.push(b);
+            host.run.save_table(&table).expect("table");
+            review_of(&host.run, "a", &[&listed, &read, &others]);
+            let lines = told(&host);
+            let shown = [&listed, &read, &others].map(|pr| {
+                lines
+                    .iter()
+                    .filter(|it| it.starts_with(&format!("pr {pr} ")))
+                    .count()
+            });
+            assert_eq!(shown, [1, 1, 0], "{lines:?}");
         }
     }
 

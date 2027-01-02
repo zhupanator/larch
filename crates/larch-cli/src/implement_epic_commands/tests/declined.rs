@@ -508,6 +508,9 @@ mod declined_tests {
         for (call, other) in [
             ("git push origin x", "git tag v1"),
             ("Bash make it", "Bash make that"),
+            ("git push origin HEAD:one", "git push origin HEAD:two"),
+            ("`git add \"a  b\"`", "`git add \"a b\"`"),
+            ("`curl -H \"A: x\" u`", "`curl -H \"A: y\" u`"),
         ] {
             for (said, counts) in [(other, false), (call, true)] {
                 let (host, name) = asked_again(call);
@@ -515,7 +518,7 @@ mod declined_tests {
                 escalates_call(&host, "a", said);
                 host.next();
                 assert_eq!(is_given_up(&host), counts, "{call}, then {said}");
-                let tool = call.split(' ').next().expect("a tool");
+                let tool = call.trim_matches('`').split(' ').next().expect("a tool");
                 let rows = host.run.waiting().expect("rows");
                 assert!(rows[0].why.contains(&format!("`{tool}`")), "{rows:?}");
                 assert!(!public(&host).contains(said));
@@ -526,17 +529,23 @@ mod declined_tests {
     /// B217: a hand-back without it shows that the call went through meanwhile.
     #[test]
     fn a_call_that_went_through_is_asked_about_anew() {
-        let (host, name) = asked_again("git push origin x");
-        host.started(&name, "id-a", "a own");
-        host.hand_back("a", "more", "implement the rest", None);
-        host.agent("id-a", "a own", Says::Ended);
-        let next = host.next();
-        let name = next.split_once(' ').expect("an action").1.to_owned();
-        assert!(name.starts_with("a."), "{next}");
-        host.started(&name, "id-a", "a own");
-        escalates_call(&host, "a", "git push origin x");
-        host.next();
-        assert!(!is_given_up(&host));
+        // Recorded outside the pass, or by one that broke off then, it counts the same.
+        for is_recorded in [false, true] {
+            let (host, name) = asked_again("git push origin x");
+            host.started(&name, "id-a", "a own");
+            host.hand_back("a", "more", "implement the rest", None);
+            if is_recorded {
+                host.record("a");
+            }
+            host.agent("id-a", "a own", Says::Ended);
+            let next = host.next();
+            let name = next.split_once(' ').expect("an action").1.to_owned();
+            assert!(name.starts_with("a."), "{next}");
+            host.started(&name, "id-a", "a own");
+            escalates_call(&host, "a", "git push origin x");
+            host.next();
+            assert!(!is_given_up(&host), "{is_recorded}");
+        }
     }
 
     /// The owner of `step` hands back that its push was declined.

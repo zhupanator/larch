@@ -3268,10 +3268,14 @@ pub(super) fn unstarted(output: &str) -> Option<String> {
         Landing::parse(last_line(output)),
         Some(Landing::Blocked(why)) if why.starts_with(CI_UNSTARTED)
     );
-    let shown = output.lines().find(|line| line.starts_with("unstarted "));
-    shown
+    unstarted_line(output)
         .filter(|_| missing)
         .map(|shown| hex_lower(&Sha256::digest(shown)))
+}
+
+/// The line that names the PR, its head, its target and the evidence.
+fn unstarted_line(output: &str) -> Option<&str> {
+    output.lines().find(|line| line.starts_with("unstarted "))
 }
 
 /// What the operator is asked about CI that never started for `why`, once an
@@ -3615,8 +3619,8 @@ fn owe_repair(
 /// The step's owner owes what brings the CI that the landing of `output` waited for in
 /// vain. Its evidence, of `digest`, is the PR's own text, so a file has it.
 fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<(), String> {
-    let shown = output.lines().find(|line| line.starts_with("unstarted "));
-    let (shown, ended) = (shown.unwrap_or_default(), last_line(output));
+    let shown = unstarted_line(output).unwrap_or_default();
+    let ended = last_line(output);
     let dir = run.step_dir(name)?;
     let file = dir.join(format!("ci-unstarted-{}.md", &digest[..12]));
     let text = format!(

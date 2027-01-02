@@ -330,7 +330,7 @@ fn owned_by(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s: it is step {other}'s")
 }
 
-fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
+pub(super) fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
 }
 

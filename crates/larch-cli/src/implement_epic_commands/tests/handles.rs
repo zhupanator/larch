@@ -241,30 +241,25 @@ mod handle_tests {
     /// changes no table, limit or question of the epic.
     #[test]
     fn a_call_of_the_session_alone_changes_nothing_by_an_owners_handle() {
-        const HARMLESS: [&str; 19] = [
+        const HARMLESS: [&str; 14] = [
             // They read.
             "continuation-read",
             "inbox",
-            "next",
             "reviewers",
             "show",
             "table",
-            "waiting-check",
             "waiting-show",
             // They take no handle.
             "agent-id",
             "rule",
             "start-run",
-            // An owner of protocol 2 makes them, or they ask the evidence themselves.
+            // An owner of protocol 2 makes them, or it asks the evidence itself.
             "anomaly",
-            "found-sorted",
             "land",
-            "post-merge",
             "round-post",
-            // They are of its own step, or of work outside any.
+            // They are of its own step.
             "deadline",
             "stop-jobs",
-            "work-round",
         ];
         let is_sessions = |verb: &str| {
             let mut own = FORMS.iter().filter(|(_, form)| words_of(form) == verb);

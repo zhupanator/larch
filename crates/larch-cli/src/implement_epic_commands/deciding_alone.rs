@@ -645,7 +645,7 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     if landing::is_too_late(line) {
         return tell(run, line).map(|()| true);
     }
-    if let Some(said) = line.strip_prefix("escalate declined ") {
+    if let Some(said) = line.strip_prefix(declined::SAID) {
         return declined::of_owner(run, step, said).map(|()| true);
     }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {

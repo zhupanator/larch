@@ -35,7 +35,8 @@ use super::{
         dir_of, of_any, operation_of, red_project, repaired, requests_of, save, save_operation,
         unused_briefs,
     },
-    steps, telling,
+    steps::{self, CALLED},
+    telling,
     watching::{self, AgentEnd, mtime, price_now},
     write_atomic,
 };
@@ -1898,16 +1899,21 @@ impl Driver<'_> {
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
                 // It stays ready until the machine has a place for it.
-                _ if self.lacks_place(&table, line, &places)? => {}
+                _ if self.lacks_place(&table, line, &places) => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
                 // Its last agent ended with work left: another one finishes it.
-                ["close", step] if unfinished_skill(&table, &self.dir(step), step)? => {
-                    pass.began |= self.prepare(step, false, view)?;
-                }
+                ["close", step] => match unfinished_skill(&table, &self.dir(step), step) {
+                    Ok(true) => pass.began |= self.prepare(step, false, view)?,
+                    Ok(false) => view.acts.push(Act::judge(step, line)),
+                    // Nobody can tell whether the skill is done, so nobody closes it. The
+                    // other steps go on.
+                    Err(why) if !view.holds.contains_key(step) => view.fail(step, &why),
+                    Err(_) => {}
+                },
                 ["record", step] => {
                     let row = super::named_step(&table, step)?;
                     if let Err(why) = self.record_named(row, view) {
@@ -3311,7 +3317,9 @@ fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, 
     let mut ends = (requests_of(dir)?.into_iter().rev()).filter_map(|request| request.ended);
     let last = ends.find(|end| matches!(end.how, How::Result | How::NoResult));
     let is_cut = last.is_some_and(|end| end.how == How::NoResult);
-    Ok(text.lines().any(says) || is_cut && dir.join("called").exists())
+    let called = dir.join(CALLED);
+    let has_begun = (called.try_exists()).map_err(|why| format!("{}: {why}", called.display()))?;
+    Ok(text.lines().any(says) || is_cut && has_begun)
 }
 
 /// The number of the next job of `verb` in the step directory `dir`.

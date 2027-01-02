@@ -4,7 +4,9 @@
 
 use super::{Act, Driver, Kind, View};
 use crate::implement_epic_commands::{
-    Outcome, Run, deciding_alone, declined,
+    Outcome, Run,
+    checkpoint::NOSTEP,
+    deciding_alone, declined,
     outcomes::{self, OUTCOME},
     replying::modified,
     revision::SUPERSEDED,
@@ -83,10 +85,7 @@ impl Driver<'_> {
             Ok(Outcome { lines, code: 0 }) => {
                 let again = lines.iter().any(|line| line.starts_with("replay "));
                 let lines = self.whole(step, &dir, of, again, lines)?;
-                let is_declined = |line: &String| line.starts_with("escalate declined ");
-                if of == Of::Agent && !lines.iter().any(is_declined) {
-                    declined::went_through(self.run, step)?;
-                }
+                self.went_through(step, of, &lines)?;
                 self.without_rules((step, &dir), lines)
             }
             Ok(Outcome { lines, .. }) => {
@@ -96,6 +95,7 @@ impl Driver<'_> {
             }
             Err(why) if of == Of::Known => {
                 let mut lines = self.whole(step, &dir, of, true, Vec::new())?;
+                self.went_through(step, of, &lines)?;
                 lines.push(format!("refused {why}"));
                 lines
             }
@@ -125,6 +125,16 @@ impl Driver<'_> {
                 Err(why) => Some(format!("{line}: not dealt with: {why}")),
             })
             .collect()
+    }
+
+    /// Settle the calls of `step`'s owner that were declined before, where the `lines` of its
+    /// hand-back tell of none, also of one that was recorded while nobody took its lines.
+    fn went_through(&self, step: &str, of: Of, lines: &[String]) -> Result<(), String> {
+        let is_declined = |line: &String| line.starts_with(declined::SAID);
+        if of == Of::Job || lines.iter().any(is_declined) {
+            return Ok(());
+        }
+        declined::went_through(self.run, step)
     }
 
     /// Every line of a recording, made `again` or not.
@@ -240,7 +250,7 @@ pub(in crate::implement_epic_commands) fn asked(lines: &[String]) -> Vec<String>
     let asks = |line: &&String| {
         let mut words = line.split(' ');
         match words.next() {
-            Some("nostep") => true,
+            Some(NOSTEP) => true,
             // Any other difference is repaired, asked of the operator, or left so.
             Some("differs") => line.contains(" not repaired: "),
             Some("comment" | "driver.tsv" | "entries" | "plan") => {

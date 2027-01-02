@@ -938,6 +938,32 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
+    /// B313: where nobody can tell whether a skill had begun, its step alone is held, and the
+    /// session isn't asked to close it.
+    #[test]
+    fn a_skill_whose_records_are_damaged_holds_its_own_step_alone() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let mut skill = Step::new("k", StepKind::Skill, None);
+        skill.note = "/refresh".to_owned();
+        let mut table = host.run.table().expect("table");
+        table.steps.push(skill);
+        host.run.save_table(&table).expect("table");
+        let host = host.begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start k.1");
+        host.started("k.1", "id-k", "k skill");
+        host.agent("id-k", "k skill", Says::Ended);
+        fs::write(host.step_dir("k").join("called"), "k skill\n").expect("called");
+        fs::write(host.step_dir("k").join("request-1.json"), "{").expect("damaged");
+        host.hand_back("a", "more", "implement the rest", None);
+        host.agent("id-a", "a own", Says::Ended);
+        assert_eq!(host.next(), "wake a.2");
+        host.agent("id-a", "a own", Says::Working);
+        let lines = host.call(&["--started", "a.2", "--agent", "id-a"]);
+        assert_eq!(lines[0], "action judge k", "{lines:?}");
+        assert!(lines[1].contains("request-1.json"), "{lines:?}");
+    }
+
     /// The host that can start no agent ends the session, and nothing loops.
     #[test]
     fn a_step_whose_starts_fail_twice_gets_no_third() {

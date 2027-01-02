@@ -8,6 +8,7 @@
 use super::{Act, Driver, Kind, Pass, View, grand::GRAND_REVIEW, results::NOTE};
 use crate::implement_epic_commands::{
     Run,
+    checkpoint::NOSTEP,
     epic_check::{self, CHECKS},
     epic_driver, epic_resolution, epic_snapshot,
     finding::judged::of_epic,
@@ -162,6 +163,11 @@ pub(in crate::implement_epic_commands) fn told(
 /// The verdict of `next` when no step is left and the epic's review isn't over.
 pub(in crate::implement_epic_commands) const REVIEW: &str = "review";
 
+/// Whether `line` of a checkpoint names a child without a step.
+fn is_nostep(line: &str) -> bool {
+    line.split(' ').next() == Some(NOSTEP)
+}
+
 impl Driver<'_> {
     /// Go on with the epic's phase beside its steps, one move for each checkpoint.
     pub(super) fn phases_pass(&self, pass: &mut Pass, view: &mut View) -> Result<(), String> {
@@ -235,7 +241,7 @@ impl Driver<'_> {
             if !apart.is_empty() {
                 // A child whose status the forge refuses has its step, and needs no other.
                 let act = |it: &String| {
-                    let name = if it.starts_with("nostep ") {
+                    let name = if is_nostep(it) {
                         "children"
                     } else {
                         "child-status"
@@ -338,7 +344,7 @@ impl Driver<'_> {
         let notes = self.keep_asked(&done.lines)?.into_iter();
         let lines = notes.filter_map(|it| Some(it.strip_prefix(NOTE)?.to_owned()));
         Ok(lines
-            .filter(|it| it.starts_with("nostep ") || it.starts_with("differs "))
+            .filter(|it| is_nostep(it) || it.starts_with("differs "))
             .collect())
     }
 

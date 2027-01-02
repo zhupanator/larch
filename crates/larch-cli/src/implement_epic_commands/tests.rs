@@ -487,22 +487,24 @@ pub fn left_clone(dir: &Path, name: &str, branch: &str) -> PathBuf {
     clone
 }
 
-/// The inputs of round 1 of the review of `step`, which was given the PR `pr`.
-pub fn review_of(run: &Run, step: &str, pr: &str) {
-    let project = project_of(pr).expect("a PR").to_owned();
+/// The inputs of round 1 of the review of `step`, which was given `prs`.
+pub fn review_of(run: &Run, step: &str, prs: &[&String]) {
     let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
-    let change = FixedChange {
-        project: project.clone(),
-        source: project,
-        branch: "2-b".to_owned(),
-        target: "main".to_owned(),
-        pr: Some(pr.to_owned()),
-        revision: Revision {
-            of: pr.to_owned(),
-            base: commit("a"),
-            head: commit("b"),
-        },
-        description: FixedChange::described("b", ""),
+    let change = |pr: &&String| {
+        let project = project_of(pr).expect("a PR").to_owned();
+        FixedChange {
+            project: project.clone(),
+            source: project,
+            branch: "2-b".to_owned(),
+            target: "main".to_owned(),
+            pr: Some((*pr).clone()),
+            revision: Revision {
+                of: (*pr).clone(),
+                base: commit("a"),
+                head: commit("b"),
+            },
+            description: FixedChange::described("b", ""),
+        }
     };
     let unit = Unit::Child {
         step: step.to_owned(),
@@ -513,7 +515,7 @@ pub fn review_of(run: &Run, step: &str, pr: &str) {
             unit,
             round: 1,
         },
-        changes: vec![change],
+        changes: prs.iter().map(change).collect(),
         texts: vec![FixedText::of("issue.md", "b")],
         rules: Vec::new(),
     };

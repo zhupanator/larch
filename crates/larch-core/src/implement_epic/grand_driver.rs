@@ -348,11 +348,11 @@ impl Handback {
             count => format!(", examined by nobody {count}"),
         };
         format!(
-            "{}: snapshot {}, examined {} of {}{unseen}, gaps {}, confirmed {}, new {}, findings {findings}, found again {} {again}",
+            "{}: snapshot {}, examined {}{unseen}, on no list {}, gaps {}, confirmed {}, new {}, findings {findings}, found again {} {again}",
             it.place,
             it.snapshot,
             it.examined,
-            it.owed,
+            it.unlisted.len(),
             it.gaps,
             self.confirmed,
             it.new,
@@ -400,9 +400,9 @@ mod tests {
             map: digest,
             claims: record.clone(),
             settlement: record,
-            owed: 1,
             examined: 1,
             unseen: Vec::new(),
+            unlisted: Vec::new(),
             gaps: 0,
             confirmed: Count {
                 critical: 0,

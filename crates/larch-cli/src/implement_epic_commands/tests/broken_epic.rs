@@ -32,7 +32,7 @@ pub(super) mod broken_epic_tests {
 
     /// What the review of the epic, its repair and the check of it take, once each.
     const REPAIRED: [(&str, usize); 5] = [
-        ("search 1-1 ", 7),
+        ("search 1-1 ", 6),
         ("verdict 1-1 ", 2),
         ("search b", 2),
         ("land b", 1),
@@ -166,7 +166,7 @@ pub(super) mod broken_epic_tests {
             ("repair s1", 1),
             ("check s1 ", 1),
             ("land ", 1),
-            ("search 1-1 ", 7),
+            ("search 1-1 ", 6),
         ]);
     }
 
@@ -316,7 +316,7 @@ pub(super) mod broken_epic_tests {
         whole.did(&[("search s1 codex", 1), ("search s1 ", 1), ("land s1", 1)]);
         away(20);
         whole.goes_to_its_end();
-        whole.did(&[("search 1-1 ", 7)]);
+        whole.did(&[("search 1-1 ", 6)]);
     }
 
     /// Whether a reviewer of the epic began a conversation, and `why` by its record.
@@ -482,7 +482,7 @@ pub(super) mod broken_epic_tests {
         assert_eq!(whole.host.live_jobs(), []);
         whole.in_session(second);
         whole.goes_to_its_end();
-        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 7)]);
+        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 6)]);
     }
 
     /// The operator cancels while s1 lands and s2 goes on (#10628), when `sent` with the
@@ -603,7 +603,7 @@ pub(super) mod broken_epic_tests {
         assert_eq!(whole.host.live_jobs(), []);
         whole.in_session(second);
         whole.goes_to_its_end();
-        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 7)]);
+        whole.did(&[("land s1", 1), ("land s2", 1), ("search 1-1 ", 6)]);
     }
 
     /// A person closes the child while its PR is reviewed: nothing lands, and the
@@ -653,7 +653,7 @@ pub(super) mod broken_epic_tests {
         whole.goes_to_its_end();
         let frozen = of_cycle(&whole.host.run, 1).expect("read").expect("whole");
         assert_eq!(frozen.0.gathered.carried.len(), 1);
-        whole.did(&[("search 1-1 ", 7), ("verdict 1-1 ", 0)]);
+        whole.did(&[("search 1-1 ", 6), ("verdict 1-1 ", 0)]);
     }
 
     #[test]
@@ -670,10 +670,11 @@ pub(super) mod broken_epic_tests {
     /// summary names it.
     fn stays_open(whole: &Whole) {
         whole.goes_to_its_end();
-        // Two attempts of Astra and two of its stand-in. The specialist isn't asked again.
+        // Astra is asked once more in its conversation, and the specialist isn't. That
+        // nobody sees it is no claim for the two voices.
         whole.did(&[
-            ("search 1-1 ", 7 + 3),
-            ("verdict 1-1 ", 2),
+            ("search 1-1 ", 6 + 1),
+            ("verdict 1-1 ", 0),
             ("search b", 0),
             ("search 1-2 ", 0),
             ("land ", 1),
@@ -681,8 +682,9 @@ pub(super) mod broken_epic_tests {
         let result = epic_snapshot::cycle_dir(&whole.host.run, 1).join("round-1/result.json");
         let result = fs::read_to_string(result).expect("the result");
         let result: serde_json::Value = serde_json::from_str(&result).expect("json");
-        let of = |name: &str| result["body"][name].as_u64().expect("a number");
-        assert_eq!(of("examined") + 1, of("owed"));
+        // The specialists examined what else their lists had.
+        assert_ne!(result["body"]["examined"].as_u64(), Some(0), "{result}");
+        assert_eq!(result["body"]["unseen"].as_array().map(Vec::len), Some(1));
         let unseen = result["body"]["unseen"][0]["carried"].as_str();
         let unseen = unseen.expect("the item");
         let summary = fs::read_to_string(whole.host.run.dir.join("summary.md"));

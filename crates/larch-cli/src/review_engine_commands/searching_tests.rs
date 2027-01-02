@@ -135,6 +135,7 @@ mod review_engine_searching_tests {
                 round,
             },
             finders: &finders,
+            part: 1,
             division: None,
             material: &Material {
                 scope: "`issue.md` is the issue.",

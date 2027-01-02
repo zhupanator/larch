@@ -177,7 +177,7 @@ evidence: <test|contract|code|run> <where>: <what it shows>
 - **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone.
 - **`failed`**: run the command without `--looked`.
 
-`judge children` names an open child that no step works: add it as a step. `judge child-status` names a step whose issue's status was refused: add none. The next call tries again. If access is denied, ask (`--wall access`). The review waits.
+`judge children`: add the open child as a step. `judge child-status`: it has one; larch retries. On denied access, ask (`--wall access`).
 
 ## The end
 

@@ -13,7 +13,7 @@ use super::{
     posted::public,
     record::{Record, RecordRef, write},
     repairs::{Answer, Due, Repairs, inset, place_of},
-    settled::Contested,
+    settled::{Contested, check_contested},
     subject::{FindingRef, Place, Revision, distinct, filled},
 };
 use crate::{
@@ -303,14 +303,12 @@ impl Record for Dispute {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.checked.is_of::<Checked>(&self.place) {
-            return Err("the dispute is of another round's check".to_owned());
-        }
+        check_contested(self.items.iter())?;
         if self.items.is_empty() {
             return Err("nothing is disputed".to_owned());
         }
-        distinct("a disputed repair", self.items.iter().map(|it| &it.item))?;
-        (self.items.iter()).try_for_each(|it| filled(&it.item.to_string(), "fact", &it.fact))
+        let is_own = self.checked.is_of::<Checked>(&self.place);
+        (is_own.then_some(())).ok_or_else(|| "the dispute is of another round's check".to_owned())
     }
 }
 

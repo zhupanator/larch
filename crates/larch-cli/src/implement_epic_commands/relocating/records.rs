@@ -5,7 +5,7 @@
 //! them are changed together: the names in each, and then each digest of one
 //! whose text became another.
 
-use super::{Change, names_in, unfinished::RECORDING, write_atomic, wrote};
+use super::{Change, names_in, text_of, unfinished::RECORDING, write_atomic, wrote};
 use crate::{
     implement_epic_commands::{lasting, red_round::PASSED, review_first::child_review::MATERIAL},
     review_engine_commands::{
@@ -31,7 +31,6 @@ use larch_core::{
 use std::{
     collections::HashMap,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -155,14 +154,8 @@ fn below(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
 /// Take the file at `path` if it is a record: all of them are JSON, whatever the name, but
 /// for what a call is bound to and the text of a judge's material.
 fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+    let Some(was) = text_of(path)? else {
         return Ok(());
-    }
-    let was = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(()),
-        Err(error) => return Err(failed(error)),
     };
     let is_text = [ASKED, ASKED_BESIDE, MATERIAL]
         .iter()

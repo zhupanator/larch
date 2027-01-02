@@ -359,6 +359,15 @@ fn unsettled(roots: &[PathBuf], one: &Relocation, begun: bool) -> Result<Vec<Str
     Ok(kept)
 }
 
+/// The text of the file at `path`. `None` for what is no file, or no text.
+fn text_of(path: &Path) -> Result<Option<String>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(fs::read(path).map_err(failed)?).ok())
+}
+
 /// One `loop-relocate`: what it changes, and whether it does.
 struct Change {
     one: Relocation,
@@ -384,12 +393,8 @@ impl Change {
     /// Put `change` of the file at `path` in its place, when it differs. A file
     /// that is no text names no project.
     fn file(&mut self, path: &Path, change: impl Fn(&Self, &str) -> String) -> Result<(), String> {
-        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-        if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
-            return Ok(());
-        }
-        let Ok(text) = String::from_utf8(fs::read(path).map_err(failed)?) else {
-            if path.ends_with(readers::PUBLISHED) {
+        let Some(text) = text_of(path)? else {
+            if path.ends_with(readers::PUBLISHED) && !path.is_symlink() {
                 eprintln!("{} keeps the old name: it is no text", path.display());
             }
             return Ok(());

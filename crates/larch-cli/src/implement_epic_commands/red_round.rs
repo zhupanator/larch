@@ -27,7 +27,7 @@ use std::{
 };
 
 /// How long one call asks again for what a forge doesn't give.
-const READ_SECONDS: i64 = 300;
+pub(super) const READ_SECONDS: i64 = 300;
 /// The id of the check that stands for child pipelines that can't be read.
 const BELOW: &str = "below";
 /// The exit of a call on a round that waits for jobs.
@@ -455,6 +455,7 @@ async fn round_of(
     (forge, pace): (&dyn RunForge, &Pace),
     dir: &Path,
     red: &Red<'_>,
+    end: i64,
 ) -> Result<Result<Option<u32>, String>, String> {
     let subject = red.subject();
     let known = all(dir)?.into_iter().rev();
@@ -466,7 +467,7 @@ async fn round_of(
         return Ok(Ok(None));
     }
     if round.end != End::Open {
-        let now = red.look(forge, pace, pace.now() + READ_SECONDS).await?;
+        let now = red.look(forge, pace, end).await?;
         if !now.checks.iter().any(Check::failed) {
             return Ok(Err(format!(
                 "the forge shows no failed job of {subject} at {} any more, so its CI is to be asked again",
@@ -488,17 +489,19 @@ async fn round_of(
     Ok(Ok(Some(round.round)))
 }
 
-/// The round in which the repair in `dir` reads the red run `red`: the newest one of its
-/// head, or the next.
+/// The round in which the repair in `dir` reads the red run `red`: [`round_of`], or the
+/// next one. Only one call at a time may be between this and the round's record.
 ///
 /// # Errors
-/// Names a record that can't be read.
-pub(super) fn round_for(dir: &Path, red: &Red<'_>) -> Result<u32, String> {
-    let (subject, known) = (red.subject(), all(dir)?);
-    let own = known.iter().rev();
-    let own = { own }.find(|it| it.is_of(&subject, red.head).is_ok());
-    let next = known.last().map_or(1, |last| last.round + 1);
-    Ok(own.map_or(next, |own| own.round))
+/// As [`round_of`], and why CI has to be asked again first.
+pub(super) async fn round_for(
+    at: (&dyn RunForge, &Pace),
+    dir: &Path,
+    red: &Red<'_>,
+    end: i64,
+) -> Result<u32, String> {
+    let next = all(dir)?.last().map_or(1, |last| last.round + 1);
+    Ok(round_of(at, dir, red, end).await??.unwrap_or(next))
 }
 
 /// `checks red` under protocol 3: read what the run at the head shows now, keep it
@@ -511,6 +514,18 @@ pub(super) async fn red(
     round: u32,
     red: &Red<'_>,
 ) -> Verb {
+    red_until(forge, pace, dir, round, red, pace.now() + READ_SECONDS).await
+}
+
+/// [`red`], which asks for what the forge doesn't give until `end`.
+pub(super) async fn red_until(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    dir: &Path,
+    round: u32,
+    red: &Red<'_>,
+    end: i64,
+) -> Verb {
     let subject = red.subject();
     let last = read(dir, round)?;
     if let Some(last) = &last {
@@ -519,7 +534,6 @@ pub(super) async fn red(
     let now = match last {
         Some(last) if last.end != End::Open => last,
         last => {
-            let end = pace.now() + READ_SECONDS;
             let run = red.look(forge, pace, end).await?;
             let logs = logs(forge, pace, end, (dir, round), &run, last.as_ref()).await;
             let look = Look {
@@ -631,7 +645,7 @@ pub(super) async fn reserved(
     (run, step): (&Run, &str),
     red: &Red<'_>,
 ) -> Result<Result<u32, String>, String> {
-    match round_of(at, &run.step_dir(step)?, red).await? {
+    match round_of(at, &run.step_dir(step)?, red, at.1.now() + READ_SECONDS).await? {
         Ok(Some(round)) => Ok(Ok(round)),
         Ok(None) => round_files::reserve_kept(run, step, None, &[], |_| Ok(())).map(Ok),
         Err(why) => Ok(Err(why)),

@@ -12,6 +12,7 @@ mod red_round_tests {
         round_files::round_post,
     };
     use clap::Parser;
+    use larch_core::HeldFile;
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
         forge::{BelowBridge, DefaultCi, ForgeKind, JobStep, StepEnd},
@@ -491,16 +492,9 @@ mod red_round_tests {
             assert_eq!(lines[0], "wrote findings-1.md", "{lines:?}");
             let text = fs::read_to_string(dir.join("red-1.md")).expect("all of it");
             assert!(text.contains("main::broken"), "{text}");
-            // The command finds the round by the head.
+            // The command finds the round by the run.
             let lines = call(dir.clone()).expect("read again").lines;
             assert_eq!(lines[0], "kept findings-1.md", "{lines:?}");
-            let target = |head| {
-                let words = ["red", "--project", &red.project, "--branch", "main"];
-                let named = Named::parse_from(words.into_iter().chain(["--head", head]));
-                let own = named.target.red().expect("a commit").expect("a run");
-                red_round::round_for(&dir, &own).expect("a round")
-            };
-            assert_eq!((target(RED), target(NEXT)), (1, 2));
             // Nothing is written anywhere else.
             let strange = run.join("red-main");
             std::os::unix::fs::symlink(&dir, strange.join("2")).expect("a link");
@@ -508,6 +502,79 @@ mod red_round_tests {
                 let why = call(strange.join(other)).map(drop).expect_err(other);
                 assert!(why.contains("is no directory of a repair"), "{why}");
             }
+        }
+    }
+
+    /// The repair of a red default branch names no round, so the command finds it.
+    #[test]
+    fn a_repair_reads_each_red_run_in_its_own_round() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            let shows = |head: &str, checks: Vec<Check>| {
+                let key = format!("{}@{head}", red.project);
+                let ci = DefaultCi {
+                    checks,
+                    ..DefaultCi::default()
+                };
+                let mut state = red.world.forge.state();
+                state.default_ci.insert(key, [Some(ci)].into());
+            };
+            for (id, test) in [(11, "a"), (12, "b"), (13, "c")] {
+                red.log(id, &one(&format!("main::{test}"), "boom"));
+            }
+            let dir = red.world.run.dir.join("red-main/1");
+            fs::create_dir_all(&dir).expect("its directory");
+            let call = |head: &str| {
+                let words = ["checks", "red", "--project", &red.project, "--branch"];
+                let rest = ["main", "--head", head, "--dir"].map(str::to_owned);
+                let all = words.map(str::to_owned).into_iter().chain(rest);
+                let all = all.chain([dir.display().to_string()]);
+                checks::checks(&ChecksCli::parse_from(all).args)
+            };
+            let first = |head| call(head).expect("read").lines.remove(0);
+
+            shows(RED, vec![failed(11, "unit")]);
+            shows(NEXT, vec![failed(12, "unit")]);
+            assert_eq!(first(RED), "wrote findings-1.md");
+            assert_eq!(first(NEXT), "wrote findings-2.md");
+            assert_eq!(first(RED), "kept findings-1.md");
+            // A rerun at the same commit failed in another job.
+            shows(RED, vec![failed(13, "lint")]);
+            assert_eq!(first(RED), "wrote findings-3.md");
+            let text = fs::read_to_string(dir.join("red-3.md")).expect("all of it");
+            assert!(
+                text.contains("main::c") && !text.contains("main::a"),
+                "{text}"
+            );
+            // One that shows no failure any more is no red to repair.
+            shows(RED, vec![job(13, "lint", CheckState::Running)]);
+            let why = call(RED).map(drop).expect_err("not red");
+            assert!(why.contains("no failed job"), "{why}");
+
+            // A job that goes on is waited for, no longer than one call may take.
+            shows(
+                THIRD,
+                vec![failed(11, "unit"), job(14, "slow", CheckState::Running)],
+            );
+            let words = ["red", "--project", &red.project, "--branch", "main"];
+            let named = Named::parse_from(words.into_iter().chain(["--head", THIRD]));
+            let target = named.target.red().expect("a target").expect("named");
+            let at = (red.world.dyn_forge(), &red.world.pace);
+            let before = red.world.pace.now();
+            let open = block_on(checks::red_of_repair(at, &dir, &target)).expect("open");
+            assert_eq!(open.code, 3);
+            assert!(open.lines[0].starts_with("open: 1 "), "{:?}", open.lines);
+            assert_eq!(red.world.pace.now() - before, 80);
+            // So is another call, which would take the same round.
+            let file = fs::File::create(dir.join("reading.lock")).expect("the lock");
+            let held = HeldFile::lock(file).expect("held");
+            assert_eq!(
+                first(THIRD),
+                "open: another call for this repair still reads"
+            );
+            drop(held);
+            assert!(first(THIRD).starts_with("open: 1 "));
+            assert!(!dir.join("red-5.json").exists());
         }
     }
 

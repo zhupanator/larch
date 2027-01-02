@@ -8,12 +8,13 @@ use super::{
     CheckWorkerArgs, Outcome, Run, Verb, all_file_names,
     binding::{Pace, with_forge},
     file_names, locks, read_file,
-    red_round::{OPEN, Red, TargetArgs, red as whole_red, round_for},
+    red_round::{OPEN, READ_SECONDS, Red, TargetArgs, red as whole_red, red_until, round_for},
     same::{SameArgs, same},
     session_requests::RED_MAIN,
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
+use larch_core::HeldFile;
 pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
@@ -25,10 +26,13 @@ use larch_core::implement_epic::{
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{File, TryLockError},
+    path::{Path, PathBuf},
+};
 
-/// How long one call waits for the jobs of a red default branch: less than the two
-/// minutes that the host gives a command.
+/// How long one call waits for the jobs of a red default branch, beside the time that a
+/// forge takes to answer.
 const REPAIR_WAIT_SECONDS: i64 = 80;
 const LOOK_SECONDS: u64 = 15;
 
@@ -128,7 +132,7 @@ struct RedArgs {
     dir: PathBuf,
     /// The red's round `n`, reserved with `round`. The repair of a red default branch has
     /// none: the command finds it by the head.
-    #[arg(long)]
+    #[arg(long, required_unless_present = "head")]
     round: Option<String>,
     /// The unchanged output of the CI wait or of the landing that ended red,
     /// in a file.
@@ -303,21 +307,42 @@ fn repair_of(dir: &Path) -> Result<Option<(Run, PathBuf)>, String> {
     Ok(Some((run, own)))
 }
 
-/// Read the red run of `target` for the agent that repairs it, in the newest round of its
-/// head or the next one. Jobs that have yet to end are waited for, for a while.
-async fn red_of_repair(
+/// Read the red run of `target` for the agent that repairs it, in the newest round of that
+/// run or the next one. Jobs that have yet to end are waited for, for a while, and so is
+/// another call for this repair: two at once would take the same round.
+pub(super) async fn red_of_repair(
     (forge, pace): (&dyn RunForge, &Pace),
     dir: &Path,
     target: &Red<'_>,
 ) -> Verb {
-    let round = round_for(dir, target)?;
-    let end = pace.now() + REPAIR_WAIT_SECONDS;
+    let start = pace.now();
+    let wait = async || {
+        let left = start + REPAIR_WAIT_SECONDS - pace.now();
+        let pause = u64::try_from(left).unwrap_or(0).min(LOOK_SECONDS);
+        pace.sleep(pause).await;
+        pause > 0
+    };
+    let path = dir.join("reading.lock");
+    let failed = |error| format!("{}: {error}", path.display());
+    let mut file = File::create(&path).map_err(failed)?;
+    let _held = loop {
+        match HeldFile::try_lock(file) {
+            Ok(held) => break held,
+            Err((again, TryLockError::WouldBlock)) => file = again,
+            Err((_, TryLockError::Error(error))) => return Err(failed(error)),
+        }
+        if !wait().await {
+            let line = "open: another call for this repair still reads".to_owned();
+            return Ok(Outcome::with_code(vec![line], OPEN));
+        }
+    };
+    let end = pace.now() + READ_SECONDS;
+    let round = round_for((forge, pace), dir, target, end).await?;
     loop {
-        let found = whole_red(forge, pace, dir, round, target).await?;
-        if found.code != OPEN || pace.now() >= end {
+        let found = red_until(forge, pace, dir, round, target, end).await?;
+        if found.code != OPEN || !wait().await {
             return Ok(found);
         }
-        pace.sleep(LOOK_SECONDS).await;
     }
 }
 

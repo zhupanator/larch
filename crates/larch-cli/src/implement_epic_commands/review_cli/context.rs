@@ -7,16 +7,21 @@
 //! with its machine, the next call reads them anew.
 
 use super::Files;
-use crate::implement_epic_commands::{Run, locks, read_file};
+use crate::implement_epic_commands::{
+    Run, locks, named_step, read_file,
+    readers::Readers,
+    repair_children::{is_one_kept_private, private_steps},
+};
 use larch_core::{
     implement_epic::{
+        epic_snapshot::{Said, said},
         forge::{Comment, FailureKind, Issue, RunForge},
         staging::{REFERRED_MAX, issue_text, issues_named},
-        table::project_of,
+        table::{Step, project_of},
     },
     without_epic_proposal,
 };
-use std::fmt::Write as _;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The staged `epic.md`, `issues` and `issue-<i>.md` of `round`.
 ///
@@ -41,14 +46,118 @@ pub async fn of_round(
 
 /// The file that lists them.
 pub const ISSUES: &str = "issues";
-/// How the line of one that is staged begins there.
+/// How the line of one that is staged begins there: one that the issue names, and a
+/// [neighbour](neighbours).
 const STAGED: &str = "issue-";
+const NEIGHBOUR: &str = "neighbour-";
 
 /// The issues that `list`, a text of [`ISSUES`], says were staged.
 pub fn staged(list: &str) -> impl Iterator<Item = String> {
     let lines = list.lines();
-    let given = lines.filter_map(|it| it.strip_prefix(STAGED)?.split_once(' '));
+    let given = lines.filter_map(|it| {
+        let rest = it
+            .strip_prefix(STAGED)
+            .or_else(|| it.strip_prefix(NEIGHBOUR));
+        rest?.split_once(' ')
+    });
     given.map(|(_, reference)| reference.to_owned())
+}
+
+/// The most neighbouring issues that a child's reviewers get.
+const NEIGHBOURS: usize = 3;
+
+/// Add to `files`, the texts of [`of_round`], the issues of at most [`NEIGHBOURS`] other
+/// steps whose work feeds `step`'s or uses it: first what its row waits for, then what
+/// waits for it, then those whose PR says that it changes an interface in one of the files
+/// `touched`, which are this step's. None that the issue names, that somebody who reads one
+/// of `projects` can't read, or that repairs a private finding.
+///
+/// # Errors
+/// An issue, a PR or a record of the run that can't be read.
+pub async fn neighbours(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    (projects, touched): (&BTreeSet<&str>, &BTreeSet<String>),
+    files: &mut Files,
+) -> Result<(), String> {
+    let list = (files.iter_mut()).find(|(name, _)| name == ISSUES);
+    let (_, list) = list.ok_or("the texts of the round have no list of issues")?;
+    let (table, private) = (run.table()?, private_steps(run)?);
+    let own = named_step(&table, step)?;
+    let epic = run.epic();
+    let known: Vec<String> = (staged(list).chain(own.issue.clone()))
+        .chain([epic.clone()])
+        .collect();
+    let feeds = (table.steps.iter()).filter(|it| own.blocked_by.contains(&it.name));
+    let uses = (table.steps.iter()).filter(|it| it.blocked_by.contains(&own.name));
+    let others = table.steps.iter().filter(|it| !it.mr.is_empty());
+    let planned = feeds.chain(uses).map(|it| (it, true));
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::from([own.name.as_str()]);
+    for (other, by_plan) in planned.chain(others.map(|it| (it, false))) {
+        if found.len() == NEIGHBOURS {
+            break;
+        }
+        let Some(issue) = &other.issue else { continue };
+        if known.iter().any(|it| it.eq_ignore_ascii_case(issue))
+            || !by_plan && !says_interface(forge, other, (projects, touched)).await?
+            || !seen.insert(&other.name)
+        {
+            continue;
+        }
+        let mut readers = Readers::new(forge, issue);
+        let mut is_open = true;
+        for project in projects {
+            is_open = is_open && readers.reads_from(project, issue).await;
+        }
+        let of = (epic.as_str(), Some(run), &private);
+        if !is_open || is_one_kept_private(forge, of, (&table, other)).await? {
+            continue;
+        }
+        if let Ok(text) = referred(forge, issue).await? {
+            found.push((format!("{NEIGHBOUR}{}.md", found.len() + 1), issue, text));
+        }
+    }
+    for (name, issue, _) in &found {
+        let _ = writeln!(list, "{name} {issue}");
+    }
+    files.extend(found.into_iter().map(|(name, _, text)| (name, text)));
+    Ok(())
+}
+
+/// Whether a PR of `step` in one of `projects` says that it changes an interface whose
+/// item names one of the files `touched`.
+async fn says_interface(
+    forge: &dyn RunForge,
+    step: &Step,
+    (projects, touched): (&BTreeSet<&str>, &BTreeSet<String>),
+) -> Result<bool, String> {
+    let own = |pr: &&String| project_of(pr).is_some_and(|it| projects.contains(it));
+    for pr in step.mr.iter().filter(own) {
+        let change = match forge.read_change(pr).await {
+            Ok(change) => change,
+            Err(error) if is_gone(error.kind) => continue,
+            Err(error) => return Err(format!("cannot read {pr}: {error}")),
+        };
+        let names = |it: &Said| {
+            let mut words = it.text.split(|c: char| {
+                c.is_whitespace() || matches!(c, '`' | ',' | ';' | ':' | '(' | ')')
+            });
+            words.any(|word| touched.contains(word))
+        };
+        if said(pr, &change.description).iter().any(names) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+const fn is_gone(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::NotFound | FailureKind::RelatedNotFound | FailureKind::Denied
+    )
 }
 
 async fn read(
@@ -116,18 +225,12 @@ async fn read(
 /// The text of `other`, or why it is not staged. A pull request is not: its
 /// comments may hold what other reviewers found.
 async fn referred(forge: &dyn RunForge, other: &str) -> Result<Result<String, String>, String> {
-    let gone = |kind| {
-        matches!(
-            kind,
-            FailureKind::NotFound | FailureKind::RelatedNotFound | FailureKind::Denied
-        )
-    };
     let issue = match forge.read_issue(other).await {
         Ok(issue) if issue.url.contains("/pull/") => {
             return Ok(Err("a pull request".to_owned()));
         }
         Ok(issue) => issue,
-        Err(error) if gone(error.kind) => return Ok(Err("it can't be read".to_owned())),
+        Err(error) if is_gone(error.kind) => return Ok(Err("it can't be read".to_owned())),
         Err(error) => return Err(format!("cannot read {other}: {error}")),
     };
     let comments = forge

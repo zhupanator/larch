@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round, WHOLE},
+    child_panel::{Calls, Round, whole},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -48,7 +48,7 @@ use larch_core::{
         rounds::Next,
         searching::{collect, staged},
         sorting::{Material as SortMaterial, PART_TOKENS},
-        subject::{Assignment, Commit, Digest, Party, Place, Revision},
+        subject::{Commit, Digest, Party, Place, Revision},
     },
 };
 use std::{collections::BTreeMap, fs};
@@ -223,7 +223,7 @@ impl Round<'_> {
 
     fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
         let ends = self.search(inputs, hands)?;
-        let lines = ended(&self.finders, &ends);
+        let lines = ended(&self.finders(inputs)?, &ends);
         let found = match together(ends) {
             Ok(found) => found,
             // The line of its reviewer has the reason.
@@ -771,10 +771,6 @@ impl Round<'_> {
         let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
         Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))
     }
-}
-
-fn whole() -> Result<Assignment, String> {
-    Assignment::new(WHOLE)
 }
 
 fn next_step(held: &Held<'_>) -> Result<Step, String> {

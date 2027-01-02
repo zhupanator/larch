@@ -26,15 +26,17 @@ use crate::review_engine_commands::{
     keeping::{INPUTS, REVIEWS},
     searching::rule_files,
 };
-use larch_adapters::{GixRepository, remove_file_if_present};
+use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
 use larch_core::{
-    Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
+    GitPath, Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
         forge::{ChangeRequest, ChangeState, RunForge},
-        staging::{issue_text, listed_paths},
+        lasting_changes::listed,
+        staging::{issue_text, listed_lines},
         table::project_of,
     },
     review_engine::{
+        division::{Division, File, warning},
         fixed::{Fixed, FixedChange, FixedText, Opened},
         material::{Origin, PrChange},
         rounds::ROUNDS,
@@ -147,6 +149,31 @@ impl Inputs {
             read(texts.clone(), &self.fixed.texts)?,
             read(texts.join(RULES), &self.fixed.rules)?,
         ])
+    }
+
+    /// What the author is told once, when the inputs are fixed: that the change is large,
+    /// and what of its list of lasting changes larch looked at.
+    ///
+    /// # Errors
+    /// As [`Self::texts`].
+    pub fn author_lines(&self) -> Result<Vec<String>, String> {
+        let warns = warning(self.fixed.division.lines);
+        let mut lines: Vec<String> = warns
+            .map(|why| format!("large {why}"))
+            .into_iter()
+            .collect();
+        let (mut tests, mut records) = (0, 0);
+        for (name, text) in &self.texts()?[0] {
+            if name.starts_with("pr-") {
+                let list = listed(text)?;
+                tests += list.tests.len();
+                records += list.records;
+            }
+        }
+        lines.push(format!(
+            "lasting changes: {tests} tests named, which are there, and {records} records. Nobody checked whether the list is complete"
+        ));
+        Ok(lines)
     }
 
     /// Record `fixed` in place of what is there.
@@ -596,7 +623,7 @@ pub async fn fix(
     let revisions = known.map_or(Ok(here), |known| as_reviewed(&all, known, &commits))?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);
-    let (mut changes, mut touched) = (Vec::new(), Vec::new());
+    let (mut changes, mut touched, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
     for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
         let (base, head) = (revision.base.as_str(), revision.head.as_str());
         let diff = copy.diff(base, head, &[], false).await?;
@@ -605,13 +632,17 @@ pub async fn fix(
         let text = description(&own.title, &own.description);
         texts.push((format!("pr-{number}.md"), text));
         let listed = copy.diff(base, head, &[], true).await?;
-        let paths = listed_paths(&listed)?;
-        let paths = paths.iter();
-        touched.push(
-            paths
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .collect(),
-        );
+        let mut paths = BTreeSet::new();
+        for (path, lines) in listed_lines(&listed)? {
+            let path = String::from_utf8_lossy(path).into_owned();
+            let file = File {
+                change: number,
+                path: path.clone(),
+            };
+            sizes.push((file, lines));
+            paths.insert(path);
+        }
+        touched.push(paths);
         changes.push(FixedChange {
             project: own.project.clone(),
             source: own.source.clone(),
@@ -622,6 +653,14 @@ pub async fn fix(
             description: FixedChange::described(&own.title, &own.description),
         });
     }
+    if known.is_none() {
+        has_named_tests(&copy, &all, &changes)?;
+    }
+    let projects = (changes.iter().map(|it| it.project.as_str()))
+        .chain(project_of(issue))
+        .collect();
+    let every = touched.iter().flatten().cloned().collect();
+    context::neighbours(forge, run, &args.step, (&projects, &every), &mut texts).await?;
     let rules = (accepted(&changes).iter().zip(&touched))
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;
@@ -636,6 +675,7 @@ pub async fn fix(
         changes: known.map_or(changes, |it| it.changes.clone()),
         texts: kept_texts,
         rules: kept(&texts_dir.join(RULES), &named(rules))?,
+        division: known.map_or_else(|| Division::of(sizes), |it| it.division.clone()),
     };
     save(&dir, INPUTS, &fixed)?;
     remove_file_if_present(&dir.join(AGAIN))?;
@@ -644,6 +684,50 @@ pub async fn fix(
         commits,
         fixed,
     })
+}
+
+/// Look for each test that the descriptions of `all` name for a failure between two lasting
+/// changes, in the files that one of `changes` leaves.
+///
+/// # Errors
+/// One that isn't there, and a commit that can't be read.
+fn has_named_tests(
+    copy: &ReviewClone<'_>,
+    all: &[Own],
+    changes: &[FixedChange],
+) -> Result<(), String> {
+    let mut named = Vec::new();
+    for own in all {
+        named.extend(listed(&own.description)?.tests);
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    let repository = copy.repository()?;
+    let failed = |error: &dyn std::fmt::Display| format!("cannot look for a named test: {error}");
+    for test in named {
+        let mut is_there = false;
+        for change in changes {
+            let head = GitRevision::new(change.revision.head.as_str());
+            let head = repository.resolve_revision(&head);
+            let files = repository.files_of(&head.map_err(|error| failed(&error))?);
+            let files = files.map_err(|error| failed(&error))?;
+            let path = GitPath::new(test.path.as_bytes());
+            if !matches!(files.kind(&path), Ok(Some(EntryKind::File))) {
+                continue;
+            }
+            let text = files.blob(&path).map_err(|error| failed(&error))?;
+            let text = text.unwrap_or_default();
+            is_there |= test.is_in(&String::from_utf8_lossy(&text));
+        }
+        if !is_there {
+            return Err(format!(
+                "the list of lasting changes names the test `{}` in `{}`, and it isn't there: name one that is, or write it",
+                test.name, test.path
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A PR's title and description as its reviewers read them.

@@ -3,9 +3,11 @@
 //! Faults refuse the draft; warnings accept it but ask the driver to read the
 //! issue and split the step, or say why it holds.
 
+use super::lift::note_parts;
 use super::protocol;
 use super::scheduler::paced_project;
 use super::table::{StateTable, StepKind, StepState, project_of};
+use crate::review_engine::division::warning;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether the plan text declares no skill steps: a `Skill steps: none` line,
@@ -109,6 +111,11 @@ pub fn check(
                 "step `{name}`: the note names {other} of another repo"
             ));
         }
+        if protocol::names_reviewers(protocol)
+            && let Some(why) = planned_lines(&step.note).and_then(warning)
+        {
+            check.warnings.push(format!("step `{name}`: {why}"));
+        }
         let named_repos = repos
             .iter()
             .filter(|repo| {
@@ -124,6 +131,13 @@ pub fn check(
         }
     }
     check
+}
+
+/// The changed lines that a note's `size:` names, the largest number of its words.
+fn planned_lines(note: &str) -> Option<usize> {
+    let size = note_parts(note).find_map(|part| part.strip_prefix("size:"))?;
+    let words = size.split(|c: char| !c.is_ascii_digit() && c != ',');
+    (words.filter_map(|word| word.replace(',', "").parse().ok())).max()
 }
 
 fn mentions(note: &str, repo: &str) -> bool {
@@ -551,6 +565,29 @@ mod tests {
         assert_eq!(verdict.faults.len(), 0);
         assert_eq!(verdict.warnings.len(), 3, "{verdict:?}");
         assert_eq!(references_in("see o/r#9, g/p!3."), ["o/r#9", "g/p!3"]);
+    }
+
+    /// A step that is planned large is warned of, and refused by nobody.
+    #[test]
+    fn a_large_step_warns() {
+        let verdict = |note: &str, protocol| {
+            let mut table = StateTable::new(vec![step("1", StepKind::Issue, "o/r#1")]);
+            table.steps[0].note = note.to_owned();
+            let verdict = check(&table, &BTreeSet::new(), false, false, protocol);
+            assert_eq!(verdict.faults, Vec::<String>::new());
+            verdict.warnings
+        };
+        for small in ["", "size: 1,499 changed lines", "since 2000; size: 400"] {
+            assert_eq!(verdict(small, 3), Vec::<String>::new(), "{small}");
+        }
+        for large in ["size: 1,500 changed lines", "first; size: 900 to 1800"] {
+            let warnings = verdict(large, 3);
+            assert!(
+                warnings[0].contains("changed lines: from 1500"),
+                "{warnings:?}"
+            );
+            assert_eq!(verdict(large, 2), Vec::<String>::new());
+        }
     }
 
     fn cap(project: &str, n: usize) -> ParallelLine {

@@ -66,6 +66,7 @@ pub mod decision;
 pub mod discussion;
 #[cfg(test)]
 mod discussion_tests;
+pub mod division;
 pub mod evidence;
 #[cfg(test)]
 mod evidence_tests;

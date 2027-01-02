@@ -63,8 +63,9 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        division::WHOLE,
         figures::figures,
-        panel::{Level, Panel, Reviewer, SetupProbe},
+        panel::{Level, Panel, Reviewer, Right, SetupProbe},
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -91,7 +92,6 @@ const BUDGET_SECONDS: u32 = 24 * 3600;
 const POSTS: u32 = 3;
 const POST_SECONDS: u64 = 5;
 
-pub(super) const WHOLE: &str = "whole";
 /// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
 const WHOLE_REVIEW: &str = "review.json";
 
@@ -112,7 +112,6 @@ pub(super) struct Round<'a> {
     /// The first round.
     pub place: Place,
     pub panel: Panel,
-    pub finders: Vec<(Party, Assignment)>,
 }
 
 /// Where one look left the review.
@@ -252,7 +251,7 @@ pub fn look(
     }
     if begun && child.rounds().len() == 1 {
         said = ended(
-            &round.finders,
+            &round.finders(&inputs)?,
             &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
         );
     }
@@ -345,10 +344,6 @@ pub(in super::super) async fn restored(
 impl<'a> Round<'a> {
     pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
-        let whole = Assignment::new(WHOLE)?;
-        let finders = (panel.finders(Level::Child))
-            .map(|one| Ok((Party::new(one.role.id)?, whole.clone())))
-            .collect::<Result<_, String>>()?;
         Ok(Self {
             run,
             step,
@@ -361,8 +356,23 @@ impl<'a> Round<'a> {
                 round: 1,
             },
             panel,
-            finders,
         })
+    }
+
+    /// The searches of the first round: the reviewer that checks later makes one for each
+    /// part of the change, and every other finder one of the whole.
+    pub(super) fn finders(&self, inputs: &Inputs) -> Result<Vec<(Party, Assignment)>, String> {
+        let mut all = Vec::new();
+        for one in self.panel.finders(Level::Child) {
+            let finder = Party::new(one.role.id)?;
+            let assignments = if one.role.may(Right::Check) {
+                inputs.fixed.division.assignments()?
+            } else {
+                vec![whole()?]
+            };
+            all.extend(assignments.into_iter().map(|it| (finder.clone(), it)));
+        }
+        Ok(all)
     }
 
     /// The review in words, for the operator.
@@ -411,11 +421,13 @@ impl<'a> Round<'a> {
     /// The reviewers by id, each with what it runs on, then the stand-ins.
     fn panel_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        for (finder, _) in &self.finders {
-            if let Ok(one) = self.panel.reviewer(finder) {
-                lines.push(format!("panel {finder} {}", one.setup));
-            }
-            if let Some(other) = self.panel.substitute(finder) {
+        for one in self.panel.finders(Level::Child) {
+            let finder = one.role.id;
+            lines.push(format!("panel {finder} {}", one.setup));
+            if let Some(other) = Party::new(finder)
+                .ok()
+                .and_then(|it| self.panel.substitute(&it))
+            {
                 lines.push(format!(
                     "stand-in {} for {finder} {}",
                     other.role.id, other.setup
@@ -479,7 +491,8 @@ impl<'a> Round<'a> {
                 }
                 None => {
                     let fixed = fix(forge, self.run, args, &self.place, None).await?;
-                    return Ok((fixed, Vec::new(), true));
+                    let told = fixed.author_lines()?;
+                    return Ok((fixed, told, true));
                 }
             };
             let now = opened(forge, self.run, args, &inputs.fixed.prs()).await?;
@@ -495,7 +508,7 @@ impl<'a> Round<'a> {
             };
             if joined != inputs.fixed {
                 // Cut off here, the next call does all of it again.
-                for (finder, assignment) in &self.finders {
+                for (finder, assignment) in &self.finders(&inputs)? {
                     self.read_anew(finder, assignment, &joined.revisions())?;
                 }
                 inputs.replace(joined)?;
@@ -722,13 +735,17 @@ impl<'a> Round<'a> {
         };
         let mut lost = Vec::new();
         for name in &args.spent {
-            let one = (open.iter().find(|it| it.call.reviewer.as_str() == name))
-                .ok_or_else(|| format!("no call of {name} is uncertain"))?;
-            let cli = self.panel.reviewer(&one.call.reviewer)?.setup.cli;
-            if let Some(places) = Places::of(&self.place.subject, cli)? {
-                places.forget(&one.call.to_string())?;
+            let mut own = (open.iter().filter(|it| it.call.reviewer.as_str() == name)).peekable();
+            if own.peek().is_none() {
+                return Err(format!("no call of {name} is uncertain"));
             }
-            lost.push(one.clone());
+            for one in own {
+                let cli = self.panel.reviewer(&one.call.reviewer)?.setup.cli;
+                if let Some(places) = Places::of(&self.place.subject, cli)? {
+                    places.forget(&one.call.to_string())?;
+                }
+                lost.push(one.clone());
+            }
         }
         Ok(lost)
     }
@@ -745,13 +762,14 @@ impl<'a> Round<'a> {
         let keeper = self.keeper(&root);
         // Without a stand-in the round goes on without a reviewer that was out.
         let given_up = |one: &Reviewer| {
-            let own = (self.finders.iter()).find(|(finder, _)| finder.as_str() == one.role.id);
-            let (finder, assignment) = own?;
-            if self.panel.substitute(finder).is_some() {
+            let finder = Party::new(one.role.id).ok().filter(|_| one.role.finds())?;
+            if self.panel.substitute(&finder).is_some() {
                 return None;
             }
-            let dir = keeper.conversation(finder, assignment);
-            missed(&dir, &first_call(&self.place, finder, assignment)).transpose()
+            // Only the one with a stand-in has parts.
+            let whole = whole().ok()?;
+            let dir = keeper.conversation(&finder, &whole);
+            missed(&dir, &first_call(&self.place, &finder, &whole)).transpose()
         };
         let anyone = |one: &Reviewer| {
             given_up(one).map_or_else(
@@ -778,7 +796,10 @@ impl<'a> Round<'a> {
         let scope = self.scope(FILES)?;
         let revisions = inputs.fixed.revisions();
         let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
-        let demands = demands.flatten();
+        // Of several searches none is the one that confirms: it is asked for that alone.
+        let demands = demands
+            .flatten()
+            .filter(|_| inputs.fixed.division.parts.is_empty());
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;
@@ -789,7 +810,8 @@ impl<'a> Round<'a> {
                 demands: demands.as_ref(),
                 keeper: &self.keeper(&root),
                 place: &self.place,
-                finders: &self.finders,
+                finders: &self.finders(inputs)?,
+                division: Some(&inputs.fixed.division),
                 material: &Material {
                     scope: &scope,
                     files: &files,
@@ -968,6 +990,11 @@ impl<'a> Round<'a> {
 
 /// What a reviewer is told of the texts beside its brief.
 const FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
+
+/// The assignment of whoever reads the whole change.
+pub(super) fn whole() -> Result<Assignment, String> {
+    Assignment::new(WHOLE)
+}
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {

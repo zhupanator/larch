@@ -239,6 +239,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             changes: claims.revisions.iter().map(change).collect(),
             texts: Vec::new(),
             rules: Vec::new(),
+            division: larch_core::review_engine::division::Division::default(),
         };
         let dir = world.run.step_dir(step).expect("dir");
         save(&folder(&dir, 1), "inputs.json", &fixed).expect("inputs");

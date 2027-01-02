@@ -125,6 +125,7 @@ pub mod installation;
 pub mod installation_move;
 pub mod landed;
 pub mod landing;
+pub mod lasting_changes;
 pub mod ledger;
 pub mod lift;
 pub mod lift_carry;

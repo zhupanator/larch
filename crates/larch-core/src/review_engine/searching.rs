@@ -435,7 +435,7 @@ fn is_nothing(name: &str) -> bool {
 }
 
 /// Words by which an entry of a list of files says by themselves that one wasn't read.
-const FAILED: [&str; 10] = [
+const FAILED: [&str; 8] = [
     "unable",
     "failed",
     "unavailable",
@@ -443,8 +443,6 @@ const FAILED: [&str; 10] = [
     "inaccessible",
     "missing",
     "denied",
-    "error",
-    "skipped",
     "unread",
 ];
 /// Words by which one says it behind a `not`, `can't` or `no`.
@@ -459,6 +457,18 @@ const UNDONE: [&str; 9] = [
     "accessible",
     "such",
 ];
+/// Words by which an entry says that it is about a part of what was read, or about the rest.
+const PARTLY: [&str; 9] = [
+    "whole",
+    "wholly",
+    "completely",
+    "fully",
+    "full",
+    "entirely",
+    "every",
+    "rest",
+    "other",
+];
 /// What has to be there for any search.
 const NEEDED: [&str; 4] = ["checkout", "clone", "repository", "worktree"];
 
@@ -466,6 +476,9 @@ const NEEDED: [&str; 4] = ["checkout", "clone", "repository", "worktree"];
 fn is_failure(words: &[String]) -> bool {
     let is_no =
         |it: &String| ["not", "no", "never", "cannot"].contains(&&**it) || it.ends_with("n't");
+    if words.iter().any(|it| PARTLY.contains(&&**it)) {
+        return false;
+    }
     let denied = words.iter().skip_while(|it| !is_no(it));
     words.iter().any(|it| FAILED.contains(&&**it))
         || denied.skip(1).any(|it| UNDONE.contains(&&**it))

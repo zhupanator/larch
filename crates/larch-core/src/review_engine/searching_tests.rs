@@ -341,6 +341,9 @@ mod review_engine_searching_tests {
             "src/a.rs (lines 1-90), src/b.rs could not be opened",
             "src/not found/a.rs, src/b.rs",
             "src/a.rs (not needed whole)",
+            "src/a.rs (not read whole)",
+            "src/a.rs (error handling)",
+            "src/a.rs, src/b.rs, the rest of the repository was not read",
             "Makefile (deleted)",
             "src/a.rs, CI logs unavailable, used no network",
         ] {

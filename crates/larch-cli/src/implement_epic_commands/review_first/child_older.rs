@@ -49,6 +49,10 @@ const OLDER: &str = "older.md";
 /// loop has whole, and it didn't come back. What is lost by that, where there was one.
 const SOUGHT: &str = "older-sought";
 
+/// What is in [`SOUGHT`] where the operator said that the PR was deleted. It is so for
+/// every later run too.
+const DELETED: &str = "its pull request was deleted";
+
 /// In the step's directory: the review as its PRs brought it back.
 const BROUGHT: &str = "older-review";
 
@@ -79,13 +83,25 @@ fn whole(run: &Run, step: &str, named: &Named) -> Result<Option<PathBuf>, String
     Ok(None)
 }
 
+/// What [`SOUGHT`] says for this run: its own, or that of an earlier one which still holds.
+fn sought(run: &Run, step: &str) -> Result<Option<String>, String> {
+    let own = run.dir.join("steps").join(step);
+    for dir in dirs(run, step)?.iter().rev() {
+        // What else is lost may be there for a later run.
+        let why = read_optional_text(&dir.join(SOUGHT))?;
+        if let Some(why) = why.filter(|it| it.is_empty() || it == DELETED || *dir == own) {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
 /// Why the review of `step` can't be had here, if [`seek`] found that there is one.
 ///
 /// # Errors
 /// It can't be read.
 pub fn elsewhere(run: &Run, step: &str) -> Result<Option<String>, String> {
-    let why = read_optional_text(&run.dir.join("steps").join(step).join(SOUGHT))?;
-    Ok(why.filter(|it| !it.is_empty()))
+    Ok(sought(run, step)?.filter(|it| !it.is_empty()))
 }
 
 /// Whether `step` has a PR, no run of the loop has its whole review, and this run hasn't
@@ -95,14 +111,7 @@ pub fn elsewhere(run: &Run, step: &str) -> Result<Option<String>, String> {
 /// # Errors
 /// A record that can't be read.
 pub fn is_missing(run: &Run, step: &str) -> Result<bool, String> {
-    let own = run.dir.join("steps").join(step);
-    for dir in dirs(run, step)? {
-        // What is lost may be there for a later run.
-        if read_optional_text(&dir.join(SOUGHT))?.is_some_and(|it| it.is_empty() || dir == own) {
-            return Ok(false);
-        }
-    }
-    is_lost(run, step)
+    Ok(sought(run, step)?.is_none() && is_lost(run, step)?)
 }
 
 /// [`is_missing`], whether the PR was asked or not.
@@ -119,11 +128,23 @@ fn is_lost(run: &Run, step: &str) -> Result<bool, String> {
     })
 }
 
-/// Bring the review of `step` back from its PR where it [`is_missing`].
+/// Bring the review of `step` back from its PR where it [`is_missing`]. Of the PRs `gone`
+/// the operator says that they were deleted.
 ///
 /// # Errors
-/// The forge can't be read, or a file can't be read or written: it is missing still.
-pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), String> {
+/// The forge can't be read, or a file can't be read or written: it is missing still. And one
+/// of `gone` that isn't the step's.
+pub async fn seek(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    gone: &[String],
+) -> Result<(), String> {
+    let of_step = run.table()?;
+    let of_step = &named_step(&of_step, step)?.mr;
+    if let Some(other) = gone.iter().find(|it| !of_step.contains(it)) {
+        return Err(format!("{other} is no PR of {step}"));
+    }
     if !is_missing(run, step)? {
         return Ok(());
     }
@@ -131,23 +152,37 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
     let row = named_step(&table, step)?;
     let has_ended = remainder_record::of(row).is_some();
     let dir = run.step_dir(step)?.join(BROUGHT);
-    let (mut why, mut unread) = ("", None);
+    let (mut why, mut unread, mut deleted) = ("", None, false);
     for pr in &row.mr {
         match child_panel::brought_into(&dir, forge, (run, step), pr).await {
             Ok(Ok(_)) if !is_lost(run, step)? => return Ok(()),
             Ok(Ok(_)) => {}
             Ok(Err(_)) => why = "it is only on the machine that ran the review",
-            // A review that didn't end owes no filing, so a PR that is gone holds nothing.
-            Err(_)
-                if !has_ended
-                    && let Err(gone) = forge.read_change(pr).await
-                    && gone.kind == FailureKind::NotFound => {}
-            Err(error) => unread = Some(format!("{pr}: {error}")),
+            Err(error) => {
+                let now = forge.read_change(pr).await;
+                let is_there = now.map_or_else(|it| it.kind != FailureKind::NotFound, |_| true);
+                unread = match (is_there, has_ended) {
+                    // A review that didn't end owes no filing, so a PR that is gone holds
+                    // nothing.
+                    (false, false) => continue,
+                    (false, true) if gone.contains(pr) => {
+                        deleted = true;
+                        continue;
+                    }
+                    (false, true) => Some(format!(
+                        "{pr}: {error}. Ask the operator whether it was deleted. Only if it was, add `--gone {pr}` to `file-older --step {step}`: the epic then ends without the older defects that its review found"
+                    )),
+                    (true, _) => Some(format!("{pr}: {error}")),
+                };
+            }
         }
     }
     // It may be there. Nobody can tell a deleted PR from one that this account can't read.
     if let Some(error) = unread {
         return Err(error);
+    }
+    if why.is_empty() && deleted {
+        why = DELETED;
     }
     if why.is_empty() && has_ended {
         why = "it is whole neither here nor on its PR";

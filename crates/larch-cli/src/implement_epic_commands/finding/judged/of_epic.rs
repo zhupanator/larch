@@ -172,7 +172,9 @@ pub fn file_older(args: &OlderArgs) -> Verb {
     let looked = looked.transpose()?.unwrap_or_default();
     // No name of a step begins so.
     if let Some(step) = (args.step.as_ref()).filter(|it| !it.starts_with('@')) {
-        with_forge(&run.epic(), async |forge, _| seek(forge, &run, step).await)?;
+        with_forge(&run.epic(), async |forge, _| {
+            seek(forge, &run, step, &args.gone).await
+        })?;
         return filed(&run, step, &looked).map(Outcome::ok);
     }
     if args.step.is_none() && !looked.is_empty() {
@@ -212,7 +214,7 @@ pub fn file_older(args: &OlderArgs) -> Verb {
         if args.step.is_none() {
             for step in done(&run)? {
                 // The session's agent has it made again. The other steps don't wait.
-                if let Err(why) = seek(forge, &run, &step).await {
+                if let Err(why) = seek(forge, &run, &step, &[]).await {
                     unsought(&run.step_dir(&step)?, &why)?;
                     lines.push(format!("{step} failed {why}"));
                 }

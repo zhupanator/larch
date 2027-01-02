@@ -747,6 +747,18 @@ fn frozen(asked: &Asked<'_>) -> Result<Plan, String> {
     for ask in asks(&now, 0) {
         let (conversation, _) = calls(asked, &ask)?;
         if conversation.join(CONVERSATION).exists() {
+            // The machine that asked them kept beside the plan what they read. Without it
+            // that is made again, and the epic or an issue can say something else by now.
+            let is_lost = !dir.join(MATERIAL).is_file();
+            if let Some(here) = here.filter(|_| is_lost) {
+                let same = Plan {
+                    material: here.material.clone(),
+                    ..now.clone()
+                };
+                if same == here {
+                    return Ok(here);
+                }
+            }
             return Err(format!(
                 "{}: the settling was begun with other claims, another brief or material",
                 dir.join(PLAN).display()

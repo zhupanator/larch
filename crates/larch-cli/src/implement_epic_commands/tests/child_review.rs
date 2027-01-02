@@ -192,7 +192,7 @@ pub mod child_review_tests {
             Self::on(kind).opened(TEXT)
         }
 
-        fn opened(self, text: &str) -> (Self, String) {
+        pub fn opened(self, text: &str) -> (Self, String) {
             let child = self;
             let pr = child.open(text);
             child.served();
@@ -252,7 +252,7 @@ pub mod child_review_tests {
         }
 
         /// Both hold that the finding is to be repaired: the request for that.
-        fn settled(&self, first: &Request) -> Request {
+        pub fn settled(&self, first: &Request) -> Request {
             let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
             self.holds(first, &item, &item)
         }

@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round, WHOLE},
+    child_panel::{Calls, Round},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -226,7 +226,7 @@ impl Round<'_> {
 
     fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
         let ends = self.search(inputs, hands)?;
-        let lines = ended(&self.finders, &ends);
+        let lines = ended(&self.finders(inputs)?, &ends);
         let found = match together(ends) {
             Ok(found) => found,
             // The line of its reviewer has the reason.
@@ -399,7 +399,7 @@ impl Round<'_> {
             place: self.at(round),
             reviewer: self.frontier(Right::Check)?,
             stands_for: None,
-            assignment: whole()?,
+            assignment: Assignment::whole(),
             duty,
             part: 1,
             attempt: 1,
@@ -605,7 +605,7 @@ impl Round<'_> {
         review: &[(String, String)],
         hands: &Hands<'_>,
     ) -> Went {
-        let assignment = whole()?;
+        let assignment = Assignment::whole();
         let root = self.root();
         let conversation = self.keeper(&root).conversation(role, &assignment);
         let own = (hands.runs_on)(self.panel.reviewer(role)?);
@@ -793,10 +793,6 @@ fn keep_material(dir: &Path, material: &SortMaterial<'_>, plan: &Plan) -> Result
         return Ok(());
     }
     keep(dir, MATERIAL, all.as_bytes())
-}
-
-fn whole() -> Result<Assignment, String> {
-    Assignment::new(WHOLE)
 }
 
 fn next_step(held: &Held<'_>) -> Result<Step, String> {

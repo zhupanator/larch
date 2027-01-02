@@ -580,6 +580,16 @@ pub fn shortstat(numstat: &[u8]) -> String {
 /// # Errors
 /// Refuses a listing that is cut short or holds a row of another form.
 pub fn listed_paths(numstat: &[u8]) -> Result<Vec<&[u8]>, String> {
+    let listed = listed_lines(numstat)?;
+    Ok(listed.into_iter().map(|(path, _)| path).collect())
+}
+
+/// [`listed_paths`], each with the lines that are added and removed there: none in a
+/// binary file, and a rename's with its new path.
+///
+/// # Errors
+/// As [`listed_paths`], and a count that is no number.
+pub fn listed_lines(numstat: &[u8]) -> Result<Vec<(&[u8], usize)>, String> {
     let cut = || "git's list of changed files is incomplete".to_owned();
     let Some(rows) = numstat.strip_suffix(b"\0") else {
         return if numstat.is_empty() {
@@ -588,27 +598,29 @@ pub fn listed_paths(numstat: &[u8]) -> Result<Vec<&[u8]>, String> {
             Err(cut())
         };
     };
+    let count = |cell: &[u8]| match cell {
+        b"-" => Ok(0),
+        cell => (str::from_utf8(cell).ok())
+            .and_then(|it| it.parse::<usize>().ok())
+            .ok_or_else(cut),
+    };
     let mut tokens = rows.split(|byte| *byte == 0);
-    let mut paths = Vec::new();
+    let mut files = Vec::new();
     while let Some(row) = tokens.next() {
-        let path = row
-            .splitn(3, |byte| *byte == b'\t')
-            .nth(2)
-            .ok_or_else(cut)?;
+        let mut cells = row.splitn(3, |byte| *byte == b'\t');
+        let (added, removed) = (cells.next(), cells.next());
+        let path = cells.next().ok_or_else(cut)?;
+        let lines = count(added.unwrap_or_default())? + count(removed.unwrap_or_default())?;
         if path.is_empty() {
-            for _ in 0..2 {
-                paths.push(
-                    tokens
-                        .next()
-                        .filter(|path| !path.is_empty())
-                        .ok_or_else(cut)?,
-                );
+            for lines in [0, lines] {
+                let path = tokens.next().filter(|path| !path.is_empty());
+                files.push((path.ok_or_else(cut)?, lines));
             }
         } else {
-            paths.push(path);
+            files.push((path, lines));
         }
     }
-    Ok(paths)
+    Ok(files)
 }
 
 /// Whether writing one of the two paths meets the other: the same path, or
@@ -968,7 +980,19 @@ mod tests {
         assert_eq!(listed_paths(b""), Ok(Vec::new()));
         let listed = listed_paths(b"1\t0\ta\tb\n\"\xff\x000\t0\t\0old\0new\0").expect("whole");
         assert_eq!(listed, [&b"a\tb\n\"\xff"[..], b"old", b"new"]);
-        for cut in [&b"1\t0\ta"[..], b"1\t0\0", b"0\t0\t\0old\0", b"\0"] {
+        // A rename's lines are its new path's, and a binary file has none.
+        let lines = listed_lines(b"3\t4\ta\0-\t-\tb.png\x002\t1\t\0old\0new\0");
+        assert_eq!(
+            lines.expect("whole"),
+            [(&b"a"[..], 7), (b"b.png", 0), (b"old", 0), (b"new", 3)]
+        );
+        for cut in [
+            &b"1\t0\ta"[..],
+            b"1\t0\0",
+            b"0\t0\t\0old\0",
+            b"\0",
+            b"x\t0\ta\0",
+        ] {
             assert!(listed_paths(cut).is_err(), "{cut:?}");
         }
         for (one, other, collide) in [

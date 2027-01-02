@@ -737,7 +737,6 @@ mod grand_resolution_tests {
         }
     }
 
-    /// Freeze cycle 1 of an epic of two projects in `folder`, with its map.
     /// Keep `snapshot` and its map in the folder `cycle`, whose texts are its `own`.
     fn write_cycle(cycle: &Path, snapshot: &Snapshot, own: impl Fn(&str) -> String) {
         let text = write(snapshot).expect("text");
@@ -755,6 +754,7 @@ mod grand_resolution_tests {
         fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
     }
 
+    /// Freeze cycle 1 of an epic of two projects in `folder`, with its map.
     fn freeze(folder: &Path, n: &Names) -> Snapshot {
         let (snapshot, _) = frozen(folder);
         let own = |text: &str| {

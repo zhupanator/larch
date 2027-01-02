@@ -352,6 +352,8 @@ impl Operation {
             "\n## Why it is left\n\nEvery choice was judged, in this order. Leaving it does less harm than what else can still be done.\n\n"
         );
         // They are in words for the whole epic, and nothing tells of which project.
+        let mut read = of.harm.open.iter().chain(&self.targets);
+        let alone = alone && !read.any(Open::is_untold);
         let fits = |it: &str| alone && !of.has_private() && !is_private(it, []);
         for (short, whole) in of.lines() {
             let told = if fits(&whole) { whole } else { short };
@@ -584,7 +586,8 @@ impl Owing {
                 done: told.done,
                 why: told.why.clone(),
                 private: !told.done && (self.is_kept() || is_exposed || is_named()),
-                untold: one.unworded || audience.has_others(),
+                // Its checkers read the words of the checks before.
+                untold: one.unworded || audience.has_others() || one.is_untold(),
             });
         }
         let mut harms: Vec<(Vec<Open>, bool)> = Vec::new();

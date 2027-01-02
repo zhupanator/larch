@@ -226,6 +226,12 @@ impl Open {
         !same.any(|it| it.finding.private || !self.finding.private)
     }
 
+    /// Whether no post has what some check said of it.
+    pub(crate) fn is_untold(&self) -> bool {
+        let told = self.finding.told.as_ref();
+        told.is_some_and(|it| it.fell_short.iter().any(|one| one.untold))
+    }
+
     fn write(&self, body: &mut String) {
         let name = self.finding.known_as();
         let grade = severity(self.finding.severity);
@@ -250,7 +256,7 @@ impl Open {
         if !told.fell_short.is_empty() {
             let _ = writeln!(body, "{}", said(&told.fell_short));
         }
-        if told.fell_short.iter().any(|it| it.untold) {
+        if self.is_untold() {
             body.push_str("Not everyone in the project can read what a check was given. So put nothing of its words into a text for a project.\n\n");
         }
     }

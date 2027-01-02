@@ -427,6 +427,10 @@ new: 1";
             ("so\n## 7b-1. done: a\nnew: 0", "text before"),
             ("unread: answers.md, it is empty", "you could not read"),
             (
+                "## 7b-1. done: a\nunread: src/a.rs, it is cut\n## 7b-2. done: b\nnew: 0",
+                "you could not read",
+            ),
+            (
                 "## 7b-1. done: a\n## 7b-2. done: b\n## new 1. x\nat: a:1\ntext\nRepair: y\nnew: 1",
                 "new claim 1 has no `Assumption:` line",
             ),

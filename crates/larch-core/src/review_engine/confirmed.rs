@@ -4,6 +4,7 @@
 //! check that larch can't judge shows that it passed. Without it neither counts.
 
 use super::{
+    asking::was_read,
     call::{CallId, Duty},
     checked::{about, before_headings, push},
     conversation::Launch,
@@ -407,15 +408,11 @@ impl Demands {
     /// The first fault, in words that can be told to the reviewer.
     pub fn read_answer(&self, call: &CallId, answer: &str) -> Result<Confirmed, Fault> {
         let lines = about(answer, &self.revisions)?;
+        was_read(&lines)?;
         let mut opinions: Vec<Option<Opinion>> = vec![None; self.words.len() + 1];
         let mut last = None;
         let fenced = balanced_fence_line_indices(&lines);
         for (at, line) in lines.iter().enumerate().skip(1) {
-            if line.starts_with("unread:") && last.is_none() {
-                return Err(Fault::new(
-                    "you could not read what you need to judge".to_owned(),
-                ));
-            }
             let heading = line.strip_prefix("## ").filter(|_| !fenced.contains(&at));
             let Some(heading) = heading else {
                 match last.and_then(|at: usize| opinions[at].as_mut()) {

@@ -6,6 +6,7 @@ mod divided_child_tests {
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
         child_review::child_review_tests::{FINDING, ITEM, REPAIR, agreed, repaired, request},
         names,
+        whole_run::panel::LATE,
     };
     use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
     use larch_core::implement_epic::{
@@ -79,21 +80,24 @@ mod divided_child_tests {
                 let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
                 let is_told = brief.contains("names no file of your part");
                 let own = if is_told && corrects { LARGE[1].0 } else { LARGE[0].0 };
+                // That it couldn't be opened is no search of it either.
+                let more = if is_told { "" } else { ", src/two.rs could not be opened" };
                 read.lock().expect("the briefs").push(brief);
-                Some(format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: AGENTS.md, {own}\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>"))
+                Some(format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: AGENTS.md, {own}{more}\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>"))
             });
             let job = child.job();
             let end = if corrects { "empty" } else { "failed " };
             let line = format!("reviewer child-generic part-2-of-2 {end}");
             assert!(has(&job, &line), "{:?}", job.lines);
-            let claims = child.step_dir().join("review-1/claims.json");
-            assert_eq!(claims.exists(), corrects);
+            // With both parts searched the one for what they missed follows.
+            let missed = has(&job, "reviewer child-generic missed empty");
+            assert_eq!(missed, corrects, "{:?}", job.lines);
             let briefs = briefs.lock().expect("the briefs").clone();
             let told = briefs
                 .iter()
                 .filter(|it| it.contains("names no file of your part"));
-            // Without a right answer the stand-in is asked twice as well.
-            assert_eq!(told.count(), if corrects { 1 } else { 2 });
+            // Without a right answer it is asked again, and so is its stand-in.
+            assert_eq!(told.count() == 1, corrects);
         }
     }
 
@@ -221,6 +225,9 @@ mod divided_child_tests {
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         let taken = child.answers(&repair.id, &repaired(ITEM, &head));
         taken.expect("taken");
+        for _ in 0..2 {
+            child.says(LATE, &format!("heads: {head}\n{none}"));
+        }
         child.checked(&head, ITEM);
         agreed(&child.first(), 2);
         let late = child.machine.panel.late_reads();

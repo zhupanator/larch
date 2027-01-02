@@ -305,6 +305,13 @@ mod review_engine_searching_tests {
             "unavailable",
             "I could not open src/a.rs",
             "src/a.rs can\u{2019}t be opened",
+            "src/a.rs: No such file or directory",
+            "src/a.rs (permission denied)",
+            "src/a.rs wasn't opened",
+            "could not open src/a.rs, src/b.rs",
+            "checkout unavailable (sandbox, EPERM)",
+            "rules/AGENTS.md, checkout unavailable",
+            "\n  unread: src/a.rs",
             "src/a.rs (unreadable), src/b.rs can't be opened",
         ] {
             let why = read(
@@ -333,6 +340,9 @@ mod review_engine_searching_tests {
             "the supplied diff, ../since.patch",
             "src/a.rs (lines 1-90), src/b.rs could not be opened",
             "src/not found/a.rs, src/b.rs",
+            "src/a.rs (not needed whole)",
+            "Makefile (deleted)",
+            "src/a.rs, CI logs unavailable, used no network",
         ] {
             let found = read(
                 &generic,

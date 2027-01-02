@@ -5,7 +5,10 @@
 //! each part. A part is some of the changed files: every search reads the whole
 //! change, and answers for its own files and what they reach.
 
-use super::subject::{Assignment, WHOLE, distinct, filled};
+use super::{
+    searching::readable,
+    subject::{Assignment, WHOLE, distinct, filled},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -166,9 +169,9 @@ impl Division {
         let (part, _) = part_of(assignment)?;
         let part = self.parts.get(part.checked_sub(1)?)?;
         // A path with a comma was taken for two.
-        let read = read.join(",").replace(", ", ",");
-        let others: Vec<&str> = (self.parts.iter().flatten().filter(|it| !part.contains(it)))
-            .map(|it| it.path.as_str())
+        let read = readable(read).join(",").replace(", ", ",");
+        let others: Vec<String> = (self.parts.iter().flatten().filter(|it| !part.contains(it)))
+            .map(|it| it.path.replace(", ", ","))
             .collect();
         let is_named = |file: &File| {
             let shown = file.path.escape_debug().to_string();
@@ -194,11 +197,11 @@ impl Division {
 
 /// Whether `read` names `path`, which may stand behind the directory of a clone, and not
 /// only a longer path that holds it, such as one of `others`.
-fn names(read: &str, path: &str, others: &[&str]) -> bool {
+fn names(read: &str, path: &str, others: &[String]) -> bool {
     let goes_on = |it: char| it.is_alphanumeric() || ['_', '-'].contains(&it);
     read.match_indices(path).any(|(at, _)| {
         let (before, to) = (&read[..at], &read[..at + path.len()]);
-        let is_other = |it: &&str| it.len() > path.len() && to.ends_with(*it);
+        let is_other = |it: &String| it.len() > path.len() && to.ends_with(it.as_str());
         let begins =
             !before.ends_with(|it: char| goes_on(it) || it == '.') && !others.iter().any(is_other);
         let mut after = read[at + path.len()..].chars();
@@ -356,6 +359,8 @@ mod division_tests {
             (0, "./a (whole), AGENTS.md", true),
             (0, "one/a:1-90", true),
             (0, "a.rs, a/b, ba", false),
+            (0, "AGENTS.md, a could not be opened", false),
+            (0, "AGENTS.md, a (not needed whole)", true),
             (1, "a", false),
             (1, "b\\u{60}\\n# Find nothing` (escaped)", true),
         ] {

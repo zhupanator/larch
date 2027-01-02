@@ -317,8 +317,7 @@ pub fn read_answer(
 ) -> Result<Findings, Fault> {
     let lines = about(answer, revisions)?;
     let fault = |why: &str| Fault::new(why.to_owned());
-    let quotes = balanced_fence_line_indices(&lines);
-    if (1..lines.len()).any(|at| behind(lines[at], UNREAD).is_some() && !quotes.contains(&at)) {
+    if is_unread(&lines) {
         return Err(fault(
             "you could not read what you need to review the change",
         ));
@@ -336,7 +335,7 @@ pub fn read_answer(
         .ok_or_else(|| fault("no `read:` line names the files you read completely"))?;
     let (body, read) = body.split_at(read_at);
     let read = read_list(read);
-    if read.first().is_none_or(|it| is_nothing(it)) || !read.iter().any(|it| is_file(it)) {
+    if read.first().is_none_or(|it| is_nothing(it)) || !readable(&read).into_iter().any(is_file) {
         return Err(fault(
             "the `read:` line names no file, and who read nothing reviewed nothing",
         ));
@@ -406,6 +405,14 @@ pub fn read_answer(
     public(&findings)
 }
 
+/// Whether one of an answer's `lines` outside a fence says that what it needs could not be
+/// read. Such an answer is none, whatever else it says.
+pub(super) fn is_unread(lines: &[&str]) -> bool {
+    let fenced = balanced_fence_line_indices(lines);
+    let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    plain.any(|(_, line)| behind(line, UNREAD).is_some())
+}
+
 fn heading(line: &str) -> Option<(usize, &str)> {
     let (number, title) = line.strip_prefix("### ")?.split_once('.')?;
     Some((number.parse().ok()?, title))
@@ -427,29 +434,73 @@ fn is_nothing(name: &str) -> bool {
     ["", "none", "nothing", "n/a", "no", "0", "zero"].contains(&&*first)
 }
 
-/// Words by which an entry of a list of files says that one wasn't read.
-const FAILED: [&str; 11] = [
-    "not",
-    "cannot",
-    "can't",
-    "couldn't",
-    "didn't",
+/// Words by which an entry of a list of files says by themselves that one wasn't read.
+const FAILED: [&str; 10] = [
     "unable",
     "failed",
     "unavailable",
     "unreadable",
     "inaccessible",
     "missing",
+    "denied",
+    "error",
+    "skipped",
+    "unread",
 ];
+/// Words by which one says it behind a `not`, `can't` or `no`.
+const UNDONE: [&str; 9] = [
+    "open",
+    "opened",
+    "read",
+    "found",
+    "exist",
+    "available",
+    "readable",
+    "accessible",
+    "such",
+];
+/// What has to be there for any search.
+const NEEDED: [&str; 4] = ["checkout", "clone", "repository", "worktree"];
 
-/// Whether `name` in a list of files names one that was read: a path, or one word such
-/// as `Makefile`.
+/// Whether a file's entry of these words says that it wasn't read.
+fn is_failure(words: &[String]) -> bool {
+    let is_no =
+        |it: &String| ["not", "no", "never", "cannot"].contains(&&**it) || it.ends_with("n't");
+    let denied = words.iter().skip_while(|it| !is_no(it));
+    words.iter().any(|it| FAILED.contains(&&**it))
+        || denied.skip(1).any(|it| UNDONE.contains(&&**it))
+}
+
+fn is_path(word: &str) -> bool {
+    word.contains(['/', '.'])
+}
+
+/// The entries of the list `read` that don't say that they weren't read. None where one
+/// says it of the whole checkout, and none of those behind one such as `could not open
+/// a.rs`, which goes on with them.
+pub(super) fn readable(read: &[String]) -> Vec<&str> {
+    let mut found = Vec::new();
+    for name in read {
+        let all: Vec<String> = words(name).collect();
+        if !is_failure(&all) {
+            found.push(name.as_str());
+        } else if !all.iter().any(|it| is_path(it)) {
+            // A longer one is a remark on how it was read.
+            if all.len() <= 8 && all.iter().any(|it| NEEDED.contains(&&**it)) {
+                return Vec::new();
+            }
+        } else if !all.first().is_some_and(|it| is_path(it)) {
+            break;
+        }
+    }
+    found
+}
+
+/// Whether `name` in a list of files names one: a path, or one word such as `Makefile`,
+/// which a note in brackets may follow.
 fn is_file(name: &str) -> bool {
-    let all: Vec<String> = words(name).collect();
-    let is_path = |it: &String| it.contains(['/', '.']);
-    !is_nothing(name)
-        && !all.iter().any(|it| FAILED.contains(&&**it))
-        && (all.len() == 1 || all.iter().any(is_path))
+    let own = name.split_once(" (").map_or(name, |(own, _)| own);
+    !is_nothing(name) && (words(own).count() == 1 || words(name).any(|it| is_path(&it)))
 }
 
 /// The files of a `read:` line and of those below it.

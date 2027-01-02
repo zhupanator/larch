@@ -647,6 +647,15 @@ mod review_engine_settling_tests {
             let inventory = collect(vec![of(1, "src/a.rs:3"), of(2, "src/b.rs:9")]);
             for (first, is_severe) in [(OLD, true), (IDLE, false)] {
                 let played = play(&inventory, None, Vec::new(), &|ask, _| {
+                    if ask.exchange > 0 {
+                        // Beside the repairs a moderate word alone counts as `leave`.
+                        return Some(if is_first(ask) {
+                            "B001 | repair | severe | stays | src/f001.rs:1 lost it before"
+                                .to_owned()
+                        } else {
+                            format!("B001 | {STILL_LEFT}")
+                        });
+                    }
                     let one = if is_first(ask) { first } else { REPAIR };
                     Some(format!(
                         "B001 | {one}\nB002 | {REPAIR}\nB002 | SAME | B001 | one cause"

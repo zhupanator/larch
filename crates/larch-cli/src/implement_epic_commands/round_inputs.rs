@@ -219,12 +219,18 @@ pub(super) async fn beside(
     (step, dir, files): (&str, &Path, &Files),
     (prs, must_show): (Vec<String>, bool),
 ) -> Result<Vec<String>, String> {
+    let has_in_row = |step: &str, pr: &String| -> Result<bool, String> {
+        Ok((run.table()?.get(step)).is_some_and(|row| row.mr.contains(pr)))
+    };
     let mut own = Vec::new();
     for pr in prs {
         match owner(run, step, &pr)? {
             Owner::Own => {}
-            Owner::Other(_) => continue,
-            Owner::Both(other) => return Err(claimed_by_both(step, &pr, &other)),
+            Owner::Other(other) if has_in_row(&other, &pr)? => continue,
+            // What names `pr` here is a claim of `step`'s against that of a record.
+            Owner::Other(other) | Owner::Both(other) => {
+                return Err(claimed_by_both(step, &pr, &other));
+            }
         }
         if must_show {
             let change = forge.read_change(&pr).await;

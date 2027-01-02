@@ -6,8 +6,12 @@ mod declined_tests {
         session_command::session_command_tests::{Host, KINDS, agreed, red, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, declined::of_owner, looping::record_answer, open_costs,
-        session_requests::requests_of, waitlist::add_row,
+        binding::Pace,
+        declined::{named_and_why, of_owner},
+        looping::record_answer,
+        open_costs,
+        session_requests::requests_of,
+        waitlist::add_row,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -505,25 +509,32 @@ mod declined_tests {
     /// B217: only the same call, declined again, gives its step up.
     #[test]
     fn another_call_of_the_same_tool_is_asked_about_anew() {
-        for (call, other) in [
-            ("git push origin x", "git tag v1"),
-            ("Bash make it", "Bash make that"),
-            ("git push origin HEAD:one", "git push origin HEAD:two"),
-            ("`git add \"a  b\"`", "`git add \"a b\"`"),
-            ("`curl -H \"A: x\" u`", "`curl -H \"A: y\" u`"),
-            ("`git add \"a   (1)\"`", "`git add \"a   (2)\"`"),
+        let call = "git push origin HEAD:one";
+        for (said, counts) in [("git push origin HEAD:two", false), (call, true)] {
+            let (host, name) = asked_again(call);
+            host.started(&name, "id-a", "a own");
+            escalates_call(&host, "a", said);
+            host.next();
+            assert_eq!(is_given_up(&host), counts, "{call}, then {said}");
+            let rows = host.run.waiting().expect("rows");
+            assert!(rows[0].why.contains("`git`"), "{rows:?}");
+            assert!(!public(&host).contains(said));
+        }
+    }
+
+    /// B217: no part of a call is lost, and its reason is none of it.
+    #[test]
+    fn a_declined_call_is_read_whole() {
+        for call in [
+            "git tag v1",
+            "git push origin HEAD:two",
+            "`git add \"a  b\"`",
+            "`git add \"a   (1)\"`",
+            "`curl -H \"A: x\" u`",
+            "`git log -S '`x`: one'`",
         ] {
-            for (said, counts) in [(other, false), (call, true)] {
-                let (host, name) = asked_again(call);
-                host.started(&name, "id-a", "a own");
-                escalates_call(&host, "a", said);
-                host.next();
-                assert_eq!(is_given_up(&host), counts, "{call}, then {said}");
-                let tool = call.trim_matches('`').split(' ').next().expect("a tool");
-                let rows = host.run.waiting().expect("rows");
-                assert!(rows[0].why.contains(&format!("`{tool}`")), "{rows:?}");
-                assert!(!public(&host).contains(said));
-            }
+            let said = format!("{call}: {WHY}");
+            assert_eq!(named_and_why(&said), (call.trim_matches('`'), WHY));
         }
     }
 

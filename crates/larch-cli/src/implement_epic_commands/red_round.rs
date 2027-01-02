@@ -566,15 +566,10 @@ pub(super) async fn red_until(
             now.running.len()
         )];
         let mut shown = now.short(&whole(&file));
-        let parts = now.logged().flat_map(|job| &job.unread);
-        let names: BTreeSet<&String> = (parts.filter_map(|part| part.whole.as_ref()))
-            .filter_map(|it| match it {
-                Whole::File { name, .. } => Some(name),
-                Whole::Lost => None,
-            })
-            .collect();
-        for name in names {
-            shown = shown.replace(&format!(" in {name}"), &format!(" in {}", whole(name)));
+        for part in now.logged().flat_map(|job| &job.unread) {
+            if let Some(Whole::File { name, kept }) = &part.whole {
+                shown = shown.replace(&kept.pointer(name), &kept.pointer(&whole(name)));
+            }
         }
         lines.extend(shown.lines().map(str::to_owned));
         lines.extend(gone(dir, &now));

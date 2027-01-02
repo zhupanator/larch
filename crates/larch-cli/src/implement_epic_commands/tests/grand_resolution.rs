@@ -1031,7 +1031,8 @@ mod grand_resolution_tests {
             let forge = &play.epic.world.forge;
             let issue = step.issue.clone().expect("an issue");
             let number = issue.rsplit('#').next().expect("a number");
-            let [others, held, read, given] = [71, 72, 73, 74].map(|it| play.pr(n.app, it));
+            let [others, held, read, given, sent] =
+                [71, 72, 73, 74, 75].map(|it| play.pr(n.app, it));
             for (pr, name) in [(&others, "theirs"), (&held, "held"), (&read, "read")] {
                 forge.add_change(pr, &format!("{number}-{name}"), &"b".repeat(40));
                 let mut state = forge.state();
@@ -1039,7 +1040,9 @@ mod grand_resolution_tests {
                 change.description = format!("part of {issue}");
                 drop(state);
             }
-            forge.add_change(&given, "x", &"b".repeat(40));
+            for pr in [&given, &sent] {
+                forge.add_change(pr, "x", &"b".repeat(40));
+            }
             let mut table = run.table().expect("table");
             table.get_mut("s1").expect("another step").mr = vec![others.clone()];
             run.save_table(&table).expect("table");
@@ -1048,19 +1051,31 @@ mod grand_resolution_tests {
             fs::write(dir.join("round-1"), reserved).expect("a reservation");
             review_of(run, &step.name, &[&others, &read, &given]);
             let state = |pr: &String| forge.state().changes[pr].state;
-            // While another review has it too, nobody can tell whose it is.
-            review_of(run, "s1", &[&read]);
-            let waits = play.job().expect("grand-resolve");
-            let why = &waits.lines[0];
-            assert_eq!(waits.code, 1);
-            assert!(why.contains(&read) && why.contains("step s1's"), "{why}");
-            assert_eq!([&held, &read].map(state), [ChangeState::Open; 2]);
+            let headings = HEADINGS.map(|it| format!("## {it}\nnone\n")).concat();
+            let made = Transfer::new(
+                ("run", &step.name, "an owner"),
+                vec![(sent.clone(), "b".repeat(40), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings,
+            );
+            let made = serde_json::to_string(&made.expect("transfer")).expect("text");
+            fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
+            // While another step's review has one too, nobody can tell whose it is.
+            for both in [&read, &sent] {
+                review_of(run, "s1", &[both]);
+                let waits = play.job().expect("grand-resolve");
+                let why = &waits.lines[0];
+                assert_eq!(waits.code, 1);
+                assert!(why.contains(both) && why.contains("step s1's"), "{why}");
+                assert_eq!([&held, &read, &sent].map(state), [ChangeState::Open; 3]);
+            }
             let s1 = run.step_dir("s1").expect("its folder");
             fs::remove_dir_all(child_rounds::folder(&s1, 1)).expect("gone");
             play.job().expect("grand-resolve");
             // The review was given another step's PR, and one that nothing shows to be its own.
             assert_eq!([&others, &given].map(state), [ChangeState::Open; 2]);
-            assert_eq!([&held, &read].map(state), [ChangeState::Closed; 2]);
+            assert_eq!([&held, &read, &sent].map(state), [ChangeState::Closed; 3]);
         }
     }
 

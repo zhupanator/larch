@@ -344,10 +344,11 @@ pub(super) fn keep(
 pub(super) const SAID: &str = "escalate declined ";
 
 /// The call that `said` names, and why it was declined. A call can have colons of its own:
-/// its end is the colon before a blank, or the one behind the backtick that closes it.
-fn named_and_why(said: &str) -> (&str, &str) {
+/// its end is the colon before a blank, or the one behind the last backtick: a reason that
+/// has one too makes another call of it at most, which is asked about anew.
+pub(super) fn named_and_why(said: &str) -> (&str, &str) {
     let said = said.trim();
-    let quoted = said.strip_prefix('`').and_then(|it| it.split_once("`:"));
+    let quoted = said.strip_prefix('`').and_then(|it| it.rsplit_once("`:"));
     let (named, why) = quoted
         .or_else(|| said.split_once(": "))
         .unwrap_or((said, "-"));

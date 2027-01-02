@@ -937,7 +937,7 @@ impl Job<'_> {
             options: &asking.options,
             leaving: asking.leaving,
             before: &asking.inputs.before,
-            projects: &projects,
+            audience: self.audience(&projects),
             landed: &asking.inputs.landed,
             criteria: &criteria,
         };
@@ -1299,7 +1299,7 @@ impl Job<'_> {
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
-            projects: &projects,
+            audience: self.audience(&projects),
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };

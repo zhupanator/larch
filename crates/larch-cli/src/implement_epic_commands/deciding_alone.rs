@@ -182,8 +182,12 @@ pub(super) fn tell_of(run: &Run, about: &str, told: Option<&str>) -> Result<(), 
 
 /// Whether the hand-back has a line that `says`. One that can't be read has none.
 pub(super) fn is_told(run: &Run, says: impl Fn(&str) -> bool) -> bool {
-    run.read_kept(ALONE)
-        .is_ok_and(|told| told.lines().any(says))
+    tells(run, says).unwrap_or(false)
+}
+
+/// [`is_told`], where a hand-back that can't be read is no answer.
+pub(super) fn tells(run: &Run, says: impl Fn(&str) -> bool) -> Result<bool, String> {
+    Ok(run.read_kept(ALONE)?.lines().any(says))
 }
 
 /// Take back what was said that begins with `about` and has `saying` in it.

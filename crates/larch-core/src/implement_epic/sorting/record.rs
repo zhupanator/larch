@@ -22,7 +22,7 @@ use crate::{
     redact_issue_text_outbound,
     review_engine::{
         claims,
-        localizing::{project_in, projects_in, stays_in},
+        localizing::{Audience, project_in, projects_in},
         posted::is_sensitive,
         record::{RecordRef, write},
         settled::{Settled, Settlement},
@@ -461,13 +461,12 @@ pub struct Words {
 }
 
 impl Filing {
-    /// This filing with `words` in place of all that the review said, in an epic
-    /// that lands in `projects`.
+    /// This filing with `words` in place of all that the review said, for `audience`.
     ///
     /// # Errors
-    /// Blank words, no evidence, no project, and what is of another project. Words
+    /// Blank words, no evidence, no project, and what is of another project or can't be read by all of its own. Words
     /// about security are never refused: they make the filing private.
-    pub fn worded(&self, words: &Words, projects: &[String]) -> Result<Self, String> {
+    pub fn worded(&self, words: &Words, audience: Audience<'_>) -> Result<Self, String> {
         let what = &self.older.claim.id;
         let own = (self.project.as_deref()).ok_or_else(|| format!("{what} has no project"))?;
         let mut said = vec![words.title.as_str(), &words.failure];
@@ -480,7 +479,7 @@ impl Filing {
         filled(what, "title", &words.title)?;
         filled(what, "failure", &words.failure)?;
         check_evidence(what, &words.evidence, true)?;
-        stays_in(what, own, (&said, &words.evidence), projects)?;
+        audience.admits(what, own, (&said, &words.evidence))?;
         let lines = shown(&words.evidence).collect();
         let (texts, line) = fitted(vec![words.failure.clone()], lines)?;
         words.title.clone_into(&mut one.older.claim.title);
@@ -503,89 +502,107 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// Whether the places `one` and `other` of two claims name the same file.
-///
-/// A path can have any character, also those that mark a word. Without them, and cut at its
-/// spaces, it has the same parts in both.
+/// Whether the places `one` and `other` of two claims name the same file, as far as they can
+/// be read.
 #[must_use]
 pub fn is_in_one_file(one: &str, other: &str) -> bool {
-    let others = paths(other);
-    paths(one).iter().any(|(project, path)| {
-        let is_it = |(of, it): &(Option<String>, String)| {
-            it == path && (project.is_none() || of.is_none() || project == of)
-        };
-        others.iter().any(is_it)
+    is_shared(&named(one), &named(other))
+}
+
+/// A word of a text as the path that it can be.
+struct Named {
+    /// Where it is told.
+    project: Option<String>,
+    path: String,
+    /// It looks like a path, or stands alone. One at the root can have a name like any word.
+    is_sure: bool,
+}
+
+/// Whether two texts name a file that is the same. Where neither has a word with the form of
+/// a path, nobody can tell, and any word that they share counts.
+fn is_shared(one: &[Named], other: &[Named]) -> bool {
+    let is_unread = !one
+        .iter()
+        .chain(other)
+        .any(|it| it.path.contains(['/', '.']));
+    one.iter().any(|a| {
+        other.iter().any(|b| {
+            a.path == b.path
+                && (a.is_sure || b.is_sure || is_unread)
+                && (a.project.is_none() || b.project.is_none() || a.project == b.project)
+        })
     })
 }
 
-/// The paths that the place `at` names, each with its project where that is told. One at
-/// the root can have a name like any word: alone it is a place.
-fn paths(at: &str) -> Vec<(Option<String>, String)> {
+/// The words of `text`, each as the path in a tree that it can be.
+///
+/// A path can have any character, also those that mark a word. Without them, and cut at its
+/// spaces, it has the same parts wherever it stands. But brackets can also stand between a
+/// path and another word, so the text is read both ways.
+fn named(text: &str) -> Vec<Named> {
     // A link names a path twice.
-    let at = at.replace("](", " ");
-    let at = at.replace(|it: char| "`*_\"'<>()[]".contains(it), "");
+    let text = text.replace("](", ",");
+    let whole = text.replace(|it: char| "\\`*_\"'<>()[]".contains(it), "");
+    let apart = text.replace(|it: char| "`*\"'<>()[]".contains(it), " ");
     let mut all = Vec::new();
-    for part in at.split([',', ';']).map(str::trim) {
-        let is_alone = !part.contains(char::is_whitespace);
-        for word in part.split_whitespace() {
-            let project = project_in(word);
-            let inside = project.as_ref().and_then(|_| word.split_once('/'));
-            let path = inside.map_or(word, |(_, path)| path);
-            let line = [":", "#L"].into_iter().filter_map(|mark| {
-                let is_line = |(at, _): &(usize, _)| {
-                    path[at + mark.len()..].starts_with(|it: char| it.is_ascii_digit())
-                };
-                path.match_indices(mark).find(is_line).map(|it| it.0)
-            });
-            let line = line.min();
-            let path = path[..line.unwrap_or(path.len())].trim_start_matches("./");
-            let path = path.trim_end_matches([':', '.']);
-            if !path.is_empty() && (is_alone || line.is_some() || path.contains(['/', '.'])) {
-                all.push((project, path.to_owned()));
+    for (text, is_apart) in [(whole, false), (apart, true)] {
+        for part in text.split([',', ';']).map(str::trim) {
+            let is_alone = !part.contains(char::is_whitespace);
+            for word in part.split_whitespace() {
+                let project = project_in(word);
+                let inside = project.as_ref().and_then(|_| word.split_once('/'));
+                let path = inside.map_or(word, |(_, path)| path);
+                let (path, has_line) = without_line(path);
+                let path = path.trim_start_matches("./").trim_end_matches([':', '.']);
+                // What is left of a path that has such a character itself.
+                let is_piece = is_apart && (path.starts_with('/') || path.ends_with('/'));
+                if !path.is_empty() && !is_piece {
+                    all.push(Named {
+                        project,
+                        path: path.to_owned(),
+                        is_sure: is_alone || has_line || path.contains(['/', '.']),
+                    });
+                }
             }
         }
     }
     all
 }
 
+/// `path` without the line or the name in the file that it goes on with, and whether that
+/// shows it to be a path. `#12` is an issue's number, and `://` is of an address.
+fn without_line(path: &str) -> (&str, bool) {
+    let marks = path.match_indices([':', '#']).find_map(|(at, mark)| {
+        let next = path[at + 1..].chars().next()?;
+        let is_line = if mark == ":" {
+            next != '/'
+        } else {
+            next.is_alphabetic()
+        };
+        is_line.then_some((at, mark == "#" || next.is_ascii_digit()))
+    });
+    marks.map_or((path, false), |(at, is_sure)| (&path[..at], is_sure))
+}
+
 /// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
 /// words show: it names it, or lies in a file that the item names.
 #[must_use]
 pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
-    let facts = item.what.facts();
-    let told: BTreeSet<String> = facts
-        .iter()
-        .flat_map(|it| words(it))
-        .map(|it| it.0)
+    // An item's words can leave out which project they mean.
+    let of_any = |text: &str| {
+        named(text).into_iter().map(|it| Named {
+            project: None,
+            ..it
+        })
+    };
+    let told: Vec<Named> = (item.what.facts().iter())
+        .flat_map(|it| of_any(it))
         .collect();
     // A path can have any character, so it is looked for whole.
-    let is_changed = (item.what.changed().iter()).any(|it| at.contains(it.as_str()));
-    // A file at the root can have a name like any word: alone it is a place.
-    let mut alone = at.split([',', ';']).map(str::trim);
-    is_changed
+    (item.what.changed().iter()).any(|it| at.contains(it.as_str()))
         || at.contains(item.id.as_str())
         || said.iter().any(|it| it.contains(item.id.as_str()))
-        || words(at).any(|(it, is_path)| is_path && told.contains(&it))
-        || alone.any(|it| {
-            !it.contains(char::is_whitespace) && words(it).any(|(it, _)| told.contains(&it))
-        })
-}
-
-/// The words of `text`, each as the path in a tree that it can be, and whether it looks
-/// like one.
-fn words(text: &str) -> impl Iterator<Item = (String, bool)> {
-    let words = text.split(|c: char| c.is_whitespace() || ",;`'\"()[]".contains(c));
-    words.filter(|it| !it.is_empty()).filter_map(|word| {
-        let inside = project_in(word).and_then(|_| word.split_once('/'));
-        let path = inside.map_or(word, |(_, path)| path);
-        let mut parts = path.split(':');
-        let path = parts.next()?.trim_start_matches("./");
-        let path = path.trim_end_matches('.');
-        let has_line = parts
-            .next()
-            .is_some_and(|it| it.starts_with(|c: char| c.is_ascii_digit()));
-        Some((path.to_owned(), has_line || path.contains(['/', '.']))).filter(|it| !it.0.is_empty())
-    })
+        || is_shared(&told, &of_any(at).collect::<Vec<_>>())
 }
 
 /// The older defects that the owner's contest showed to lie outside the required work.

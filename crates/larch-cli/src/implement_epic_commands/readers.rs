@@ -271,6 +271,23 @@ pub(super) async fn read_from<'r>(
     true
 }
 
+/// Those of `references` that not everyone who reads the project `home` can read.
+pub(super) async fn closed_to(
+    forge: &dyn RunForge,
+    epic: &str,
+    home: &str,
+    references: &[String],
+) -> Vec<String> {
+    let mut readers = Readers::of(forge, epic.to_owned(), None);
+    let mut closed = Vec::new();
+    for it in references {
+        if !readers.reads_from(home, it).await {
+            closed.push(it.clone());
+        }
+    }
+    closed
+}
+
 /// The records of `run` that name issues and PRs.
 ///
 /// # Errors

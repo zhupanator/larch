@@ -13,7 +13,7 @@ use crate::implement_epic_commands::{
     binding::{Pace, blocking, with_blocking_forge, with_forge},
     cleaning::clones_of,
     evidence_gate::{conflicts, failures, keep_conflict},
-    landing::{CiResult, CiStop, ci_waited},
+    landing::{CiResult, CiStop, ci_waited, owe_stopped},
     ledger::is_cancelled,
     named_step, one_owner, read_optional_file,
     recovering::loop_of,
@@ -226,7 +226,10 @@ impl Operation<'_> {
     fn heard(&self, (pr, head, end): Heard, known: &mut Known) -> Result<Option<Halt>, String> {
         let result = match end? {
             Ok(result) => result,
-            Err(stop) => return Ok(Some(Halt::Ends(again(&stop.why)))),
+            Err(stop) => {
+                owe_stopped(self.run, &self.kept.transfer.step, &pr, &stop)?;
+                return Ok(Some(Halt::Ends(again(&stop.why))));
+            }
         };
         keep_slow(self.dir, &result.lines)?;
         match result.verdict {

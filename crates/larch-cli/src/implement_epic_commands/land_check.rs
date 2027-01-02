@@ -11,6 +11,7 @@ use super::{
     Run,
     binding::Pace,
     evidence_gate::{self, When},
+    gating::{ci_on, on_target_alone},
     landing::{self, patient, settle_change, settled_mergeability},
     reviewing, round_inputs,
 };
@@ -117,7 +118,7 @@ pub(super) async fn ci_line(
 }
 
 /// The line that `gate`, the gating CI of `pr` at `head`, ends the check with.
-/// `absence` is what showed a wait no CI there (GitHub), taken only while the
+/// `absence` is what showed a wait no CI there, on GitHub taken only while the
 /// requirements and the checks left out read as they did then; `privileged`
 /// says that such a merge follows.
 async fn gate_line(
@@ -187,9 +188,14 @@ async fn gate_line(
             let is_expected = configured || {
                 let shown = async {
                     let target = forge.read_change(pr).await?.base;
-                    super::gating::ci_on(forge, project, &target).await
+                    // A wait there went on without what the target alone shows.
+                    if absence.is_some_and(|evidence| evidence.is_of(head, &target)) {
+                        return Ok(Expected::Nothing);
+                    }
+                    ci_on(forge, project, &target).await
                 };
-                shown.await.map_err(|error| error.to_string())?.is_some()
+                let shown = shown.await.map_err(|error: Failure| error.to_string())?;
+                shown != Expected::Nothing
             };
             is_expected.then_some("missing")
         }
@@ -269,7 +275,7 @@ struct Checker<'a> {
     landing: bool,
     /// The optional checks that landing's wait stopped waiting for, by id.
     waived: BTreeSet<String>,
-    /// What showed that wait no CI (GitHub).
+    /// What showed that wait no CI.
     absence: Option<Evidence>,
 }
 
@@ -404,8 +410,9 @@ impl<'a> Checker<'a> {
     /// does ([`patient`]). A check with no landing's wait before it watches a
     /// GitHub head with no check itself, as long as that wait would to find no
     /// CI, and keeps in `absence` what showed it; checks that should come are
-    /// missing at once. A head or target that moves meanwhile ends the check. So does
-    /// a check that was left to CI and isn't green there.
+    /// missing at once. On GitLab it so watches one whose target alone shows CI.
+    /// A head or target that moves meanwhile ends the check. So does a check that
+    /// was left to CI and isn't green there.
     async fn ci_line(
         &self,
         (pr, head): (&str, &str),
@@ -451,13 +458,24 @@ impl<'a> Checker<'a> {
             let same = |evidence: &Evidence| evidence.saw(unshown, &BTreeSet::new());
             absence.take_if(|evidence| !same(evidence));
             let ended = absence.is_some() || self.pace.now() >= limit_at;
-            if self.landing || !github || ended {
+            if self.landing || ended {
                 break gate;
             }
-            let evidence = patient(self.pace, limit_at, &expects, &mut Vec::new(), || {
-                self.forge.ci_evidence(pr)
-            })
-            .await?;
+            let evidence = if github {
+                patient(self.pace, limit_at, &expects, &mut Vec::new(), || {
+                    self.forge.ci_evidence(pr)
+                })
+                .await?
+            } else {
+                let read = patient(self.pace, limit_at, &expects, &mut Vec::new(), || {
+                    Box::pin(on_target_alone(self.forge, pr, head, &change.base))
+                })
+                .await?;
+                let Some(evidence) = read else {
+                    break gate;
+                };
+                evidence
+            };
             if let Some(line) = moved(&evidence.head, &evidence.target) {
                 return Ok(Some(line));
             }

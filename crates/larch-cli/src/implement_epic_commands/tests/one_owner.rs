@@ -17,7 +17,7 @@ mod one_owner_tests {
         binding::Pace,
         bindings::set_test_var,
         landing::record_landing,
-        one_owner::{current, owe, owner_turn_at},
+        one_owner::{current, owe, owner_turn_at, standing},
         session_requests::{requests_of, save},
     };
     use larch_adapters::GixRepository;
@@ -324,6 +324,40 @@ mod one_owner_tests {
                 "{why}"
             );
             says("already-done", "-", "left: none\n").expect("done");
+        }
+    }
+
+    /// What an owner left of the issue, and that nothing is left, is known to a new loop
+    /// whose machine lost the folder of the one before.
+    #[test]
+    fn a_rest_outlasts_the_folder_of_its_loop() {
+        for (kind, lefts) in KINDS
+            .into_iter()
+            .flat_map(|it| [(it, &["the docs"][..]), (it, &["the docs", "none"])])
+        {
+            let mut host = begun(kind, "wakes");
+            for (number, left) in (1..).zip(lefts) {
+                if number > 1 {
+                    assert_eq!(host.next(), format!("wake a.{number}"));
+                    host.started(&format!("a.{number}"), "id-a", "a own");
+                }
+                host.hand_back("a", "more", "first review", None);
+                let file = host.step_dir("a").join("handback.md");
+                let text = fs::read_to_string(&file).expect("hand-back");
+                let text = text.replace("end: handback", &format!("left: {left}\nend: handback"));
+                fs::write(&file, text).expect("hand-back");
+                host.after_given("a", &file);
+                host.agent("id-a", "a own", Says::Ended);
+                host.record("a");
+            }
+            host.looped.end();
+            fs::remove_dir_all(host.looped.scratch()).expect("the loop's folder");
+            host.looped.folder.set("second");
+            host.run = Host::handed(&host.looped, 2, None).0;
+            assert!(!host.step_dir("a").join("rest.md").exists());
+            let stands = standing(&host.run, "a").expect("read");
+            let known = lefts.last().filter(|it| **it != "none");
+            assert_eq!(stands.as_deref(), known.copied());
         }
     }
 
@@ -1034,6 +1068,28 @@ mod one_owner_tests {
         );
         host.agent("id-a", "a own", Says::Ended);
         assert_eq!(host.next(), "start a.2");
+    }
+
+    /// An owner that handed back as it should left work in its clone, and can't be woken:
+    /// its successor is shown where.
+    #[test]
+    fn a_successor_after_a_result_is_shown_the_clone() {
+        for kind in KINDS {
+            let mut host = begun(kind, "waits");
+            let clone = left_clone(&host.step_dir("a"), "a-1", "2-b");
+            answer(&host, "waits", "implement the rest");
+            host.agent("id-a", "a own", Says::Ended);
+            host.broken_off_quietly(2);
+            host.run.write("owner-mode", "waits\t-\n").expect("mode");
+            host.read_on();
+            assert_eq!(host.next(), "start a.2");
+            assert_eq!(host.how("a"), [Some(How::Result), None]);
+            assert_eq!(host.started("a.2", "id-a2", "a own 2"), "wait -");
+            let lines = told(&host);
+            let clone = format!("clone {}", clone.display());
+            assert!(has(&lines, &clone), "{lines:?}");
+            assert!(has(&lines, "note no PR recorded: look for"), "{lines:?}");
+        }
     }
 
     /// The session ended, and no other has begun: the wait costs no more.

@@ -18,6 +18,7 @@ use super::{
 };
 use crate::implement_epic::{
     brief::section,
+    epic_snapshot::file_name,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
     table::project_of,
 };
@@ -196,11 +197,31 @@ impl Local {
         check_evidence(&what, &self.evidence, true)
     }
 
-    /// Refuse a word of another of the `projects`.
-    fn stays_in(&self, projects: &[String]) -> Result<(), String> {
-        let what = format!("{} in {}", self.item, self.project);
-        let texts: Vec<&str> = self.texts().collect();
-        stays_in(&what, &self.project, (&texts, &self.evidence), projects)
+    /// Take the numbers of the settled `cases` off its own, in the order of the question.
+    /// Gives those that it covers.
+    fn covers(&mut self, cases: usize, faults: &mut Vec<String>) -> BTreeSet<usize> {
+        let mut covered = BTreeSet::new();
+        if cases == 0 {
+            return covered;
+        }
+        for case in &mut self.cases {
+            let number = case.split_once(':').and_then(|(number, rest)| {
+                let number = number.trim().parse().ok()?;
+                (1..=cases).contains(&number).then_some((number, rest))
+            });
+            if let Some((number, rest)) = number {
+                covered.insert(number);
+                *case = rest.trim().to_owned();
+            } else {
+                faults.push(format!(
+                    "{} in {}: {} begins with no number of a settled case, as `case: 1: ...`",
+                    self.item,
+                    self.project,
+                    quoted(case)
+                ));
+            }
+        }
+        covered
     }
 }
 
@@ -323,6 +344,52 @@ impl Audience<'_> {
         }
         all
     }
+
+    /// What no answer may name, as a section of its request.
+    pub(super) fn note_closed(&self, body: &mut String) {
+        if !self.closed.is_empty() {
+            body.push_str("\n# What not everyone there can read\n\n");
+            for reference in self.closed {
+                let _ = writeln!(body, "- `{reference}`");
+            }
+        }
+    }
+
+    /// Refuse `texts` and `evidence`, for the people of `own`, that are of another project
+    /// or name what not everyone there can read.
+    pub(crate) fn admits(
+        &self,
+        what: &str,
+        own: &str,
+        (texts, evidence): (&[&str], &[Evidence]),
+    ) -> Result<(), String> {
+        let is_named = |it: &&String| texts.iter().any(|text| names_closed(text, it, own));
+        if let Some(closed) = self.closed.iter().find(is_named) {
+            return Err(format!(
+                "{what} names {closed}, which not everyone in the epic's projects can read: say it without that one's name and words"
+            ));
+        }
+        stays_in(what, own, (texts, evidence), &self.sources())
+    }
+}
+
+/// Whether `text`, for the people of `own`, names the issue `closed`: whole, by its number
+/// alone, by its address or by the file with its text.
+fn names_closed(text: &str, closed: &str, own: &str) -> bool {
+    let mut forms = vec![closed.to_owned(), file_name(closed)];
+    if let Some(at) = closed.rfind(['#', '!', '&']) {
+        let (of, short) = closed.split_at(at);
+        // Another project's number is one of their own there.
+        if of == own || short.starts_with('&') {
+            forms.push(short.to_owned());
+        }
+        for kind in ["issues", "work_items", "epics", "pull", "merge_requests"] {
+            for between in ["", "-/"] {
+                forms.push(format!("{of}/{between}{kind}/{}", &short[1..]));
+            }
+        }
+    }
+    forms.iter().any(|form| names(text, form, own))
 }
 
 impl Locals {
@@ -343,12 +410,13 @@ impl Locals {
         if let Some(other) = worded.difference(&defects).next() {
             return Err(format!("{other} is no defect to repair"));
         }
-        let sources = audience.sources();
         for one in &self.items {
             if !audience.projects.contains(&one.project) {
                 return Err(format!("{} lands nothing in {}", self.place, one.project));
             }
-            one.stays_in(&sources)?;
+            let what = format!("{} in {}", one.item, one.project);
+            let texts: Vec<&str> = one.texts().collect();
+            audience.admits(&what, &one.project, (&texts, &one.evidence))?;
         }
         Ok(())
     }
@@ -377,12 +445,7 @@ pub fn request(
     for project in audience.projects {
         let _ = writeln!(body, "- `{project}`");
     }
-    if !audience.closed.is_empty() {
-        body.push_str("\n# What not everyone there can read\n\n");
-        for reference in audience.closed {
-            let _ = writeln!(body, "- `{reference}`");
-        }
-    }
+    audience.note_closed(&mut body);
     body.push_str("\n# The defects\n\n");
     for defect in &defects {
         let item = defect.item;
@@ -390,7 +453,11 @@ pub fn request(
         let _ = writeln!(body, "## {}. {title}\n", item.id);
         let _ = writeln!(body, "It is {}.\n", severity(defect.severity));
         let mut text = String::new();
-        condition_lines(&mut text, defect.condition);
+        let mut condition = defect.condition.clone();
+        for (number, case) in (1..).zip(&mut condition.cases) {
+            *case = format!("{number}: {case}");
+        }
+        condition_lines(&mut text, &condition);
         for one in &item.evidence {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
@@ -433,6 +500,13 @@ pub fn take(
             continue;
         };
         items.push(Local::read(fields, item, project.trim(), &mut faults));
+    }
+    for defect in defects(settlement) {
+        let (id, cases) = (&defect.item.id, defect.condition.cases.len());
+        let own = items.iter_mut().filter(|it| it.item == *id);
+        let covered: BTreeSet<usize> = own.flat_map(|it| it.covers(cases, &mut faults)).collect();
+        let missing = (1..=cases).filter(|it| !covered.contains(it));
+        faults.extend(missing.map(|it| format!("{id}: no project has a `case: {it}: ...` line")));
     }
     if !faults.is_empty() {
         return Err(Fault::new(faults.join("; ")));

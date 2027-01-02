@@ -701,7 +701,7 @@ pub fn verdicts(repairs: &Repairs, all: &[Checked]) -> Result<Vec<Verdict>, Stri
         });
         let told = told.collect::<Result<Vec<&Verdict>, _>>()?;
         let failed = told.iter().filter(|it| !it.done);
-        let failed: Vec<&str> = failed.map(|it| it.why.as_str()).collect();
+        let failed: Vec<String> = failed.map(|it| it.told()).collect();
         Ok(Verdict {
             cause: due.cause.clone(),
             done: failed.is_empty(),
@@ -710,7 +710,7 @@ pub fn verdicts(repairs: &Repairs, all: &[Checked]) -> Result<Vec<Verdict>, Stri
             } else {
                 failed.join("\n")
             },
-            // Each checker says it of every case in the reason.
+            // What fails of them is in the reason.
             cases: Vec::new(),
         })
     };

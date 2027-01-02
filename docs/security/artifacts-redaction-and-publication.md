@@ -979,21 +979,26 @@ child's PR doesn't show of its review is private in the epic's review too, and s
 is a finding in a file that such a repair changed, also when a check finds the
 repair unmet. Of the claims of earlier rounds, the private ones are shown to the
 security specialist alone, and a finding in a file where one of them stood is
-private.
+private, however either names the file. Where neither place can be read as a
+path, one word that both have is enough.
 
 A project's record holds nothing of another project of the epic. Where there
 are several, or not everyone in the one can read each text that the reviewers
 were given, no settled text is copied: the driver words each finding anew for
 each project. A text that names another project or a file of its tree is
-refused, and so is evidence of any kind that doesn't name its own project. That
-check reads names. Whether the words give away more is left to the
+refused, and so is evidence of any kind that doesn't name its own project. A
+text that names an issue or an epic which not everyone in the project can read
+is refused too, also one of the project itself. The same holds for the driver's
+words on the repair children and for the judges' on a remedy. That check reads
+names. Whether the words give away more is left to the
 driver, whom the brief forbids it. A record names the epic, the project's own
 branches and commits, and names of defects such as `C1-R1-B002`, which say
 nothing by themselves.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
-finding, of its claims, of what a voice said or of the words for any project
+finding, of its claims, of what a voice said, also where it joins the claim to
+another, of a case that a checker saw fail, or of the words for any project
 is enough, or that the security specialist raised it, or that a checker gave it the
 ground `private` or `security` in its line `beside:` (#10655). The decision is one for the
 defect: it holds in every project, and each time the defect comes back.
@@ -1036,7 +1041,7 @@ What is said of such a repair tells of the finding in any words, so the
 repairing step's own review stays on that machine too, in a private project as
 well. `review.json` beside that file has it whole, as it has any review of which a
 PR shows names alone. Of any step's agreement, `demands-met.json` there has the owner's lists of
-checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. The forge gets the names of the records, the conversations without words,
+checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. `rest.md` there is what the owner named as left of the issue. The forge gets the names of the records, the conversations without words,
 the commits, the digests and the counts. What the review left names each item
 with its grade and commits alone, and no path, and a job of CI by a number. An older defect that the review
 found is not filed. `round-post` refuses the step's files. The findings of a red

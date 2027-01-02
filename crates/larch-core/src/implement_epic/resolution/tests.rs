@@ -9,7 +9,7 @@ mod resolution_tests {
         implement_epic::{
             epic_check::Confirmed,
             epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
-            fell_short::said,
+            fell_short::{FellShort, said},
             grand_review::{Finding, Findings, Reference, Told},
         },
         review_engine::{
@@ -1190,6 +1190,81 @@ mod resolution_tests {
                 };
                 assert_eq!(conditions[0].private, private);
             }
+        }
+    }
+
+    /// What one check keeps to this machine isn't told by way of a later one either.
+    #[test]
+    fn words_that_a_check_kept_stay_kept_after_the_next_one() {
+        for untold in [false, true] {
+            let mut own = harm("H", &["a"]);
+            let told = own.open[0].finding.told.as_mut().expect("its text");
+            told.fell_short = vec![FellShort {
+                cycle: 1,
+                operation: None,
+                why: "the page is lost".to_owned(),
+                untold,
+            }];
+            let mut owing = owing(1);
+            owing.targets.clone_from(&own.open);
+            let mut run = Run::new(&[own]);
+            run.choose("h1", Some(Choice::Repair));
+            let due = owing.repairs().expect("repairs").due;
+            let verdict = |at: usize, done| Verdict {
+                cause: due[at].cause.clone(),
+                done,
+                why: "the page is lost still".to_owned(),
+                cases: Vec::new(),
+            };
+            let given = (&[verdict(0, false), verdict(1, true)][..], &[][..], &[][..]);
+            let projects = [APP.to_owned()];
+            let events = owing.events(1, given, &[], (&run.state(), open_to(&projects)));
+            for event in events.expect("events") {
+                run.add(event);
+            }
+            run.choose("h1", None);
+            let series = run.series("h1");
+            let told = series.harm.open[0].finding.told.as_ref().expect("its text");
+            assert_eq!(told.fell_short[1].untold, untold);
+            let one = series.operations.last().expect("chosen");
+            let (_, text) = one
+                .issue(&series, ("acme/app#7", APP), true, "it")
+                .expect("issue");
+            assert_eq!(text.contains("lost still"), !untold, "{text}");
+        }
+    }
+
+    /// What a check says of a criterion counts for each target that still fails.
+    #[test]
+    fn a_criterion_that_fails_counts_for_how_a_target_is_told() {
+        let run = Run::new(&[harm("H", &["a"])]);
+        let mut owing = owing(1);
+        owing.criteria = vec![("acme/app#7:exit:1".to_owned(), "It lists all".to_owned())];
+        let due = owing.repairs().expect("repairs").due;
+        for (why, done, private) in [
+            ("a page is lost", false, false),
+            ("an attacker gets the token", false, true),
+            ("an attacker gets the token", true, false),
+        ] {
+            let verdict = |at: usize, done, why: &str| Verdict {
+                cause: due[at].cause.clone(),
+                done,
+                why: why.to_owned(),
+                cases: Vec::new(),
+            };
+            let verdicts = [
+                verdict(0, false, "seen"),
+                verdict(1, done, why),
+                verdict(2, true, "seen"),
+            ];
+            let given = (&verdicts[..], &[][..], &[][..]);
+            let projects = [APP.to_owned()];
+            let events = owing.events(1, given, &[], (&run.state(), open_to(&projects)));
+            let events = events.expect("events");
+            let [Event::Checked { conditions, .. }] = &events[..] else {
+                panic!("{events:?}");
+            };
+            assert_eq!(conditions[0].private, private, "{why}, {done}");
         }
     }
 

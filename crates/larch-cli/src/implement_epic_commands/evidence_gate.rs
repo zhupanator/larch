@@ -521,6 +521,21 @@ fn is_any_of(named: &Named, agreed: &Agreed, moves: &[(String, String)]) -> Resu
     Ok(false)
 }
 
+/// Whether `child` ended with the file `named`, which its step names.
+///
+/// # Errors
+/// What it left can't be written.
+pub(super) fn has_ended_as(
+    named: &Named,
+    child: &Child,
+    moves: &[(String, String)],
+) -> Result<bool, String> {
+    let Ok(agreed) = child.history(Agreed::of) else {
+        return Ok(false);
+    };
+    is_any_of(named, &agreed, moves)
+}
+
 /// What the review of `step` left, with the words that a project which anyone may read
 /// doesn't show, from the review's own records. `shown` where this machine has none.
 ///

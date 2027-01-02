@@ -3,7 +3,7 @@
 //! (#10618). The session command files them once their round is settled, and `finish`
 //! closes nothing before each has its issue, or stays private.
 
-use super::{Due, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
+use super::{Due, PRIVATE, SECURITY, file_judged, is_gone, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
         OlderArgs, Outcome, Run, Verb,
@@ -11,7 +11,7 @@ use crate::{
         epic_snapshot,
         finding::sorted::row,
         read_file, read_optional_file,
-        review_first::{filed, sent as of_step},
+        review_first::{elsewhere, filed, is_missing, seek, sent as of_step, unfiled as unsought},
     },
     review_engine_commands::{records::Records, settling::SORTED},
 };
@@ -106,7 +106,8 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
 }
 
 /// The filings that have no outcome yet, each as `<review> <round> <claim>`. What stays
-/// private, and what lies in no one project, has none to get.
+/// private, and what lies in no one project, has none to get. A done step whose review
+/// isn't here has whatever its review sent, until its PRs were asked.
 ///
 /// # Errors
 /// Records that can't be read.
@@ -114,6 +115,11 @@ pub(in crate::implement_epic_commands) fn open(run: &Run) -> Result<Vec<String>,
     let mut all = Vec::new();
     for sent in sent_by_all(run)? {
         all.extend(unfiled(run, &sent)?);
+    }
+    for step in done(run)? {
+        if is_missing(run, &step)? {
+            all.push(format!("{step}, whose review isn't here"));
+        }
     }
     Ok(all)
 }
@@ -128,7 +134,7 @@ fn unfiled(run: &Run, sent: &Sent) -> Result<Vec<String>, String> {
     Ok(named.collect())
 }
 
-/// The filings that go to no forge, each with its title and why.
+/// The filings that go to no forge or are there no more, each with its title and why.
 ///
 /// # Errors
 /// As [`open`].
@@ -139,11 +145,19 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
     } in sent_by_all(run)?
     {
         let rows = read_optional_file(&review(run, &claims)?.rows)?;
-        all.extend(filings.iter().filter_map(|it| {
-            let private = row(&rows, &it.older).is_some_and(|issue| issue == PRIVATE);
-            let why = if private { SECURITY } else { kept_back(it)? };
-            Some(format!("{} ({why})", it.older.claim.title))
-        }));
+        for it in &filings {
+            let why = match row(&rows, &it.older) {
+                Some(PRIVATE) => Some(SECURITY),
+                Some(issue) if is_gone(run, issue)? => Some("its issue was deleted or moved"),
+                _ => kept_back(it),
+            };
+            all.extend(why.map(|why| format!("{} ({why})", it.older.claim.title)));
+        }
+    }
+    for step in done(run)? {
+        if let Some(why) = elsewhere(run, &step)? {
+            all.push(format!("what the review of step {step} sent ({why})"));
+        }
     }
     Ok(all)
 }
@@ -158,6 +172,7 @@ pub fn file_older(args: &OlderArgs) -> Verb {
     let looked = looked.transpose()?.unwrap_or_default();
     // No name of a step begins so.
     if let Some(step) = (args.step.as_ref()).filter(|it| !it.starts_with('@')) {
+        with_forge(&run.epic(), async |forge, _| seek(forge, &run, step).await)?;
         return filed(&run, step, &looked).map(Outcome::ok);
     }
     if args.step.is_none() && !looked.is_empty() {
@@ -192,6 +207,15 @@ pub fn file_older(args: &OlderArgs) -> Verb {
             lines.extend(done.into_iter().map(|line| format!("{name} {line}")));
             if waits {
                 lines.extend(sent.read().map(|line| format!("{name} {line}")));
+            }
+        }
+        if args.step.is_none() {
+            for step in done(&run)? {
+                // The session's agent has it made again. The other steps don't wait.
+                if let Err(why) = seek(forge, &run, &step).await {
+                    unsought(&run.step_dir(&step)?, &why)?;
+                    lines.push(format!("{step} failed {why}"));
+                }
             }
         }
         Ok::<_, String>(())

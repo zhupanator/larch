@@ -64,7 +64,8 @@ impl Launch {
 
     /// The name of the run that it speaks by: its own, or the one that a launch
     /// which ran nothing counts on. All are in one directory, which can move.
-    fn run(&self) -> Option<&std::ffi::OsStr> {
+    #[must_use]
+    pub fn run(&self) -> Option<&std::ffi::OsStr> {
         let repeats = match &self.state {
             CheckState::Ended(record) => record.repeats.as_deref(),
             CheckState::Running(_) | CheckState::Unfinished(_) => None,

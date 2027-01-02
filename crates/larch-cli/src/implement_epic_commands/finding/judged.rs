@@ -20,7 +20,7 @@ use crate::implement_epic_commands::{
 use larch_core::{
     implement_epic::{
         epic_snapshot::tree_name,
-        forge::{Issue, RunForge},
+        forge::{FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
         phases::mark_of,
         sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
@@ -37,7 +37,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -107,6 +107,28 @@ impl By {
 /// each session of the loop has them.
 fn filed_in(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(FILED)
+}
+
+/// The list of the issues in those rows that somebody took away, a line each.
+fn gone_in(run: &Run) -> PathBuf {
+    epic_snapshot::folder(run).join("filed-gone")
+}
+
+/// Whether somebody took away `issue`, which a row has.
+fn is_gone(run: &Run, issue: &str) -> Result<bool, String> {
+    Ok((read_optional_file(&gone_in(run))?.lines()).any(|it| it == issue))
+}
+
+/// Note that somebody took away `issue`. Other commands write rows meanwhile, so none of
+/// these is changed.
+fn note_gone(run: &Run, issue: &str) -> Result<(), String> {
+    if is_gone(run, issue)? {
+        return Ok(());
+    }
+    let path = gone_in(run);
+    (fs::OpenOptions::new().create(true).append(true).open(&path))
+        .and_then(|mut file| file.write_all(format!("{issue}\n").as_bytes()))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
@@ -307,8 +329,17 @@ async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Ther
                 continue;
             }
             if !issues.iter().any(|it| it.reference == issue) {
-                let closed = forge.read_issue(issue).await;
-                issues.push(closed.map_err(|why| format!("{issue}: {why}"))?);
+                match forge.read_issue(issue).await {
+                    Ok(closed) => issues.push(closed),
+                    // Who took it away decided about it, so it isn't made again.
+                    Err(why)
+                        if matches!(why.kind, FailureKind::NotFound | FailureKind::Elsewhere) =>
+                    {
+                        note_gone(run, issue)?;
+                        continue;
+                    }
+                    Err(why) => return Err(format!("{issue}: {why}")),
+                }
             }
             recorded.insert((file.clone(), round.to_owned(), issue.to_owned()));
         }
@@ -343,7 +374,9 @@ async fn file_one(
         if issue == PRIVATE {
             return Ok(vec![withheld(&one.older, SECURITY)]);
         }
-        return Ok(vec![format!("kept {round} {id} {issue}")]);
+        let is_gone = is_gone(run, issue)?;
+        let word = if is_gone { "gone" } else { "kept" };
+        return Ok(vec![format!("{word} {round} {id} {issue}")]);
     }
     let marker = one.older.marker(&review.epic, &review.name);
     if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {

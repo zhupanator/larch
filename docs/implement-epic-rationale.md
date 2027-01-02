@@ -24,7 +24,7 @@ A reviewer keeps one session for a step, from its search through its checks of t
 
 ## Why nobody votes
 
-Two voices, of different vendors while both can be called, answer each claim before either knows what the other says. Neither searched in that conversation, and neither is told who raised the claim, so no name decides and nobody defends a finding of its own. Where both say the same, that holds. A vote counts heads, and a third head would only side with one of them. A test, a line of code or the text of a contract shows whether a failure is real, whoever brings it. So they discuss only what they see differently, and a voice changes its side only for a fact.
+Two voices, of different vendors while both can be called, answer each claim before either knows what the other says. Neither searched in that conversation, and neither is told who raised the claim, so no name decides and nobody defends a finding of its own. Where both say the same, that holds. A vote counts heads, and a third head would only side with one of them. A test, a line of code or the text of a contract shows whether a failure is real, whoever brings it. So they discuss only what they answered differently, and a voice changes its side only for a fact.
 
 What stays apart after two exchanges is repaired where one of them still names the steps to a severe effect, since there a missed defect costs most. Anything smaller is left, with both last answers on record. The owner has no voice, because an author tends to defend its own code. It may contest an item once, with a fact that the two didn't have. That a person isn't asked keeps the step moving, and the record lets anyone look later.
 

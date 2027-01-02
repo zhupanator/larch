@@ -19,7 +19,7 @@ pub mod child_review_tests {
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
-        review_first::child_inputs::Described,
+        review_first::child_inputs::Stays,
         review_first::{
             child_inputs::{self, AGAIN},
             dispatch::NO_JOB,
@@ -1267,7 +1267,7 @@ pub mod child_review_tests {
         };
         stays(NAMED);
         moves_away(&child);
-        stays("which this machine doesn't have");
+        stays(NAMED);
         // A later round reads nothing without it, and what came with code stays nowhere.
         red(&child, 1, &head, "build");
         let asks = request(&child.first());
@@ -1276,21 +1276,11 @@ pub mod child_review_tests {
         let fixed = repaired("job build", &head);
         let read = folder(&child.step_dir(), 1).join("descriptions.json");
         let told = fs::read_to_string(&read).expect("what was read");
-        assert!(!told.contains("one login"), "{told}");
+        assert!(told.contains(NAMED), "{told}");
         fs::remove_file(&read).expect("lost");
         let why = child.answers(&asks.id, &fixed).expect_err("gone");
         assert!(why.contains("descriptions.json is gone"), "{why}");
         fs::write(&read, &told).expect("back");
-        // A line of two findings is free once both are repaired anew.
-        let push = folder(&child.step_dir(), 1).join("repairs-1.json");
-        let push = [take("push", &fs::read_to_string(push).expect("a push")).expect("the push")];
-        let mut all: serde_json::Value = serde_json::from_str(&told).expect("JSON");
-        for held in [0, 1] {
-            let read: Described = serde_json::from_value(all[&pr].clone()).expect("read");
-            assert_eq!(read.stays(&push).count(), held, "{all}");
-            let of = all[&pr]["stays"][0]["of"].as_array_mut().expect("findings");
-            of.push(serde_json::json!({"job": "another"}));
-        }
         let why = child.answers(&asks.id, &fixed).expect_err("lost");
         assert!(why.contains(&lost), "{why}");
         child.reword(&pr, &format!("Keep\n\n- test `a`: `b`: c\n{NAMED}\n"));
@@ -1304,6 +1294,59 @@ pub mod child_review_tests {
         let read = folder(&child.step_dir(), 2).join("descriptions.json");
         fs::write(read, "{}").expect("written");
         assert!(has(&child.first(), &format!("blocked {pr}: `review-2/")));
+    }
+
+    /// The same push repaired two findings in the description, and the check refuses one of
+    /// them. Its line can go, and the next check is told what went with the other's repair.
+    #[test]
+    fn a_description_of_two_repairs_can_be_changed_for_one() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        const WRONG: &str = "It keeps one login.";
+        const OTHER: &str = "R1-B002";
+        let (child, pr) = Child::begun();
+        let first = FINDING.replace("\nread: src/auth.rs\nfindings: 1", "");
+        let second = FINDING
+            .replace("### 1. The login is dropped", "### 2. The text is wrong")
+            .replace("findings: 1", "findings: 2");
+        let head = child.head();
+        child.says("codex", &format!("heads: {head}\n{first}\n{second}"));
+        child.finds_nothing("sonnet", &head);
+        child.both_say(&format!("{REPAIR}\n{}", REPAIR.replace("B001", "B002")));
+        assert_eq!(child.job().code, 0);
+        let asks = request(&child.first());
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n{WRONG}\n"));
+        let head = says_so(&child, &pr);
+        let both = repaired(ITEM, &head) + &repaired(OTHER, &head);
+        child.answers(&asks.id, &both).expect("taken");
+        child.says(
+            "codex",
+            &format!(
+                "heads: {head}\n## {ITEM}. done: it is\n## {OTHER}. not done: it is wrong\nnew: 0"
+            ),
+        );
+        assert_eq!(child.job().code, 0);
+        let asks = request(&child.first());
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+        let head = says_so(&child, &pr);
+        child
+            .answers(&asks.id, &repaired(OTHER, &head))
+            .expect("taken");
+        child.checked(&head, OTHER);
+        let last = child.machine.panel.reads().pop().expect("a check");
+        let stage = PathBuf::from(last.rsplit(' ').next().expect("a stage"));
+        let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+        let gone = format!("lost 1 of the lines that repaired {ITEM} too");
+        assert!(brief.contains(&gone), "{brief}");
+        agreed(&child.first(), 3);
+        child.reword(&pr, TEXT);
+        assert!(has(&child.first(), &format!("blocked {pr}: its title")));
+        // The record is posted on one PR, and doesn't tell another project's text.
+        let apart = Stays::new(Vec::new(), vec![NAMED.to_owned()], false);
+        let record = serde_json::to_string(&apart).expect("JSON");
+        assert!(
+            apart.lines.len() == 1 && !record.contains(NAMED),
+            "{record}"
+        );
     }
 
     /// The review goes to another machine between the repair of the description and its

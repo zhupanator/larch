@@ -50,7 +50,7 @@ use larch_core::{
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -415,9 +415,16 @@ impl Round<'_> {
             .filter_map(Records::as_settled)
             .collect();
         let descriptions = self.described(child, inputs, (round, true))?;
+        let mut directions = if round > 2 { returned() } else { String::new() };
+        for (number, change) in (1..).zip(&inputs.fixed.changes) {
+            let name = format!("pr-{number}.md");
+            let text = descriptions.iter().find(|it| it.0 == name);
+            if let (Some(pr), Some((_, text))) = (&change.pr, text) {
+                directions.push_str(&loosened((&self.dir, child), (round, pr), text)?);
+            }
+        }
         let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
         note.push_str(&self.told(round)?);
-        let directions = if round > 2 { returned() } else { String::new() };
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
         let dir = self
@@ -741,11 +748,17 @@ fn staying(
         let read = read
             .get(pr)
             .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
-        for it in read.stays(pushes) {
-            if let Some(why) = lost(pr, it, (&dir, told))? {
+        for it in read.stays() {
+            let (is_anew, of) = it.anew(pushes);
+            if !is_anew && let Some(why) = lost(pr, it, (&dir, told))? {
                 return Err(why);
             }
-            stays.push(it.clone());
+            // Of lines that repaired several findings the others keep what is left: the
+            // check is told of the rest, as `loosened` says.
+            let it = it.part(told, true);
+            if !of.is_empty() && !it.lines.is_empty() {
+                stays.push(Stays { of, ..it });
+            }
         }
         text(&dir.join(format!("pr-{number}.md")))?.filter(|it| Digest::of(it) == *read.digest())
     } else {
@@ -771,14 +784,47 @@ fn staying(
     let before = before.unwrap_or_default();
     let has = |line: &str| before.lines().any(|it| it.trim() == line);
     let lines = told.lines().map(str::trim);
-    let lines: Vec<Digest> = lines
+    let words: Vec<String> = lines
         .filter(|it| !it.is_empty() && !has(it))
-        .map(Digest::of)
+        .map(str::to_owned)
         .collect();
-    if !of.is_empty() && !lines.is_empty() {
-        stays.push(Stays { of, lines });
+    if !of.is_empty() && !words.is_empty() {
+        let mut all = inputs.fixed.changes.iter();
+        let in_one = all.all(|it| it.project == change.project);
+        stays.push(Stays::new(of, words, in_one));
     }
     Ok(stays)
+}
+
+/// What the check of round `round` is told where `text` of `pr` lost lines that repaired
+/// one finding that is repaired anew and another that isn't: it may be open again.
+fn loosened(
+    (dir, child): (&Path, &Child),
+    (round, pr): (u8, &str),
+    text: &str,
+) -> Result<String, String> {
+    let mut told = String::new();
+    if round < 3 {
+        return Ok(told);
+    }
+    let dir = folder(dir, round - 2);
+    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    for it in read.get(pr).map_or(&[][..], Described::stays) {
+        let (is_anew, of) = it.anew(pushes);
+        let gone = it.part(text, false);
+        if !is_anew || of.is_empty() || gone.lines.is_empty() {
+            continue;
+        }
+        let of: Vec<String> = of.iter().map(ToString::to_string).collect();
+        let _ = write!(
+            told,
+            "\nThe description of {pr} lost {} of the lines that repaired {} too. If that repair no longer holds, raise the defect again.\n",
+            gone.lines.len(),
+            of.join(", ")
+        );
+    }
+    Ok(told)
 }
 
 /// Add to `files` the rule files above what `changes` touched that they lack.

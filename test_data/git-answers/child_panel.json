@@ -281,6 +281,19 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "c2f4b575004937df01d381152872353c9c4d9928"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "ccf78a20fcefdfc3bb1abd5746f4007b79a9cc76"
       ],
       "code": 0,
@@ -376,6 +389,19 @@
       ],
       "code": 0,
       "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4fcf0a4e124d852453db5586ed2c85cf1f4bd4ac",
+        "c2f4b575004937df01d381152872353c9c4d9928"
+      ],
+      "code": 0,
+      "stdout": ""
     },
     {
       "arguments": [
@@ -1424,6 +1450,18 @@
       "files": {
         "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "db/ARCHITECTURAL_INVARIANTS.md": "100644 16a81bf933296f9cccd963bad05caa729d6d6384",
+        "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
+      }
+    },
+    "c2f4b575004937df01d381152872353c9c4d9928": {
+      "parents": [
+        "4fcf0a4e124d852453db5586ed2c85cf1f4bd4ac"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Name the exception\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
       }
     },

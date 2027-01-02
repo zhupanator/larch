@@ -987,12 +987,77 @@ pub enum Described {
 }
 
 /// What a description got in place of a change of the code, and which findings it repairs.
-/// The lines are digests: the record goes to one PR, and the text can be of a private one.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stays {
     pub of: Vec<Cause>,
     pub lines: Vec<Digest>,
+    /// The lines' words, where all PRs of the review are of one project: the record is
+    /// posted on one of them, and can't tell another project's readers of a private text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+}
+
+impl Stays {
+    /// The lines `words`, which only the record of a review `in_one` project has as such.
+    pub fn new(of: Vec<Cause>, words: Vec<String>, in_one: bool) -> Self {
+        let lines = words.iter().map(|it| Digest::of(it)).collect();
+        let words = if in_one { words } else { Vec::new() };
+        Self { of, lines, words }
+    }
+
+    /// Whether any of its findings is repaired anew by `pushes`, and the others.
+    pub fn anew(&self, pushes: &[Push]) -> (bool, Vec<Cause>) {
+        let due = |of: &&Cause| {
+            let mut due = pushes.iter().flat_map(|it| &it.repairs.due);
+            !due.any(|it| it.cause == **of)
+        };
+        let others: Vec<Cause> = self.of.iter().filter(due).cloned().collect();
+        (others.len() < self.of.len(), others)
+    }
+
+    /// Those of its lines that `text` has, or hasn't.
+    pub fn part(&self, text: &str, has: bool) -> Self {
+        let in_text: BTreeSet<String> = text
+            .lines()
+            .map(|it| Digest::of(it.trim()).to_string())
+            .collect();
+        let is_part = |it: &Digest| in_text.contains(&it.to_string()) == has;
+        Self {
+            of: self.of.clone(),
+            lines: self
+                .lines
+                .iter()
+                .filter(|it| is_part(it))
+                .cloned()
+                .collect(),
+            words: { self.words.iter() }
+                .filter(|it| is_part(&Digest::of(it)))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Its first line, in words where the record or `dir`, which has what the check read,
+    /// tells them.
+    ///
+    /// # Errors
+    /// A folder that can't be read.
+    pub fn first(&self, dir: &Path) -> Result<Option<String>, String> {
+        if let Some(words) = self.words.first() {
+            return Ok(Some(words.clone()));
+        }
+        for name in all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+            if name.starts_with("pr-") {
+                let read = text(&dir.join(name))?.unwrap_or_default();
+                let mut read = read.lines().map(str::trim);
+                if let Some(words) = read.find(|it| self.lines.first() == Some(&Digest::of(it))) {
+                    return Ok(Some(words.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl Described {
@@ -1002,18 +1067,11 @@ impl Described {
         }
     }
 
-    /// What has to stay where `pushes` came after it: findings that are all repaired anew
-    /// have their words anew.
-    pub fn stays<'a>(&'a self, pushes: &'a [Push]) -> impl Iterator<Item = &'a Stays> {
-        let stays = match self {
-            Self::Whole(_) => &[][..],
+    pub fn stays(&self) -> &[Stays] {
+        match self {
+            Self::Whole(_) => &[],
             Self::Staying { stays, .. } => stays,
-        };
-        let anew = |of: &Cause| {
-            let mut due = pushes.iter().flat_map(|it| &it.repairs.due);
-            due.any(|it| it.cause == *of)
-        };
-        stays.iter().filter(move |it| !it.of.iter().all(anew))
+        }
     }
 }
 
@@ -1023,18 +1081,11 @@ impl Described {
 /// # Errors
 /// A folder that can't be read.
 pub fn lost(pr: &str, stays: &Stays, (dir, now): (&Path, &str)) -> Result<Option<String>, String> {
-    let has = |text: &str, line: &Digest| text.lines().any(|it| Digest::of(it.trim()) == *line);
-    let Some(line) = stays.lines.iter().find(|it| !has(now, it)) else {
+    let gone = stays.part(now, false);
+    if gone.lines.is_empty() {
         return Ok(None);
-    };
-    let mut words = None;
-    for name in all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
-        if name.starts_with("pr-") && name.ends_with(".md") {
-            let read = text(&dir.join(name))?.unwrap_or_default();
-            let mut read = read.lines().map(str::trim);
-            words = words.or(read.find(|it| Digest::of(it) == *line).map(str::to_owned));
-        }
     }
+    let words = gone.first(dir)?;
     let of: Vec<String> = stays.of.iter().map(ToString::to_string).collect();
     let back = words.map_or_else(
         || "its earlier text, which this machine doesn't have".to_owned(),
@@ -1082,7 +1133,8 @@ pub fn unsaid(
                 last.round
             )));
         };
-        for it in read.stays(pushes) {
+        // A last repair is read by nobody, and can change what it shares with another.
+        for it in read.stays().iter().filter(|it| !it.anew(pushes).0) {
             if let Some(why) = lost(pr, it, (&dir, now))? {
                 return Ok(Some(why));
             }

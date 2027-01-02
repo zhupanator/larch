@@ -5,7 +5,7 @@
 //! operation follows the other here: nobody is woken to collect or to sort.
 
 use super::{
-    child_inputs::{Described, Inputs, Stays, description, lost, rules_since},
+    child_inputs::{Described, Inputs, Stays, by_name, description, lost, rules_since},
     child_panel::{Calls, Round},
     child_requests::{Commits, Request, stands},
 };
@@ -734,25 +734,23 @@ fn staying(
     let change = &inputs.fixed.changes[number as usize - 1];
     let pr = change.pr.as_deref().unwrap_or_default();
     let pushes = &child.rounds()[usize::from(round) - 2].repairs;
-    let (mut stays, mut before) = (Vec::new(), None);
-    if round > 2 {
+    let mut stays = Vec::new();
+    let before = if round > 2 {
         let dir = folder(dir, round - 2);
-        let read = text(&dir.join(DESCRIBED))?.unwrap_or_default();
-        let read: BTreeMap<String, Described> =
-            serde_json::from_str(&read).map_err(|error| format!("{}: {error}", dir.display()))?;
-        if let Some(read) = read.get(pr) {
-            for it in read.stays(pushes) {
-                if let Some(why) = lost(pr, it, told) {
-                    return Err(why);
-                }
-                stays.push(it.clone());
+        let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+        let read = read
+            .get(pr)
+            .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
+        for it in read.stays(pushes) {
+            if let Some(why) = lost(pr, it, told) {
+                return Err(why);
             }
-            before = text(&dir.join(format!("pr-{number}.md")))?
-                .filter(|it| Digest::of(it) == *read.digest());
+            stays.push(it.clone());
         }
+        text(&dir.join(format!("pr-{number}.md")))?.filter(|it| Digest::of(it) == *read.digest())
     } else {
-        before = inputs.first_text(number)?;
-    }
+        inputs.first_text(number)?
+    };
     let commits = Commits::of(&inputs.commits)?;
     let mut of = Vec::new();
     for push in pushes {

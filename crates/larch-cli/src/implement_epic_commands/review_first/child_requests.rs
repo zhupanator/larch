@@ -6,7 +6,7 @@
 
 use super::{
     ReviewFirstArgs, argument,
-    child_inputs::{Inputs, heads_of},
+    child_inputs::{Inputs, by_name, heads_of},
     child_panel::Round,
 };
 use crate::{
@@ -194,9 +194,7 @@ impl Round<'_> {
         // The driver looks every few seconds, and each comparison is a fetch. Another target
         // can make two heads alike, so that they aren't holds for a while only.
         let file = self.dir.join(ALIKE);
-        let mut known: BTreeMap<String, (bool, i64)> = (text(&file)?)
-            .map_or_else(|| Ok(BTreeMap::new()), |it| serde_json::from_str(&it))
-            .map_err(|error| format!("{}: {error}", file.display()))?;
+        let mut known: BTreeMap<String, (bool, i64)> = by_name(&file)?;
         let inputs = Inputs::of(&self.dir, &self.place)?;
         let now = unix_seconds();
         for (of, head) in heads_on_record(&self.dir)? {

@@ -45,7 +45,7 @@ use larch_core::{
         subject::{Commit, Digest, Place, Revision},
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, TryLockError},
@@ -1027,6 +1027,16 @@ pub fn lost<'a>(pr: &str, stays: &'a Stays, text: &str) -> Option<String> {
     ))
 }
 
+/// What `file` has under each name, nothing where it isn't there.
+///
+/// # Errors
+/// It can't be read.
+pub fn by_name<T: DeserializeOwned>(file: &Path) -> Result<BTreeMap<String, T>, String> {
+    (text(file)?)
+        .map_or_else(|| Ok(BTreeMap::new()), |it| serde_json::from_str(&it))
+        .map_err(|error| format!("{}: {error}", file.display()))
+}
+
 /// Which of the PRs `now`, each with its title and description, lost a repair that is in
 /// them alone, as the name of a guideline's exception, and that a check read until round
 /// `last`. Each other change of a description is its owner's. `pushes` came after that
@@ -1044,9 +1054,7 @@ pub fn unsaid(
         return Ok(None);
     }
     let file = folder(step_dir, last.round - 1).join(DESCRIBED);
-    let read: BTreeMap<String, Described> = (text(&file)?)
-        .map_or_else(|| Ok(BTreeMap::new()), |it| serde_json::from_str(&it))
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let read: BTreeMap<String, Described> = by_name(&file)?;
     for (pr, now) in now {
         let Some(read) = read.get(*pr) else {
             return Ok(Some(format!(

@@ -1617,7 +1617,7 @@ pub mod child_review_tests {
             let mut state = forge.state();
             let issue = state.issues.get_mut(&format!("{}#5", n.app));
             let body = &mut issue.expect("issue").body;
-            *body += &format!("\n\nIts limits are in {other}.\n");
+            *body = format!("{body}\n\nIts limits are in {other}.\n");
             let settings = state.settings.get_mut(n.lib).expect("project");
             (settings.public_files, settings.public_items) = (public, public);
             drop(state);

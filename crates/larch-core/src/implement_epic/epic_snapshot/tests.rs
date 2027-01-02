@@ -1197,7 +1197,7 @@ After the list.
         };
         let disagreement = Handed::Disagreement(left::Carried {
             item: item(),
-            about: vec!["the write is lost".to_owned()],
+            about: vec!["the PR body is cut".to_owned()],
             outcome: Settled::Refuted,
             disagreement: Disagreement {
                 views: vec![view],
@@ -1208,7 +1208,7 @@ After the list.
         assert_eq!(
             disagreement.facts(),
             [
-                "the write is lost",
+                "the PR body is cut",
                 "code src/a.rs:1: it is kept",
                 "test a.rs::three: it passes",
                 "test a.rs::one: it passes",
@@ -1216,6 +1216,13 @@ After the list.
                 "test a.rs::four: it passes",
             ]
         );
+        let disagreement = Carried {
+            id: item(),
+            step: None,
+            what: disagreement,
+            demands: None,
+        };
+        assert!(!disagreement.is_about_words());
         let open = Handed::Open(Open {
             item: item(),
             severity: Severity::Blocking,
@@ -1274,28 +1281,8 @@ After the list.
         assert!(!of(code.clone()).is_about_words());
         code.due.failure = "the PR description is wrong".to_owned();
         assert!(of(code.clone()).is_about_words());
-        // Code can handle such words too.
-        code.due.evidence = evidence.clone();
-        for failure in [
-            "the renderer truncates the PR body",
-            "the merge request's title loses its number",
-            "the generated commit message is empty",
-        ] {
-            code.due.failure = failure.to_owned();
-            assert!(!of(code.clone()).is_about_words(), "{failure}");
-            let why = format!("{failure}\ncode a/app@src/a.rs:3: it cuts\nRequired: all of it");
-            let open = |why: String| Carried {
-                what: Handed::Open(Open {
-                    item: ItemId::new("s1.q3").expect("an item"),
-                    severity: Severity::Blocking,
-                    why,
-                }),
-                ..of(code.clone())
-            };
-            assert!(!open(why).is_about_words(), "{failure}");
-            let why = format!("{failure}\ncontract a/app+3: it says so\nRequired: all of it");
-            assert!(open(why).is_about_words(), "{failure}");
-        }
+        code.due.evidence.clone_from(&evidence);
+        assert!(!of(code).is_about_words());
         let left = Left {
             place: Place {
                 unit: Unit::Child {
@@ -1347,6 +1334,53 @@ After the list.
             ..left
         };
         assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+    }
+
+    /// Code can handle such words too (I-Gate-1).
+    #[test]
+    fn an_item_with_code_or_a_test_is_not_about_words() {
+        let piece = |kind, reference: &str| Evidence {
+            kind,
+            reference: reference.to_owned(),
+            shows: "it is cut".to_owned(),
+        };
+        let code = piece(EvidenceKind::Code, "a~app@src/a.rs:3");
+        let test = piece(EvidenceKind::Test, "a~app@tests/a.rs:3");
+        let no_test = piece(EvidenceKind::Test, "none");
+        let told = piece(EvidenceKind::Contract, "epic/changes/a~app+3.md:1");
+        for failure in [
+            "the renderer truncates the PR body",
+            "the merge request's title loses its number",
+            "the generated commit message is empty",
+        ] {
+            for (evidence, is_it) in [
+                (&code, false),
+                (&test, false),
+                (&no_test, true),
+                (&told, true),
+            ] {
+                let Evidence {
+                    kind,
+                    reference,
+                    shows,
+                } = evidence;
+                let why = format!(
+                    "{failure}\n{} {reference}: {shows}\nRequired: all of it",
+                    kind.word()
+                );
+                let item = Carried {
+                    id: ItemId::new("s1.q3").expect("an item"),
+                    step: None,
+                    what: Handed::Open(Open {
+                        item: ItemId::new("s1.q3").expect("an item"),
+                        severity: Severity::Blocking,
+                        why,
+                    }),
+                    demands: None,
+                };
+                assert_eq!(item.is_about_words(), is_it, "{failure}, {reference}");
+            }
+        }
     }
 
     #[test]

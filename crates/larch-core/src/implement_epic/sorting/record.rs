@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::is_kept_private,
+    epic_snapshot::{Carried, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -24,6 +24,7 @@ use crate::{
         asking::severity as grade,
         claims,
         discussion::{Earlier, Sources},
+        evidence::Finding,
         localizing::{project_in, projects_in, stays_in},
         posted::is_sensitive,
         record::{RecordRef, write},
@@ -505,6 +506,18 @@ fn files(at: &str) -> impl Iterator<Item = String> {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
     })
+}
+
+/// Whether `finding` is on `item`, as far as its words show: it names it, or lies in a
+/// file that the item names.
+#[must_use]
+pub fn is_on(item: &Carried, finding: &Finding) -> bool {
+    let facts = item.what.facts();
+    let own: BTreeSet<String> = facts.iter().flat_map(|it| files(it)).collect();
+    [&finding.title, &finding.at, &finding.text]
+        .iter()
+        .any(|it| it.contains(item.id.as_str()))
+        || files(&finding.at).any(|it| own.contains(&it))
 }
 
 /// The serious older defects that the discussion settled on (#9565).

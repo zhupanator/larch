@@ -28,13 +28,13 @@ use super::{
 use crate::{
     gitlab::GitLabHost,
     review_engine::{
+        examined::NONE,
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
         localizing::{MARK, as_name},
         record::Record,
         subject::{
-            Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Place, Revision, Unit,
-            distinct, filled,
+            Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
         },
     },
     text::balanced_fence_line_indices,
@@ -931,14 +931,23 @@ impl Carried {
     /// for it: code can handle such words too.
     #[must_use]
     pub fn is_about_words(&self) -> bool {
-        let is_of_code = |kind: &str| ["code", "test"].contains(&kind);
+        let evidence = match &self.what {
+            // What its author shows of the repair is no evidence of the defect.
+            Handed::Repair(repair) => (repair.due.evidence.iter())
+                .map(|it| format!("{} {}: {}", it.kind.word(), it.reference, it.shows))
+                .collect(),
+            other => other.facts(),
+        };
+        let is_of_code = |line: &str| {
+            ["code ", "test "].iter().any(|kind| {
+                line.strip_prefix(kind)
+                    .is_some_and(|it| it.split(':').next() != Some(NONE))
+            })
+        };
+        if evidence.iter().flat_map(|it| it.lines()).any(is_of_code) {
+            return false;
+        }
         let asks = match &self.what {
-            Handed::Repair(repair)
-                if (repair.due.evidence.iter())
-                    .any(|it| matches!(it.kind, EvidenceKind::Code | EvidenceKind::Test)) =>
-            {
-                return false;
-            }
             Handed::Named(name) => name.clone(),
             Handed::Repair(repair) => repair.due.failure.clone(),
             Handed::Disagreement(one) => one.about.join("\n"),
@@ -947,9 +956,6 @@ impl Carried {
                 let kinds = ["code", "test", "contract", "run"];
                 let is_evidence =
                     |line: &&str| line.split(' ').next().is_some_and(|it| kinds.contains(&it));
-                if (failure.lines()).any(|it| it.split(' ').next().is_some_and(is_of_code)) {
-                    return false;
-                }
                 let lines: Vec<&str> = failure.lines().filter(|it| !is_evidence(it)).collect();
                 lines.join("\n")
             }

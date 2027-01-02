@@ -1046,8 +1046,12 @@ repair, in each later cycle and in the resolution. Nobody can tell which new cla
 of such a check is about that repair, so all of them are private, and in the
 resolution each harm that the check finds still there. A claim that only repeats an
 earlier one makes that one private when it answers such an item. A disagreement on
-a private defect is handed on as private. A new claim that names no such item is
-sorted by its own words, like every other one.
+a private defect is handed on as private.
+
+Only a reviewer that has to examine such an item reads it, and links its finding to
+it. A finding of anybody that names such an item, or lies in a file that the item
+names, is private too: nobody can tell whether it is about the same defect. Every
+other new claim is sorted by its own words.
 
 Another machine can't go on with such a review. It stops and names a record that
 it lacks, and never takes the review for one without findings. What the owner

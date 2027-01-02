@@ -47,7 +47,8 @@ pub fn others(run: &Run, step: &str) -> Result<Vec<String>, String> {
     let dir = run.step_dir(step)?;
     let mut all = Vec::new();
     for name in names_in(&dir)? {
-        if !(name.starts_with("context-") && name.ends_with(".json")) {
+        let own = name.strip_prefix("context-");
+        if own.and_then(|it| it.strip_suffix(".json")).is_none() {
             continue;
         }
         let failed = |error| format!("{}: {error}", dir.join(&name).display());

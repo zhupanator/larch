@@ -777,6 +777,22 @@ struct Read {
     lines: Vec<String>,
 }
 
+/// Whether `name`, an issue or a group's epic, is of the epic `subject` or of one of the
+/// `projects`. A group's epics are for who reads the group, and its projects lie within.
+fn is_within(name: &str, subject: &str, projects: &BTreeSet<&str>) -> bool {
+    let Some((group, _)) = name.split_once('&') else {
+        return project_of(name)
+            .is_some_and(|name| projects.iter().any(|it| it.eq_ignore_ascii_case(name)));
+    };
+    let own = subject.split_once('&').map(|(own, _)| own);
+    let mut folders = projects.iter().filter_map(|it| {
+        let rest = it.get(group.len()..)?;
+        rest.starts_with('/').then(|| &it[..group.len()])
+    });
+    own.is_some_and(|it| it.eq_ignore_ascii_case(group))
+        || folders.any(|it| it.eq_ignore_ascii_case(group))
+}
+
 impl Freeze<'_> {
     /// Whether an earlier cycle read `child` with the text that it has now.
     fn was_read(&self, child: &Source) -> bool {
@@ -917,20 +933,6 @@ impl Freeze<'_> {
                     .push(format!("unused --without {}", one.reference));
             }
         }
-        let own_group = self.at.subject.split_once('&').map(|(group, _)| group);
-        // A group's epics are for who reads the group, and its projects lie within.
-        let is_own = |name: &str| match name.split_once('&') {
-            Some((group, _)) => {
-                own_group.is_some_and(|it| it.eq_ignore_ascii_case(group))
-                    || known.iter().any(|it| {
-                        let of = it.get(..group.len());
-                        of.is_some_and(|of| of.eq_ignore_ascii_case(group))
-                            && it[group.len()..].starts_with('/')
-                    })
-            }
-            None => project_of(name)
-                .is_some_and(|name| known.iter().any(|it| it.eq_ignore_ascii_case(name))),
-        };
         for name in names {
             let mut without = self.without.iter();
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
@@ -952,7 +954,7 @@ impl Freeze<'_> {
                 read.missing.push(missing(name, why));
                 continue;
             }
-            let is_hidden = !is_own(&name)
+            let is_hidden = !is_within(&name, &self.at.subject, &known)
                 && (is_group_epic(&name) || !readers.closed([&name]).await.is_empty());
             let hidden = |reference| LeftOut {
                 reference,

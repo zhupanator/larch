@@ -618,7 +618,11 @@ mod resolution_tests {
             let made = one.children(&series, "acme/app#7", &read);
             let made = made.expect("made").expect("some");
             assert_eq!(made.findings[0].findings[0].private, kept);
-            run.add(run.check(number, false, &[]));
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions[0].done = false;
+            }
+            run.add(checked);
             run.choose("h1", None);
             let series = run.series("h1");
             let one = series.operations.last().expect("chosen");

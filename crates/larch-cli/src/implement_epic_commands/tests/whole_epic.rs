@@ -1309,6 +1309,8 @@ pub mod whole_epic_tests {
     fn evidence_of(title: &str, otherwise: &str) -> String {
         let file = title.split_once(OF_WORDS);
         let file = file.and_then(|(_, rest)| rest.split_whitespace().next());
+        let of_pr = title.contains("The description of the pull request");
+        let file = file.or_else(|| of_pr.then_some("description"));
         file.map_or_else(
             || format!("code {otherwise}:1: it drops it"),
             |file| format!("contract {file}:1: it says it"),
@@ -1373,7 +1375,7 @@ pub mod whole_epic_tests {
             let (name, title) = defect.split_once(". ").expect("a title");
             let of = match title {
                 it if it.contains("both sides") => &projects[..],
-                it if it.contains("the library") => &projects[1..],
+                it if it.contains("the library") && projects.len() > 1 => &projects[1..],
                 _ => &projects[..1],
             };
             for project in of {

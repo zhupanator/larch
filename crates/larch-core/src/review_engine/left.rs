@@ -238,12 +238,28 @@ const KEPT: &str = "kept private, since the review tells of something about secu
 
 impl Left {
     /// The same without the review's words: everything is named, graded and tied to its
-    /// commits, and says nothing else.
+    /// commits, and says nothing else. A job goes by its number among those here.
     #[must_use]
     pub fn without_words(&self) -> Self {
         let kept = || KEPT.to_owned();
+        let mut jobs: Vec<&str> = Vec::new();
+        for repair in &self.repairs {
+            if let Cause::Job(name) = &repair.due.cause
+                && !jobs.contains(&name.as_str())
+            {
+                jobs.push(name);
+            }
+        }
+        let unnamed = |cause: &Cause| match cause {
+            Cause::Job(name) => {
+                let at = jobs.iter().position(|it| it == name);
+                Cause::Job(format!("{} kept private", at.map_or(0, |at| at + 1)))
+            }
+            other => other.clone(),
+        };
         let repairs = self.repairs.iter().map(|it| {
             let due = Due {
+                cause: unnamed(&it.due.cause),
                 failure: kept(),
                 required: kept(),
                 cases: Vec::new(),

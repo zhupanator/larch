@@ -127,6 +127,8 @@ pub mod child_review_tests {
         let there = git(&more, &["rev-parse", "HEAD"]);
         (child.looped.world.forge).add_change(&other, "more", &there);
         child.stands(&more, &other);
+        child.made(&child.own);
+        child.made(&more);
         child.others.push(more);
         let args = ReviewFirstArgs {
             prs: vec![pr.clone(), other.clone()],
@@ -1136,6 +1138,25 @@ pub mod child_review_tests {
         agreed(&child.answers(&last.id, left).expect("taken"), 2);
     }
 
+    /// The answer is taken in its public form, in which the name of a job can be another.
+    #[test]
+    fn a_job_whose_name_looks_like_a_key_is_repaired() {
+        const JOB: &str = "test/task-background-processing-integration";
+        let (child, pr) = read_clean();
+        red(&child, 1, &child.head(), JOB);
+        assert_eq!(child.job().code, 0);
+        let first = request(&child.first());
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let answer = repaired(&format!("job {JOB}"), &head);
+        child.answers(&first.id, &answer).expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## job {JOB}. done: it passes\nnew: 0"),
+        );
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 2);
+    }
+
     /// A child that both finders read without a finding, and its PR.
     fn read_clean() -> (Child, String) {
         let (child, pr) = Child::begun();
@@ -2001,7 +2022,11 @@ pub mod child_review_tests {
             let judged = reads.iter().any(|read| read.starts_with("claude "));
             assert!(!judged, "{reads:?}");
             // What is reviewed went there before the calls.
-            assert_eq!(posted(&child, &pr), ["at:review-1/inputs.json"]);
+            let inputs = match kind {
+                ForgeKind::GitHub => "at:review-1/inputs.json",
+                ForgeKind::GitLab => "withheld:at:review-1/inputs.json",
+            };
+            assert_eq!(posted(&child, &pr), [inputs]);
         }
     }
 
@@ -2083,8 +2108,11 @@ pub mod child_review_tests {
         let mut repair = request(&child.first());
         for round in 2..=4 {
             let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
-            let answer =
+            let mut answer =
                 repaired(ITEM, &head).replace("keeps both", &format!("hides door {round}"));
+            if round == 4 {
+                answer += &repaired("job deploy-north", &head);
+            }
             let taken = child.answers(&repair.id, &answer).expect("taken");
             if round == 4 {
                 agreed(&taken, 3);
@@ -2095,12 +2123,15 @@ pub mod child_review_tests {
                 &format!("heads: {head}\n## {ITEM}. not done: {checked}\nnew: 0"),
             );
             assert_eq!(child.job().code, 0);
+            if round == 3 {
+                red_of(&child, &pr, 1, &head, "deploy-north");
+            }
             repair = request(&child.first());
         }
         agreed(&child.first(), 3);
         let said = said(&child, &pr);
-        assert!(said.contains("Unchecked: "), "{said}");
-        for told in ["attacker", "door 4"] {
+        assert!(said.contains("Unchecked: job 1 kept private"), "{said}");
+        for told in ["attacker", "door 4", "deploy-north"] {
             assert!(!said.contains(told), "{told}: {said}");
         }
         // The review of the whole epic reads the words here, and elsewhere that there are some.
@@ -2113,6 +2144,10 @@ pub mod child_review_tests {
         };
         assert!(left().contains("door 4"), "{}", left());
         assert!(left().contains(r#""id":"kept-private."#), "{}", left());
+        // What others read names an item by its id.
+        let ids = left();
+        let ids = ids.split(r#""id":""#).filter_map(|it| it.split('"').next());
+        assert!(!ids.skip(1).any(|it| it.contains("deploy-north")));
         moves_away(&child);
         let there = left();
         assert_eq!(there.contains("door 4"), lasts, "{there}");
@@ -2176,12 +2211,57 @@ pub mod child_review_tests {
             child.run.save_table(&table).expect("table");
             let (child, pr) = child.opened(TEXT);
             child.asked();
+            // Nobody knows who reads a group's epic.
+            let public = public && kind == ForgeKind::GitHub;
             let said = said(&child, &pr);
             assert_eq!(said.contains("src/auth.rs:1"), public, "{said}");
+            assert_eq!(said.contains(r#""branch": "keep""#), public, "{said}");
             let names = posted(&child, &pr);
             let sorted = names.iter().find(|it| it.ends_with("sorted.json"));
             let withheld = sorted.expect("named").starts_with("withheld:");
             assert_eq!(withheld, !public, "{names:?}");
+        }
+    }
+
+    /// The step can get another issue once its review has read the first one.
+    #[test]
+    fn a_review_stays_one_of_the_issue_that_it_read() {
+        for (kind, public) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, true), (kind, false)])
+        {
+            let n = names(kind);
+            let child = Child::on(kind);
+            let forge = child.looped.world.forge.clone();
+            forge.add_project(n.lib);
+            let first = format!("{}#9", n.lib);
+            forge.add_issue(&first, "Limits", "Its limits.");
+            let mut state = forge.state();
+            let settings = state.settings.get_mut(n.lib).expect("project");
+            (settings.public_files, settings.public_items) = (public, public);
+            drop(state);
+            let gets = |child: &Child, issue: String| {
+                let mut table = child.run.table().expect("table");
+                table.steps[0].issue = Some(issue);
+                child.run.save_table(&table).expect("table");
+            };
+            gets(&child, first.clone());
+            let (child, pr) = child.opened(TEXT);
+            gets(&child, format!("{}#5", n.app));
+            assert_eq!(
+                child_inputs::given(&child.step_dir()),
+                Ok(Some(vec![first]))
+            );
+            child.finds();
+            child.both_say(OLDER);
+            child.job();
+            let after = child.first();
+            agreed(&after, 1);
+            let public = public && kind == ForgeKind::GitHub;
+            let said = said(&child, &pr);
+            assert_eq!(said.contains("src/auth.rs:1"), public, "{said}");
+            // The session is asked for the words of what is to be filed.
+            assert_eq!(has(&after, "word 1 B001: "), !public, "{:?}", after.lines);
         }
     }
 
@@ -2251,6 +2331,35 @@ pub mod child_review_tests {
             }
             let shown = block_on(reads_review(&**forge, &child.run, (step, &prs), &pr));
             assert_eq!(shown, Ok(false));
+        }
+    }
+
+    /// A review begins on a PR only where something but the call shows that it is the
+    /// step's.
+    #[test]
+    fn a_review_takes_no_pr_that_only_its_call_names() {
+        for kind in KINDS {
+            let child = Child::on(kind);
+            let pr = child.open(TEXT);
+            child.served();
+            let args = ReviewFirstArgs {
+                prs: vec![pr.clone()],
+                ..child.args()
+            };
+            let why = child.first_by(&args, &[]).map(|it| it.lines);
+            let why = why.expect_err("nobody's");
+            assert!(why.contains("is not shown to be step s1's"), "{why}");
+            assert_eq!(said(&child, &pr), "");
+            assert!(!child.step_dir().join("review-1/inputs.json").exists());
+            // An owner names the branch for the issue, and the description says so.
+            git(&child.own, &["checkout", "-q", "-b", "5-keep"]);
+            let mut state = child.looped.world.forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            "5-keep".clone_into(&mut change.branch);
+            "It was lost. Part of #5.".clone_into(&mut change.description);
+            drop(state);
+            let first = child.first_by(&args, &[]).expect("begun");
+            assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
         }
     }
 
@@ -2351,7 +2460,8 @@ pub mod child_review_tests {
         for (kind, told) in KINDS.into_iter().flat_map(|kind| {
             [Told::File, Told::Issue, Told::Nothing, Told::Public].map(|told| (kind, told))
         }) {
-            let private = told != Told::Public;
+            // Nobody knows who reads a group's epic.
+            let private = told != Told::Public || kind == ForgeKind::GitLab;
             let (child, pr) = Child::begun_on(kind);
             repairs(&child, told);
             let repair = child.asked();
@@ -2734,6 +2844,10 @@ pub mod child_review_tests {
     /// A step whose review ended with an older defect that isn't filed, and which is done.
     fn done_and_unfiled(kind: ForgeKind) -> (Child, String) {
         let (child, pr) = Child::on(kind).opened(TEXT);
+        if kind == ForgeKind::GitLab {
+            // The PR doesn't show this review, and the machine keeps it.
+            outlasts(&child.run);
+        }
         fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
         let root = child.looped.root().display().to_string();
         set_test_var("CLAUDE_PLUGIN_ROOT", &root);

@@ -4,7 +4,7 @@
 mod beside_ci_tests {
     use super::super::{
         check,
-        child_panel::child_panel_tests::{Child, has},
+        child_panel::child_panel_tests::{Child, TEXT, has},
         child_review::child_review_tests::{
             ITEM, Told, moves_away, repaired, repairs, request, second,
         },
@@ -73,10 +73,7 @@ mod beside_ci_tests {
         if !dir.join("brief-own.md").exists() {
             fs::write(dir.join("brief-own.md"), "the brief").expect("brief");
         }
-        let text = format!(
-            "step: s1\nverdict: more\nmr: {pr}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n",
-            heads(child)
-        );
+        let text = hand_back(child, pr, next);
         fs::write(dir.join("handback.md"), &text).expect("hand-back");
         beside::hand_over(&child.run, "s1", &dir, ACCOUNT).expect("handed over");
         let mut table = child.run.table().expect("table");
@@ -84,6 +81,13 @@ mod beside_ci_tests {
         table.steps[0].head = heads(child).split(", ").map(str::to_owned).collect();
         child.run.save_table(&table).expect("saved");
         recorded(&dir, &text, next);
+    }
+
+    fn hand_back(child: &Child, pr: &str, next: &str) -> String {
+        format!(
+            "step: s1\nverdict: more\nmr: {pr}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n",
+            heads(child)
+        )
     }
 
     fn recorded(dir: &Path, text: &str, next: &str) {
@@ -97,6 +101,27 @@ mod beside_ci_tests {
         };
         fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");
         fs::write(dir.join("next-phase"), format!("{next}\n")).expect("phase");
+    }
+
+    /// An owner hands over no PR that only its hand-back names.
+    #[test]
+    fn a_hand_over_takes_no_pr_that_nothing_shows_to_be_the_steps() {
+        for is_made in [false, true] {
+            let child = Child::new();
+            let pr = child.open(TEXT);
+            child.served();
+            if is_made {
+                child.made(&child.own);
+            }
+            let dir = child.step_dir();
+            fs::write(dir.join("brief-own.md"), "the brief").expect("brief");
+            let text = hand_back(&child, &pr, "first review");
+            fs::write(dir.join("handback.md"), text).expect("hand-back");
+            let took = beside::hand_over(&child.run, "s1", &dir, ACCOUNT);
+            assert_eq!(took.is_ok(), is_made, "{took:?}");
+            let why = took.err().unwrap_or_default();
+            assert_eq!(why.contains("is not shown to be step s1's"), !is_made);
+        }
     }
 
     /// `advance`, each job of the review done when it is started.

@@ -15,7 +15,8 @@ use super::{
     },
 };
 use crate::{
-    implement_epic::timeline::is_full_sha, private_key_line, text::balanced_fence_line_indices,
+    implement_epic::timeline::is_full_sha, private_key_line, redact_issue_text_outbound,
+    text::balanced_fence_line_indices,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -739,13 +740,16 @@ pub fn refusal(faults: &[String]) -> String {
 }
 
 /// Which of `due` a heading `<name>. <rest>` is about, and the rest. A job's
-/// name may hold a dot, so the longest name that fits is taken.
+/// name may hold a dot, so the longest name that fits is taken. An answer is read in its
+/// public form, in which a name that looks like a key is another.
 pub(super) fn place_of<'a>(due: &[Due], heading: &'a str) -> Option<(usize, &'a str)> {
     due.iter()
         .enumerate()
         .filter_map(|(at, due)| {
             let name = due.cause.to_string();
-            let rest = heading.strip_prefix(&name)?.strip_prefix(". ")?;
+            let public = redact_issue_text_outbound(&name).ok();
+            let rest = |name: &String| heading.strip_prefix(name)?.strip_prefix(". ");
+            let rest = rest(&name).or_else(|| rest(&public?))?;
             Some((name.len(), at, rest))
         })
         .max_by_key(|(length, ..)| *length)

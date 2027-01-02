@@ -44,9 +44,9 @@ const AT: &str = "at:";
 const WITHHELD: &str = "withheld:";
 
 /// The fields that name something of the caller's: a subject, a step, a check,
-/// a pull request, a project or an assignment, or an item by one of them. A name can look
+/// a job, a pull request, a project or an assignment, or an item by one of them. A name can look
 /// like a key, and a changed one names something else.
-pub(super) const NAMES: [&str; 11] = [
+pub(super) const NAMES: [&str; 12] = [
     "subject",
     "step",
     "check",
@@ -58,6 +58,7 @@ pub(super) const NAMES: [&str; 11] = [
     "defect",
     "first",
     "pr",
+    "job",
 ];
 
 /// The fields besides [`NAMES`] that name what a repository has: its files and branches.

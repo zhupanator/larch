@@ -10,7 +10,6 @@ use super::{
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
-    epic_snapshot::is_group_epic,
     forge::{ForgeKind, RunForge},
     table::{Step, StepKind, StepState, WaitingKind, is_issue_ref, project_of},
     withheld_words::{self, Hidden, Marks},
@@ -235,9 +234,9 @@ impl<'a> Readers<'a> {
 }
 
 /// Whether everyone who reads `target`, the PR where the review of `step` is posted,
-/// can read all that its reviewers were given: each of its `prs`, its issue, those that
-/// this one names, and the epic. The forge doesn't say it of a group's epic, which
-/// is not counted. Where nobody knows what they were given, they can't.
+/// can read all that its reviewers were given: each of its `prs`, its issue as it is and
+/// as it was then, those that this one named, and the epic. Of a group's epic the forge
+/// doesn't say it, so they can't, nor where nobody knows what the reviewers were given.
 ///
 /// # Errors
 /// What the reviewers were given can't be read.
@@ -252,7 +251,6 @@ pub(super) async fn reads_review(
         return Ok(false);
     };
     let given = prs.iter().chain(&step.issue).chain(&named).chain([&epic]);
-    let given = given.filter(|it| !is_group_epic(it));
     Ok(read_from(forge, &epic, home, given).await)
 }
 

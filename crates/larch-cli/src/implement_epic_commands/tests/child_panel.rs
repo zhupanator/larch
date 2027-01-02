@@ -14,6 +14,7 @@ pub mod child_panel_tests {
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_processes, set_test_var},
+        cleaning::clones_dir,
         programs::{handed_on, set_test_programs},
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{
@@ -362,6 +363,21 @@ pub mod child_panel_tests {
             }
         }
 
+        /// A clone of the step's has the history of `own`, as that of an owner who works
+        /// there.
+        pub fn made(&self, own: &Path) {
+            let clones = clones_dir(&self.step_dir()).expect("the clones");
+            let to = clones.join(own.file_name().expect("a name")).join(".git");
+            fs::create_dir_all(to.join("logs/refs/heads")).expect("a folder");
+            let from = own.join(".git");
+            fs::copy(from.join("config"), to.join("config")).expect("its origin");
+            for branch in fs::read_dir(from.join("logs/refs/heads")).expect("its branches") {
+                let branch = branch.expect("a branch");
+                let to = to.join("logs/refs/heads").join(branch.file_name());
+                fs::copy(branch.path(), to).expect("its history");
+            }
+        }
+
         /// The state names the PR as the step's.
         pub fn listed(&self, pr: &str) {
             let mut table = self.run.table().expect("table");
@@ -465,6 +481,7 @@ pub mod child_panel_tests {
 
         // It opens with a later head. The review stands for the one it read.
         let pr = child.open(TEXT);
+        child.made(&child.own);
         fs::remove_dir_all(&child.own).expect("the owner's clone is gone");
         let args = ReviewFirstArgs {
             prs: vec![pr.clone()],
@@ -509,6 +526,7 @@ pub mod child_panel_tests {
             child.findings().into_iter().map(|(of, ..)| of).collect()
         };
         let pr = child.open("Drop the login\n\nNobody needs it.\n");
+        child.made(&child.own);
         let args = ReviewFirstArgs {
             prs: vec![pr.clone()],
             ..child.args()
@@ -910,6 +928,7 @@ pub mod child_panel_tests {
         let child = Child::new();
         let n = names(ForgeKind::GitHub);
         let pr = child.open(TEXT);
+        child.listed(&pr);
         let fork = format!("{}-fork", n.app);
         let base = git(&child.own, &["rev-parse", "main"]);
         child.looped.world.forge.add_project(&fork);
@@ -1000,6 +1019,7 @@ pub mod child_panel_tests {
     fn a_change_beside_an_open_one_names_its_target() {
         let child = Child::new();
         child.open(TEXT);
+        child.made(&child.own);
         child.served();
         let at = child.own.parent().expect("folder");
         let served = at.join("served.git").display().to_string();

@@ -865,7 +865,10 @@ pub(super) mod epic_snapshot_tests {
                     it.comments = vec![
                         says("Keep two copies.", "2026-01-01"),
                         says("<!-- implement-epic:x -->\nIt is wrong.", "2026-01-02"),
-                        says("No: keep one copy.", "2026-01-03"),
+                        says(
+                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy.",
+                            "2026-01-03",
+                        ),
                     ];
                 });
             }

@@ -212,10 +212,12 @@ impl Source {
 }
 
 /// Whether larch wrote the comment `body`: its records of a run, of a round and of its
-/// findings begin so. None of them is a requirement, and a reviewer may not see them.
+/// findings begin so. None of them is a requirement, and a reviewer may not see them. The
+/// questions and answers of a clarification are kept: an operator decided there.
 fn is_larchs(body: &str) -> bool {
     let body = body.trim_start_matches('\u{feff}').trim_start();
-    body.starts_with("<!-- larch:") || body.starts_with("<!-- implement-epic:")
+    let larchs = body.starts_with("<!-- larch:") || body.starts_with("<!-- implement-epic:");
+    larchs && !body.starts_with("<!-- larch:clarify-")
 }
 
 /// How many sources each listing gave: a source that is lost later shows.

@@ -24,7 +24,9 @@ use crate::review_engine::{
     repairs::{Answer, Due, Fix, Repairs, Shown, inset},
     settled::{Settled, Settlement},
     settling::Earlier,
-    subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
+    subject::{
+        ClaimRef, Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -275,6 +277,25 @@ fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, 
     Ok(!told.done && (is_repair || lines.any(|it| it.trim_start().starts_with("shown:"))))
 }
 
+/// The condition that was settled for `one`, of which the checkers were asked `asked`. Of
+/// what nobody settled that is only a question.
+fn settled_due(one: &Carried, asked: Due) -> Option<Due> {
+    match &one.what {
+        Handed::Repair(_) => Some(asked),
+        Handed::Disagreement(left::Carried {
+            outcome: Settled::Repair { condition, .. },
+            ..
+        }) => Some(Due {
+            failure: condition.failure.clone(),
+            required: condition.required.clone(),
+            cases: condition.cases.clone(),
+            proof: condition.proof.clone(),
+            ..asked
+        }),
+        _ => None,
+    }
+}
+
 /// What of `left` the `verdicts` don't clear.
 pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<Harm>, String> {
     let mut all = Vec::new();
@@ -292,15 +313,27 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             }
         }
         why.push_str(&told.why);
+        let severity = due.severity;
+        let due = settled_due(one, due);
+        if let Some(due) = due.as_ref().filter(|it| !why.contains(&it.failure)) {
+            let _ = write!(
+                why,
+                "\nSettled as: {}\nRequired: {}",
+                due.failure, due.required
+            );
+        }
         all.push(Harm {
             defect: one.id.clone(),
-            severity: due.severity,
-            private: is_kept_private(&one.id) || is_private(&why, []),
+            severity,
+            private: is_kept_private(&one.id)
+                || is_private(&why, [])
+                || due.iter().any(|it| it.texts().any(|it| is_private(it, []))),
             findings: Vec::new(),
             why,
             prs: one.prs.clone(),
             older: false,
             unshown: !is_shown(one, number, verdicts)?,
+            due: due.map(Box::new),
         });
     }
     Ok(all)
@@ -575,12 +608,16 @@ pub fn confirmed(
 
 /// What a checker raises again, for its brief.
 ///
-/// A defect of `known`, whose claims are in `all`: `raised.md` doesn't tell what the
+/// A defect with one of the claims `confirmed`, which are in `all`: `raised.md` doesn't tell what the
 /// discussion confirmed. And with new evidence one that a child's review left, if `left`.
 #[must_use]
-pub fn returning(known: &[Earlier], all: &[Inventory], left: bool) -> String {
+pub fn returning<'a>(
+    confirmed: impl IntoIterator<Item = &'a ClaimRef>,
+    all: &[Inventory],
+    left: bool,
+) -> String {
     let mut text = String::new();
-    for one in known.iter().flat_map(|it| &it.claims) {
+    for one in confirmed {
         let claim = all.iter().find(|it| it.place == one.place);
         let claim = claim.and_then(|it| it.claim(&one.claim));
         if let Some(claim) = claim {
@@ -645,6 +682,7 @@ impl From<Confirmed> for Harm {
             prs: Vec::new(),
             older: of.older,
             unshown: false,
+            due: Some(Box::new(of.due)),
         }
     }
 }

@@ -457,6 +457,43 @@ mod repair_children_tests {
         }
     }
 
+    /// With the findings such a step gets what the repair waits for, and keeps what it has.
+    #[test]
+    fn a_plain_step_gets_what_its_repair_waits_for() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let all = [
+                own(1, &["changes: a.rs"]),
+                own(2, &["changes: a.rs"]),
+                own(3, &["changes: a.rs", "needs: 1: the reader it adds"]),
+            ];
+            rounds.answer(&all).expect("filed");
+            let filed = [1, 2, 3].map(|it| rounds.step(1, it));
+            assert_eq!(filed[2].blocked_by, [filed[0].name.as_str()]);
+            assert_eq!(filed[2].merge_after, [filed[1].name.as_str()]);
+            let mut table = rounds.table();
+            for (step, waits) in filed.iter().zip([&[][..], &[], &["s1"]]) {
+                let step = table.get_mut(&step.name).expect("step");
+                step.note = "pages".to_owned();
+                step.blocked_by = waits.iter().map(|it| (*it).to_owned()).collect();
+                step.merge_after.clear();
+            }
+            rounds.epic.world.run.save_accepting(&table).expect("table");
+            rounds.forget();
+            let (next, lines) = rounds.next().expect("next");
+            assert_eq!(next, Next::Filed, "{lines:?}");
+            let step = rounds.step(1, 3);
+            assert_eq!(step.blocked_by, ["s1", filed[0].name.as_str()]);
+            assert_eq!(step.merge_after, [filed[1].name.as_str()]);
+            assert_eq!(rounds.step(1, 2).merge_after, [filed[0].name.as_str()]);
+            assert_eq!(rounds.created().len(), 3);
+        }
+    }
+
     /// A line of another account gives a repair no finding.
     #[test]
     fn a_repair_gets_what_the_run_wrote() {

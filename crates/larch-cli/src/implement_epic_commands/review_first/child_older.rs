@@ -13,10 +13,11 @@ use crate::{
             Due, Looked, file_judged,
             of_epic::{Sent, is_waiting},
         },
-        read_optional_file,
+        named_step, read_optional_file,
         recovering::earlier_dirs,
         relocating,
         repair_children::has_private,
+        review_first::child_panel,
         round_files::write_durable,
     },
     review_engine_commands::{
@@ -25,16 +26,76 @@ use crate::{
     },
 };
 use larch_core::{
-    implement_epic::{relocation::rename_project, sorting::record::is_private},
+    implement_epic::{forge::RunForge, relocation::rename_project, sorting::record::is_private},
+    read_optional_text,
     review_engine::{
         claims::Sorting,
         subject::{Place, Unit},
     },
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What of it waits for the session's agent, in the step's directory.
 const OLDER: &str = "older.md";
+
+/// In the step's directory: its PRs were asked for the review that no run of the loop
+/// has, and it didn't come back. Why not, where it is there.
+const SOUGHT: &str = "older-sought";
+
+/// The step's directories in the runs of the loop, the newest last.
+fn dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = earlier_dirs(run, step)?;
+    dirs.push(run.dir.join("steps").join(step));
+    Ok(dirs)
+}
+
+/// Why the review of `step` is only on another machine, if [`seek`] was told so.
+///
+/// # Errors
+/// It can't be read.
+pub fn elsewhere(run: &Run, step: &str) -> Result<Option<String>, String> {
+    for dir in dirs(run, step)?.iter().rev() {
+        if let Some(why) = read_optional_text(&dir.join(SOUGHT))? {
+            return Ok(Some(why).filter(|it| !it.is_empty()));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `step` has a PR, and no run of the loop has a review of it or has asked the
+/// PR for one: what it sent to be filed is unknown.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn is_missing(run: &Run, step: &str) -> Result<bool, String> {
+    if named_step(&run.table()?, step)?.mr.is_empty() {
+        return Ok(false);
+    }
+    let moves = relocating::moves(run)?;
+    for dir in dirs(run, step)? {
+        let is_here = !loaded(&dir, &run.epic(), step, &moves)?.rounds().is_empty();
+        if is_here || read_optional_text(&dir.join(SOUGHT))?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Bring the review of `step` back from its PR where it [`is_missing`].
+///
+/// # Errors
+/// The forge can't be read, or a file can't be read or written: it is missing still.
+pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), String> {
+    if !is_missing(run, step)? {
+        return Ok(());
+    }
+    let why = child_panel::restored(forge, run, step).await?.err();
+    if is_missing(run, step)? {
+        let why = why.unwrap_or_default();
+        write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)?;
+    }
+    Ok(())
+}
 
 /// What the review of `step` sends to be filed, by the newest run of the loop that has
 /// claims of it: the session that ends an epic has seldom reviewed its steps.
@@ -42,8 +103,7 @@ const OLDER: &str = "older.md";
 /// # Errors
 /// A record that can't be read.
 pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
-    let mut dirs = earlier_dirs(run, step)?;
-    dirs.push(run.dir.join("steps").join(step));
+    let dirs = dirs(run, step)?;
     let moves = relocating::moves(run)?;
     // What lies beside a private finding can tell of it.
     let private = has_private(run, step)?;

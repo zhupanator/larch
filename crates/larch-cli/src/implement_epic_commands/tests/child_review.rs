@@ -16,6 +16,7 @@ pub mod child_review_tests {
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
+        finding::judged::of_epic,
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
@@ -40,7 +41,7 @@ pub mod child_review_tests {
             landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
             repair_children::{marker, noted},
-            table::StateTable,
+            table::{StateTable, StepState},
             withheld_words::{Marks, published},
         },
         review_engine::{
@@ -2258,6 +2259,63 @@ pub mod child_review_tests {
                 after.lines
             );
         }
+    }
+
+    /// An older defect that wasn't filed when the loop's folder was lost is found on the
+    /// step's PR, before the epic can be closed.
+    #[test]
+    fn an_older_defect_outlasts_the_folder() {
+        for kind in KINDS {
+            let (child, _) = Child::on(kind).opened(TEXT);
+            fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
+            let root = child.looped.root().display().to_string();
+            set_test_var("CLAUDE_PLUGIN_ROOT", &root);
+            let head = child.head();
+            let forge = &child.looped.world.forge;
+            child.says("codex", &format!("heads: {head}\n{FINDING}"));
+            child.finds_nothing("sonnet", &head);
+            child.both_say(OLDER);
+            let refused = "create_issue".to_owned();
+            forge.state().fail_times.insert(refused.clone(), 9);
+            child.job();
+            let before = forge.state().issues.len();
+            agreed(&child.first(), 1);
+            forge.state().fail_times.remove(&refused);
+            let mut table = child.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = StepState::Done;
+            child.run.save_table(&table).expect("table");
+            let open = || of_epic::open(&child.run).expect("read");
+            assert_eq!(open(), ["s1 1 B001"]);
+
+            fs::remove_dir_all(child.step_dir()).expect("the folder");
+            assert_eq!(open(), ["s1, whose review isn't here"]);
+            let run = child.run.dir.display().to_string();
+            let words = ["file-older", "--run", &run];
+            let told = verb(&words).expect("file-older").lines;
+            // Nobody here knows what its reviewers read.
+            assert!(told[0].starts_with("s1 word 1 B001: "), "{told:?}");
+            assert_eq!(open(), ["s1 1 B001"]);
+            assert_eq!(forge.state().issues.len(), before);
+        }
+    }
+
+    /// A PR without a review is asked once.
+    #[test]
+    fn a_step_without_a_review_is_looked_for_once() {
+        let (child, _) = Child::begun();
+        fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
+        let root = child.looped.root().display().to_string();
+        set_test_var("CLAUDE_PLUGIN_ROOT", &root);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("s1").state = StepState::Done;
+        child.run.save_table(&table).expect("table");
+        let open = || of_epic::open(&child.run).expect("read");
+        assert_eq!(open(), ["s1, whose review isn't here"]);
+        let run = child.run.dir.display().to_string();
+        let words = ["file-older", "--run", &run];
+        assert_eq!(verb(&words).expect("file-older").lines, [""; 0]);
+        assert_eq!(open(), [""; 0]);
     }
 
     /// The session's answer to a step's filing that waits goes by the command that the

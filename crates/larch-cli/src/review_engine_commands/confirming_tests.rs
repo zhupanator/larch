@@ -301,6 +301,46 @@ mod review_engine_confirming_tests {
         ended.expect("asked")
     }
 
+    /// A step's directory that is somewhere else asks nothing anew, and shows the output
+    /// that it has.
+    #[test]
+    fn a_moved_directory_has_the_same_demands() {
+        let step = Step::new();
+        step.list("demanded.json", &[&LINT]);
+        let said = Some("it says all fine");
+        step.ran(&LINT, Verdict::Unverified, None, said);
+        // One more that ran nothing counts on it.
+        step.ran(&LINT, Verdict::Unverified, None, said);
+        let checks = step.folder.path().join("checks");
+        let file = checks.join("2").join(RESULT_FILE);
+        let text = fs::read_to_string(&file).expect("result");
+        let mut result: serde_json::Value = serde_json::from_str(&text).expect("result");
+        result["repeats"] = checks.join("1").display().to_string().into();
+        fs::write(&file, result.to_string()).expect("result");
+        fs::remove_file(checks.join("2/redacted.log")).expect("log");
+        let before = step.demands().expect("vouched");
+
+        let other = RunFolder::new();
+        let there = other.path().join("step");
+        fs::rename(step.folder.path(), &there).expect("moved");
+        let there = fs::canonicalize(there).expect("there");
+        let after = demands(&Stands {
+            step_dir: &there,
+            clones: &[there.join("clones/work-1")],
+            unread: &[],
+            revisions: &step.revisions(),
+            repaired: &[],
+        })
+        .expect("vouched");
+        assert_eq!(after.digest(), before.digest());
+        let output = after.words[0].output.as_ref().expect("an output");
+        assert!(
+            std::path::Path::new(&output.file).starts_with(&there),
+            "{output:?}"
+        );
+        fs::rename(&there, step.folder.path()).expect("moved back");
+    }
+
     /// The owner's word counts once the reviewer confirmed it, and another word is a
     /// new question in the same conversation.
     #[test]

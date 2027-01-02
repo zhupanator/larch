@@ -11,7 +11,7 @@ use crate::{
         epic_snapshot,
         finding::sorted::row,
         read_file, read_optional_file,
-        review_first::{filed, sent as of_step},
+        review_first::{elsewhere, filed, is_missing, seek, sent as of_step},
     },
     review_engine_commands::{records::Records, settling::SORTED},
 };
@@ -100,7 +100,8 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
 }
 
 /// The filings that have no outcome yet, each as `<review> <round> <claim>`. What stays
-/// private, and what lies in no one project, has none to get.
+/// private, and what lies in no one project, has none to get. A done step whose review
+/// isn't here has whatever its review sent, until its PRs were asked.
 ///
 /// # Errors
 /// Records that can't be read.
@@ -108,6 +109,11 @@ pub(in crate::implement_epic_commands) fn open(run: &Run) -> Result<Vec<String>,
     let mut all = Vec::new();
     for sent in sent_by_all(run)? {
         all.extend(unfiled(run, &sent)?);
+    }
+    for step in done(run)? {
+        if is_missing(run, &step)? {
+            all.push(format!("{step}, whose review isn't here"));
+        }
     }
     Ok(all)
 }
@@ -138,6 +144,13 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
             let why = if private { SECURITY } else { kept_back(it)? };
             Some(format!("{} ({why})", it.older.claim.title))
         }));
+    }
+    for step in done(run)? {
+        if elsewhere(run, &step)?.is_some() {
+            all.push(format!(
+                "what the review of step {step} sent (it is only on the machine that ran the review)"
+            ));
+        }
     }
     Ok(all)
 }
@@ -186,6 +199,11 @@ pub fn file_older(args: &OlderArgs) -> Verb {
             lines.extend(done.into_iter().map(|line| format!("{name} {line}")));
             if waits {
                 lines.extend(sent.read().map(|line| format!("{name} {line}")));
+            }
+        }
+        if args.step.is_none() {
+            for step in done(&run)? {
+                seek(forge, &run, &step).await?;
             }
         }
         Ok::<_, String>(())

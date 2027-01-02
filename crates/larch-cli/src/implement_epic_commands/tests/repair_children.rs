@@ -434,6 +434,29 @@ mod repair_children_tests {
         }
     }
 
+    /// A session that saw the filed issue alone gave it a plain step: what it repairs is
+    /// told there, and nothing is filed again.
+    #[test]
+    fn a_plain_step_gets_the_findings_of_its_issue() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: f1.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let filed = rounds.step(1, 1);
+            let mut table = rounds.table();
+            table.get_mut(&filed.name).expect("step").note = "pages".to_owned();
+            rounds.epic.world.run.save_accepting(&table).expect("table");
+            rounds.forget();
+            let (next, lines) = rounds.next().expect("next");
+            assert_eq!(next, Next::Filed, "{lines:?}");
+            let step = rounds.step(1, 1);
+            assert_eq!((&step.name, &step.issue), (&filed.name, &filed.issue));
+            assert!(step.note.starts_with("pages"), "{}", step.note);
+            assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
     /// A line of another account gives a repair no finding.
     #[test]
     fn a_repair_gets_what_the_run_wrote() {

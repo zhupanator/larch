@@ -24,6 +24,7 @@ use larch_core::implement_epic::{
         held_blocker, labels_for, new_step, step_name,
     },
     landed::digest,
+    lift::with_note,
     ops::add_step,
     sorting::record::is_private,
     sync::NotChild,
@@ -86,6 +87,19 @@ pub async fn file_found(
         let person = unfinished_person(&table, &issue);
         if let Some(step) = person.filter(|_| kind == FoundKind::Person) {
             hold(run, &lock, &step.name, args)?;
+        }
+        // A session that saw the issue alone gave it a step that names no finding.
+        if let Some(repairs) = &args.repairs {
+            let name = step.name.clone();
+            let step = table.get_mut(&name)?;
+            let note = with_note(&step.note, &repairs.note);
+            if !step.state.is_finished() && step.note != note {
+                step.note = note;
+                for file in &repairs.kept {
+                    keep_text(run, &name, file)?;
+                }
+                run.save_table(&table)?;
+            }
         }
     } else {
         let name = match &checked.new.name {

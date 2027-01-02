@@ -20,7 +20,7 @@ use crate::implement_epic_commands::{
 use larch_core::{
     implement_epic::{
         epic_snapshot::tree_name,
-        forge::{Issue, RunForge},
+        forge::{FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
         phases::mark_of,
         sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
@@ -266,11 +266,13 @@ struct There {
     issues: Vec<Issue>,
     /// Those recorded, each with the file and the round of its row.
     recorded: BTreeSet<(PathBuf, String, String)>,
+    /// Those recorded that the project has no more.
+    gone: BTreeSet<String>,
 }
 
 async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<There, String> {
     let mut issues = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
-    let mut recorded = BTreeSet::new();
+    let (mut recorded, mut gone) = (BTreeSet::new(), BTreeSet::new());
     for file in in_dir(&filed_in(run))? {
         for row in read_optional_file(&file)?.lines() {
             let mut parts = row.split('\t');
@@ -281,13 +283,26 @@ async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Ther
                 continue;
             }
             if !issues.iter().any(|it| it.reference == issue) {
-                let closed = forge.read_issue(issue).await;
-                issues.push(closed.map_err(|why| format!("{issue}: {why}"))?);
+                match forge.read_issue(issue).await {
+                    Ok(closed) => issues.push(closed),
+                    // Somebody took it away.
+                    Err(why)
+                        if matches!(why.kind, FailureKind::NotFound | FailureKind::Elsewhere) =>
+                    {
+                        gone.insert(issue.to_owned());
+                        continue;
+                    }
+                    Err(why) => return Err(format!("{issue}: {why}")),
+                }
             }
             recorded.insert((file.clone(), round.to_owned(), issue.to_owned()));
         }
     }
-    Ok(There { issues, recorded })
+    Ok(There {
+        issues,
+        recorded,
+        gone,
+    })
 }
 
 /// What lies in `dir`, which may not be there.
@@ -316,7 +331,10 @@ async fn file_one(
         if issue == PRIVATE {
             return Ok(vec![withheld(&one.older, SECURITY)]);
         }
-        return Ok(vec![format!("kept {round} {id} {issue}")]);
+        // Who took it away decided about it, so it isn't made again.
+        let is_gone = there.gone.contains(issue);
+        let word = if is_gone { "gone" } else { "kept" };
+        return Ok(vec![format!("{word} {round} {id} {issue}")]);
     }
     let marker = one.older.marker(&review.epic, &review.name);
     if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {

@@ -9,7 +9,7 @@ mod child_ends_tests {
         session_command::session_command_tests::{Host, KINDS, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, closing::kept_private, looping::record_answer,
+        binding::Pace, closing::kept_private, looping::record_answer, rule_change::settle,
     };
     use larch_core::implement_epic::{
         brief::lint_filled,
@@ -270,6 +270,37 @@ mod child_ends_tests {
             report.iter().any(|it| it.contains("/a/rule-kept-")),
             "{report:?}"
         );
+    }
+
+    /// A long reason is cut at a sentence. The question says so and where the whole is, and
+    /// another reason that begins alike is another question.
+    #[test]
+    fn a_question_says_what_it_leaves_out() {
+        let host = at_work(ForgeKind::GitHub, &["a"]);
+        let file = host.step_dir("a").join("rule.md");
+        let ask = |last: &str| {
+            let text = format!(
+                "Allow it\n\nIt costs {}much. Not now. {last}\n",
+                "much, ".repeat(90)
+            );
+            fs::write(&file, &text).expect("the rule");
+            let line = format!("escalate rule {}", file.display());
+            let verb = |_: &[&str]| panic!("nothing is filed");
+            settle(&host.run, ("a", &host.step_dir("a")), &line, &verb).expect("asked");
+            text
+        };
+        let texts = [ask(&"x".repeat(200)), ask(&"y".repeat(200))];
+        let rows = host.run.waiting().expect("rows");
+        assert_eq!(rows.len(), 2);
+        for (row, text) in rows.iter().zip(texts) {
+            let why = &row.why;
+            assert!(why.contains(" Not now. […] 201 more characters"), "{why}");
+            assert!(!why.contains("xxx") && !why.contains("yyy"), "{why}");
+            let (_, rest) = why.split_once("out here: ").expect("the file");
+            let name = rest.split(' ').next().expect("its name");
+            let whole = fs::read_to_string(host.step_dir("a").join(name));
+            assert_eq!(whole.expect("the whole"), text);
+        }
     }
 
     /// What the command can't file stays the session's, with why.

@@ -481,16 +481,22 @@ pub(super) enum Queued {
 /// doesn't do is told, and asked again at the next look.
 ///
 /// # Errors
-/// Nobody can tell what was sent or whether a landing runs, and the run's own files that
-/// can't be written.
+/// Nobody can tell what was sent, what is told or whether a landing runs, and the run's own
+/// files that can't be written.
 pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(), String> {
     // One that didn't start has none, and gets none here.
     let dir = run.path("steps").join(&step.name);
     let file = dir.join(MERGE_SENT);
     let text = read_optional(&file)?;
-    let told = step.mr.iter().filter(|pr| may_be_queued_is_told(run, pr));
-    let mut prs: Vec<&String> = told.collect();
-    if text.is_none() && prs.is_empty() {
+    let (mut prs, mut unread) = (Vec::new(), None);
+    for pr in &step.mr {
+        match may_be_queued_is_told(run, pr) {
+            Ok(true) => prs.push(pr),
+            Ok(false) => {}
+            Err(why) => unread = Some(why),
+        }
+    }
+    if text.is_none() && prs.is_empty() && unread.is_none() {
         return Ok(());
     }
     let (Ok(Some(why)) | Err(why)) = may_not_merge(run, table, step) else {
@@ -506,12 +512,9 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     {
         prs.push(&sent.pr);
     }
-    if prs.is_empty() {
-        return Ok(());
-    }
-    let (jobs, unread) = live_jobs(&dir);
-    if let Some(unread) = unread {
-        return Err(unread);
+    let (jobs, unread_jobs) = live_jobs(&dir);
+    if let Some(why) = unread_jobs.filter(|_| !prs.is_empty()) {
+        return Err(why);
     }
     // A landing that is there does it itself.
     let lands = |job: &String| AttemptVerb::of_job(job) == Some(AttemptVerb::Land);
@@ -522,7 +525,7 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
         let how = sent.as_ref().filter(|it| it.pr == *pr).map(|it| it.how);
         leave_one(run, step, (pr, how), &why)?;
     }
-    Ok(())
+    unread.map_or(Ok(()), Err)
 }
 
 /// [`leave_held`] for one `pr`, whose merge was sent as `how` says, if one was.

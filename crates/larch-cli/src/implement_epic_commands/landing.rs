@@ -156,7 +156,7 @@ pub struct CiResult {
     pub lines: Vec<String>,
     /// The optional checks, by id, a protocol-2 wait stopped waiting for.
     pub waived: BTreeSet<String>,
-    /// What showed a protocol-2 wait on GitHub no CI.
+    /// What showed a protocol-2 wait no CI.
     pub absence: Option<Evidence>,
     /// The wait had reached its limit.
     pub waited_out: bool,
@@ -1169,9 +1169,12 @@ pub(super) fn merge_is_told(run: &Run, about: &str) -> bool {
 }
 
 /// Whether the hand-back says of `pr` that it may still be in the merge queue.
-pub(super) fn may_be_queued_is_told(run: &Run, pr: &str) -> bool {
+///
+/// # Errors
+/// The hand-back can't be read.
+pub(super) fn may_be_queued_is_told(run: &Run, pr: &str) -> Result<bool, String> {
     let about = format!("{TOO_LATE}{pr}: ");
-    deciding_alone::is_told(run, |it| {
+    deciding_alone::tells(run, |it| {
         it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
     })
 }
@@ -1771,7 +1774,7 @@ impl Lander<'_> {
     async fn look_back(&mut self, pr: &str) {
         // What an earlier landing sent is settled by its record.
         if matches!(self.pending(pr), Ok(None))
-            && may_be_queued_is_told(self.run, pr)
+            && may_be_queued_is_told(self.run, pr) == Ok(true)
             && self.forge.queued(pr).await == Ok(false)
         {
             self.take_back(pr);

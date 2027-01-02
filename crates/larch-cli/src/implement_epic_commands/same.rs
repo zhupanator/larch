@@ -291,12 +291,14 @@ pub fn same(args: &SameArgs) -> Verb {
 /// # Errors
 /// The comparison could not be made: a name that is no full commit id, a
 /// failed fetch, a commit the project hasn't got, which is not found, or an ambiguous
-/// merge base.
+/// merge base or another reason in the commits themselves, which is rejected.
 pub(super) fn first_same(
     source: &ObjectSource,
     pairs: &[(String, String)],
 ) -> Result<Option<usize>, Failure> {
     let other = |why| Failure::new(FailureKind::Other, why);
+    // Every commit is there by then, so asking again gives the same.
+    let lasting = |why| Failure::new(FailureKind::Rejected, why);
     let recorded = match &source.target {
         Target::Branch(_) => None,
         Target::Commit(commit) => Some(commit),
@@ -325,7 +327,7 @@ pub(super) fn first_same(
                 }
                 let git = LocalGit::open(bare.dir()).map_err(other)?;
                 for (index, (reviewed, head)) in commits.iter().enumerate() {
-                    let judged = same::judge(&git, &target, reviewed, head).map_err(other)?;
+                    let judged = same::judge(&git, &target, reviewed, head).map_err(lasting)?;
                     if judged == same::Verdict::Same {
                         return Ok(Some(index));
                     }

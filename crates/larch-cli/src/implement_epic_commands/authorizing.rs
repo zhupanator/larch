@@ -75,12 +75,19 @@ async fn operator(
     let lift = lifts.of(pr).map_err(no)?;
     // A comparison that could not be made shows nothing, and `lift-carry` refuses a rebase
     // that makes the same change: it is made once more, then left open. Of a head that is
-    // gone `lift-carry` decides.
+    // gone, and of heads that can never be compared, `lift-carry` decides.
     let mut is_again = false;
     let same = loop {
         match same_change(forge, pr, &lift.head, head).await {
             Ok(same) => break same,
-            Err(why) if why.kind == FailureKind::RelatedNotFound => break false,
+            Err(why)
+                if matches!(
+                    why.kind,
+                    FailureKind::RelatedNotFound | FailureKind::Rejected
+                ) =>
+            {
+                break false;
+            }
             Err(_) if !is_again => is_again = true,
             Err(why) => {
                 let why = format!("the heads can't be compared: {why}");

@@ -482,6 +482,12 @@ mod holds_landing_tests {
                 let calls = world.forge.state().calls.len();
                 leave();
                 assert_eq!(world.forge.state().calls.len(), calls, "nothing is left");
+
+                // Where that record can't be read, nobody knows what is left.
+                fs::write(world.run.path("alone"), [0xff, 0xfe]).expect("damaged");
+                let table = world.run.table().expect("table");
+                let step = table.get("s1").expect("step");
+                leave_held(&world.run, &table, step).expect_err("unread");
             }
         }
     }

@@ -1612,7 +1612,10 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[test]
     fn a_comparison_that_fails_refuses_no_lift() {
         for kind in KINDS {
-            for (failures, unfound) in [(1, false), (9, false), (9, true)] {
+            let gone = Some(FailureKind::RelatedNotFound);
+            // Several merge bases.
+            let never = Some(FailureKind::Rejected);
+            for (failures, lasting) in [(1, None), (9, None), (9, gone), (9, never)] {
                 let (lifted, head) = (sha('a'), sha('b'));
                 let lifting = Lifting::at(kind, StepKind::Issue, By::Answer, &head, &lifted);
                 let dir = lifting.world.run.step_dir("s1").expect("dir");
@@ -1621,11 +1624,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     lifting.pr
                 );
                 fs::write(dir.join("carry-1.txt"), carry).expect("carry");
-                let failure = if unfound {
-                    Failure::new(FailureKind::RelatedNotFound, "the commit is gone")
-                } else {
-                    Failure::new(FailureKind::Other, "the fetch failed")
-                };
+                let failure = Failure::new(lasting.unwrap_or(FailureKind::Other), "no comparison");
                 let mut state = lifting.world.forge.state();
                 state.trees.insert(lifted, "new".into());
                 state.trees.insert(head.clone(), "new".into());
@@ -1637,14 +1636,14 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 let step = table.get("s1").expect("step");
                 let forge = lifting.world.dyn_forge();
                 let answer = block_on(authorize(forge, run, step, &row, &head));
-                let expected = match (failures, unfound) {
+                let expected = match (failures, lasting) {
                     (1, _) => matches!(answer, Authorized::Yes(_)),
-                    (_, false) => {
-                        matches!(&answer, Authorized::Unread(why) if why.contains("the fetch failed"))
+                    (_, None) => {
+                        matches!(&answer, Authorized::Unread(why) if why.contains("no comparison"))
                     }
-                    (_, true) => matches!(answer, Authorized::NotCarried(_)),
+                    (_, Some(_)) => matches!(answer, Authorized::NotCarried(_)),
                 };
-                assert!(expected, "{kind:?} {failures} {unfound}: {answer:?}");
+                assert!(expected, "{kind:?} {failures} {lasting:?}: {answer:?}");
             }
         }
     }

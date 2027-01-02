@@ -209,11 +209,13 @@ impl Round<'_> {
     ) -> Result<Request, String> {
         let revisions = child.history(|it| it.revisions().map(<[Revision]>::to_vec));
         let check = (child.rounds().get(usize::from(round) - 1)).and_then(Records::verdicts);
+        let revisions = revisions.ok_or("nobody reviewed anything")?;
+        let missing = check.map_or_else(Vec::new, |it| it.missing(&due, &revisions));
         let wanted = Wanted {
-            missing: check.map_or_else(Vec::new, |it| it.missing(&due)),
-            rechecked: check.is_some_and(|it| it.dispute.is_some()),
+            rechecked: check.is_some_and(|it| it.dispute.is_some()) && !missing.is_empty(),
+            missing,
             place: self.at(round),
-            revisions: revisions.ok_or("nobody reviewed anything")?,
+            revisions,
             due,
         };
         let record = serde_json::to_string_pretty(&wanted).map_err(|error| error.to_string())?;
@@ -234,7 +236,7 @@ impl Round<'_> {
                     let _ = writeln!(asks, "- {}", one.replace('\n', "\n  "));
                 }
                 if wanted.rechecked {
-                    asks.push_str("\nWhat was contested of it was looked at once more, and can't be contested again.\n");
+                    asks.push_str("\nThe check was contested and looked at once more. So nothing that it said can be contested again, whatever the form below says.\n");
                 }
             }
             asks.push_str("\n# The form of the answer\n\n");

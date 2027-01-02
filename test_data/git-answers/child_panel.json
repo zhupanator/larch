@@ -99,6 +99,19 @@
         "-z",
         "-M50%",
         "354d3cfad5b721bc93d7155bea222f02c2f6e665",
+        "494b7b2e4d973183b60a519b1e3d987b3cccd732"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tsrc/guard.rs\u00001600\t0\tsrc/other.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665",
         "59c9e29e2eb161256c5e8046b126052bfcc0d44b"
       ],
       "code": 0,
@@ -345,6 +358,32 @@
         "--numstat",
         "-z",
         "-M50%",
+        "494b7b2e4d973183b60a519b1e3d987b3cccd732",
+        "743a3e4bf71ec107c3a495311b5f4cae78b4f77e"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u00000\t1\tsrc/guard.rs\u00001\t1\tsrc/other.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "494b7b2e4d973183b60a519b1e3d987b3cccd732",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u00000\t1\tsrc/guard.rs\u00001\t1\tsrc/other.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "4989bf87a0a6df257a44988a31eea6dfd76391bd",
         "329f311a6314f01ad62be50b815c0ffa1650dc11"
       ],
@@ -428,6 +467,19 @@
       ],
       "code": 0,
       "stdout": "1\t1\tAGENTS.md\u00001\t1\tsrc/auth.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1",
+        "743a3e4bf71ec107c3a495311b5f4cae78b4f77e"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u0000"
     },
     {
       "arguments": [
@@ -593,6 +645,19 @@
         "-z",
         "-M50%",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u00001600\t0\tsrc/other.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "a6cd2ce88ff46f1a4ea4662419050b353c341339"
       ],
       "code": 0,
@@ -662,6 +727,19 @@
       ],
       "code": 0,
       "stdout": "1\t0\ttheirs.md\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "e6181f1ec5242680992647f2461b4aac417d95c8",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "code": 0,
+      "stdout": "1\t1\tsrc/auth.rs\u00000\t1\tsrc/guard.rs\u00001\t1\tsrc/other.rs\u0000"
     },
     {
       "arguments": [
@@ -976,6 +1054,16 @@
         "diff",
         "--no-ext-diff",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\ndiff --git a/src/other.rs b/src/other.rs\nnew file mode 100644\nindex 0000000..348589f\n--- /dev/null\n+++ b/src/other.rs\n@@ -0,0 +1,1600 @@\n+fn another() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n+fn other() {}\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "a6cd2ce88ff46f1a4ea4662419050b353c341339"
       ],
       "code": 0,
@@ -1075,6 +1163,26 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "e6181f1ec5242680992647f2461b4aac417d95c8",
+        "252af1b298b9fb998b7faa4ff9c94ed1b8ec76f6"
+      ],
+      "code": 0,
+      "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "e6181f1ec5242680992647f2461b4aac417d95c8",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\ndiff --git a/src/guard.rs b/src/guard.rs\ndeleted file mode 100644\nindex ebbcf0f..0000000\n--- a/src/guard.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-fn guard() {}\ndiff --git a/src/other.rs b/src/other.rs\nindex a90254f..348589f 100644\n--- a/src/other.rs\n+++ b/src/other.rs\n@@ -1,4 +1,4 @@\n-fn other() {}\n+fn another() {}\n fn other() {}\n fn other() {}\n fn other() {}\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "e6b4def32a10820a9ff5fc831cdda0c41825ca6a",
         "377ee435429fd44ccd81e38bdf8e8a737f699018"
       ],
@@ -1100,6 +1208,19 @@
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex a91569f..3b45533 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() {}\n+fn login() { back() }\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "494b7b2e4d973183b60a519b1e3d987b3cccd732"
+      ],
+      "code": 0,
+      "stdout": "e6181f1ec5242680992647f2461b4aac417d95c8\u0000"
     },
     {
       "arguments": [
@@ -1178,6 +1299,21 @@
         "ARCHITECTURAL_GUIDELINES.md": "100644 55c62de3e8fc2ab97cce23c6652e2afa0f0eba23",
         "ARCHITECTURAL_INVARIANTS.md": "100644 525742a1d1df57d39e2f5a517cfa6f2198d7b0ac",
         "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be"
+      }
+    },
+    "252af1b298b9fb998b7faa4ff9c94ed1b8ec76f6": {
+      "parents": [
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "494b7b2e4d973183b60a519b1e3d987b3cccd732"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge main\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be",
+        "src/guard.rs": "100644 ebbcf0f08a3b70d9c898756b713c54d9ee2b633c",
+        "src/other.rs": "100644 a90254f425f48b5f0334547e3bfa7c9dc8fc266d"
       }
     },
     "329f311a6314f01ad62be50b815c0ffa1650dc11": {
@@ -1294,6 +1430,20 @@
         "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78"
       }
     },
+    "494b7b2e4d973183b60a519b1e3d987b3cccd732": {
+      "parents": [
+        "354d3cfad5b721bc93d7155bea222f02c2f6e665"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Something else\n",
+      "files": {
+        "AGENTS.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "src/auth.rs": "100644 a91569fb2e595e4af9ddbd85209e4a6ce92f2e78",
+        "src/guard.rs": "100644 ebbcf0f08a3b70d9c898756b713c54d9ee2b633c",
+        "src/other.rs": "100644 a90254f425f48b5f0334547e3bfa7c9dc8fc266d"
+      }
+    },
     "4989bf87a0a6df257a44988a31eea6dfd76391bd": {
       "parents": [],
       "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
@@ -1378,6 +1528,32 @@
       "files": {
         "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
         "src/auth.rs": "100644 90df26d2ab7534ff915124cd12c9b7feeb690d8d"
+      }
+    },
+    "743a3e4bf71ec107c3a495311b5f4cae78b4f77e": {
+      "parents": [
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 bf9217e809ddb86d74866e014aec00615febd70c",
+        "src/other.rs": "100644 348589fbcc713aeee2b512c8d425ec71d5341db7"
+      }
+    },
+    "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1": {
+      "parents": [
+        "252af1b298b9fb998b7faa4ff9c94ed1b8ec76f6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Repair it\n",
+      "files": {
+        "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+        "src/auth.rs": "100644 48e610524cff74d3a7d8975e3d739c0b78d5a9c8",
+        "src/other.rs": "100644 348589fbcc713aeee2b512c8d425ec71d5341db7"
       }
     },
     "88e04360db173c126ec17adf1ccc8ab9235802d9": {
@@ -1646,6 +1822,12 @@
       "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be",
       "src/other.rs": "100644 69120b9f9feb4f055c1e526a7f1f8ad781080099"
     },
+    "e6181f1ec5242680992647f2461b4aac417d95c8": {
+      "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
+      "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be",
+      "src/guard.rs": "100644 ebbcf0f08a3b70d9c898756b713c54d9ee2b633c",
+      "src/other.rs": "100644 a90254f425f48b5f0334547e3bfa7c9dc8fc266d"
+    },
     "e6b4def32a10820a9ff5fc831cdda0c41825ca6a": {
       "AGENTS.md": "100644 75b0016f7f097d622ba1bfccdae73f6c480c1023",
       "src/auth.rs": "100644 ece16e19aa8b39449c8bc770ee27ca9fb739d5be",
@@ -1680,6 +1862,7 @@
     "b2db04fbc5ed21a41986cf727f194fe2f17e42b9": "1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n",
     "bf9217e809ddb86d74866e014aec00615febd70c": "fn login() { keep_both(); }\n",
     "c13468e1b8cb6721c3c2c05f53f12fbbb4b69efa": "fn more() {}\n",
+    "ebbcf0f08a3b70d9c898756b713c54d9ee2b633c": "fn guard() {}\n",
     "ece16e19aa8b39449c8bc770ee27ca9fb739d5be": "fn login() { keep() }\n",
     "f7c9fe6266d0b4bfaf80357d040849b25baca501": "Lose nothing.\n"
   }

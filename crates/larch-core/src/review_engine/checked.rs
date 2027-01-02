@@ -362,11 +362,13 @@ impl Checked {
         Ok(after)
     }
 
-    /// What the check found missing of each repair in `due`, for its author.
+    /// What the check found missing of each repair in `due` at `revisions`, for its author.
+    /// A job that fails at a later commit isn't what the check looked at.
     #[must_use]
-    pub fn missing(&self, due: &[Due]) -> Vec<String> {
-        let open = (self.verdicts.iter())
-            .filter(|it| !it.done && due.iter().any(|due| due.cause == it.cause));
+    pub fn missing(&self, due: &[Due], revisions: &[Revision]) -> Vec<String> {
+        let is_seen = |of: &Cause| of.item().is_some() || self.revisions == revisions;
+        let is_due = |of: &Cause| is_seen(of) && due.iter().any(|due| due.cause == *of);
+        let open = (self.verdicts.iter()).filter(|it| !it.done && is_due(&it.cause));
         open.map(|it| {
             let mut text = format!("{}: {}", it.cause, it.why);
             for (at, case) in (1..).zip(&it.cases).filter(|(_, case)| !case.holds) {

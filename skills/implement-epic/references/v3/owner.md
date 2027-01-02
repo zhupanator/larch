@@ -110,7 +110,7 @@ Read the repository's instructions once for the checks they ask for, and write t
 
 ## Repairs
 
-What the review settled, a red CI run and a conflict come as one list. Each entry has the failure, the result required, its cases and the proof. None of that is yours to change. A second repair costs a round, so make the first complete:
+What the review settled, a red CI run and a conflict come as one list. Each entry has the failure, the result required, its cases and the proof. None of that is yours to change. A second repair can cost a round, so make the first complete:
 
 1. **Reproduce the failure**, with the test that will show the repair, and keep that failing run.
 2. **Repair the cause**, not the example, and try to break your repair.

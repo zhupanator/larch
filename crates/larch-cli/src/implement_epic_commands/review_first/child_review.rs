@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round},
+    child_panel::{Calls, Round, third},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -292,7 +292,7 @@ impl Round<'_> {
     }
 
     /// Put a figure in the step's log, once. The review doesn't wait for one.
-    fn tell_log(&self, line: &str) {
+    pub(super) fn tell_log(&self, line: &str) {
         if let Err(why) = log_once(self.run, self.step, line) {
             eprintln!("{}: the log lacks `{line}`: {why}", self.step);
         }
@@ -477,7 +477,7 @@ impl Round<'_> {
         if hands.works
             && let Some(why) = child.history(|it| it.opened(ROUNDS))
         {
-            self.tell_log(&format!("third check, since {why}"));
+            self.tell_log(&third(&why));
         }
         let repairs = repairs_before(child, round)?;
         let changes = Self::changed(child, inputs, round)?;
@@ -580,8 +580,8 @@ impl Round<'_> {
         (hands, said): (&Hands<'_>, &mut Vec<String>),
     ) -> Went {
         let root = self.root();
-        let changes = Self::alone(inputs, changes)?;
-        let late = self.late(inputs, &changes)?;
+        let (changes, division) = Self::alone(inputs, changes)?;
+        let late = self.late(division, &changes)?;
         files.extend(of_repairs(repairs, &changes, before));
         let [_, mut rules] = inputs.texts()?;
         rules.extend(rules_since(inputs, &changes)?);
@@ -615,49 +615,40 @@ impl Round<'_> {
         Ok(None)
     }
 
-    /// `changes` with no more in the patch of each than the PR's own work: what its merges
-    /// took from the target stays out, also in a file that both changed.
-    fn alone(inputs: &Inputs, changes: &[PrChange]) -> Result<Vec<PrChange>, String> {
+    /// `changes` with no more of each than the PR's own work, and how that is divided. What
+    /// its merges took from the target stays out, also in a file that both changed, and what
+    /// it changed of that afterwards is in, also where the file is then as it was before.
+    fn alone(inputs: &Inputs, changes: &[PrChange]) -> Result<(Vec<PrChange>, Division), String> {
         let runner = programs();
         let clone = ReviewClone::new(&inputs.commits, &runner);
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-        let mut all = changes.to_vec();
-        for one in &mut all {
-            if let Some(from) = runtime.block_on(merged_since(&clone, one))? {
-                let own = clone.diff(&from, one.now.head.as_str(), &[], false);
-                one.own = String::from_utf8_lossy(&runtime.block_on(own)?).into_owned();
-            }
-        }
-        Ok(all)
-    }
-
-    /// Who searches `changes`, what changed since the first round, and in which parts.
-    fn late(&self, inputs: &Inputs, changes: &[PrChange]) -> Result<Searches, String> {
-        let runner = programs();
-        let clone = ReviewClone::new(&inputs.commits, &runner);
-        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-        let mut sizes = Vec::new();
-        for (number, one) in (1..).zip(changes) {
-            let from = runtime.block_on(merged_since(&clone, one))?;
-            let from = from.unwrap_or_else(|| one.reviewed.head.to_string());
-            let list = runtime.block_on(clone.diff(&from, one.now.head.as_str(), &[], true))?;
+        let (mut all, mut sizes) = (changes.to_vec(), Vec::new());
+        for (number, one) in (1..).zip(&mut all) {
+            let (from, to) = (one.reviewed.head.as_str(), one.now.head.as_str());
+            // What differs from git's own merge of the two is the PR's.
+            let from = if one.reviewed.base == one.now.base {
+                from.to_owned()
+            } else {
+                let merged = clone.merged(from, one.now.base.as_str());
+                runtime.block_on(merged)?.0
+            };
+            let diff = |is_list| runtime.block_on(clone.diff(&from, to, &[], is_list));
+            let (own, list) = (diff(false)?, diff(true)?);
+            one.own = String::from_utf8_lossy(&own).into_owned();
             for (path, lines) in listed_lines(&list)? {
                 let path = String::from_utf8_lossy(path).into_owned();
-                // What the target alone changed is no part of the change.
-                let is_own =
-                    |(origin, of): &(Origin, String)| *of == path && *origin != Origin::Target;
-                if one.files.iter().any(is_own) {
-                    sizes.push((
-                        File {
-                            change: number,
-                            path,
-                        },
-                        lines,
-                    ));
+                if !one.files.iter().any(|(_, it)| *it == path) {
+                    one.files.push((Origin::Own, path.clone()));
                 }
+                let change = number;
+                sizes.push((File { change, path }, lines));
             }
         }
-        let division = Division::of(sizes);
+        Ok((all, Division::of(sizes)))
+    }
+
+    /// Who searches `changes`, what changed since the first round, as it is divided.
+    fn late(&self, division: Division, changes: &[PrChange]) -> Result<Searches, String> {
         let finder = self.frontier(Right::Check)?;
         let all = division.assignments(Scope::Since)?;
         Ok(Searches {
@@ -896,20 +887,6 @@ impl Round<'_> {
         let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
         Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))
     }
-}
-
-/// What git makes of the head read last and the target's commit now, where the two changed
-/// one file: what differs from that is the PR's own. `None` where the head itself serves.
-async fn merged_since(
-    clone: &ReviewClone<'_>,
-    change: &PrChange,
-) -> Result<Option<String>, String> {
-    if !(change.files.iter()).any(|(origin, _)| *origin == Origin::Both) {
-        return Ok(None);
-    }
-    let (head, base) = (&change.reviewed.head, &change.now.base);
-    let (made, _) = clone.merged(head.as_str(), base.as_str()).await?;
-    Ok(Some(made))
 }
 
 /// The answers and the gaps of searches, or where they leave the review.

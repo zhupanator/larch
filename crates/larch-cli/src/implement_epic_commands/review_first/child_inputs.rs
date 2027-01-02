@@ -201,14 +201,21 @@ async fn origin(
         .remotes()
         .map_err(|error| failed(&error.to_string()))?;
     let url = (remotes.into_iter().find(|it| it.name == b"origin")).and_then(|it| it.fetch_url);
+    let mut unread = None;
     for project in projects {
-        let settings = (forge.settings(project).await)
-            .map_err(|error| format!("cannot read {project}'s settings: {error}"))?;
+        let settings = match forge.settings(project).await {
+            Ok(settings) => settings,
+            // It counts only where no other project is the clone's.
+            Err(error) => {
+                unread.get_or_insert_with(|| format!("cannot read {project}'s settings: {error}"));
+                continue;
+            }
+        };
         if url.as_deref() == Some(settings.clone_url.as_bytes()) {
             return Ok((project.clone(), branch, settings.default_branch));
         }
     }
-    Err(failed("its `origin` is no project of this run"))
+    Err(unread.unwrap_or_else(|| failed("its `origin` is no project of this run")))
 }
 
 /// The title and the description in a prepared text, the title in its first line.
@@ -281,6 +288,19 @@ async fn changes(
                 pushed: None,
             });
         }
+    }
+    // Any other number leaves open which change each is for. With every PR open none is read.
+    let new: Vec<&Own> = all.iter().filter(|own| own.pr.is_none()).collect();
+    let unopened = new.len();
+    let given = (args.pr_text.len(), args.target.len());
+    // Without any, each goes to the default branch: two of one repository are a stack.
+    let sources: BTreeSet<&String> = new.iter().map(|own| &own.source).collect();
+    let is_short = given.1 < unopened && (given.1 > 0 || sources.len() < unopened);
+    if unopened > 0 && (given.0 > unopened || given.1 > unopened || is_short) {
+        return Err(format!(
+            "{unopened} of the clones have no PR: give each of these, in the order of --clone, one --pr-text and one --target, and none for a clone whose PR is open. Given were {} and {}",
+            given.0, given.1
+        ));
     }
     if let Some((left, _)) =
         (prs.iter()).find(|(it, _)| all.iter().all(|own| own.pr.as_ref() != Some(&it.pr)))

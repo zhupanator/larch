@@ -794,6 +794,7 @@ pub mod whole_epic_tests {
                     }
                     marked(&text)
                 }
+                "words" => words(request),
                 "panel-specialists" => {
                     let items = request.lines().filter_map(|it| it.strip_prefix("## "));
                     let lines: Vec<String> = items.map(|it| format!("{it}: state")).collect();
@@ -1288,6 +1289,12 @@ pub mod whole_epic_tests {
     /// those words comes after it.
     const OF_WORDS: &str = "The description in ";
 
+    /// The file of the texts that the finding `title` is about.
+    fn text_of(title: &str) -> Option<&str> {
+        let (_, rest) = title.split_once(OF_WORDS)?;
+        rest.split_whitespace().next()
+    }
+
     /// What a voice of `plot` says of `claim`, its number and title.
     fn verdict(plot: &Plot, claim: &str) -> String {
         let (number, title) = claim.split_once(' ').expect("a title");
@@ -1297,12 +1304,40 @@ pub mod whole_epic_tests {
         let known = plot.finds.iter().find(|it| title.contains(it.title));
         let known = known.unwrap_or_else(|| panic!("{claim}"));
         // What the PR says of itself is at fault, and not the code.
-        let of_words = title.split_once(OF_WORDS);
-        let file = of_words.and_then(|(_, rest)| rest.split_whitespace().next());
-        file.map_or_else(
+        text_of(title).map_or_else(
             || format!("B{number} | {}", known.judged),
             |file| format!("B{number} | repair | moderate | {file}:1 says what isn't so"),
         )
+    }
+
+    /// Each defect of `request` for the projects that its title speaks of: the
+    /// library, both sides, or the shop itself.
+    fn words(request: &str) -> String {
+        let (_, rest) = request.split_once("\n# The projects\n").expect("some");
+        let (projects, defects) = rest.split_once("\n# The defects\n").expect("some");
+        let projects = projects.lines().filter_map(|it| it.strip_prefix("- `"));
+        let projects: Vec<&str> = projects.map(|it| it.trim_end_matches('`')).collect();
+        let mut text = request.lines().next().expect("binding").to_owned() + "\n";
+        for defect in defects.lines().filter_map(|it| it.strip_prefix("## ")) {
+            let (name, title) = defect.split_once(". ").expect("a title");
+            let of = match title {
+                it if it.contains("both sides") => &projects[..],
+                it if it.contains("the library") => &projects[1..],
+                _ => &projects[..1],
+            };
+            for project in of {
+                let tree = project.replace('/', "~");
+                let _ = write!(
+                    text,
+                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: {}\nrepair: keep both\n",
+                    text_of(title).map_or_else(
+                        || format!("code {tree}@main/lib/shop.ex:1: it drops it"),
+                        |file| format!("contract {file}:1: it says it"),
+                    )
+                );
+            }
+        }
+        marked(&text)
     }
 
     /// The judgment of what is left for a harm: one remedy is better, by `remedies`.
@@ -1448,7 +1483,7 @@ pub mod whole_epic_tests {
             !corrects
                 || (plot.unsorted.contains(&place.as_str())
                     || plot.corrects.is_some_and(|(at, _)| at == place))
-                    && !brief.contains("<<<IMPLEMENT-EPIC"),
+                    && claims.is_empty(),
             "{place}"
         );
         if corrects || !claims.is_empty() {

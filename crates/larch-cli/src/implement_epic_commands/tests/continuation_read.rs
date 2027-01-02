@@ -6,9 +6,10 @@ mod continuation_read_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         Run, StartRunArgs,
-        bindings::set_test_var,
+        bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         carrying,
         checkpoint::{checkpoint, start_run},
+        progress,
         round_files::read_carried,
         steps::check_continuation_for,
     };
@@ -493,6 +494,21 @@ mod continuation_read_tests {
             fs::read_to_string(own.join("recorded.tsv")).expect("trimmed"),
             "abc/1\t/x\tagreed\t2020-01-01T00:00:00.000000000Z\n"
         );
+        // Under protocol 3 `session` records it, before an entry is acted on.
+        set_test_var(TEST_NEWEST_PROTOCOL, "3");
+        r2.write("protocol", "3\n").expect("protocol");
+        let machine = root.join("state").display().to_string();
+        set_test_var("XDG_STATE_HOME", &machine);
+        progress::begin(&r2, "r2", None).expect("progress");
+        let asked = text.replace("#### First\n", "#### First\n- Ask about s3.\n");
+        let file = root.join("next.md");
+        fs::write(&file, asked).expect("continuation");
+        let lines = carrying::read(&r2.dir, Some(&file)).expect("read").lines;
+        let at = |start: &str| lines.iter().position(|line| line.starts_with(start));
+        let order = [at("ahead s3 "), at("first session --run "), at("entry 1 ")];
+        assert!(order.is_sorted() && order[0].is_some(), "{lines:?}");
+        r2.write("protocol", "2\n").expect("protocol");
+        set_test_var(TEST_NEWEST_PROTOCOL, "2");
         // Replayed, the hand-back is recorded and the step is agreed.
         super::super::reviewed_at(&own, HEAD);
         let recorded =

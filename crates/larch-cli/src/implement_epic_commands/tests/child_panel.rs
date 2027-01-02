@@ -883,6 +883,28 @@ pub mod child_panel_tests {
 
     /// A PR from a fork is its clone's, and no branch of the same name in the
     /// project that it goes to.
+    /// A project of another step that can't be read holds no review of this one.
+    #[test]
+    fn another_steps_project_that_is_away_holds_no_review() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let child = Child::on(kind);
+            let mut table = child.run.table().expect("table");
+            let steps = &mut table.steps;
+            steps.push(Step::new("s2", StepKind::Issue, Some("0/away#1")));
+            child.run.save_table(&table).expect("table");
+            assert_eq!(child.first().code, 0);
+            // The clone's own project that can't be read is named.
+            let child = Child::on(kind);
+            let app = names(kind).app;
+            child.looped.world.forge.state().settings.remove(app);
+            let why = child.first_by(&child.args(), &[]).expect_err("unread");
+            assert!(
+                why.contains(&format!("cannot read {app}'s settings")),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn a_pr_from_a_fork_is_read_from_the_fork() {
         let child = Child::new();
@@ -948,6 +970,17 @@ pub mod child_panel_tests {
             target: vec!["main".to_owned(), "keep".to_owned()],
             ..child.args()
         };
+        // One target for two, or a pair too many, could be meant for either change.
+        for (texts, targets) in [(2, 0), (2, 1), (3, 3)] {
+            let unclear = ReviewFirstArgs {
+                pr_text: vec![at.join("pr.md"); texts],
+                target: vec!["main".to_owned(); targets],
+                clone: args.clone.clone(),
+                ..child.args()
+            };
+            let why = child.first_by(&unclear, &[]).expect_err("unclear");
+            assert!(why.contains("2 of the clones have no PR"), "{why}");
+        }
         child.first_by(&args, &[]).expect("fixed");
         let changes = child.fixed().changes;
         let read: Vec<_> = (changes.iter())

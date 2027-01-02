@@ -21,6 +21,7 @@ pub(super) mod grand_driver_tests {
             one_owner::keep_mode,
             progress,
             session_requests::{requests_of, save},
+            waitlist::add_row,
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
             a_round, frozen, judged, kept, to_request,
@@ -28,6 +29,7 @@ pub(super) mod grand_driver_tests {
     };
     use larch_core::{
         implement_epic::{
+            deciding::at_wall,
             epic_snapshot::{Snapshot, map::Judged, place, renamed, tree_name},
             forge::ForgeKind,
             grand_driver::{Asked, Standing},
@@ -35,7 +37,7 @@ pub(super) mod grand_driver_tests {
             phases::{Phase, Position},
             relocation::{RELOCATIONS, Relocation},
             requests::{Channel, How},
-            table::FoundRow,
+            table::{FoundRow, WaitingKind},
             watch::Deadline,
         },
         review_engine::{
@@ -470,6 +472,73 @@ pub(super) mod grand_driver_tests {
         assert_eq!(host.next(), "wait -");
         assert_eq!(host.jobs().len(), 3);
         assert_eq!(reviews(&host), ["done"]);
+    }
+
+    const RULE: &str = "Merge nothing before Monday.";
+
+    /// The loop's record of the operator's words whose call was declined.
+    fn binds(host: &Host) {
+        let asks = at_wall("approval", "the host declined `rule`").expect("a question");
+        let asks = add_row(&host.run, WaitingKind::Question, "", &[], &asks).expect("asked");
+        let line = format!(
+            "{}\tjudge inbox\tinbox\tjudge inbox x\tw1\trule\tno\t{RULE}\n",
+            asks.reference
+        );
+        fs::write(host.looped.dir().join("declined.tsv"), line).expect("declined");
+    }
+
+    /// The driver has the operator's words that the epic lacks in its brief, and those
+    /// that come later with each question.
+    #[test]
+    fn the_driver_has_the_operators_words() {
+        for (kind, before) in [(ForgeKind::GitHub, true), (ForgeKind::GitLab, false)] {
+            let host = at(kind, Phase::Repairs, 1);
+            ask(&host, 1, "one");
+            if before {
+                binds(&host);
+            }
+            assert_eq!(host.next(), "start @cycle-1.1");
+            let launch = requests_of(&dir(&host.run, 1)).expect("read").remove(0);
+            let brief = fs::read_to_string(launch.launch.expect("a launch").brief);
+            assert_eq!(brief.expect("a brief").contains(RULE), before);
+            host.started("@cycle-1.1", "id-d", "grand 1");
+            let noted = |lines: &[String]| {
+                let mut notes = lines.iter().filter(|line| line.starts_with("note "));
+                notes.any(|line| line.ends_with(RULE))
+            };
+            assert_eq!(noted(&told(&host, None)), before);
+            if !before {
+                binds(&host);
+            }
+            let lines = told(&host, None);
+            assert!(noted(&lines) && has(&lines, "ask extra/one "), "{lines:?}");
+        }
+    }
+
+    /// Once the session ends, the driver's answer is taken and nothing more is asked. The
+    /// next session's job goes on with the round, and asks again what it needs.
+    #[test]
+    fn a_tripped_session_asks_its_driver_nothing_more() {
+        let (mut host, _, _) = reviewed();
+        ask(&host, 1, "one");
+        ask(&host, 1, "two");
+        assert_eq!(host.next(), "start @cycle-1.1");
+        assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
+        assert!(has(&told(&host, None), "ask extra/one "));
+        host.run.write("tripped", "spent\n").expect("tripped");
+        let lines = told(&host, Some(("extra/one", "yes")));
+        assert_eq!(lines, ["end: the session ends. End your turn"]);
+        host.agent("id-d", "grand 1", Says::Ended);
+        assert!(host.next().starts_with("end"));
+
+        let table = host.run.table().expect("table");
+        assert!(host.looped.end()[0].contains("\ttripwire\t"));
+        host.run = Host::session(&host.looped, 2, None);
+        host.run.save_table(&table).expect("table");
+        moved(&host, Phase::GrandReview, 1);
+        host.read_on();
+        let lines = host.call(&[]);
+        assert!(lines.iter().any(|it| it.contains(FIRST)), "{lines:?}");
     }
 
     const GROUP: &str = "## 1 in a/app\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: C1-R1-F1\nchanges: src/a.rs\n";

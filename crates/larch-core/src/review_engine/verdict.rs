@@ -2,6 +2,7 @@
 //! separate verdict, in an exchange of the discussion, or on a contested item.
 
 use super::{
+    asking::was_read,
     call::{CallId, Duty},
     claims::Inventory,
     record::{Record, RecordRef},
@@ -200,14 +201,7 @@ fn word<T: Copy>(all: &[T], name: impl Fn(T) -> &'static str, said: &str) -> Opt
 pub fn read_answer(form: &Form<'_>, answer: &str) -> Result<Lines, Fault> {
     no_key_mark(answer)?;
     let lines = between_markers(answer).map_err(Fault::new)?;
-    if lines
-        .iter()
-        .any(|it| it.trim_start().starts_with("unread:"))
-    {
-        return Err(Fault::new(
-            "you could not read what you need to judge".to_owned(),
-        ));
-    }
+    was_read(&lines)?;
     let (mut items, mut same, mut back) = (Vec::<Verdict>::new(), Vec::new(), Vec::new());
     let mut faults = Vec::new();
     let mut unshown = Vec::new();

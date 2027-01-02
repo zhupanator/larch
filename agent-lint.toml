@@ -950,11 +950,11 @@ roots = [
 ]
 conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
 root-max-lines = 205
-root-max-tokens = 5105
-root-max-content-tokens = 5090
+root-max-tokens = 5171
+root-max-content-tokens = 5155
 closure-max-lines = 205
-closure-max-tokens = 5105
-closure-max-content-tokens = 5090
+closure-max-tokens = 5171
+closure-max-content-tokens = 5155
 conditional-max-lines = 16
 conditional-max-tokens = 500
 conditional-max-content-tokens = 498
@@ -965,12 +965,12 @@ roots = [
   "agents/epic-child-owner.md",
   "skills/implement-epic/references/v3/owner.md",
 ]
-root-max-lines = 183
-root-max-tokens = 4229
-root-max-content-tokens = 4217
-closure-max-lines = 183
-closure-max-tokens = 4229
-closure-max-content-tokens = 4217
+root-max-lines = 184
+root-max-tokens = 4323
+root-max-content-tokens = 4311
+closure-max-lines = 184
+closure-max-tokens = 4323
+closure-max-content-tokens = 4311
 
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"

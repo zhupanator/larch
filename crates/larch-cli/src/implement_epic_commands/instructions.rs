@@ -234,6 +234,20 @@ fn words(entry: &str) -> String {
     words.join(" ")
 }
 
+/// Whether `text` holds `own` whole. What goes on with a letter or digit, also after
+/// marks as in `s2--rest`, `s2.1` and `lib-s2`, is another name.
+fn holds(text: &str, own: &str) -> bool {
+    // The first letter or digit next to `own`, unless a space or a quote ends it before.
+    let goes_on = |rest: &mut dyn Iterator<Item = char>| {
+        let ends = |it: &char| it.is_whitespace() || "`'\"()[]".contains(*it);
+        rest.take_while(|it| !ends(it)).any(char::is_alphanumeric)
+    };
+    text.match_indices(own).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + own.len()..]);
+        !goes_on(&mut before.chars().rev()) && !goes_on(&mut after.chars())
+    })
+}
+
 /// Compare the continuation `text`, which `run` just wrote, with the one it
 /// read. An entry that is not done and is in no entry of the new one is a
 /// `left <n> <state> <text>` line. One that may have been done, and is in the
@@ -265,9 +279,9 @@ pub(super) fn carry_over(run: &Run, text: &str) -> Result<Vec<String>, String> {
         }
         let own = words(entry);
         let mut found = false;
-        let is_apart = apart.iter().any(|entry| entry.contains(&own));
+        let is_apart = apart.iter().any(|entry| holds(entry, &own));
         let named = naming.iter().copied().filter(|_| is_apart);
-        let inside = new.iter().enumerate().filter(|(_, new)| new.contains(&own));
+        let inside = new.iter().enumerate().filter(|(_, new)| holds(new, &own));
         for at in inside.map(|(at, _)| at).chain(named) {
             found = true;
             if state != State::Owed {

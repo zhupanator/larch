@@ -576,6 +576,8 @@ pub(super) mod epic_check_tests {
         let log = crate::implement_epic_commands::checkpoint::step_logs(&epic.epic.run);
         assert_eq!(log.matches("round 1: C1 B0\n").count(), 1, "{log}");
         assert_eq!(log.matches(line).count(), 1, "{log}");
+        let settled = "round 1: settled 1 claim (1 defect): 1 same verdict, 0 discussed, 0 left open, 2 calls (epic-generic 1, epic-peer 1)";
+        assert_eq!(log.matches(settled).count(), 1, "{log}");
         for reason in [
             "repairs 1, critical 1, boundaries changed by 1, conditions not met 0",
             "a critical defect was repaired",

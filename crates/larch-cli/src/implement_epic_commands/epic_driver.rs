@@ -14,7 +14,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     bindings,
     clone::Git,
-    epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
+    declined, epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
     outage::Waiting,
     programs::handed_on,
     progress, read_file, read_optional_file, relocating,
@@ -386,7 +386,11 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
         let open = open(&run, &dir)?;
         if let Some(request) = given.filter(|_| !open.is_empty()) {
             one_owner::acts(&dir)?;
+            if let Some(why) = one_owner::session_over(&run, &requests)? {
+                return Ok(Outcome::ok(vec![format!("end: {why}. End your turn")]));
+            }
             let mut lines = vec![format!("request {}", request.name())];
+            lines.extend(declined::notes(&run)?);
             let shown = open.iter().filter_map(asked_in);
             let shown = shown.map(|(of, asked)| answered_line(of, &asked) + "\n");
             let told = format!("{}\n{}", request.name(), shown.collect::<String>());

@@ -503,6 +503,11 @@ pub mod filing_tests {
             let asked = send(&epic, &one, None, &[]).expect("asked");
             assert!(asked[0].starts_with("word 1 B001: "), "{asked:?}");
             let [own, foreign] = [n.app, n.lib].map(|it| it.replace('/', "~"));
+            // It is told how evidence of this project begins.
+            assert!(
+                asked[0].contains(&format!(" {own}@<branch>/<path>")),
+                "{asked:?}"
+            );
             let own = format!("{own}@main/src/a.rs:2");
             for (title, at) in [
                 (format!("{} waits", n.lib), own.as_str()),

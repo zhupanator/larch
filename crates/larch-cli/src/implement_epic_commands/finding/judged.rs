@@ -19,6 +19,7 @@ use crate::implement_epic_commands::{
 };
 use larch_core::{
     implement_epic::{
+        epic_snapshot::tree_name,
         forge::{Issue, RunForge},
         found::{FoundKind, labels_for},
         phases::mark_of,
@@ -354,7 +355,8 @@ async fn file_one(
     }
     if words.is_none() && projects.len() > 1 {
         lines.push(format!(
-            "word {round} {id}: not filed yet, say it for {project} alone, since the epic is of several projects"
+            "word {round} {id}: not filed yet, say it for {project} alone, since the epic is of several projects. Evidence of its code is {}/<path>:<line>",
+            tree_name(project, "<branch>")
         ));
     }
     if !lines.is_empty() {

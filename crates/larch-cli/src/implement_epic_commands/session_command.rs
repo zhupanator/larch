@@ -21,7 +21,7 @@ use super::{
     one_owner::{self, OWNER},
     outcomes, outside, owed_checks, own_merge, progress, read_optional_file,
     recording::{RecordLock, StateLock},
-    recovering::{self, KEPT_REPAIR, loop_of, may_act},
+    recovering::{self, KEPT_CLONES, KEPT_REPAIR, loop_of, may_act},
     red_main::{forget_try, loop_file, next_waits, note_try},
     repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
@@ -787,7 +787,7 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR];
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR, KEPT_CLONES];
                     told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
@@ -1561,7 +1561,11 @@ impl Driver<'_> {
         if self.pace.now() - asked < recovering::SILENT_SECONDS {
             return Ok(false);
         }
-        recovering::retire(self.run, &format!("agent-{agent}"), step)?;
+        if let Err(why) = recovering::retire(self.run, &format!("agent-{agent}"), step) {
+            let why = format!("its silent agent keeps its clones: {}", one_line(&why));
+            steps::note_once(self.run, step, &why)?;
+            return Ok(false);
+        }
         self.off_the_list(step)?;
         self.run.write(RETIRED, &format!("{retired}{step}\n"))?;
         Ok(true)

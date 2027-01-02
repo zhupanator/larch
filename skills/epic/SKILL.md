@@ -220,7 +220,7 @@ Add `--group "$GROUP"` when the operator named a group. Otherwise the epic goes 
 - `personal-namespace`: the project is in a personal namespace, which has no group epics; ask for `--group`;
 - `epics-unavailable`: the group offers no epics.
 
-`BLOCKING_LINKS=false` means the group cannot be shown to offer blocking links, so draft no dependency rows, and state each blocker with its reason in the blocked leaf's body.
+`BLOCKING_LINKS=false` means the group cannot be shown to offer blocking links, so the helper files no links. Draft the dependency rows all the same: the figures count them, and each blocked leaf's body gets its blockers with their reasons.
 
 **G2 — Draft and approve.** Draft `$EPIC_TMPDIR/drafted-batch.md` and `$EPIC_TMPDIR/drafted-deps.tsv` as in Step 1's standard path. Run G3's command with `--check-only true` added: it creates nothing, refuses a batch that can't become leaves, and prints the figures. Then run Step 2.
 

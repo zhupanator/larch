@@ -242,14 +242,21 @@ async fn origin(
         .remotes()
         .map_err(|error| failed(&error.to_string()))?;
     let url = (remotes.into_iter().find(|it| it.name == b"origin")).and_then(|it| it.fetch_url);
+    let mut unread = None;
     for project in projects {
-        let settings = (forge.settings(project).await)
-            .map_err(|error| format!("cannot read {project}'s settings: {error}"))?;
+        let settings = match forge.settings(project).await {
+            Ok(settings) => settings,
+            // It counts only where no other project is the clone's.
+            Err(error) => {
+                unread.get_or_insert_with(|| format!("cannot read {project}'s settings: {error}"));
+                continue;
+            }
+        };
         if url.as_deref() == Some(settings.clone_url.as_bytes()) {
             return Ok((project.clone(), branch, settings.default_branch));
         }
     }
-    Err(failed("its `origin` is no project of this run"))
+    Err(unread.unwrap_or_else(|| failed("its `origin` is no project of this run")))
 }
 
 /// The title and the description in a prepared text, the title in its first line.

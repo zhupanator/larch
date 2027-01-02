@@ -1384,6 +1384,8 @@ After the list.
             ("src/a.rs:1, src/b.rs:2", "src/b.rs", true),
             ("**src/a_b.rs:24**", "src/a_b.rs:30", true),
             ("[src/a.rs:24](src/a.rs#L24)", "src/a.rs#L30", true),
+            ("[src/a.rs](src/a.rs#L24)", "src/a.rs:30", true),
+            ("[Makefile](Makefile#L3)", "Makefile:30", true),
             ("src/a.rs:1", "src/a.rss:1", false),
             (
                 "app/[[...slug]]/page.tsx:24",

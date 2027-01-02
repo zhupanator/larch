@@ -521,6 +521,8 @@ pub fn is_in_one_file(one: &str, other: &str) -> bool {
 /// The paths that the place `at` names, each with its project where that is told. One at
 /// the root can have a name like any word: alone it is a place.
 fn paths(at: &str) -> Vec<(Option<String>, String)> {
+    // A link names a path twice.
+    let at = at.replace("](", " ");
     let at = at.replace(|it: char| "`*_\"'<>()[]".contains(it), "");
     let mut all = Vec::new();
     for part in at.split([',', ';']).map(str::trim) {

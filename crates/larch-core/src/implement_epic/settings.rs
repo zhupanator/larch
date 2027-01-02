@@ -653,6 +653,17 @@ mod tests {
         );
     }
 
+    /// #10748: a search of a whole epic has more time, unless a value is given.
+    #[test]
+    fn a_search_of_an_epic_has_an_hour_or_what_is_given() {
+        for (given, seconds) in [("", 3_600), ("1200", 1_200)] {
+            let calls = search_limits(lookup(&[("CLI_SECONDS", given)])).expect("limits");
+            assert_eq!(calls.probe.duration.as_secs(), seconds);
+            assert_eq!(calls.grace.duration.as_secs(), 2);
+        }
+        assert!(search_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
+    }
+
     #[test]
     fn reviewer_settings_read_apart_from_the_others() {
         assert_eq!(reviewers_setting(lookup(&[])), None);
@@ -669,13 +680,6 @@ mod tests {
         assert_eq!(calls.probe.duration, std::time::Duration::from_millis(500));
         assert_eq!(calls.grace.duration, std::time::Duration::from_millis(200));
         assert!(cli_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
-        // #10748: a search of a whole epic has more, unless a value is given.
-        for (given, seconds) in [("", 3_600), ("1200", 1_200)] {
-            let calls = search_limits(lookup(&[("CLI_SECONDS", given)])).expect("limits");
-            assert_eq!(calls.probe.duration.as_secs(), seconds);
-            assert_eq!(calls.grace.duration.as_secs(), 2);
-        }
-        assert!(search_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
         let places = |cli, pairs| places_setting(cli, lookup(pairs));
         let given = &[("CODEX_PLACES", "3"), ("CLAUDE_PLACES", "0")];
         assert_eq!(places(VendorProgram::Codex, &[]), Ok(Some(10)));

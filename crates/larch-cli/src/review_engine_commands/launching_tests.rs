@@ -161,7 +161,7 @@ mod review_engine_launching_tests {
         if child == WHOLE {
             launching.searches = Some(&searches);
             let checks = launching.limits_of(Duty::Check).probe.duration;
-            assert_eq!(checks, Duration::from_secs(900));
+            assert_eq!(checks, Duration::from_mins(15));
         }
         let asked = Asked {
             demands: None,

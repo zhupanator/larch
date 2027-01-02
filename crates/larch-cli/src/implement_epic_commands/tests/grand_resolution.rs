@@ -1062,26 +1062,36 @@ mod grand_resolution_tests {
             review_of(run, &step.name, &[&others, &read, &given]);
             let state = |pr: &String| forge.state().changes[pr].state;
             let headings = HEADINGS.map(|it| format!("## {it}\nnone\n")).concat();
-            let made = Transfer::new(
-                ("run", &step.name, "an owner"),
-                vec![(sent.clone(), "b".repeat(40), "main".to_owned())],
-                Vec::new(),
-                "",
-                &headings,
-            );
-            let made = serde_json::to_string(&made.expect("transfer")).expect("text");
-            fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
-            // While another step's review has one too, nobody can tell whose it is.
-            for both in [&read, &sent] {
-                review_of(run, "s1", &[both]);
+            let hands_over = |step: &str| {
+                let made = Transfer::new(
+                    ("run", step, "an owner"),
+                    vec![(sent.clone(), "b".repeat(40), "main".to_owned())],
+                    Vec::new(),
+                    "",
+                    &headings,
+                );
+                let made = serde_json::to_string(&made.expect("transfer")).expect("text");
+                let dir = run.step_dir(step).expect("its folder");
+                fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
+            };
+            hands_over(&step.name);
+            // While another step's review or owner has one too, nobody can tell whose it is.
+            for (both, is_sent) in [(&read, false), (&sent, false), (&sent, true)] {
+                let s1 = run.step_dir("s1").expect("its folder");
+                if is_sent {
+                    fs::remove_dir_all(child_rounds::folder(&s1, 1)).expect("gone");
+                    hands_over("s1");
+                } else {
+                    review_of(run, "s1", &[both]);
+                }
                 let waits = play.job().expect("grand-resolve");
                 let why = &waits.lines[0];
                 assert_eq!(waits.code, 1);
                 assert!(why.contains(both) && why.contains("step s1's"), "{why}");
                 assert_eq!([&held, &read, &sent].map(state), [ChangeState::Open; 3]);
             }
-            let s1 = run.step_dir("s1").expect("its folder");
-            fs::remove_dir_all(child_rounds::folder(&s1, 1)).expect("gone");
+            let theirs = run.step_dir("s1").expect("its folder").join(TRANSFER_FILE);
+            fs::remove_file(theirs).expect("gone");
             play.job().expect("grand-resolve");
             // The review was given another step's PR, and one that nothing shows to be its own.
             assert_eq!([&others, &given].map(state), [ChangeState::Open; 2]);

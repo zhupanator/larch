@@ -601,6 +601,20 @@ pub(super) async fn known_prs(
             all.push(pr);
         }
     }
+    // No row names what another step's owner handed over last.
+    for other in run.table()?.steps.iter().filter(|it| it.name != row.name) {
+        let path = run.dir.join("steps").join(&other.name).join(TRANSFER_FILE);
+        let Some(text) = read_optional_text(&path)? else {
+            continue;
+        };
+        let theirs = Transfer::parse(&text)
+            .map_err(|why| unread(&path, &why))?
+            .prs;
+        let both = |pr: &&String| theirs.contains(pr) && !row.mr.contains(pr);
+        if let Some(pr) = all.iter().find(both) {
+            return Err(round_inputs::claimed_by_both(&row.name, pr, &other.name));
+        }
+    }
     Ok(all)
 }
 

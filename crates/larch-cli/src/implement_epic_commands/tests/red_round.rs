@@ -983,6 +983,29 @@ mod red_round_tests {
         }
     }
 
+    /// B228: a log that quotes such a line is shown as it is.
+    #[test]
+    fn an_open_red_round_leaves_what_a_log_says() {
+        let more = "    more output\n".repeat(50);
+        let start = "--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1\n";
+        let shows = |last: &str| {
+            let red = Red::new(ForgeKind::GitHub);
+            red.log(13, &format!("{start}{more}FAIL\n{last}\n"));
+            let slow = job(20, "slow", CheckState::Running);
+            red.at(RED, vec![failed(13, "go"), slow]);
+            let lines = red.red(3, RED).lines;
+            let is_own = |line: &&String| line.starts_with("- read all ");
+            let own = lines.iter().find(is_own).expect("its line");
+            let bare = own.replace(&format!("{}/", red.dir.display()), "");
+            assert_ne!(&bare, own);
+            (bare, lines)
+        };
+        let (quoted, _) = shows("x");
+        let (bare, lines) = shows(&quoted);
+        assert_eq!(bare, quoted);
+        assert!(lines.contains(&format!("| {quoted}")), "{lines:?}");
+    }
+
     #[test]
     fn the_tests_of_other_languages_are_all_in_files_that_the_findings_name() {
         for kind in FORGES {

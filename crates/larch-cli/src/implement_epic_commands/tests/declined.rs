@@ -525,17 +525,20 @@ mod declined_tests {
     /// B217: no part of a call is lost, and its reason is none of it.
     #[test]
     fn a_declined_call_is_read_whole() {
-        for call in [
-            "git tag v1",
-            "git push origin HEAD:two",
-            "`git add \"a  b\"`",
-            "`git add \"a   (1)\"`",
-            "`curl -H \"A: x\" u`",
-            "`git log -S '`x`: one'`",
+        for (said, call) in [
+            ("git tag v1", "git tag v1"),
+            ("git push origin HEAD:two", "git push origin HEAD:two"),
+            ("`git add \"a  b\"`", "git add \"a  b\""),
+            ("`curl -H \"A: x\" u`", "curl -H \"A: x\" u"),
+            ("`git log -S '`x`: one'`", "git log -S '`x`: one'"),
+            ("`Grep pattern=foo`", "Grep pattern=foo"),
+            ("`Grep pattern=foo``", "Grep pattern=foo`"),
+            ("`Grep pattern=`foo`", "Grep pattern=`foo"),
         ] {
-            let said = format!("{call}: {WHY}");
-            assert_eq!(named_and_why(&said), (call.trim_matches('`'), WHY));
+            let said = format!("{said}: {WHY}");
+            assert_eq!(named_and_why(&said), (call, WHY));
         }
+        assert_eq!(named_and_why("`git tag v1`"), ("git tag v1", "-"));
     }
 
     /// B217: a hand-back without it shows that the call went through meanwhile.

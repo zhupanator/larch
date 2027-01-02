@@ -349,10 +349,12 @@ pub(super) const SAID: &str = "escalate declined ";
 pub(super) fn named_and_why(said: &str) -> (&str, &str) {
     let said = said.trim();
     let quoted = said.strip_prefix('`').and_then(|it| it.rsplit_once("`:"));
-    let (named, why) = quoted
-        .or_else(|| said.split_once(": "))
-        .unwrap_or((said, "-"));
-    (named.trim().trim_matches('`'), why.trim())
+    if let Some((named, why)) = quoted {
+        return (named, why.trim());
+    }
+    let (named, why) = said.split_once(": ").unwrap_or((said, "-"));
+    let inner = (named.strip_prefix('`')).and_then(|it| it.strip_suffix('`'));
+    (inner.unwrap_or(named), why.trim())
 }
 
 /// Take `escalate declined <call>: <why>` of `step`'s owner, whose text is `said`. The next

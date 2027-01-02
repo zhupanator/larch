@@ -8,7 +8,7 @@ mod tripwire_v2_tests {
     use crate::implement_epic_commands::{
         Outcome, Run, StartRunArgs, TripwireArgs, WaitingAddArgs,
         bindings::{env, from_process, set_test_env, set_test_var, temp_dir},
-        checkpoint::{carry_costs, checkpoint, start_run},
+        checkpoint::{CARRYING, carry_costs, checkpoint, start_run},
         cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
         programs::{handed_on, joined},
@@ -803,7 +803,8 @@ mod tripwire_v2_tests {
                 first.run(),
                 &key,
                 None,
-            ));
+            ))
+            .expect("carried");
             assert_eq!(own, ["carried 0 rows of 0 sessions"]);
             // Session 2 carries session 1's step rows, not its session
             // agent's: s2 is 21.00 with both calls, 16.00 with one, and s1's
@@ -903,7 +904,8 @@ mod tripwire_v2_tests {
                     &second,
                     &second.session().1,
                     None,
-                ));
+                ))
+                .expect("carried");
             }
             work_on_q1(&second, &work(&asked_again));
             let priced = price_second(&first, &second, &transcripts);
@@ -955,7 +957,8 @@ mod tripwire_v2_tests {
                 &second,
                 "20261231T000000Z",
                 None,
-            ));
+            ))
+            .expect("carried");
             let rejected = "carried unread session 20251230T000000Z: 1 lines rejected";
             assert!(carried.contains(&rejected.to_owned()), "{carried:?}");
             assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{rejected}\n"));
@@ -976,12 +979,13 @@ mod tripwire_v2_tests {
                 &second,
                 "20261231T000000Z",
                 None,
-            ));
+            ))
+            .expect("carried");
             assert_eq!(unread.len(), 1, "{unread:?}");
             assert!(unread[0].starts_with("carried unread "), "{unread:?}");
             assert_eq!(
                 second.read(CARRIED_PARTIAL_FILE),
-                format!("{}\n", unread[0])
+                format!("{CARRYING}{}\n", unread[0])
             );
         }
     }
@@ -1027,7 +1031,8 @@ mod tripwire_v2_tests {
                 &second,
                 "20261231T000000Z",
                 None,
-            ));
+            ))
+            .expect("carried");
             let missing = "carried unread session 20251229T000000Z: no costs comment";
             assert_eq!(
                 carried,
@@ -1100,7 +1105,8 @@ mod tripwire_v2_tests {
                 &third,
                 "20261231T000000Z",
                 None,
-            ));
+            ))
+            .expect("carried");
             assert!(
                 carried.len() == 1 && carried[0].ends_with(" of 2 sessions"),
                 "{carried:?}"

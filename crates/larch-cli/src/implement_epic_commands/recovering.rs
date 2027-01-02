@@ -1827,10 +1827,11 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         }
     }
     if late_costs::any_ended(&run)? {
-        let carry = async |forge: &dyn RunForge, _: &Pace| carry_ended(forge, &run).await;
+        // What of the run itself fails ends the command, and a forge that is away doesn't.
+        let carry = async |forge: &dyn RunForge, _: &Pace| Ok(carry_ended(forge, &run).await);
         lines.extend(
             with_forge(&run.epic(), carry)
-                .unwrap_or_else(|why| vec![format!("carried unread {}", one_line(&why))]),
+                .unwrap_or_else(|why| Ok(vec![format!("carried unread {}", one_line(&why))]))?,
         );
     }
     let holds = all_holds(&run)?;

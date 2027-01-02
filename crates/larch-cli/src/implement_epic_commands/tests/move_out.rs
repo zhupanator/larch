@@ -91,6 +91,7 @@ mod move_out_tests {
             let earlier = MovedRow {
                 issue: format!("{}#9", names(kind).app),
                 to: None,
+                repairs: None,
             };
             world
                 .run
@@ -104,6 +105,25 @@ mod move_out_tests {
             assert_eq!(world.run.table().expect("table").steps.len(), 1);
             let left = world.forge.state().issues[&issue(kind)].parent.clone();
             assert_eq!(left.as_deref(), epic);
+        }
+    }
+
+    /// The record of the move keeps what the step repaired, and no other words of its note.
+    #[test]
+    fn a_move_keeps_what_the_step_repaired() {
+        for kind in KINDS {
+            let world = world(kind, Some(names(kind).epic));
+            let mut table = world.run.table().expect("table");
+            let note = "mine; repairs C1-R1-F1; repaired in review 1 C1-R1-F2";
+            note.clone_into(&mut table.get_mut("s1").expect("step").note);
+            world.run.save_table(&table).expect("table");
+            steps::move_out(&args(&world, None)).expect("moved");
+            let row = MovedRow {
+                issue: issue(kind),
+                to: None,
+                repairs: Some("repairs C1-R1-F1; repaired in review 1 C1-R1-F2".to_owned()),
+            };
+            assert_eq!(world.run.moved(), Ok(vec![row]));
         }
     }
 

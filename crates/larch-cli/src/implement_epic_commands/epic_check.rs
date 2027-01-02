@@ -458,14 +458,7 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
 
 impl Known {
     fn of(run: &Run) -> Result<Self, String> {
-        let gone = if run.moved()?.is_empty() {
-            BTreeSet::new()
-        } else {
-            with_forge(&run.epic(), async |forge, _| {
-                repair_children::moved_out(forge, run).await
-            })?
-        };
-        Self::with(run, gone)
+        Self::with(run, repair_children::moved_out(run)?)
     }
 
     /// `gone` are the findings whose children were moved out of the epic.

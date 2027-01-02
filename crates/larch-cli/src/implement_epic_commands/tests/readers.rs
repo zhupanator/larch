@@ -631,6 +631,7 @@ mod readers_tests {
                 1 => (run.save_moved(&[MovedRow {
                     issue: format!("{far}#4"),
                     to: Some(format!("{app}#9")),
+                    repairs: None,
                 }]))
                 .expect("moved"),
                 _ => {

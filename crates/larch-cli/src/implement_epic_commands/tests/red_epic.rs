@@ -794,6 +794,30 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert_eq!((branch.owners(), branch.open()), (1, vec![false]));
     }
 
+    /// The second repair falls silent too: the pause leaves the claim to others.
+    #[test]
+    fn a_pause_after_a_silent_repair_holds_no_claim() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (whole, branch, described) = repairing(kind, &[("s1", names(kind).app, "")]);
+            whole.host.agent("id-red", &described, Says::Quiet);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            let at = |minutes: i64, words: &[&str]| {
+                let pace = Pace::fake(Host::now() + minutes * 60);
+                whole.host.call_at(&pace, words).expect("session").lines
+            };
+            assert_eq!(at(62, &[])[0], "action start @red-main.2");
+            whole
+                .host
+                .agent("id-2", &format!("{described} 2"), Says::Quiet);
+            let words = ["--started", "@red-main.2", "--agent", "id-2"];
+            assert_eq!(at(62, &words)[0], "action wait -");
+            assert!(branch.is_claimed());
+            let lines = at(190, &[]);
+            assert!(!lines[0].contains("@red-main"), "{lines:?}");
+            assert!(!branch.is_claimed(), "{lines:?}");
+        }
+    }
+
     /// The name of the repairing agent of the request at `at`, as its call gives it.
     fn named(whole: &Whole, at: usize) -> String {
         let requests = requests_of(&red_dir(&whole.host.run)).expect("the repairs");
@@ -934,7 +958,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
 
     /// An agent gives its repair up. The next one begins after a pause, the project's steps
     /// wait no longer, and why it did so stays on this machine.
-    fn a_given_up_repair_pauses(kind: ForgeKind) {
+    fn a_given_up_repair_pauses(kind: ForgeKind, by_person: bool) {
         let app = names(kind).app;
         let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
         whole.host.agent("id-red", &described, Says::Working);
@@ -973,7 +997,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let mode = fs::metadata(&kept).expect("the file").permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
-        let later = Pace::fake(Host::now() + 7_200);
+        // A person ends the try, though the branch is red. The session doesn't forget it.
+        if by_person {
+            branch.state(|own| own.issues[0].open = false);
+            let lines = whole.host.call(&[]);
+            let waits = |it: &String| it.contains("begins with the next look");
+            assert!(lines.iter().any(waits), "{lines:?}");
+        }
+        let later = if by_person { 0 } else { 7_200 };
+        let later = Pace::fake(Host::now() + later);
         let lines = whole.host.call_at(&later, &[]).expect("session").lines;
         let again = |it: &String| it.starts_with("action start @red-main.2");
         assert!(lines.iter().any(again), "{lines:?}");
@@ -981,12 +1013,14 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
 
     #[test]
     fn a_given_up_repair_pauses_on_github() {
-        a_given_up_repair_pauses(ForgeKind::GitHub);
+        a_given_up_repair_pauses(ForgeKind::GitHub, false);
+        a_given_up_repair_pauses(ForgeKind::GitHub, true);
     }
 
     #[test]
     fn a_given_up_repair_pauses_on_gitlab() {
-        a_given_up_repair_pauses(ForgeKind::GitLab);
+        a_given_up_repair_pauses(ForgeKind::GitLab, false);
+        a_given_up_repair_pauses(ForgeKind::GitLab, true);
     }
 
     /// A project was red at the start, and its repair outlives the session. The next one
@@ -1067,6 +1101,49 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             let before = branch.state(|own| own.newest);
             assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
             assert_eq!(branch.state(|own| own.newest), before);
+        }
+    }
+
+    /// Its agent gave the repair up while the queue had it, or another session took it for
+    /// left: the record doesn't say `Submitted`, or nobody has the claim.
+    #[test]
+    fn a_cancellation_finds_a_repair_that_its_agent_left_in_the_queue() {
+        for (is_given_up, is_waiting, number, leaves, is_told) in [
+            (true, false, 5, true, false),
+            // A person may have queued what was ready.
+            (true, true, 5, false, true),
+            (false, true, 5, false, true),
+            // Somebody else's.
+            (true, true, 6, false, false),
+        ] {
+            let kind = ForgeKind::GitHub;
+            let app = names(kind).app;
+            let (whole, branch, _) = repairing(kind, &[("s1", app, "")]);
+            let head = commit(900);
+            branch.state(|own| own.change = Some(head.clone()));
+            agree(app, 5, &head);
+            branch.state(|own| {
+                let stored = own.claim.as_ref().expect("a claim");
+                let mut claim = Claim::parse(&stored.text).expect("a record");
+                let change = Change { number, head };
+                claim.repair = if is_waiting {
+                    let taken = false;
+                    Repair::Waiting { change, taken }
+                } else {
+                    Repair::Submitted { change }
+                };
+                if is_given_up {
+                    claim.owner = None;
+                }
+                own.stores(&claim.render().expect("a record"));
+                own.is_queued = true;
+            });
+            let lines = whole.host.looped.end_as(true).expect("loop-end");
+            assert_eq!(branch.state(|own| own.is_queued), !leaves);
+            let tells = |it: &String| {
+                it.starts_with("still\tthe merge queue") && it.contains("pull request 5")
+            };
+            assert_eq!(lines.iter().any(tells), is_told, "{lines:?}");
         }
     }
 

@@ -255,27 +255,42 @@ pub async fn replace_agent(
 /// Take what the session `own` submitted out of the merge queue, and leave it ready for
 /// others: no agent of its run may be left that asks [`land`] again.
 ///
+/// Of a claim that nobody has any more, only the change `reviewed` is its own. What the
+/// record says of a change doesn't tell whether the queue has it. One that it calls ready
+/// for others stays there, and that is an error.
+///
 /// # Errors
 /// As [`land`]. It may merge then.
 pub async fn withdraw(
     forge: &dyn RepairForge,
     changes: &dyn LandForge,
     own: Own<'_>,
+    reviewed: u64,
 ) -> Result<(), Failure> {
-    let stored = parsed(forge.read_claim().await?.as_ref())?;
-    let Some(claim) = stored.filter(|claim| claim.is_owned_by(own.token)) else {
+    let Some(claim) = parsed(forge.read_claim().await?.as_ref())? else {
         return Ok(());
     };
-    let Repair::Submitted { change } = claim.repair else {
+    let (Repair::Submitted { change } | Repair::Waiting { change, .. }) = &claim.repair else {
         return Ok(());
     };
+    let is_left = claim.owner.is_none() && change.number == reviewed;
+    if !is_left && !claim.is_owned_by(own.token) {
+        return Ok(());
+    }
     if changes
         .look(change.number, Some(own.waited))
         .await?
         .is_queued
     {
+        if matches!(claim.repair, Repair::Waiting { .. }) {
+            let why = format!(
+                "pull request {} is in the queue, and a person may have put it there",
+                change.number
+            );
+            return Err(Failure::new(FailureKind::Conflict, why));
+        }
         changes.leave_queue(change.number).await?;
-        hand_over(forge, own, change, String::new(), claim.generation).await?;
+        hand_over(forge, own, change.clone(), String::new(), claim.generation).await?;
     }
     Ok(())
 }

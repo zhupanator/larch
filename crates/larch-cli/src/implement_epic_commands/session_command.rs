@@ -2256,8 +2256,11 @@ impl Driver<'_> {
                 view.pause(&name, &name, &why);
                 continue;
             }
-            // The next look claims it.
+            // The pause ended since the look. The next one claims it, and the session
+            // doesn't end before that.
             if !is_mine {
+                let name = format!("red-main {project}");
+                view.pause(&name, &name, "its repair begins with the next look");
                 continue;
             }
             held.push(key);

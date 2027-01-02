@@ -89,10 +89,12 @@ impl GitHubRepair<'_> {
                     Ok(own) => own,
                     Err(merge) => return Ok(merge),
                 };
-                if let Some(merge) = refused(stopped)? {
-                    return Ok(merge);
+                match refused(stopped)? {
+                    None => answer = self.forge.enqueue_read(&value, head, false).await,
+                    // The queue may have it, whose answer got lost.
+                    Some(_) if answer.is_err() => {}
+                    Some(merge) => return Ok(merge),
                 }
-                answer = self.forge.enqueue_read(&value, head, false).await;
             }
             return settled(self.forge, &name, head, MergeCall::Queue, answer).await;
         }
@@ -537,11 +539,20 @@ mod tests {
     async fn no_request_goes_out_after_a_cancellation() {
         let refused = json!({"data": {"enqueuePullRequest": null}, "errors": [{
             "type": "UNPROCESSABLE", "path": ["enqueuePullRequest"], "message": "no jump"}]});
-        for (has_queue, sent) in [(true, 0), (true, 1), (false, 0)] {
+        let entry = json!({"mergeQueueEntry": {"state": "QUEUED"}});
+        let queued = json!({"data": {"repository": {"pullRequest": entry}}});
+        for (has_queue, sent, is_lost) in [
+            (true, 0, false),
+            (true, 1, false),
+            (true, 1, true),
+            (false, 0, false),
+        ] {
             let mut answers = vec![repo()];
             answers.extend(change(has_queue));
             answers.push(decision(None));
-            if has_queue {
+            if is_lost {
+                answers.push(("POST", "/graphql", 502, json!({})));
+            } else if has_queue {
                 answers.push(("POST", "/graphql", 200, refused.clone()));
             } else {
                 let unprotected = (404, json!({"message": "Branch not protected"}));
@@ -549,6 +560,10 @@ mod tests {
             }
             answers.extend(change(has_queue));
             answers.push(decision(None));
+            if is_lost {
+                answers.extend(change(true));
+                answers.push(("POST", "/graphql", 200, queued.clone()));
+            }
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
@@ -559,7 +574,13 @@ mod tests {
             };
             let repair = GitHubRepair::new(&forge, "o/r", 0);
             let merge = repair.merge(5, HEAD, &stopped).await;
-            assert_eq!(merge, Ok(Merge::Refused("cancelled".to_owned())));
+            // What may be in the queue isn't called refused.
+            let expected = if is_lost {
+                Merge::Asked
+            } else {
+                Merge::Refused("cancelled".to_owned())
+            };
+            assert_eq!(merge, Ok(expected));
             let log = log.lock().expect("log").clone();
             let writes = |line: &&String| line.contains("mutation") || line.starts_with("PUT");
             assert_eq!(log.iter().filter(writes).count(), sent, "{log:?}");

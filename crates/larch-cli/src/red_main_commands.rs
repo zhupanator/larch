@@ -258,11 +258,11 @@ pub fn replace_agent_for_epic(project: &str, is_gitlab: bool) -> Result<bool, St
     is_done
 }
 
-/// Leave the repair of `project`, which no agent has, to any session, as [`give_up`]. It
-/// stays as it is while an agent has it.
+/// Leave the repair of `project` to any session, as [`give_up`], once no agent works on it
+/// any more. The one that had it last, or fell silent, may not act on it after that.
 ///
 /// # Errors
-/// Why nothing is known.
+/// Why nothing is known, or the session's file can't be removed.
 pub fn give_up_for_epic(project: &str, is_gitlab: bool) -> Result<(), String> {
     let place = Place::for_epic(project, is_gitlab)?;
     let (sessions, token) = Sessions::open(&place)?;
@@ -271,8 +271,11 @@ pub fn give_up_for_epic(project: &str, is_gitlab: bool) -> Result<(), String> {
         now: jiff::Timestamp::now().as_second(),
         waited: 0,
     };
-    let give_up = || place.ask(own.now, async |forge| give_up(forge, own).await);
-    sessions.as_agent(&token, None, give_up).map(drop)
+    let _alone = sessions.alone(&token)?;
+    larch_adapters::remove_file_if_present(&sessions.agent_file(&token))?;
+    place
+        .ask(own.now, async |forge| give_up(forge, own).await)
+        .map(drop)
 }
 
 /// Take the repair of `project` out of the merge queue, if an agent of the run in `run`
@@ -290,7 +293,10 @@ pub fn withdraw_for_epic(project: &str, is_gitlab: bool, run: &Path) -> Result<(
             waited: 0,
         };
         let _alone = sessions.alone(&token)?;
-        place.ask(own.now, async |forge| withdraw(forge, forge, own).await)?;
+        let reviewed = sessions.reviewed_change(&token);
+        place.ask(own.now, async |forge| {
+            withdraw(forge, forge, own, reviewed).await
+        })?;
     }
     Ok(())
 }

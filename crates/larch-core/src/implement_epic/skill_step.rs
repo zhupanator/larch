@@ -434,6 +434,7 @@ mod tests {
         let moved = vec![MovedRow {
             issue: "o/app#30".to_owned(),
             to: None,
+            repairs: None,
         }];
         let next =
             record(&mut table, &mut lists, &mut waiting, &moved, &stopped, "t").expect("record");

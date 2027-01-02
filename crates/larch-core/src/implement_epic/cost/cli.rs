@@ -50,11 +50,17 @@ const AT_LEAST: &str = "≥";
 /// told from every other gap of a session (#9794).
 pub const CALLS_GAP: &str = "the panel's calls";
 
-/// What follows [`CALLS_GAP`] for a conversation of a review that can't be read.
+/// A gap in the charges of the panel's calls.
+#[must_use]
+pub fn calls_gap(fault: &str) -> String {
+    format!("{CALLS_GAP}: {fault}")
+}
+
+/// What follows [`CALLS_GAP`] for a conversation of the epic's review that can't be read.
 const OF_REVIEW: &str = ": of a review, ";
 
-/// The gap of such a conversation. It may be read later, so the gap stands only as long as
-/// each reading finds it.
+/// The gap of such a conversation. It outlasts the run and may be read later, so the gap
+/// stands only until a reading doesn't find it.
 #[must_use]
 pub fn review_gap(fault: &str) -> String {
     format!("{CALLS_GAP}{OF_REVIEW}{fault}")
@@ -64,6 +70,18 @@ pub fn review_gap(fault: &str) -> String {
 #[must_use]
 pub fn is_review_gap(gap: &str) -> bool {
     (gap.strip_prefix(CALLS_GAP)).is_some_and(|rest| rest.starts_with(OF_REVIEW))
+}
+
+/// `gap` with `words` in place of its own, and still told from every other kind.
+#[must_use]
+pub fn gap_with(gap: &str, words: &str) -> String {
+    if is_review_gap(gap) {
+        review_gap(words)
+    } else if gap.starts_with(CALLS_GAP) {
+        calls_gap(words)
+    } else {
+        words.to_owned()
+    }
 }
 
 /// The prefix of a CLI call's key in the agents table.

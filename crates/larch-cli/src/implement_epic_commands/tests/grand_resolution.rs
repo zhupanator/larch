@@ -39,7 +39,7 @@ mod grand_resolution_tests {
             operator_answers::{Answered, Bound, render_answered, render_bound},
             phases::Phase,
             repair_children::{repaired_by, traced},
-            resolution::{Means, Outcome, Series, State, Write, carrying::Owing},
+            resolution::{Event, Means, Outcome, Series, State, Write, carrying::Owing},
             settings::Settings,
             table::{Step, StepKind, StepState, WaitingKind, WaitingRow},
         },
@@ -57,7 +57,7 @@ mod grand_resolution_tests {
         },
     };
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         fmt::Write as _,
         fs,
         os::unix::fs::symlink,
@@ -209,6 +209,7 @@ mod grand_resolution_tests {
                 why: why.to_owned(),
                 prs: Vec::new(),
                 older: false,
+                unshown: false,
             };
             let folder = epic_snapshot::folder(&self.epic.world.run);
             let number = (1..99)
@@ -1452,6 +1453,31 @@ mod grand_resolution_tests {
         play.steps().remove(0).1
     }
 
+    /// What a child left of its issue is a part of the remedy: nobody checks it, or goes on
+    /// to the next choice, before all of it landed.
+    #[test]
+    fn a_remedy_waits_for_what_its_child_left() {
+        let play = Play::new(ForgeKind::GitHub, Script::new());
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        let mut rest = Step::new("rest", StepKind::Issue, step.issue.as_deref());
+        rest.state = StepState::Todo;
+        table.steps.push(rest);
+        run.save_table(&table).expect("table");
+        assert!(!play.has_work());
+        play.job().expect("grand-resolve");
+        assert!(!play.answer(), "nobody is asked");
+        let rest = play.pr(n.app, 102);
+        play.set("rest", StepState::Done, std::slice::from_ref(&rest));
+        play.play();
+        assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        assert!(play.series("h1").operations[0].prs.contains(&rest));
+    }
+
     /// Whoever dropped the child: no PR of it lands later, and what landed is checked.
     #[test]
     fn what_a_dropped_child_landed_is_checked_and_the_rest_is_closed() {
@@ -2010,28 +2036,144 @@ none
     /// that the note tells of, though nobody had taken in that the note is there.
     #[test]
     fn a_defect_of_a_note_that_landed_just_now_is_no_discovery() {
-        for kind in KINDS {
+        for (kind, is_recorded) in KINDS.map(|it| [(it, true), (it, false)]).concat() {
             let mut script = Script::new();
             script.wants = Box::new(|_, _| "");
             let play = Play::new(kind, script);
             let n = play.names();
             let play = play.harm("late-1-R1-B001", &[n.app], LOST);
             let step = first_child(&play);
-            let pr = play.own_pr(1, &step);
+            let run = &play.epic.world.run;
+            if !is_recorded {
+                // A stop came once the child was there, before its operation said so.
+                let mut ledger = ledger(run).expect("a ledger");
+                ledger
+                    .events
+                    .retain(|it| !matches!(it, Event::Documented { .. }));
+                let own = epic_snapshot::folder(run).join("resolution/ledger.json");
+                fs::write(own, write(&ledger).expect("text")).expect("ledger");
+            }
+            // The child's second PR counts as its first.
+            let prs = [play.pr(n.app, 101), play.pr(n.app, 102)];
             let forge = &play.epic.world.forge;
-            forge.add_change(&pr, "docs", HEAD);
-            forge.state().changes.get_mut(&pr).expect("a PR").state = ChangeState::Merged;
-            play.set(&step.name, StepState::Merged, std::slice::from_ref(&pr));
+            for pr in &prs {
+                forge.add_change(pr, "docs", HEAD);
+                forge.state().changes.get_mut(pr).expect("a PR").state = ChangeState::Merged;
+            }
+            play.set(&step.name, StepState::Merged, &prs);
             play.found("closing-late-2-R1-B001", &[n.app], LOST);
-            play.rewrites(2, |it| it.prs = vec![pr]);
+            let [_, second] = &prs;
+            play.rewrites(2, |it| it.prs = vec![second.clone()]);
             play.job().expect("grand-resolve");
             let all = play.state().series.expect("an inventory");
             let names: Vec<&str> = all.iter().map(|it| &*it.name).collect();
             assert_eq!(names, ["h1"]);
+            play.set(&step.name, StepState::Done, &prs);
             play.play();
             let told = (Choice::Document, "told");
             assert_eq!(play.went("h1"), [told, told]);
         }
+    }
+
+    /// What nobody could tell of a review is told of, and takes no change back.
+    #[test]
+    fn a_doubt_reverts_nothing() {
+        for (at, unshown) in [(1, true), (2, false)] {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(ForgeKind::GitHub, script);
+            play.play();
+            let n = play.names();
+            play.found("closing-late-1-R1-B001", &[n.app, n.lib], LOST);
+            let own = play.pr(n.app, 31);
+            play.rewrites(1, |it| {
+                it.harms[0].prs = vec![own.clone()];
+                it.harms[0].unshown = unshown;
+            });
+            play.job().expect("grand-resolve");
+            let series = play.series("l1");
+            assert_eq!(series.change, (!unshown).then_some(own), "{at}");
+            assert_eq!(series.harm.open[0].project, n.app);
+        }
+    }
+
+    /// The harm of a note turns out to be private when the note has just landed.
+    #[test]
+    fn a_note_that_landed_before_it_became_private_stops_nothing() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            first_child(&play);
+            play.job().expect("grand-resolve");
+            assert!(play.land());
+            play.found("late-1-R1-B001", &[n.app], LOST);
+            play.rewrites(2, |it| it.harms[0].private = true);
+            for _ in 0..3 {
+                play.job().expect("grand-resolve");
+            }
+            assert!(play.state().is_over());
+            assert_eq!(play.series("h1").operations.len(), 1);
+            let told = play.told("h1");
+            assert!(told.iter().any(|it| it.means == Means::Private), "{told:?}");
+        }
+    }
+
+    /// The epic has gone into the project `new` since its last search.
+    fn goes_into(play: &mut Play, new: &str) {
+        play.since = vec![Revision {
+            of: format!("{}@main", new.replace('/', "~")),
+            ..play.snapshot.revisions[0].revision()
+        }];
+        let other = play.epic.world.run.path("other");
+        let _ = frozen(&other);
+        let trees = epic_snapshot::cycle_dir(&play.epic.world.run, 1).join("trees");
+        let its = other.join("cycle-1/trees/a~app@main");
+        fs::rename(its, trees.join(&play.since[0].of)).expect("the tree");
+        let landed = Landed {
+            targets: vec![Target {
+                project: new.to_owned(),
+                branch: "main".to_owned(),
+                start: HEAD.to_owned(),
+                by: "step s1".to_owned(),
+                seen: HEAD.to_owned(),
+            }],
+            ..Landed::default()
+        };
+        fs::write(play.epic.world.run.path("landed"), landed.render()).expect("landed");
+    }
+
+    /// Two plans that change one file of a project that no search read go one after
+    /// another, though their harms lie apart.
+    #[test]
+    fn plans_that_meet_in_a_new_project_wait_for_each_other() {
+        let mut script = Script::new();
+        script.at = |defect| match defect {
+            "late-2-R1-B001" => "a~lib@main/src/a.rs",
+            _ => "a~app@main/src/a.rs",
+        };
+        let mut play = Play::new(ForgeKind::GitHub, script);
+        goes_into(&mut play, "a/new");
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app, "a/new"], LOST).harm(
+            "late-2-R1-B001",
+            &[n.lib, "a/new"],
+            LOST,
+        );
+        let begun = |name: &str| play.series(name).operations.len();
+        for _ in 0..9 {
+            play.job().expect("grand-resolve");
+            if !play.answer() {
+                break;
+            }
+        }
+        assert_eq!([begun("h1"), begun("h2")], [1, 1]);
+        let of = play.steps().into_iter().map(|(number, _)| number);
+        assert_eq!(of.collect::<BTreeSet<_>>(), [1].into());
+        play.play();
+        assert_eq!(play.went("h2"), [(Choice::Repair, "done")]);
     }
 
     /// #10476: the epic can go into another project after its last search.
@@ -2041,26 +2183,7 @@ none
             let mut play = Play::new(kind, Script::new());
             let n = play.names();
             let new = n.lib.replace("lib", "new");
-            play.since = vec![Revision {
-                of: format!("{}@main", new.replace('/', "~")),
-                ..play.snapshot.revisions[0].revision()
-            }];
-            let other = play.epic.world.run.path("other");
-            let _ = frozen(&other);
-            let trees = epic_snapshot::cycle_dir(&play.epic.world.run, 1).join("trees");
-            let its = other.join("cycle-1/trees/a~app@main");
-            fs::rename(its, trees.join(&play.since[0].of)).expect("the tree");
-            let landed = Landed {
-                targets: vec![Target {
-                    project: new.clone(),
-                    branch: "main".to_owned(),
-                    start: HEAD.to_owned(),
-                    by: "step s1".to_owned(),
-                    seen: HEAD.to_owned(),
-                }],
-                ..Landed::default()
-            };
-            fs::write(play.epic.world.run.path("landed"), landed.render()).expect("landed");
+            goes_into(&mut play, &new);
             let play = play.harm("late-1-R1-B001", &[&new], LOST);
             play.play();
             assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);

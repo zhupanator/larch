@@ -11,14 +11,10 @@
 pub mod carrying;
 
 use super::{
-    epic_snapshot::map::Interface,
-    fell_short::{FellShort, is_kept},
-    grand_review::operation,
-    phases::LIMIT,
+    epic_snapshot::map::Interface, fell_short::FellShort, grand_review::operation, phases::LIMIT,
     table::reference_step,
 };
 use crate::review_engine::{
-    localizing::project_in,
     record::Record,
     remedies::{Choice, Landed, Open, Weighed, chosen, plans},
     subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
@@ -48,6 +44,9 @@ pub enum Event {
         harm: Harm,
         /// The PR that brought it, `None` when that is uncertain.
         change: Option<String>,
+        /// The operation whose own change it is a defect of: a note in the docs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<u16>,
     },
     /// The three have judged what is left for `series`. The operation that follows
     /// from it begins: a remedy, a recovery, or the harm's documentation. None does
@@ -92,6 +91,9 @@ pub struct Held {
     /// defect is private from then on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// As in [`FellShort::untold`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
 }
 
 /// What people are told by.
@@ -253,9 +255,6 @@ pub enum Due<'a> {
         operation: &'a Operation,
     },
 }
-
-/// What a project is told a check said of a defect whose words are for the whole epic.
-const UNWORDED: &str = "What the check said is for the whole epic, so it isn't told here";
 
 /// So many further children may write the notes of one harm.
 const REPLACED: u8 = 2;
@@ -453,26 +452,21 @@ impl Series {
     /// Keep with each defect what the check of operation `number` said of it in `failed`:
     /// the next remedy starts from there.
     fn fell_short(&mut self, number: u16, failed: &[&Held]) {
-        let read = self.operations.iter().filter(|it| it.number == number);
-        let projects = read.flat_map(|it| &it.read);
-        let projects: Vec<String> = projects.filter_map(|it| project_in(&it.of)).collect();
         for held in failed {
-            let mut is_private = held.private;
             let own = self.harm.open.iter_mut();
             for one in own.filter(|it| it.key() == (&held.defect, &held.project)) {
-                let why = if one.unworded { UNWORDED } else { &held.why };
-                is_private |= is_kept(why, &held.project, &projects);
                 if let Some(told) = &mut one.finding.told {
                     told.fell_short.push(FellShort {
                         cycle: LIMIT,
                         operation: Some(number),
-                        why: why.to_owned(),
+                        why: held.why.clone(),
+                        untold: held.untold,
                     });
                 }
             }
             let own = self.harm.open.iter_mut();
             for one in own.filter(|it| *it.key().0 == held.defect) {
-                one.finding.private |= is_private;
+                one.finding.private |= held.private;
             }
         }
     }
@@ -503,6 +497,21 @@ impl Series {
                 || !has(&one.targets, it)
         };
         open.iter().filter(is_left).cloned().collect()
+    }
+
+    /// Whether a defect that it has or had is private. What was said of all of them
+    /// together can tell of that one.
+    #[must_use]
+    pub fn has_private(&self) -> bool {
+        let of_operations = self.operations.iter().flat_map(|one| {
+            let harmed = match &one.outcome {
+                Some(Outcome::Harmful(what)) => &what[..],
+                _ => &[],
+            };
+            one.targets.iter().chain(&one.open).chain(harmed)
+        });
+        let own = self.harm.open.iter().chain(&self.left).chain(&self.did);
+        own.chain(of_operations).any(|it| it.finding.private)
     }
 
     /// What the last remedy did, while a recovery may still take it back.
@@ -670,7 +679,7 @@ impl State {
     fn take(&mut self, event: &Event) -> Result<(), String> {
         match event {
             Event::Froze { harms } => self.freeze(harms),
-            Event::Found { harm, change } => self.found(harm, change.as_deref()),
+            Event::Found { harm, change, of } => self.found(harm, change.as_deref(), *of),
             Event::Judged {
                 series,
                 weighed,
@@ -777,7 +786,7 @@ impl State {
     /// A later discovery has the revert of the change that brought it, and else is
     /// documented. A change that was reverted, or that is of this resolution, has
     /// no revert left.
-    fn found(&mut self, harm: &Harm, change: Option<&str>) -> Result<(), String> {
+    fn found(&mut self, harm: &Harm, change: Option<&str>, of: Option<u16>) -> Result<(), String> {
         let all = self.all()?;
         if harm.open.is_empty() {
             return Err("a harm without a defect".to_owned());
@@ -793,13 +802,15 @@ impl State {
             }
         }
         let is_of = |it: &&mut Series| {
-            change.is_some_and(|change| {
-                it.change.as_deref() == Some(change)
-                    || it.operations.iter().any(|it| it.has(change))
-            })
+            let mut own = it.operations.iter();
+            own.any(|it| of == Some(it.number))
+                || change.is_some_and(|change| {
+                    it.change.as_deref() == Some(change)
+                        || it.operations.iter().any(|it| it.has(change))
+                })
         };
         if let Some(series) = all.iter_mut().find(is_of) {
-            if series.change.as_deref() == change {
+            if of.is_none() && series.change.as_deref() == change {
                 series.join(harm);
             } else {
                 series.did.extend(harm.open.iter().cloned());

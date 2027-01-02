@@ -226,6 +226,10 @@ pub struct Harm {
     /// A focused check found it, and it is older than what was checked.
     #[serde(default)]
     pub older: bool,
+    /// A checker couldn't tell whether it is there. It is told of, and no change is
+    /// taken back for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unshown: bool,
 }
 
 /// A finished round. One that isn't complete has no figures, and so is none.
@@ -693,6 +697,7 @@ impl Review<'_> {
                     why,
                     prs: Vec::new(),
                     older: false,
+                    unshown: false,
                 });
             }
         }

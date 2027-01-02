@@ -22,13 +22,14 @@ use larch_core::{
         epic_check::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
-        epic_snapshot::{Snapshot, map::Map},
-        going_on::{Harm, LateChecked, Verified},
+        epic_snapshot::{Snapshot, is_kept_private, map::Map},
+        going_on::{LateChecked, Verified},
         grand_review::Findings,
+        sorting::record::is_on,
     },
     review_engine::{
         call::{CallId, Duty},
-        checked::{Checked, Verdict, smaller, together},
+        checked::{Checked, Raised, Verdict, smaller, together},
         claims::Inventory,
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, PrChange, revisions},
@@ -273,7 +274,14 @@ impl Merged<'_> {
             panel: self.panel,
             only_repairs: of.repairs.only_repairs,
         };
-        let found = together(of.place, (&checked, of.kept), &known)?;
+        // It reads what is kept private too.
+        let kept = |it: &Raised| {
+            let older = it.older.as_deref().unwrap_or_default();
+            let mut private = self.snapshot.gathered.carried.iter();
+            let said = [&*it.title, &*it.text, older];
+            of.kept || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+        };
+        let found = together(of.place, (&checked, kept), &known)?;
         let sorted = match settling.settled(&found, &earlier, calls, tell)? {
             Ok(sorted) => sorted,
             Err(stand) => return Ok(Err(stand)),
@@ -447,7 +455,7 @@ impl Merged<'_> {
             Err(stand) => return Ok(Err(stand)),
         };
         let mut harms = subject.harms(&outcome.verdicts)?;
-        harms.extend(outcome.confirmed.into_iter().map(Harm::from));
+        harms.extend((outcome.confirmed.into_iter()).map(|it| subject.late_harm(it)));
         let done = LateChecked {
             place: subject.place.clone(),
             revisions: subject.revisions.clone(),

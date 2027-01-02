@@ -46,6 +46,10 @@ pub struct Discussion {
     pub part_chars: usize,
     /// What earlier rounds and cycles of an epic's review confirmed.
     pub earlier: Vec<Earlier>,
+    /// What an epic's reviewers read and not everyone in the projects that are told
+    /// can, by its references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
 }
 
 /// A defect that an earlier round confirmed, as the negotiators are told it.
@@ -103,6 +107,7 @@ impl Discussion {
             others,
             part_chars: PART_CHARS,
             earlier: Vec::new(),
+            closed: Vec::new(),
         };
         new.check()?;
         Ok(new)
@@ -116,6 +121,13 @@ impl Discussion {
         self.earlier = earlier;
         self.check()?;
         Ok(self)
+    }
+
+    /// The same where not everyone who is told can read `closed`.
+    #[must_use]
+    pub fn beside(mut self, closed: &[String]) -> Self {
+        self.closed = closed.to_vec();
+        self
     }
 
     /// Whether the negotiators choose the repairs too (contract 18). A child's

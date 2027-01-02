@@ -16,11 +16,15 @@ pub mod child_review_tests {
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
-        readers::Readers,
+        readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
-        review_first::{dispatch::NO_JOB, older_waiting},
-        round_files,
+        review_first::{
+            child_inputs::{self, AGAIN},
+            dispatch::NO_JOB,
+            older_waiting,
+        },
+        round_files, round_inputs,
     };
     use crate::review_engine_commands::confirming::told_in_private;
     use larch_core::{
@@ -1598,6 +1602,165 @@ pub mod child_review_tests {
             "{told}"
         );
         assert_eq!(child.machine.panel.reads().len(), 3);
+    }
+
+    /// The reviewers can be given an issue that not everyone who reads the PR can read.
+    /// Then the PR has the names of the review's records.
+    #[test]
+    fn a_pr_shows_a_review_only_of_what_its_readers_can_read() {
+        for (kind, public) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, true), (kind, false)])
+        {
+            let n = names(kind);
+            let child = Child::on(kind);
+            let forge = &child.looped.world.forge;
+            forge.add_project(n.lib);
+            let other = format!("{}#9", n.lib);
+            forge.add_issue(&other, "Limits", "Its limits.");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&format!("{}#5", n.app));
+            let body = &mut issue.expect("issue").body;
+            *body = format!("{body}\n\nIts limits are in {other}.\n");
+            let settings = state.settings.get_mut(n.lib).expect("project");
+            (settings.public_files, settings.public_items) = (public, public);
+            drop(state);
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            (step.name, step.issue) = ("s2".to_owned(), Some(other));
+            (step.mr, step.head) = (Vec::new(), Vec::new());
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let (child, pr) = child.opened(TEXT);
+            child.asked();
+            let said = said(&child, &pr);
+            assert_eq!(said.contains("src/auth.rs:1"), public, "{said}");
+            let names = posted(&child, &pr);
+            let sorted = names.iter().find(|it| it.ends_with("sorted.json"));
+            let withheld = sorted.expect("named").starts_with("withheld:");
+            assert_eq!(withheld, !public, "{names:?}");
+        }
+    }
+
+    /// Where nobody knows what the reviewers were given, or the project keeps its issues
+    /// to its members, the PR names the records alone.
+    #[test]
+    fn a_pr_shows_no_review_of_what_nobody_knows() {
+        for (kind, is_lost) in [
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, true),
+            (ForgeKind::GitLab, false),
+        ] {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            if is_lost {
+                let list = child.step_dir().join("review-1/inputs/issues");
+                fs::remove_file(list).expect("the list");
+            } else {
+                let app = names(kind).app;
+                let mut state = child.looped.world.forge.state();
+                let settings = state.settings.get_mut(app).expect("project");
+                (settings.public_items, settings.open_issues) = (false, false);
+                drop(state);
+            }
+            let table = child.run.table().expect("table");
+            let prs = [pr.clone()];
+            let shown = block_on(reads_review(
+                &*child.looped.world.forge,
+                &child.run,
+                (&table.steps[0], &prs),
+                &pr,
+            ));
+            assert_eq!(shown, Ok(false), "{kind:?}, {is_lost}");
+        }
+    }
+
+    /// A round that is fixed again after its commits are lost keeps what its reviewers
+    /// were given: where the issue names others by now, nobody knows it any more.
+    #[test]
+    fn a_round_fixed_again_is_not_of_other_issues() {
+        for kind in KINDS {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            let table = child.run.table().expect("table");
+            let (step, prs) = (&table.steps[0], [pr.clone()]);
+            let given = || child_inputs::given(&child.step_dir()).expect("read");
+            let was = given().expect("a list");
+            let again = child.step_dir().join("review-1").join(AGAIN);
+            fs::write(&again, "").expect("the mark");
+            child.first();
+            assert!(!again.exists());
+            assert_eq!(given(), Some(was));
+            let n = names(kind);
+            let forge = &child.looped.world.forge;
+            let other = format!("{}#99", n.app);
+            forge.add_issue(&other, "Limits", "Its limits.\n");
+            let issue = step.issue.clone().expect("an issue");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&issue).expect("its issue");
+            issue.body = format!("After {other}.\n");
+            drop(state);
+            // The second time nothing is as the first round was given it either.
+            for _ in 0..2 {
+                fs::remove_file(child.step_dir().join("context-1.json")).expect("the cache");
+                fs::write(&again, "").expect("the mark");
+                child.first();
+                assert!(!again.exists());
+                assert_eq!(given(), None);
+            }
+            let shown = block_on(reads_review(&**forge, &child.run, (step, &prs), &pr));
+            assert_eq!(shown, Ok(false));
+        }
+    }
+
+    /// Nothing is posted on a PR that is another step's.
+    #[test]
+    fn a_review_takes_no_pr_of_another_step() {
+        for kind in KINDS {
+            let child = Child::on(kind);
+            let pr = child.open(TEXT);
+            child.served();
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            (step.name, step.mr) = ("s2".to_owned(), vec![pr.clone()]);
+            step.head = vec![child.head()];
+            table.steps[0].mr.clear();
+            table.steps[0].head.clear();
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let args = ReviewFirstArgs {
+                prs: vec![pr.clone()],
+                ..child.args()
+            };
+            let why = child.first_by(&args, &[]).map(|it| it.lines);
+            let why = why.expect_err("another's");
+            assert!(why.contains("it is step s2's"), "{why}");
+            assert_eq!(said(&child, &pr), "");
+        }
+    }
+
+    /// The review that another step began on a PR says whose it is, before its row does.
+    #[test]
+    fn a_review_takes_no_pr_that_another_step_reviews() {
+        for kind in KINDS {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            let steps = child.step_dir();
+            let other = steps.with_file_name("s2").join("review-1");
+            fs::create_dir_all(&other).expect("a folder");
+            fs::rename(
+                steps.join("review-1/inputs.json"),
+                other.join("inputs.json"),
+            )
+            .expect("its inputs");
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            step.name = "s2".to_owned();
+            (step.mr, step.head) = (Vec::new(), Vec::new());
+            (table.steps[0].mr, table.steps[0].head) = (Vec::new(), Vec::new());
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let why = round_inputs::taken(&child.run, "s1", &pr).expect("read");
+            assert!(why.is_some_and(|it| it.contains("it is step s2's")));
+            assert_eq!(round_inputs::taken(&child.run, "s2", &pr), Ok(None));
+        }
     }
 
     /// What tells that the step repairs a private finding, if anything does.

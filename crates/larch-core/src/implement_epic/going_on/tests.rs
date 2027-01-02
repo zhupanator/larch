@@ -760,6 +760,7 @@ mod going_on_tests {
 
     fn left(defect: &str) -> Harm {
         Harm {
+            unshown: false,
             private: false,
             defect: ItemId::new(defect).expect("item"),
             severity: Severity::Blocking,
@@ -814,6 +815,7 @@ mod going_on_tests {
         played.lands("b9");
         assert_eq!(played.due(), [late(&["s4", "b9"])]);
         let harm = Harm {
+            unshown: false,
             private: false,
             defect: ItemId::new("late-1").expect("item"),
             severity: Severity::Blocking,

@@ -10,6 +10,7 @@ pub(super) mod lift_carry_tests {
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
+    use crate::implement_epic_commands::Verb;
     use crate::implement_epic_commands::{
         Run, WaitingAddArgs,
         lift_carry::{Bare, LiftCarryArgs, lift_carry},
@@ -140,6 +141,10 @@ pub(super) mod lift_carry_tests {
     }
 
     fn carry(run: &Path, pr: &str, from: &str, to: &str) -> Vec<String> {
+        lines(carried(run, pr, from, to))
+    }
+
+    fn carried(run: &Path, pr: &str, from: &str, to: &str) -> Verb {
         let cli = CarryCli::try_parse_from([
             "lift-carry",
             "--run",
@@ -154,7 +159,7 @@ pub(super) mod lift_carry_tests {
             to,
         ])
         .expect("arguments");
-        lines(lift_carry(&cli.args))
+        lift_carry(&cli.args)
     }
 
     fn record(run: &Path) -> String {
@@ -381,6 +386,11 @@ pub(super) mod lift_carry_tests {
             let (world, repos, to, pr) = conflicted(kind);
             let dir = world.run.step_dir("s1").expect("dir");
             fs::create_dir_all(&dir).expect("folder");
+            fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+            // Nobody knows yet what a review that hasn't ended comes to, and nothing is
+            // kept that would say no later.
+            carried(&world.run.dir, &pr, &repos.from, &to).expect_err("no review");
+            assert!(!dir.join("carry-1.txt").exists());
             let read = if is_read { &to } else { &repos.from };
             reviewed_clean(&world, "s1", &[(&pr, read)]);
             let printed = carry(&world.run.dir, &pr, &repos.from, &to);

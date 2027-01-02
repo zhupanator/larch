@@ -344,6 +344,7 @@ mod review_engine_tests {
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            paths: std::collections::BTreeMap::new(),
             kept: false,
             only_repairs: false,
             described: std::collections::BTreeMap::new(),

@@ -140,23 +140,38 @@ pub async fn since(
     if heads.last() != Some(&now.head) {
         heads.push(now.head.clone());
     }
-    let own = |head: &Commit| (now.base.clone(), head.clone());
-    let history = history(clone, (reviewed, now), &heads, |head| vec![own(head)])?;
+    let own = |head: &Commit| vec![(now.base.clone(), head.clone())];
+    let history = history(clone, (reviewed, now), &heads, (own, Origin::Target))?;
     let files = moved_files(clone, (reviewed, now)).await?;
-    apart(clone, (reviewed, now), history, files).await
+    let [base, from, to] = [&now.base, &reviewed.head, &now.head].map(Commit::as_str);
+    let resolutions = clone.resolutions(base, from, to).await?;
+    apart(clone, (reviewed, now), history, (files, resolutions)).await
 }
 
-/// What changed in a target branch since it was read last. `landed` are the first and
-/// last commits of what the epic landed there since, which is its own: the rest is
-/// other people's.
+/// What an epic landed in a target branch since it was read last.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Ours {
+    /// The commit before each landing, and its last.
+    pub ranges: Vec<(Commit, Commit)>,
+    /// Whether the rest is other people's. Otherwise nobody can tell whose it is.
+    pub is_all: bool,
+}
+
+/// What changed in a target branch since it was read last, and whose it is.
 ///
 /// # Errors
 /// As [`since`].
 pub async fn since_landed(
     clone: &ReviewClone<'_>,
     (reviewed, now): (&Revision, &Revision),
-    mut landed: Vec<(Commit, Commit)>,
+    ours: &Ours,
 ) -> Result<PrChange, String> {
+    let rest = if ours.is_all {
+        Origin::Target
+    } else {
+        Origin::Unknown
+    };
+    let mut landed = ours.ranges.clone();
     let repository = clone.repository()?;
     let mut place = BTreeMap::new();
     for (_, last) in &landed {
@@ -171,36 +186,46 @@ pub async fn since_landed(
         place.insert(last.clone(), before);
     }
     landed.sort_by_key(|(_, last)| place.get(last).copied());
-    let (mut ours, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+    let (mut own, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+    let mut resolutions = String::new();
     let mut from = &reviewed.head;
     for (before, last) in &landed {
         theirs.extend(changed(clone, from.as_str(), before.as_str()).await?);
-        ours.extend(changed(clone, before.as_str(), last.as_str()).await?);
+        own.extend(changed(clone, before.as_str(), last.as_str()).await?);
+        if ours.is_all {
+            let [before, last] = [before, last].map(Commit::as_str);
+            resolutions.push_str(&clone.resolutions(before, before, last).await?);
+        }
         from = last;
     }
     theirs.extend(changed(clone, from.as_str(), now.head.as_str()).await?);
+    if !ours.is_all {
+        let [base, from, to] = [&now.base, &reviewed.head, &now.head].map(Commit::as_str);
+        resolutions = clone.resolutions(base, from, to).await?;
+    }
     let heads = std::slice::from_ref(&now.head);
-    let history = history(clone, (reviewed, now), heads, |_| landed.clone())?;
+    let ranges = |_: &Commit| landed.clone();
+    let history = history(clone, (reviewed, now), heads, (ranges, rest))?;
     let files = changed(clone, reviewed.head.as_str(), now.head.as_str()).await?;
     let files = files.into_iter().map(|path| {
-        let origin = match (ours.contains(&path), theirs.contains(&path)) {
+        let origin = match (own.contains(&path), theirs.contains(&path)) {
             (true, true) => Origin::Both,
             (true, false) => Origin::Own,
-            (false, _) => Origin::Target,
+            (false, _) => rest,
         };
         (origin, path)
     });
     let files = files.collect();
-    apart(clone, (reviewed, now), history, files).await
+    apart(clone, (reviewed, now), history, (files, resolutions)).await
 }
 
 /// The patches of `files` by whose they are, with the `pushes` and whether the history
-/// goes on.
+/// goes on, and what its `resolutions` are.
 async fn apart(
     clone: &ReviewClone<'_>,
     (reviewed, now): (&Revision, &Revision),
     (pushes, goes_on): (Vec<Push>, bool),
-    files: Vec<(Origin, String)>,
+    (files, resolutions): (Vec<(Origin, String)>, String),
 ) -> Result<PrChange, String> {
     let (from, to) = (reviewed.head.as_str(), now.head.as_str());
     let own: Vec<&String> = (files.iter())
@@ -239,7 +264,7 @@ async fn apart(
         files,
         own: own_diff,
         target,
-        resolutions: clone.resolutions(now.base.as_str(), from, to).await?,
+        resolutions,
     })
 }
 
@@ -319,12 +344,12 @@ fn id(repository: &GixRepository, commit: &Commit) -> Result<ObjectId, String> {
 
 /// Each push with the commits it added, and whether the reviewed commit is
 /// still below the last. `ours` gives the ranges of the change's own commits below a
-/// head.
+/// head, and what the other commits are.
 fn history(
     clone: &ReviewClone<'_>,
     (reviewed, now): (&Revision, &Revision),
     heads: &[Commit],
-    ours: impl Fn(&Commit) -> Vec<(Commit, Commit)>,
+    (ours, rest): (impl Fn(&Commit) -> Vec<(Commit, Commit)>, Origin),
 ) -> Result<(Vec<Push>, bool), String> {
     let repository = clone.repository()?;
     let id = |commit: &Commit| id(&repository, commit);
@@ -346,7 +371,7 @@ fn history(
                 let origin = if own.contains(&name) {
                     Origin::Own
                 } else {
-                    Origin::Target
+                    rest
                 };
                 let subject = String::from_utf8_lossy(&commit.subject).trim().to_owned();
                 Ok((origin, Commit::new(&name)?, subject))

@@ -42,7 +42,7 @@ use larch_core::{
         fell_short::{disputed, said},
         forge::{ChangeState, Failure, FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
-        going_on::{Action, Harm as Left, LateChecked},
+        going_on::{self, Action, Harm as Left, LateChecked},
         grand_driver::{Asked, Standing},
         grand_review::{self, Finding, named, operation},
         landed::Sure,
@@ -64,7 +64,7 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
-        localizing::{as_name, project_in},
+        localizing::{Audience, as_name, project_in},
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
         subject::{Digest, Party, Place, Revision, Unit},
@@ -158,7 +158,8 @@ pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
-/// The steps that make operation `number`.
+/// The steps that make operation `number`, with those that hold what one of them left of
+/// its issue.
 fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
     let place = operation(&run.epic(), number);
     let own = |step: &Step| {
@@ -166,7 +167,16 @@ fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
             .iter()
             .any(|it| *it == repaired(&it.project, &place.subject, number))
     };
-    Ok(run.table()?.steps.into_iter().filter(own).collect())
+    let table = run.table()?;
+    let mut all: Vec<Step> = Vec::new();
+    for step in table.steps.iter().filter(|it| own(it)) {
+        for part in going_on::parts(&table, step) {
+            if all.iter().all(|it| it.name != part.name) {
+                all.push(part.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
@@ -436,7 +446,6 @@ impl Job<'_> {
             }
         }
         loop {
-            ledger = self.noted(ledger)?;
             ledger = self.discoveries(ledger)?;
             let state = ledger.state()?;
             if state.is_over() {
@@ -623,6 +632,13 @@ impl Job<'_> {
         }))
     }
 
+    fn audience<'p>(&'p self, projects: &'p [String]) -> Audience<'p> {
+        Audience {
+            projects,
+            closed: &self.snapshot.closed,
+        }
+    }
+
     /// What of `left` each project was told.
     fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
         let read = self.records().read()?;
@@ -636,7 +652,7 @@ impl Job<'_> {
                 let repairs = repairs.into_iter().flat_map(|it| &it.repairs);
                 let mut prs: Vec<String> = repairs.flat_map(|it| it.prs.clone()).collect();
                 prs.extend(late.into_iter().flat_map(|it| it.prs.clone()));
-                all.extend(found_late(harm, &prs, &self.projects));
+                all.extend(found_late(harm, &prs, self.audience(&self.projects)));
                 continue;
             }
             for reference in &harm.findings {
@@ -656,36 +672,17 @@ impl Job<'_> {
         Ok(all)
     }
 
-    /// Take in each note in the docs that landed since: what its check found is of its
-    /// operation, and no later discovery.
-    fn noted(&self, mut ledger: Resolution) -> Result<Resolution, String> {
-        let mut told = Vec::new();
-        for due in ledger.state()?.due() {
-            let Due::Carry { operation, .. } = due else {
-                continue;
-            };
-            let Some(Ended::Documented(before)) = &operation.outcome else {
-                continue;
-            };
-            let steps = steps_of(self.run, operation.number)?;
-            let mut writes = before.clone();
-            for one in &mut writes {
-                if one.means == Means::Docs && one.there.is_err() {
-                    let now = self.docs(&steps, operation, &one.project)?;
-                    one.there = now.or_else(|_| one.there.clone());
-                }
-            }
-            if writes != *before {
-                told.push(Event::Documented {
-                    number: operation.number,
-                    writes,
-                });
+    /// The harm's documentation that landed all of `prs`, whether its record has them yet
+    /// or not: what a check found in them is no later discovery.
+    fn note_of(&self, state: &State, prs: &[String]) -> Result<Option<u16>, String> {
+        let all = state.series.iter().flatten().flat_map(|it| &it.operations);
+        for one in all.filter(|it| it.choice == Choice::Document) {
+            let own = self.prs_of(&steps_of(self.run, one.number)?)?;
+            if !prs.is_empty() && prs.iter().all(|it| own.contains(it)) {
+                return Ok(Some(one.number));
             }
         }
-        if !told.is_empty() {
-            ledger = self.add(ledger, told)?;
-        }
-        Ok(ledger)
+        Ok(None)
     }
 
     /// Take in what the checks of late work found since.
@@ -698,19 +695,21 @@ impl Job<'_> {
                 } else {
                     &harm.prs
                 };
-                let open = found_late(harm, &one.prs, &self.projects);
-                let open = ledger.state()?.news(open);
+                let open = found_late(harm, &one.prs, self.audience(&self.projects));
+                let state = ledger.state()?;
+                let open = state.news(open);
                 if open.is_empty() {
                     continue;
                 }
                 let found = Event::Found {
+                    of: self.note_of(&state, prs)?,
                     harm: Harm {
                         open,
                         // Nobody has said where it lies.
                         touches: BTreeSet::new(),
                     },
                     change: match &prs[..] {
-                        [only] if !harm.older => Some(only.clone()),
+                        [only] if !harm.older && !harm.unshown => Some(only.clone()),
                         _ => None,
                     },
                 };
@@ -994,11 +993,17 @@ impl Job<'_> {
         frozen: &Frozen,
     ) -> Result<BTreeSet<String>, String> {
         let mut paths = Vec::new();
+        let read = self.today(frozen)?;
         for plan in choice.map_or(&[][..], |it| plans(weighed, it)) {
-            let own = self.snapshot.revisions.iter();
-            for tree in own.filter(|it| it.project == plan.project) {
+            let own = |it: &&Revision| project_in(&it.of).as_ref() == Some(&plan.project);
+            let mut own = read.iter().filter(own).peekable();
+            if own.peek().is_none() {
+                // Nobody can tell where it lies, so it may meet every other.
+                return Ok(BTreeSet::new());
+            }
+            for tree in own {
                 let lines = plan.changes.iter();
-                paths.extend(lines.map(|it| format!("{}/{}", tree.tree(), it.path())));
+                paths.extend(lines.map(|it| format!("{}/{}", tree.of, it.path())));
             }
         }
         let landed = self.landed(frozen)?;
@@ -1200,7 +1205,8 @@ impl Job<'_> {
             let before = past(&self.records().before(Some(&place))?)?;
             let before: Vec<_> = before.into_iter().flat_map(|it| it.findings).collect();
             let owing = renamed(owing, since)?;
-            let events = owing.events(number, told, &before, (state, &self.projects))?;
+            let audience = self.audience(&self.projects);
+            let events = owing.events(number, told, &before, (state, audience))?;
             return Ok(Said::Events(events));
         }
     }
@@ -1229,7 +1235,7 @@ impl Job<'_> {
                     self.documented(forge, series, operation, &mut carried)
                         .await
                 } else {
-                    self.remedied(forge, operation, &mut carried).await
+                    self.remedied(forge, series, operation, &mut carried).await
                 };
                 // The others go on.
                 if let Err(why) = done {
@@ -1251,7 +1257,7 @@ impl Job<'_> {
     async fn children(
         &self,
         forge: &dyn RunForge,
-        operation: &Operation,
+        (series, operation): (&Series, &Operation),
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
         let steps = steps_of(self.run, operation.number)?;
@@ -1260,10 +1266,12 @@ impl Job<'_> {
         // A project that no search read stands as the three read it.
         let new = operation.read.iter().filter(|it| !known.contains(&it.of));
         read.extend(new.cloned());
-        let Some(handed) = operation.children(&self.epic, &read)? else {
+        let Some(handed) = operation.children(series, &self.epic, &read)? else {
             return Ok(Some(steps));
         };
-        if steps.len() > handed.findings.len() {
+        let own = steps.iter().filter(|it| !repaired_by(it).is_empty());
+        let own = own.count();
+        if own > handed.findings.len() {
             // One of its projects became private since, and has no child any more.
             return Ok(Some(steps));
         }
@@ -1274,7 +1282,7 @@ impl Job<'_> {
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
-        if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
+        if own == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));
         }
         let all = self.folder.join(REPAIRS);
@@ -1293,6 +1301,7 @@ impl Job<'_> {
     async fn remedied(
         &self,
         forge: &dyn RunForge,
+        series: &Series,
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<(), String> {
@@ -1303,7 +1312,7 @@ impl Job<'_> {
             carried.ready.push((operation.number, Vec::new()));
             return Ok(());
         }
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let merged = self.taken_back(forge, (&steps, false), carried).await?;
@@ -1430,7 +1439,7 @@ impl Job<'_> {
             Some(Ended::Documented(writes)) => &writes[..],
             _ => &[],
         };
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let mut writes: Vec<Write> = Vec::new();
@@ -1570,7 +1579,8 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let (title, body) = one.issue(series, own, &self.projects, &marker)?;
+        let alone = !self.audience(&self.projects).has_others();
+        let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),
@@ -1622,10 +1632,12 @@ impl Job<'_> {
             )));
         };
         let issue = step.issue.as_deref().unwrap_or("-");
-        if !step.state.is_finished() && !step.state.is_landed() {
+        let own = |it: &&Step| it.name == step.name || it.issue.as_deref() == Some(issue);
+        let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+        if own.iter().any(|it| !it.state.is_finished()) {
             return Ok(Err(format!("{issue} is under way")));
         }
-        let prs = self.prs_of(std::slice::from_ref(step))?;
+        let prs = self.prs_of(&own)?;
         Ok(prs
             .into_iter()
             .next()

@@ -8,7 +8,7 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{Carried, Handed, is_kept_private},
+    epic_snapshot::{Carried, Handed, TreePath, is_kept_private, shown},
     fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
-    claims::Inventory,
+    claims::{Claim, Inventory},
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
@@ -27,7 +27,10 @@ use crate::review_engine::{
     subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// A finding whose condition is to be checked, and the repair that is for it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -58,6 +61,9 @@ pub struct Subject {
     /// has read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Carried>,
+    /// The paths that each late PR changed, where a check reads more than one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paths: BTreeMap<String, BTreeSet<TreePath>>,
     /// The title and description of each PR that is checked, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
@@ -244,7 +250,7 @@ pub(super) fn note_left(left: &[Carried], text: &mut String) {
 
 /// Whether a checker saw something of item `number` go wrong. That nobody could tell
 /// shows nothing, but the condition of a repair says itself what has to be shown.
-pub(super) fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, String> {
+fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, String> {
     let told = told(verdicts, LEFT, number)?;
     let mut lines = told.why.lines();
     let is_repair = matches!(one.what, Handed::Repair(_));
@@ -260,7 +266,14 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             continue;
         }
         let (due, _) = left_due(one, number)?;
-        let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
+        let mut why = format!("{}\nRequired: {}\n", due.failure, due.required);
+        // What it was shown on tells later what has to be shown of it, and where it lies.
+        if let Handed::Repair(repair) = &one.what {
+            for one in due.evidence.iter().chain(&repair.fix.evidence()) {
+                let _ = writeln!(why, "{}", shown(one));
+            }
+        }
+        why.push_str(&told.why);
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,
@@ -269,6 +282,7 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             why,
             prs: one.prs.clone(),
             older: false,
+            unshown: !is_shown(one, number, verdicts)?,
         });
     }
     Ok(all)
@@ -282,6 +296,29 @@ impl Subject {
         self.kept
             || self.repairs.iter().any(|it| it.private)
             || self.left.iter().any(|it| is_kept_private(&it.id))
+    }
+
+    /// The defect that its focused check `found`, with the PR that brought it: the only
+    /// one that changed a file where it lies.
+    #[must_use]
+    pub fn late_harm(&self, found: Confirmed) -> Harm {
+        let lies_in = |path: &TreePath| {
+            let mut all = found.at.iter();
+            all.any(|at| {
+                let rest = at.trim().strip_prefix(path.as_str());
+                rest.is_some_and(|it| it.is_empty() || it.starts_with(':'))
+            })
+        };
+        let all = self.paths.iter();
+        let mut of = all.filter(|(_, paths)| paths.iter().any(lies_in));
+        let prs = match (of.next(), of.next()) {
+            (Some((pr, _)), None) if !found.older => vec![pr.clone()],
+            _ => Vec::new(),
+        };
+        Harm {
+            prs,
+            ..Harm::from(found)
+        }
     }
 
     fn prs_of(&self, step: &str) -> &[String] {
@@ -460,6 +497,8 @@ pub struct Confirmed {
     pub due: Due,
     /// A claim of it says that it is older than the change.
     pub older: bool,
+    /// Where its claims say that it lies.
+    pub at: Vec<String>,
 }
 
 /// The defects of `settlement`, each once. `known` are those that its discussion was
@@ -477,11 +516,14 @@ pub fn confirmed(
         let item = defect.item;
         let name = item.known.as_ref().unwrap_or(&item.id);
         let claims = item.claims.iter();
-        let mut claims = claims.filter_map(|it| sources.inventory.claim(&it.claim));
-        let older = claims.any(|it| it.older.is_some());
+        let claims = claims.filter_map(|it| sources.inventory.claim(&it.claim));
+        let claims: Vec<&Claim> = claims.collect();
+        let older = claims.iter().any(|it| it.older.is_some());
+        let at: Vec<String> = claims.iter().map(|it| it.at.clone()).collect();
         // Two items can be one earlier defect.
         if let Some(there) = all.iter_mut().find(|it| it.defect == *name) {
             there.older |= older;
+            there.at.extend(at);
             continue;
         }
         let due = Due::of(item, sources)?.ok_or_else(|| format!("{name} is no defect"))?;
@@ -492,6 +534,7 @@ pub fn confirmed(
             title: title(item, sources).ok_or_else(|| format!("{name} has no claim"))?,
             due,
             older,
+            at,
         });
     }
     Ok(all)
@@ -557,6 +600,7 @@ impl From<Confirmed> for Harm {
             why: format!("{}\nRequired: {}", of.due.failure, of.due.required),
             prs: Vec::new(),
             older: of.older,
+            unshown: false,
         }
     }
 }

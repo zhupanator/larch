@@ -13,7 +13,7 @@ pub mod review_engine_verifying_tests {
     use larch_core::{
         implement_epic::{
             epic_check::{Owed, Subject},
-            epic_snapshot::map::Map,
+            epic_snapshot::{Carried, Handed, TreePath, map::Map},
             going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
             repair_children::{Searched, noted},
@@ -23,9 +23,10 @@ pub mod review_engine_verifying_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             conversation::Ran,
+            left::Open,
             material::{Origin, PrChange},
             record::{take, write},
-            subject::{Commit, Place, Revision, Severity},
+            subject::{Commit, ItemId, Place, Revision, Severity},
         },
     };
     use larch_test_support::git;
@@ -124,6 +125,8 @@ pub mod review_engine_verifying_tests {
         map: Map,
         root: PathBuf,
         steps: Vec<Step>,
+        /// The late PRs with the paths that each changed, where there are several.
+        late: BTreeMap<String, BTreeSet<TreePath>>,
     }
 
     impl Cycle {
@@ -154,6 +157,7 @@ pub mod review_engine_verifying_tests {
                 map: map.expect("a map"),
                 root,
                 steps: vec![child],
+                late: BTreeMap::new(),
                 epic,
             }
         }
@@ -173,6 +177,7 @@ pub mod review_engine_verifying_tests {
 
         fn subject(&self, place: Place) -> Subject {
             Subject {
+                paths: BTreeMap::new(),
                 place,
                 revisions: vec![self.revision()],
                 repairs: vec![Repaired {
@@ -198,7 +203,12 @@ pub mod review_engine_verifying_tests {
             Subject {
                 repairs: Vec::new(),
                 owed: Vec::new(),
-                prs: vec!["a/app!13".to_owned()],
+                prs: if self.late.is_empty() {
+                    vec!["a/app!13".to_owned()]
+                } else {
+                    self.late.keys().cloned().collect()
+                },
+                paths: self.late.clone(),
                 ..self.subject(late_place(EPIC, 1))
             }
         }
@@ -504,6 +514,28 @@ pub mod review_engine_verifying_tests {
         assert_eq!(cycle.read().late_checked, [done]);
     }
 
+    /// A defect in a file of what is kept private is private too, whoever raises it.
+    #[test]
+    fn a_check_that_lands_on_a_private_item_is_private() {
+        let mut cycle = Cycle::new();
+        cycle.epic.snapshot.gathered.carried = vec![Carried {
+            prs: Vec::new(),
+            id: ItemId::new("kept-private.s1.F1").expect("an item"),
+            step: Some("s1".to_owned()),
+            demands: None,
+            what: Handed::Open(Open {
+                item: ItemId::new("s1.F1").expect("an item"),
+                severity: Severity::Critical,
+                why: "it is cut, as src/a.rs and src/b.rs show".to_owned(),
+            }),
+        }];
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(done.harms[0].private);
+    }
+
     /// A late PR undoes a repair that held. Nobody judges the defect again, and it is
     /// serious under its first name.
     #[test]
@@ -558,6 +590,30 @@ pub mod review_engine_verifying_tests {
         });
         let harms: Vec<&str> = done.harms.iter().map(|it| it.defect.as_str()).collect();
         assert_eq!(harms, ["C1-R1-B001"]);
+    }
+
+    /// A new defect is of the one late PR that changed the file where it lies, and of
+    /// nobody's where none or several did.
+    #[test]
+    fn a_late_defect_is_of_the_change_that_brought_it() {
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        };
+        let [app, lib] = ["a/app!13", "a/lib!14"].map(str::to_owned);
+        let (own, other) = ("a~app@main/src/a.rs", "a~app@main/src/a.rs.md");
+        for (of_app, of_lib, expected) in [
+            (own, other, vec![app.clone()]),
+            (other, own, vec![lib.clone()]),
+            (own, own, Vec::new()),
+            (other, other, Vec::new()),
+        ] {
+            let path = |it: &str| [TreePath::new(it).expect("a path")].into();
+            let mut cycle = Cycle::new();
+            cycle.late = [(app.clone(), path(of_app)), (lib.clone(), path(of_lib))].into();
+            let harms = cycle.late_to_the_end(&says).harms;
+            assert_eq!(harms[0].prs, expected);
+        }
     }
 
     /// Both checks raise the same, and either can end while the other waits for the

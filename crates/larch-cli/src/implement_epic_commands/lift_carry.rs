@@ -39,6 +39,7 @@ use larch_core::{
         landed::{FileChange, LandedGit},
         lift_carry::{CarryGit, after_check, decide},
         operator_answers::Carry,
+        protocol,
         reviewed::HandMerge,
         same::{self, Verdict},
         table::project_of,
@@ -847,15 +848,16 @@ fn carry_to(
     };
     let git = BareGit::open(&bare)?;
     let target_commit = git.id("refs/larch/target")?.to_hex();
+    let by_evidence = protocol::lands_by_evidence(run.protocol()?);
     let decision = decide(&git, &target_commit, &from, &to, || {
         let judged =
             LocalGit::open(&bare.dir).and_then(|git| same::judge(&git, &target_commit, &from, &to));
         if judged == Ok(Verdict::Same) {
-            None
-        } else if run.protocol() == Ok(3) {
+            Ok(None)
+        } else if by_evidence {
             evidence_gate::unread_at(run, step, pr, &to)
         } else {
-            checked(&step_dir, &to)
+            Ok(checked(&step_dir, &to))
         }
     })?;
     line.not_carried = decision.not_carried;

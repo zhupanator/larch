@@ -772,11 +772,17 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
         );
     }
     for one in &told.fell_short {
+        // What is private is in a file of this machine alone.
+        let why = if finding.private {
+            &one.why
+        } else {
+            one.told()
+        };
         let _ = write!(
             text,
             "\nWhy it isn't met yet, by the {}. What had landed before that check isn't enough:\n\n{}",
             one.check(),
-            cited(&one.why)
+            cited(why)
         );
     }
     for case in &due.cases {

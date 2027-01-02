@@ -14,6 +14,7 @@ use super::{
     lasting,
     lift_carry::{Bare, target_of},
     one_owner, programs, read_file,
+    readers::reads_review,
     recovering::earlier_dirs,
     red_round, relocating, remainders,
     repair_children::is_kept_private,
@@ -459,19 +460,20 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
 
 /// Why the review of `step` doesn't show that a reviewer read `pr` at `head`, and that
 /// nothing serious is open there. `None` where it does.
-pub(super) fn unread_at(run: &Run, step: &str, pr: &str, head: &str) -> Option<String> {
+///
+/// # Errors
+/// A review that didn't end, or whose records can't be read: nobody knows yet.
+pub(super) fn unread_at(
+    run: &Run,
+    step: &str,
+    pr: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
     let place = remainders::place(run, step, 1);
-    let agreed = run
-        .step_dir(step)
-        .and_then(|dir| Child::load(&dir, &place)?.history(Agreed::of));
-    match agreed {
-        Err(why) => Some(why),
-        Ok(it) => {
-            let is_read = |it: &Revision| it.of == pr && it.head.as_str() == head;
-            let is_there = it.reviewed.iter().any(is_read);
-            (!is_there).then(|| format!("no reviewer of the step has read {head}"))
-        }
-    }
+    let agreed = Child::load(&run.step_dir(step)?, &place)?.history(Agreed::of)?;
+    let is_read = |it: &Revision| it.of == pr && it.head.as_str() == head;
+    let is_there = agreed.reviewed.iter().any(is_read);
+    Ok((!is_there).then(|| format!("no reviewer of the step has read {head}")))
 }
 
 /// [`agreed`], by the step's directory `dir` of this run or an earlier one.
@@ -778,7 +780,15 @@ async fn for_readers<'a>(
     agreed: &'a Agreed,
 ) -> Result<Cow<'a, Left>, String> {
     let table = run.table()?;
-    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await? {
+    let prs: Vec<String> = agreed
+        .left
+        .revisions
+        .iter()
+        .map(|it| it.of.clone())
+        .collect();
+    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await?
+        || !reads_review(forge, run, (step, &prs), pr).await?
+    {
         return Ok(Cow::Owned(agreed.left.without_words()));
     }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;

@@ -499,7 +499,9 @@ fn ask<T>(
                 bound,
                 files: &|_, refused| files(refused),
                 read: &|reply| match reply.ran {
-                    Ran::Answered => read(&reply.answer, call.stands_for.is_some()).map(Some),
+                    Ran::Answered => {
+                        read(&reply.answer, reply.of.call.stands_for.is_some()).map(Some)
+                    }
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,

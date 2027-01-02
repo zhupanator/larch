@@ -20,6 +20,7 @@ pub(super) mod epic_check_tests {
             epic_resolution,
             epic_snapshot::{self, cycle_dir, folder, of_cycle, with_records},
             fell_short::{By, refusal, tell_owner},
+            landed::GONE,
             looping::record_answer_from,
             programs::set_test_programs,
             progress,
@@ -1479,6 +1480,22 @@ pub(super) mod epic_check_tests {
         unsure(&review, 15, Sure::Unknown("lost".to_owned()), How::Squash);
         assert_eq!(of_app(&review, "one", &before), Ok(first.clone()));
         assert_ne!(of_app(&review, "two", &before), Ok(first));
+        // A check that an earlier build began was told that all of it is the epic's.
+        let pinned = review.epic.run.dir.join("one/pinned.json");
+        let text = fs::read_to_string(&pinned).expect("the commits");
+        let mut kept: serde_json::Value = serde_json::from_str(&text).expect("the commits");
+        for one in kept["targets"].as_array_mut().expect("the branches") {
+            one.as_object_mut().expect("a branch").remove("landed");
+        }
+        fs::write(&pinned, kept.to_string()).expect("the commits");
+        let change = of_app(&review, "one", &before).expect("frozen");
+        assert!(
+            change
+                .files
+                .iter()
+                .all(|(origin, _)| *origin == Origin::Own)
+        );
+        assert_eq!(change.target, "");
     }
 
     /// Where the commits of a landing aren't known, or not all of them, nothing else is
@@ -1574,11 +1591,12 @@ pub(super) mod epic_check_tests {
         assert_eq!(change.now.head.as_str(), commit);
         assert!(change.own.contains("x.txt"), "{}", change.own);
         let one = landed.landings.last_mut().expect("the landing");
-        one.last = Some("1".repeat(40));
+        // The forge had no commit of it.
+        (one.sure, one.last) = (Sure::Unknown(GONE.to_owned()), None);
         let text = landed.render();
         epic.run.write("landed", &text).expect("landings");
         let why = of_app(&review, "two", &before).expect_err("no commit");
-        assert!(why.contains("its commit there can't be read"), "{why}");
+        assert!(why.contains("nobody knows its commit there"), "{why}");
     }
 
     /// A branch that was deleted after the epic landed in it is read at the last commit

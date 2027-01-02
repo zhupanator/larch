@@ -75,6 +75,11 @@ const OWN_LIMIT: usize = 10_000;
 /// What git says of a commit that the other side hasn't got, or gives to nobody.
 const NO_COMMIT: [&str; 2] = ["not our ref", "unadvertised object"];
 
+/// Whether a fetch failed with `why` since the other side hasn't got the commit.
+pub(super) fn lacks_commit(why: &str) -> bool {
+    NO_COMMIT.iter().any(|it| why.contains(it))
+}
+
 /// How many commits of a history are read at once: each read opens the
 /// repository anew.
 const READ_AT_ONCE: usize = 2_000;
@@ -324,7 +329,7 @@ impl Bare {
         }
         match self.fetch_ref(commit, &format!("refs/larch/{commit}")) {
             Ok(()) => {}
-            Err(why) if NO_COMMIT.iter().any(|it| why.contains(it)) => return Ok(None),
+            Err(why) if lacks_commit(&why) => return Ok(None),
             Err(why) => return Err(why),
         }
         let id = self.repository()?.resolve_revision(&revision);

@@ -511,6 +511,20 @@
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b",
         "--",
+        ":(top,exclude,literal)c.txt",
+        ":(top,exclude,literal)e.txt",
+        ":(top,exclude,literal)x.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b",
+        "--",
         ":(top,literal)c.txt",
         ":(top,literal)d.txt",
         ":(top,literal)e.txt",
@@ -518,6 +532,20 @@
       ],
       "code": 0,
       "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\ndiff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1 @@\n+x\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b",
+        "--",
+        ":(top,literal)c.txt",
+        ":(top,literal)e.txt",
+        ":(top,literal)x.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\ndiff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1 @@\n+x\n"
     },
     {
       "arguments": [

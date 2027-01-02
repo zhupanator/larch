@@ -93,7 +93,8 @@ struct Target {
     pinned: Pinned,
     /// The commit that was read before.
     reviewed: Commit,
-    /// What of the change since then is the epic's own. An older folder lacks it.
+    /// What of the change since then is the epic's own. A folder of an earlier build
+    /// lacks it: see [`kept`].
     #[serde(default)]
     landed: Option<Ours>,
 }
@@ -125,9 +126,19 @@ pub(super) fn code(run: &Run, unit: &Unit) -> PathBuf {
 
 fn kept(dir: &Path) -> Result<Option<Kept>, String> {
     let path = dir.join(PINNED);
-    let text = read_optional_text(&path)?;
-    text.map(|text| serde_json::from_str(&text).map_err(|error| unread(&path, &error)))
-        .transpose()
+    let Some(text) = read_optional_text(&path)? else {
+        return Ok(None);
+    };
+    let mut kept: Kept = serde_json::from_str(&text).map_err(|error| unread(&path, &error))?;
+    for it in &mut kept.targets {
+        // An earlier build told its readers that all of the change is the epic's, and one
+        // that reads later is told the same.
+        it.landed.get_or_insert_with(|| Ours {
+            ranges: vec![(it.reviewed.clone(), it.pinned.head.clone())],
+            is_all: true,
+        });
+    }
+    Ok(Some(kept))
 }
 
 /// Freeze each target branch of the epic in `dir`, where the forge shows it now,
@@ -245,6 +256,15 @@ async fn targets(
 ) -> Result<Vec<Target>, String> {
     let mut all = Vec::new();
     let landed = landings(run)?;
+    let lost = landed.landings.iter().filter(|it| it.within.is_none());
+    let mut lost = lost.filter(|it| matches!(&it.sure, Sure::Unknown(why) if why == landed::GONE));
+    if let Some(lost) = lost.next() {
+        // No tree that is known has it, so nobody can check it.
+        return Err(format!(
+            "{} landed in {}, which is gone, and nobody knows its commit there: restore that branch and run `landed`, which reads it again",
+            lost.pr, lost.branch
+        ));
+    }
     for target in &landed.targets {
         let (project, branch) = (&target.project, &target.branch);
         let found = forge.branch(project, branch).await;
@@ -258,14 +278,9 @@ async fn targets(
         let known = before.iter().find(|it| it.of == pinned.tree());
         if let Some(known) = known {
             pinned.start = known.base.clone();
-        }
-        if found.is_none() {
-            let clones = clones(forge, std::iter::once(project.as_str()), &[]).await;
-            let read = known.map(|it| &it.head);
-            pinned.head = in_git(|| {
-                let bare = tree(trees, &pinned, &clones)?;
-                newest(&bare, &pinned, read, &landed)
-            })?;
+            if found.is_none() && !is_later(forge, trees, &pinned, &known.head).await? {
+                pinned.head = known.head.clone();
+            }
         }
         let reviewed = known.map_or_else(|| pinned.start.clone(), |it| it.head.clone());
         all.push(Target {
@@ -277,47 +292,20 @@ async fn targets(
     Ok(all)
 }
 
-/// The last commit that anybody knows of a branch that is gone: where the epic saw it,
-/// as `pinned` has it, where it was `read` before, or what landed in it after both.
-///
-/// # Errors
-/// A change landed there of which nobody can read the commit in the branch.
-fn newest(
-    bare: &Bare,
+/// Whether the commit that is `pinned` of a branch that is gone came after `read`.
+async fn is_later(
+    forge: &dyn RunForge,
+    trees: &Path,
     pinned: &Pinned,
-    read: Option<&Commit>,
-    landed: &Landed,
-) -> Result<Commit, String> {
-    let git = BareGit::open(bare)?;
-    let mut head = pinned.head.clone();
-    if let Some(read) = read {
-        let found = (bare.find(read.as_str())?)
+    read: &Commit,
+) -> Result<bool, String> {
+    let clones = clones(forge, std::iter::once(pinned.project.as_str()), &[]).await;
+    in_git(|| {
+        let bare = tree(trees, pinned, &clones)?;
+        let read = (bare.find(read.as_str())?)
             .ok_or_else(|| format!("the commit {read} of {} can't be read", pinned.tree()))?;
-        if !git.is_ancestor(&found, head.as_str())? {
-            head = read.clone();
-        }
-    }
-    for landing in on_branch(landed, &pinned.project, &pinned.branch) {
-        if !matches!(&landing.sure, Sure::Unknown(why) if why == landed::GONE) {
-            continue;
-        }
-        let commit = landing.last.as_ref().map(|it| bare.find(it)).transpose()?;
-        let commit = commit.flatten().ok_or_else(|| {
-            let (pr, of) = (&landing.pr, pinned.tree());
-            format!("{pr} landed in {of}, which is gone, and its commit there can't be read")
-        })?;
-        if git.is_ancestor(&commit, head.as_str())? {
-            continue;
-        }
-        if !git.is_ancestor(head.as_str(), &commit)? {
-            let (pr, of) = (&landing.pr, pinned.tree());
-            return Err(format!(
-                "{pr} landed in {of}, which is gone, and no known commit of it holds {pr} and {head}"
-            ));
-        }
-        head = Commit::new(&commit)?;
-    }
-    Ok(head)
+        BareGit::open(&bare)?.is_ancestor(&read, pinned.head.as_str())
+    })
 }
 
 /// The landings in `branch` of `project` itself, not those that came in with another.

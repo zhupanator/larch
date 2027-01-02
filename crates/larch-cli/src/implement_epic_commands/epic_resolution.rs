@@ -1421,7 +1421,12 @@ impl Job<'_> {
             if private {
                 // Nothing public follows any more.
                 let own = |it: &&Step| repaired_by(it).iter().any(|it| it.project == project);
-                let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+                let issues = steps.iter().filter(own).filter_map(|it| it.issue.as_ref());
+                let issues: BTreeSet<&String> = issues.collect();
+                // So does nothing that holds the rest of its issue.
+                let shared = |it: &&Step| it.issue.as_ref().is_some_and(|it| issues.contains(it));
+                let own = steps.iter().filter(|it| own(it) || shared(it));
+                let own: Vec<Step> = own.cloned().collect();
                 self.taken_back(forge, (&own, true), carried).await?;
                 if let Some(kept) = there(Means::Private) {
                     writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));

@@ -16,7 +16,7 @@ use larch_core::{
     },
     red_main::{
         enter::ChangeNow,
-        land::{Checks, LandForge, Look, Merge, Obstacle},
+        land::{Checks, LandForge, Look, Merge, Obstacle, Stopped, refused},
     },
 };
 use serde_json::Value;
@@ -65,7 +65,12 @@ impl GitHubRepair<'_> {
         Ok(Ok((change, value)))
     }
 
-    async fn merge_at(&self, number: u64, head: &str) -> Result<Merge, Failure> {
+    async fn merge_at(
+        &self,
+        number: u64,
+        head: &str,
+        stopped: Stopped<'_>,
+    ) -> Result<Merge, Failure> {
         let name = self.issue_name(number);
         let settings = self.forge.settings(self.project).await?;
         let base = &settings.default_branch;
@@ -74,6 +79,9 @@ impl GitHubRepair<'_> {
             Err(merge) => return Ok(merge),
         };
         if change.queue {
+            if let Some(merge) = refused(stopped)? {
+                return Ok(merge);
+            }
             // Its merge doesn't wait behind others, where GitHub allows that.
             let mut answer = self.forge.enqueue_read(&value, head, true).await;
             if !matches!(answer, Ok(MergeResult::Queued | MergeResult::Unknown(_))) {
@@ -81,7 +89,12 @@ impl GitHubRepair<'_> {
                     Ok(own) => own,
                     Err(merge) => return Ok(merge),
                 };
-                answer = self.forge.enqueue_read(&value, head, false).await;
+                match refused(stopped)? {
+                    None => answer = self.forge.enqueue_read(&value, head, false).await,
+                    // The queue may have it, whose answer got lost.
+                    Some(_) if answer.is_err() => {}
+                    Some(merge) => return Ok(merge),
+                }
             }
             return settled(self.forge, &name, head, MergeCall::Queue, answer).await;
         }
@@ -100,6 +113,9 @@ impl GitHubRepair<'_> {
             ));
         }
         for method in methods {
+            if let Some(merge) = refused(stopped)? {
+                return Ok(merge);
+            }
             let answer = self.forge.merge(&name, head, method, None).await;
             if answer != Ok(MergeResult::MethodNotAllowed) {
                 return settled(self.forge, &name, head, MergeCall::Merge, answer).await;
@@ -281,8 +297,13 @@ impl LandForge for GitHubRepair<'_> {
         Box::pin(self.read_look(number, waited))
     }
 
-    fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
-        Box::pin(self.merge_at(number, head))
+    fn merge<'a>(
+        &'a self,
+        number: u64,
+        head: &'a str,
+        stopped: Stopped<'a>,
+    ) -> RunFuture<'a, Merge> {
+        Box::pin(self.merge_at(number, head, stopped))
     }
 
     fn leave_queue(&self, number: u64) -> RunFuture<'_, ()> {
@@ -424,7 +445,9 @@ mod tests {
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
-            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            let merge = GitHubRepair::new(&forge, "o/r", 0)
+                .merge(5, HEAD, &|| Ok(None))
+                .await;
             assert_eq!(merge, Ok(expected), "{base} {state}");
             let log = log.lock().expect("log").clone();
             assert!(!log.iter().any(|line| line.starts_with("PUT")), "{log:?}");
@@ -465,7 +488,9 @@ mod tests {
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
-            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            let merge = GitHubRepair::new(&forge, "o/r", 0)
+                .merge(5, HEAD, &|| Ok(None))
+                .await;
             let log = log.lock().expect("log").clone();
             let sent: Vec<_> = log.iter().filter(|line| line.starts_with("PUT")).collect();
             if let Some(method) = method {
@@ -499,11 +524,66 @@ mod tests {
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
-            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            let merge = GitHubRepair::new(&forge, "o/r", 0)
+                .merge(5, HEAD, &|| Ok(None))
+                .await;
             assert_eq!(merge, Ok(expected));
             let log = log.lock().expect("log").clone();
             let asked = log.iter().filter(|line| line.contains("mutation")).count();
             assert_eq!(asked, 1, "{log:?}");
+        }
+    }
+
+    /// The operator cancels while GitHub is asked: nothing more is sent.
+    #[tokio::test]
+    async fn no_request_goes_out_after_a_cancellation() {
+        let refused = json!({"data": {"enqueuePullRequest": null}, "errors": [{
+            "type": "UNPROCESSABLE", "path": ["enqueuePullRequest"], "message": "no jump"}]});
+        let entry = json!({"mergeQueueEntry": {"state": "QUEUED"}});
+        let queued = json!({"data": {"repository": {"pullRequest": entry}}});
+        for (has_queue, sent, is_lost) in [
+            (true, 0, false),
+            (true, 1, false),
+            (true, 1, true),
+            (false, 0, false),
+        ] {
+            let mut answers = vec![repo()];
+            answers.extend(change(has_queue));
+            answers.push(decision(None));
+            if is_lost {
+                answers.push(("POST", "/graphql", 502, json!({})));
+            } else if has_queue {
+                answers.push(("POST", "/graphql", 200, refused.clone()));
+            } else {
+                let unprotected = (404, json!({"message": "Branch not protected"}));
+                answers.extend(rules(&json!([]), unprotected).into_iter().take(3));
+            }
+            answers.extend(change(has_queue));
+            answers.push(decision(None));
+            if is_lost {
+                answers.extend(change(true));
+                answers.push(("POST", "/graphql", 200, queued.clone()));
+            }
+            let (service, log) = scripted(answers);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let stopped = || {
+                let before = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok((before == sent).then(|| "cancelled".to_owned()))
+            };
+            let repair = GitHubRepair::new(&forge, "o/r", 0);
+            let merge = repair.merge(5, HEAD, &stopped).await;
+            // What may be in the queue isn't called refused.
+            let expected = if is_lost {
+                Merge::Asked
+            } else {
+                Merge::Refused("cancelled".to_owned())
+            };
+            assert_eq!(merge, Ok(expected));
+            let log = log.lock().expect("log").clone();
+            let writes = |line: &&String| line.contains("mutation") || line.starts_with("PUT");
+            assert_eq!(log.iter().filter(writes).count(), sent, "{log:?}");
         }
     }
 
@@ -526,7 +606,9 @@ mod tests {
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
-            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            let merge = GitHubRepair::new(&forge, "o/r", 0)
+                .merge(5, HEAD, &|| Ok(None))
+                .await;
             assert_eq!(merge, Ok(Merge::Asked));
             let log = log.lock().expect("log").clone();
             let asked: Vec<_> = log

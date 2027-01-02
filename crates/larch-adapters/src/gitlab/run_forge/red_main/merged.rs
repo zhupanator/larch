@@ -3,7 +3,7 @@
 //! other providers report for them.
 
 use super::{
-    super::{Traces, end_state},
+    super::{GitLabRunForge, Traces, end_state},
     GitLabRepair, failure, project,
 };
 use larch_core::{
@@ -28,7 +28,7 @@ const STARTED: usize = 50;
 /// How many of the newest pipelines of each source are listed.
 const LISTED: usize = 50;
 /// What starts a pipeline of its own for a push.
-const SOURCES: [&str; 2] = ["push", EXTERNAL];
+pub(in super::super) const SOURCES: [&str; 2] = ["push", EXTERNAL];
 /// The pipeline that holds what another provider reports.
 const EXTERNAL: &str = "external";
 
@@ -150,6 +150,35 @@ impl Found {
     fn unconfigured(&mut self) {
         let why = "the CI configuration of the default branch can't be read, so a job that failed may be gone";
         self.unread.get_or_insert_with(|| why.to_owned());
+    }
+}
+
+impl GitLabRunForge<'_> {
+    /// What other providers report for the pipeline: all statuses but those of
+    /// `own_jobs`.
+    pub(in super::super) async fn statuses(
+        &self,
+        own: &GitLabProjectPath,
+        pipeline: &GitLabPipeline,
+        own_jobs: &[Check],
+    ) -> Result<Vec<Check>, Failure> {
+        let id = pipeline.id.to_string();
+        let path = [
+            "projects",
+            own.as_str(),
+            "repository",
+            "commits",
+            &pipeline.sha,
+            "statuses",
+        ];
+        let (client, stop) = (self.client, self.cancellation);
+        let all = client
+            .get_paged(&path, &[("pipeline_id", &*id)], stop)
+            .await;
+        let all: Vec<Status> = all.map_err(|error| failure(&error))?;
+        let is_own = |id: u64| own_jobs.iter().any(|own| own.job == id.to_string());
+        let others = all.into_iter().filter(|own| !is_own(own.id));
+        Ok(others.map(Status::check).collect())
     }
 }
 
@@ -309,7 +338,7 @@ impl GitLabRepair<'_> {
             .await?;
         checks.extend(pipe.bridges.iter().cloned());
         if pipe.from.is_none() {
-            let others = self.statuses(&own, first, &checks).await?;
+            let others = self.forge.statuses(&own, first, &checks).await?;
             checks.extend(others);
         }
         let ended = read
@@ -355,33 +384,6 @@ impl GitLabRepair<'_> {
         let there = there.map_err(|error| failure(&error))?.path_with_namespace;
         found.homes.insert(id, there.clone());
         Ok(there)
-    }
-
-    /// What other providers report for the pipeline: all statuses but those of
-    /// `own_jobs`.
-    async fn statuses(
-        &self,
-        own: &GitLabProjectPath,
-        pipeline: &GitLabPipeline,
-        own_jobs: &[Check],
-    ) -> Result<Vec<Check>, Failure> {
-        let id = pipeline.id.to_string();
-        let path = [
-            "projects",
-            own.as_str(),
-            "repository",
-            "commits",
-            &pipeline.sha,
-            "statuses",
-        ];
-        let (client, stop) = (self.forge.client, self.forge.cancellation);
-        let all = client
-            .get_paged(&path, &[("pipeline_id", &*id)], stop)
-            .await;
-        let all: Vec<Status> = all.map_err(|error| failure(&error))?;
-        let is_own = |id: u64| own_jobs.iter().any(|own| own.job == id.to_string());
-        let others = all.into_iter().filter(|own| !is_own(own.id));
-        Ok(others.map(Status::check).collect())
     }
 
     /// The default branch by its pipelines.

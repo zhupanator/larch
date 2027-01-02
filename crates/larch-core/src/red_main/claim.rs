@@ -624,6 +624,9 @@ pub struct Me<'a> {
     pub may_merge: bool,
     /// This machine proves that the owner's process has ended.
     pub owner_gone: bool,
+    /// Its next repair of what has an issue begins later, so it leaves the claim to
+    /// others until then.
+    pub waits: bool,
     /// For a new incident: random, and of the kind that [`short_hash`] gives.
     pub incident: &'a str,
     /// In seconds since 1970.
@@ -797,12 +800,14 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     }
     let mut resolved = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
+    // A failure without an issue is a new one, which waits for nothing.
+    let waits = me.waits && !mine && next.incidents.iter().all(|one| one.issue.is_some());
     let answer = match (&mut next.repair, reading) {
         (Repair::Verifying { .. }, _) if mine => Answer::Verifying,
         // Only GitHub's answer ends a submission, whoever waits for it.
         (Repair::Verifying { .. } | Repair::Submitted { .. }, _) => held,
         (Repair::Waiting { taken, .. }, Reading::Red { .. }) => {
-            if me.may_merge && (mine || free || !*taken) {
+            if !waits && me.may_merge && (mine || free || !*taken) {
                 *taken = true;
                 if !mine {
                     next.give_to(me);
@@ -813,7 +818,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
             }
         }
         (Repair::Working, Reading::Red { .. }) => {
-            if free {
+            if free && !waits {
                 next.give_to(me);
                 Answer::Mine
             } else {
@@ -1059,6 +1064,7 @@ mod tests {
             skill: Skill::Implement,
             may_merge: true,
             owner_gone: false,
+            waits: false,
             incident: NEW,
             now: minutes * 60,
         }

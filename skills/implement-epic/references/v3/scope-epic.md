@@ -10,7 +10,7 @@
 
 ## The epic
 
-Each child's change was reviewed alone, if at all. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again. One that is kept private is only there when `assigned.md` lists it. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
+Each child's change was reviewed alone, if at all. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again. One that is kept private is only there when `assigned.md` lists it. Begin with the repairs that nobody checked. What those reviews discussed and left without a repair is in `epic/left.md`, where it exists, with the reasons: raise it again only with new evidence. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
 
 A bug counts when the epic's landed work introduces it, makes it reachable or makes it worse in the final trees, or leaves a requirement unmet. Later work of others is context. Read the code and the tests themselves: the map only says where to begin, and can be wrong. Follow at least one complete scenario through the final code, from its start to its end.
 

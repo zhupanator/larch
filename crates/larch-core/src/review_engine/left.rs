@@ -1,7 +1,7 @@
 //! What is left when a review's last round has ended.
 
 use super::{
-    claims::Inventory,
+    claims::{Group, Inventory},
     record::Record,
     repairs::{Due, Fix, Shown},
     settled::{Condition, Item, Said, Settled},
@@ -9,6 +9,7 @@ use super::{
         Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Place,
         Revision, Severity, distinct, filled,
     },
+    verdict::Side,
 };
 use crate::private_key_line;
 use serde::{Deserialize, Serialize};
@@ -131,7 +132,8 @@ impl Change {
     }
 }
 
-/// An item on which the two voices ended apart, with both their last words.
+/// An item on which the two voices ended apart, or that they left without a repair, with
+/// both their last words.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
@@ -161,6 +163,26 @@ impl Carried {
             said: last.into_iter().cloned().collect(),
             decided_by: item.apart.clone()?,
         })
+    }
+
+    /// Whether the voices ended apart on it, as far as its words are there.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        let mut said = self.said.iter().map(|it| it.verdict.side);
+        self.outcome != Settled::Left || said.any(|it| it != Side::Leave)
+    }
+
+    /// What goes on of `group`, which the voices left of `inventory` as `item`.
+    #[must_use]
+    pub fn left(item: ItemId, group: &Group, inventory: &Inventory) -> Self {
+        let claims = group.claims.iter().filter_map(|it| inventory.claim(it));
+        Self {
+            item,
+            about: (claims.map(|it| format!("{}: {}", it.at, it.title))).collect(),
+            outcome: Settled::Left,
+            said: group.outcome.last_words().cloned().collect(),
+            decided_by: "what each voice said last".to_owned(),
+        }
     }
 }
 

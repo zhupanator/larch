@@ -914,7 +914,8 @@ pub(super) fn left(
     all.extend(rest);
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
-    all.retain(|it| seen.insert(it.id.clone()));
+    // What a review left without a repair is settled.
+    all.retain(|it| !it.is_leave() && seen.insert(it.id.clone()));
     Ok(all)
 }
 

@@ -902,10 +902,22 @@ impl Handed {
             Self::Named(name) => vec![name.clone()],
             Self::Repair(repair) => {
                 let due = &repair.due;
-                let mut facts = vec![
+                let mut facts: Vec<String> = (repair.changes.iter())
+                    .map(|it| {
+                        let change = &it.change;
+                        let own = |it: &&Revision| it.of == change.pr;
+                        let read = repair.reviewed.iter().find(own);
+                        let read = read.map_or("no commit", |it| it.head.as_str());
+                        format!(
+                            "{}: read last at {read}, repaired at {}",
+                            change.pr, change.to
+                        )
+                    })
+                    .collect();
+                facts.extend([
                     format!("failure: {}", due.failure),
                     format!("required: {}", due.required),
-                ];
+                ]);
                 facts.extend(due.cases.iter().map(|case| format!("case: {case}")));
                 facts.push(format!("changed since: {}", repair.fix.change));
                 facts.extend(due.evidence.iter().map(shown));
@@ -972,6 +984,12 @@ static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 impl Carried {
+    /// Whether the review left it without a repair, so that nobody has to look again.
+    #[must_use]
+    pub fn is_leave(&self) -> bool {
+        matches!(&self.what, Handed::Disagreement(it) if it.outcome == Settled::Left)
+    }
+
     /// Whether it asks about what a pull request or a commit says of itself. Only the
     /// failure tells that, as the earlier review put it, and no code or test was shown
     /// for it or for its repair: code can handle such words too.
@@ -1186,16 +1204,16 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         };
         add("repair", &name, Handed::Repair(Box::new(repair.clone())))?;
     }
-    // One that was left is settled, and what both said last stays in the record. One that
-    // is repaired, since a voice maintained that it is severe, is looked at again.
-    let repaired =
-        (left.disagreements.iter()).filter(|it| matches!(it.outcome, Settled::Repair { .. }));
-    for one in repaired {
-        add(
-            "disagreement",
-            one.item.as_str(),
-            Handed::Disagreement(one.clone()),
-        )?;
+    // One that is repaired, since a voice maintained that it is severe, is looked at again.
+    // One that a child's review left is settled, and is told apart ([`Carried::is_leave`]).
+    // What a cycle left is among the claims of its rounds.
+    for one in &left.disagreements {
+        let kind = match &one.outcome {
+            Settled::Repair { .. } => "disagreement",
+            Settled::Left if step.is_some() => "leave",
+            Settled::Left | Settled::File => continue,
+        };
+        add(kind, one.item.as_str(), Handed::Disagreement(one.clone()))?;
     }
     for one in &left.open {
         add("open", one.item.as_str(), Handed::Open(one.clone()))?;
@@ -1367,6 +1385,10 @@ pub struct Gathered {
     /// In landing order on each target.
     pub changes: Vec<Change>,
     pub carried: Vec<Carried>,
+    /// What the children's reviews left without a repair ([`Carried::is_leave`]), those
+    /// of the earlier cycles' children among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Carried>,
 }
 
 impl Gathered {
@@ -1396,6 +1418,7 @@ impl Gathered {
         put(&mut self.sources, other.sources, |it| it.reference.clone());
         put(&mut self.changes, other.changes, |it| it.pr.clone());
         put(&mut self.carried, other.carried, |it| it.id.clone());
+        put(&mut self.leaves, other.leaves, |it| it.id.clone());
     }
 
     /// Put the changes of `tree` into the order of `line`, its commits from the
@@ -1715,6 +1738,10 @@ impl Record for Snapshot {
         distinct("a child", self.children().map(|it| &it.name))?;
         distinct("a PR", gathered.changes.iter().map(|it| &it.pr))?;
         distinct("a carried item", gathered.carried.iter().map(|it| &it.id))?;
+        distinct("what was left", gathered.leaves.iter().map(|it| &it.id))?;
+        if let Some(one) = gathered.carried.iter().find(|it| it.is_leave()) {
+            return Err(format!("{} was left, and nobody has to look again", one.id));
+        }
         distinct(
             "a touched interface",
             self.touches.iter().map(|it| &it.name),

@@ -210,12 +210,16 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Each voice's last word.
+    pub fn last_words(&self) -> impl Iterator<Item = &Said> {
+        let exchange = self.said.last().map(|it| it.exchange);
+        (self.said.iter()).filter(move |it| Some(it.exchange) == exchange)
+    }
+
     /// Each voice's last word in one line, without a name.
     #[must_use]
     pub fn last(&self) -> String {
-        let exchange = self.said.last().map(|it| it.exchange);
-        let last = self.said.iter().filter(|it| Some(it.exchange) == exchange);
-        let last: Vec<String> = last.map(|it| word(&it.verdict)).collect();
+        let last: Vec<String> = self.last_words().map(|it| word(&it.verdict)).collect();
         last.join(" / ")
     }
 }
@@ -227,8 +231,7 @@ impl Outcome {
     /// Whether every last word says that nobody could tell.
     #[must_use]
     pub fn is_unseen(&self) -> bool {
-        let exchange = self.said.last().map(|it| it.exchange);
-        let mut last = self.said.iter().filter(|it| Some(it.exchange) == exchange);
+        let mut last = self.last_words();
         self.side == Side::Leave
             && !self.said.is_empty()
             && last.all(|it| it.verdict.why.to_lowercase().starts_with(NOT_SEEN))

@@ -338,9 +338,10 @@ mod review_engine_tests {
         let verdicts: Vec<Checks> = repairs.due.iter().map(not_done).collect();
         let harms = subject.harms(&verdicts).expect("harms");
         assert_eq!(harms[0].severity, Severity::Critical);
-        // What was left after the discussion is settled, and nobody judges it once more.
+        // What was left after the discussion is settled, and is told apart.
         rest.disagreements[0].outcome = Settled::Left;
-        assert_eq!(carried_from(&rest).expect("items"), []);
+        let items = carried_from(&rest).expect("items");
+        assert!(items.len() == 1 && items[0].is_leave(), "{items:?}");
     }
 
     fn left() -> Left {

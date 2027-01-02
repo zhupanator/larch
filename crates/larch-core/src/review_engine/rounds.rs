@@ -19,6 +19,7 @@ use super::{
     record::{Record, RecordRef, write},
     repairs::{Answer, Due, Push, Repairs},
     settled::{Contest, Settlement},
+    settling::item_id,
     subject::{ClaimRef, Commit, FindingRef, ItemId, Place, Revision, Severity, Unit},
 };
 use std::{collections::BTreeSet, fmt};
@@ -398,7 +399,7 @@ impl History<'_> {
             place: self.at(round),
             revisions: revisions.to_vec(),
             repairs,
-            disagreements: self.disagreements(),
+            disagreements: self.disagreements()?,
             open: Vec::new(),
             gaps: (self.rounds.iter())
                 .flat_map(|it| it.gaps.clone())
@@ -415,15 +416,26 @@ impl History<'_> {
         pushed.or_else(read).map(Vec::as_slice)
     }
 
-    /// Every disagreement of every round.
-    fn disagreements(&self) -> Vec<Carried> {
+    /// Every disagreement of every round, and what the voices left together: the final
+    /// review reads both.
+    fn disagreements(&self) -> Result<Vec<Carried>, String> {
         let mut all = Vec::new();
-        for round in self.rounds {
-            if let (Some(settlement), Some(inventory)) = (&round.settlement, &round.claims) {
+        for of in self.rounds {
+            if let (Some(settlement), Some(inventory)) = (&of.settlement, &of.claims) {
                 all.extend(disagreements(settlement, inventory));
             }
+            // After what its owner contested, as it was settled then.
+            let Some(inventory) = of.as_settled() else {
+                continue;
+            };
+            for group in inventory.routed()?.left {
+                let item = item_id(&inventory.place, &group.claims[0])?;
+                if all.iter().all(|it: &Carried| it.item != item) {
+                    all.push(Carried::left(item, group, &inventory));
+                }
+            }
         }
-        all
+        Ok(all)
     }
 }
 

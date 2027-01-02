@@ -1486,9 +1486,32 @@ After the list.
                 why: "it was out".to_owned(),
             }],
         };
-        // What was left apart is settled: the record alone has it.
         // The repair's own evidence is a fact too.
-        let facts = Handed::Repair(Box::new(left.repairs[0].clone())).facts();
+        let mut first = left.repairs[0].clone();
+        let revision = |head| Revision {
+            of: "a/app!7".to_owned(),
+            base: commit(1),
+            head: commit(head),
+        };
+        first.reviewed = vec![revision(3)];
+        first.changes = vec![left::Touched {
+            change: left::Change {
+                pr: "a/app!7".to_owned(),
+                from: commit(3),
+                to: commit(2),
+                digest: Digest::of("it"),
+            },
+            paths: Vec::new(),
+            equivalent: false,
+        }];
+        let facts = Handed::Repair(Box::new(first)).facts();
+        // Whoever looks first at what nobody checked has both commits.
+        let both = format!(
+            "a/app!7: read last at {}, repaired at {}",
+            commit(3),
+            commit(2)
+        );
+        assert_eq!(facts[0], both);
         assert!(facts.contains(&"test a test: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");
@@ -1500,6 +1523,7 @@ After the list.
                 "s1.repair.job-CI-a-b",
                 "s1.repair.job-CI-a-b.2",
                 "s1.disagreement.7b-1",
+                "s1.leave.7b-2",
                 "s1.gap.epic-generic.whole",
             ]
         );
@@ -1507,7 +1531,14 @@ After the list.
             place: place(EPIC, 1),
             ..left
         };
-        assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+        // What a cycle left is among the claims of its rounds.
+        assert_eq!(
+            ids(&cycle)[2..],
+            [
+                "cycle-1.disagreement.7b-1",
+                "cycle-1.gap.epic-generic.whole"
+            ]
+        );
     }
 
     /// Code can handle such words too (I-Gate-1).

@@ -235,7 +235,7 @@ fn of_the_areas(
     let mut works = Vec::new();
     for area in &map.areas {
         let mut owes = Vec::new();
-        for one in asked_in(area).chain(carried_in(area)) {
+        for one in carried_in(area).chain(asked_in(area)) {
             if taken.insert(one.clone()) {
                 let own = paths_of(map, &one);
                 let at = area.paths.iter().position(|it| own.contains(it));
@@ -268,7 +268,7 @@ fn of_the_areas(
 }
 
 /// What a specialist examines one by one of what `is_own`, and how many more there are:
-/// its carried items first, and then what lies in the areas with the most changed lines.
+/// its carried items first, in the order of the snapshot, and then what lies in the areas with the most changed lines.
 fn selected(
     map: &Map,
     changed: impl Fn(&TreePath) -> usize,
@@ -276,7 +276,7 @@ fn selected(
 ) -> (Vec<Obligation>, usize) {
     let mut areas: Vec<&Area> = map.areas.iter().collect();
     areas.sort_by_cached_key(|it| Reverse(it.paths.iter().map(&changed).sum::<usize>()));
-    let carried = areas.iter().flat_map(|it| carried_in(it));
+    let carried = map.carried.iter().cloned().map(Obligation::Carried);
     let all = carried.chain(areas.iter().flat_map(|it| asked_in(it)));
     let mut seen = BTreeSet::new();
     let mut owes: Vec<_> = all
@@ -956,6 +956,14 @@ mod tests {
             let carried = |it: &&Obligation| matches!(it, Obligation::Carried(_));
             it.part.owes.iter().filter(carried).count()
         };
+        // In the order of the snapshot, which begins with the repairs that nobody checked,
+        // whatever area has them.
+        let own = of(&wave, "epic-state")[0];
+        let carried = own.part.owes.iter().filter_map(|it| match it {
+            Obligation::Carried(id) => map.carried.iter().position(|it| it == id),
+            _ => None,
+        });
+        assert!(carried.is_sorted(), "{:?}", own.part.owes);
         for (reviewer, all) in [("epic-data", 768 + 30), ("epic-requirements", 2_824 + 30)] {
             let own = of(&wave, reviewer)[0];
             assert_eq!([own.part.owes.len(), count(own)], [60, 30]);

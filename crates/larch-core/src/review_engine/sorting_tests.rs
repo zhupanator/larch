@@ -16,7 +16,7 @@ mod review_engine_sorting_tests {
     };
     use crate::implement_epic::sorting::record::to_file;
 
-    const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\n";
+    const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\nA \"whole\" part is \"decided\" at once.\n";
 
     fn place() -> Place {
         Place {
@@ -345,6 +345,7 @@ mod review_engine_sorting_tests {
             "the issue says \"Save one checked result before routing.\"",
             "\u{201c}accept KEEP with requirement, harm ... FILE with older\u{201d}",
             "\"Accept KEEP with \u{2026} DISCARD with false\"",
+            "\"KEEP\" is right: \"A \"whole\" part is \"decided\" at once\", it says",
             "`rules/change-1/ARCHITECTURAL_INVARIANTS.md:2` allows it",
             "/stage/rules/change-1/ARCHITECTURAL_INVARIANTS.md:1 allows it",
         ] {
@@ -364,9 +365,27 @@ mod review_engine_sorting_tests {
             "\"KEEP ... FILE\"",
             "Save one checked result before routing.",
         ] {
-            let why = false_by(gone).expect_err(gone);
-            assert!(why.starts_with("B001: `false` names no file"), "{why}");
+            assert_eq!(false_by(gone), Ok(vec![Line::Open(id(1))]), "{gone}");
         }
+        // Only its own claim stays undecided, with those it holds.
+        let mixed = "B001 | DISCARD | false | Not run\nB002 | SAME | B001 | one lock\nB003 | KEEP | harm | x";
+        let lines = read(3, mixed).expect("lines");
+        assert!(matches!(
+            &lines[..],
+            [Line::Open(_), Line::Same(_), Line::Decided(_)]
+        ));
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:1", "one"),
+            proposal("child-generic", 2, "src/a.rs:2", "two"),
+            proposal("child-generic", 3, "src/a.rs:3", "three"),
+        ]);
+        let judged = Judged::new(&planned(&inventory, 100_000), &[Some(lines)]).expect("groups");
+        let Sorting::Ended { groups, .. } = judged.sorted(Vec::new(), Some(&[])) else {
+            unreachable!()
+        };
+        assert_eq!(groups[0].claims, [id(1), id(2)]);
+        assert_eq!(groups[0].outcome, Outcome::Unfiltered);
+        assert!(matches!(groups[1].outcome, Outcome::Decided { .. }));
         assert!(read(1, "B001 | DISCARD | minor | Not run").is_ok());
         let ground = Ground {
             lines: &|_| Err("the clone is gone".to_owned()),

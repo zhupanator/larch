@@ -4,6 +4,7 @@
 //! answer by the one reader here. Only the engine's judge may also say that a
 //! claim is the same defect as another one (#9553).
 
+use super::subject::ClaimId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which decisions a judge may give.
@@ -142,6 +143,8 @@ pub struct Twin {
 pub enum Line {
     Decided(Verdict),
     Same(Twin),
+    /// `false` with no evidence that is there: the claim stays undecided.
+    Open(ClaimId),
 }
 
 /// The word of a line that names a duplicate.
@@ -231,7 +234,7 @@ pub fn read_lines(ids: &[&str], answer: &str) -> Result<Vec<Line>, String> {
     let holders: BTreeSet<&str> = (lines.iter())
         .filter_map(|line| match line {
             Line::Decided(verdict) => Some(verdict.id.as_str()),
-            Line::Same(_) => None,
+            Line::Same(_) | Line::Open(_) => None,
         })
         .collect();
     let faults: Vec<String> = (lines.iter())
@@ -240,7 +243,7 @@ pub fn read_lines(ids: &[&str], answer: &str) -> Result<Vec<Line>, String> {
                 "{} is the SAME as a claim that holds no decision in this answer",
                 twin.id
             )),
-            Line::Same(_) | Line::Decided(_) => None,
+            Line::Same(_) | Line::Decided(_) | Line::Open(_) => None,
         })
         .collect();
     if faults.is_empty() {
@@ -316,6 +319,7 @@ impl About for Line {
         match self {
             Self::Decided(verdict) => &verdict.id,
             Self::Same(twin) => &twin.id,
+            Self::Open(claim) => claim.as_str(),
         }
     }
 }

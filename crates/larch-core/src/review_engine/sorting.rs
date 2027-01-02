@@ -453,31 +453,28 @@ pub fn join_files(
 
 // ---- the answers -------------------------------------------------------
 
-/// Read the judge's answer about the claims `part`.
+/// Read the judge's answer about the claims `part`. A `false` whose evidence isn't
+/// there leaves its own claim undecided, and the other lines count.
 ///
 /// # Errors
-/// Every fault of its form, and each `false` whose evidence isn't found, in
-/// words that can be told to the judge.
+/// Every fault of its form, in words that can be told to the judge, and evidence that
+/// can't be looked up.
 pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<Vec<Line>, Fault> {
     no_key_mark(answer)?;
     let ids: Vec<&str> = part.iter().map(ClaimId::as_str).collect();
     let lines = read_lines(&ids, answer).map_err(Fault::new)?;
-    let mut unfound = Vec::new();
-    for line in &lines {
-        if let Line::Decided(verdict) = line
-            && verdict.decision == Decision::DiscardFalse
-            && !ground.shows(&verdict.evidence).map_err(Fault::of_content)?
-        {
-            unfound.push(verdict.id.as_str());
+    let found = |line| match line {
+        Line::Decided(verdict) if verdict.decision == Decision::DiscardFalse => {
+            if ground.shows(&verdict.evidence)? {
+                Ok(Line::Decided(verdict))
+            } else {
+                ClaimId::new(&verdict.id).map(Line::Open)
+            }
         }
-    }
-    if unfound.is_empty() {
-        return Ok(lines);
-    }
-    Err(Fault::of_content(format!(
-        "{}: `false` names no file and line of the repository that exists, and quotes no sentence of the issue or epic that stands there. Give `path:line`, or quote the sentence in double quotes, where `...` may stand for words left out",
-        unfound.join(", ")
-    )))
+        other => Ok(other),
+    };
+    let lines: Result<_, String> = lines.into_iter().map(found).collect();
+    lines.map_err(Fault::of_content)
 }
 
 /// Read the last call's answer about the `open` groups.
@@ -539,14 +536,15 @@ impl Ground<'_> {
     }
 }
 
-/// What stands in double quotes, straight or curly.
+/// What can stand in double quotes, straight or curly. A quote may hold marks of its own,
+/// so that each mark before a word can begin one, and each later mark behind a word end it.
 fn quotes(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let (_, after) = rest.split_once(['"', '\u{201c}'])?;
-        let (quote, behind) = after.split_once(['"', '\u{201d}'])?;
-        rest = behind;
-        Some(quote)
+    let begins = text.match_indices(['"', '\u{201c}']);
+    let begins = begins.map(|(at, mark)| &text[at + mark.len()..]);
+    (begins.filter(|after| !after.starts_with(char::is_whitespace))).flat_map(|after| {
+        let ends = after.match_indices(['"', '\u{201d}']);
+        let quotes = ends.map(|(end, _)| &after[..end]);
+        quotes.filter(|quote| !quote.ends_with(char::is_whitespace))
     })
 }
 
@@ -633,15 +631,20 @@ impl Judged {
                 }
             }
             for line in lines {
-                if let Line::Decided(verdict) = line {
-                    let mut claims = vec![ClaimId::new(&verdict.id)?];
-                    claims.extend(others.remove(verdict.id.as_str()).unwrap_or_default());
-                    let outcome = Outcome::Decided {
-                        decision: verdict.decision,
-                        fact: verdict.evidence.clone(),
-                    };
-                    judged.groups.push((at, Group { claims, outcome }));
-                }
+                let (holder, outcome) = match line {
+                    Line::Decided(verdict) => {
+                        let outcome = Outcome::Decided {
+                            decision: verdict.decision,
+                            fact: verdict.evidence.clone(),
+                        };
+                        (ClaimId::new(&verdict.id)?, outcome)
+                    }
+                    Line::Open(claim) => (claim.clone(), Outcome::Unfiltered),
+                    Line::Same(_) => continue,
+                };
+                let same = others.remove(holder.as_str()).unwrap_or_default();
+                let claims = std::iter::once(holder).chain(same).collect();
+                judged.groups.push((at, Group { claims, outcome }));
             }
         }
         Ok(judged)

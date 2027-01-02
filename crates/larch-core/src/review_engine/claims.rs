@@ -275,7 +275,8 @@ pub enum Outcome {
         /// The deciding fact, as the judge's line gives it.
         fact: String,
     },
-    /// Every attempt of its part failed: it goes to the discussion undecided.
+    /// Every attempt of its part failed, or its `false` named no evidence that is there:
+    /// it goes to the discussion undecided.
     Unfiltered,
 }
 

@@ -71,6 +71,8 @@ pub const AGREED_SUFFIX: &str = ":agreed";
 pub const SKILL_PR_STATES: [&str; 4] = ["merged", "open", "closed", "-"];
 /// The moved list's columns.
 pub const MOVED_COLUMNS: [&str; 2] = ["issue", "to"];
+/// The same with what its step repaired, once one of them repaired anything.
+pub const MOVED_COLUMNS_V2: [&str; 3] = ["issue", "to", "repairs"];
 
 /// One declared column of a table read by name (protocol 2): its name, its
 /// older names, and the value a table that lacks it reads as.
@@ -120,7 +122,11 @@ pub const FOUND_TABLE: [Column; 5] = {
     columns
 };
 /// The moved list's declaration under protocol 2.
-pub const MOVED_TABLE: [Column; 2] = declare(MOVED_COLUMNS);
+pub const MOVED_TABLE: [Column; 3] = {
+    let mut columns = declare(MOVED_COLUMNS_V2);
+    columns[2].default = Some("-");
+    columns
+};
 
 macro_rules! word_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -943,6 +949,8 @@ fn is_date(text: &str) -> bool {
 pub struct MovedRow {
     pub issue: String,
     pub to: Option<String>,
+    /// The entries of its step's note that name what the step repaired.
+    pub repairs: Option<String>,
 }
 
 /// Parse `waiting.tsv`.
@@ -1097,6 +1105,7 @@ pub fn parse_moved_for(text: &str, protocol: u8) -> Result<Vec<MovedRow>, String
         .map(|cells| MovedRow {
             issue: cells[0].clone(),
             to: optional(&cells[1]),
+            repairs: cells.get(2).and_then(|it| optional(it)),
         })
         .collect())
 }
@@ -1104,11 +1113,13 @@ pub fn parse_moved_for(text: &str, protocol: u8) -> Result<Vec<MovedRow>, String
 /// Render `moved.tsv`.
 #[must_use]
 pub fn render_moved(rows: &[MovedRow]) -> String {
-    render_rows(
-        &MOVED_COLUMNS,
-        rows.iter()
-            .map(|row| vec![row.issue.clone(), cell(row.to.as_deref().unwrap_or(""))]),
-    )
+    let own = |it: &Option<String>| cell(it.as_deref().unwrap_or(""));
+    if rows.iter().all(|row| row.repairs.is_none()) {
+        let cells = |row: &MovedRow| vec![row.issue.clone(), own(&row.to)];
+        return render_rows(&MOVED_COLUMNS, rows.iter().map(cells));
+    }
+    let cells = |row: &MovedRow| vec![row.issue.clone(), own(&row.to), own(&row.repairs)];
+    render_rows(&MOVED_COLUMNS_V2, rows.iter().map(cells))
 }
 
 /// Parse a plain step list: one token per line, blanks ignored.
@@ -1411,6 +1422,7 @@ mod tests {
         let moved = vec![MovedRow {
             issue: "o/r#8".to_owned(),
             to: None,
+            repairs: None,
         }];
         assert_eq!(parse_moved(&render_moved(&moved)), Ok(moved));
         assert_eq!(parse_list("a\n\nb\na\n"), ["a", "b"]);

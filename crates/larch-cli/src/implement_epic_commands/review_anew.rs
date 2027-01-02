@@ -204,6 +204,11 @@ pub(super) fn again(run: &Run, at: Position) -> Result<(), String> {
         for step in &mut table.steps {
             step.note = retired(&step.note, review);
         }
+        let mut moved = run.moved()?;
+        for row in &mut moved {
+            row.repairs = row.repairs.as_ref().map(|it| retired(it, review));
+        }
+        run.save_moved(&moved)?;
         run.save_table(&table)?;
     }
     let place = format!("the final review, review {review} at {at}");

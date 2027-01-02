@@ -1118,6 +1118,65 @@ pub(super) mod github_run_forge_tests {
         }
     }
 
+    /// The checks are those of the queue's own commit, and only the last event counts.
+    #[test]
+    fn a_queue_s_failed_checks_are_read_at_its_own_commit() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(red_queue());
+    }
+
+    async fn red_queue() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let sha = "c".repeat(40);
+        let removed = |reason: &str| json!({"reason": reason, "beforeCommit": {"oid": sha, "url": "https://g/c"}});
+        let run = |name: &str, conclusion: &str| {
+            json!({"id": name.len(), "name": name, "status": "completed", "conclusion": conclusion, "head_sha": sha,
+                "html_url": format!("https://ci/{name}"), "app": {"id": 3, "slug": "ci"}})
+        };
+        for (node, runs, red) in [
+            (
+                removed("failed_checks"),
+                vec![run("unit", "failure"), run("fmt", "success")],
+                Some(("https://ci/unit", 1)),
+            ),
+            (removed("failed_checks"), vec![], Some(("https://g/c", 0))),
+            (removed("manual"), vec![], None),
+            // It was added again since.
+            (json!({}), vec![], None),
+        ] {
+            let data = json!({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [node]}}}}});
+            let mut answers = vec![("POST", "/graphql", 200, data)];
+            if red.is_some() {
+                answers.extend([
+                    (
+                        "GET",
+                        "/repos/o/r/commits/cccccccccccccccccccccccccccccccccccccccc/check-runs",
+                        200,
+                        json!({"total_count": runs.len(), "check_runs": runs}),
+                    ),
+                    (
+                        "GET",
+                        "/repos/o/r/actions/runs",
+                        200,
+                        json!({"total_count": 0, "workflow_runs": []}),
+                    ),
+                    (
+                        "GET",
+                        "/repos/o/r/commits/cccccccccccccccccccccccccccccccccccccccc/status",
+                        200,
+                        json!({"total_count": 0, "statuses": []}),
+                    ),
+                ]);
+            }
+            let (service, _) = scripted(answers);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let found = forge.queue_red("o/r#7").await.expect("read");
+            let found = found.as_ref().map(|it| (it.url.as_str(), it.checks.len()));
+            assert_eq!(found, red);
+        }
+    }
+
     #[test]
     fn a_queue_lookup_or_pr_read_that_shows_nothing_fails() {
         crate::runtime::LarchRuntime::new()
@@ -5418,6 +5477,7 @@ pub(super) mod github_run_forge_tests {
         let report = forge
             .merge_lifting_approval(LiftRequest {
                 change: "o/r#7",
+                own: &[],
                 head: APPROVAL_HEAD,
                 authorization: &authorization,
                 still_authorized: still,

@@ -123,6 +123,7 @@ mod approvals_lift_tests {
         let head = head();
         block_on(world.forge.merge_lifting_approval(LiftRequest {
             change: PR,
+            own: &[],
             head: &head,
             authorization,
             still_authorized: still,

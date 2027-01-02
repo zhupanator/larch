@@ -853,6 +853,7 @@ mod told_tests {
             new: New::default(),
             left: vec![Harm {
                 unshown: false,
+                due: None,
                 defect: left,
                 severity: Severity::Blocking,
                 private: false,

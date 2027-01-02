@@ -1200,6 +1200,7 @@ After the list.
         let named = |name: &str| ItemId::new(name).expect("an item");
         let harm = |name: &str, private| super::super::Harm {
             unshown: false,
+            due: None,
             defect: named(name),
             severity: Severity::Blocking,
             private,
@@ -1237,6 +1238,7 @@ After the list.
         let harm = |private| super::super::Harm {
             prs: Vec::new(),
             unshown: false,
+            due: None,
             defect: named("s3.no-remainder"),
             severity: Severity::Blocking,
             private,

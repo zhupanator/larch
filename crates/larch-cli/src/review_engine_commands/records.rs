@@ -7,7 +7,7 @@
 
 use super::{
     driving::{load, written},
-    grand::{RESULT, round_dir},
+    grand::{RESULT, generic, round_dir},
     local_findings::{Before, past},
     settling::SORTED,
 };
@@ -15,13 +15,14 @@ use larch_core::{
     implement_epic::{
         epic_snapshot::renamed,
         going_on::{LateChecked, Round, Verified, check_place, late_place},
-        grand_result::GrandResult,
+        grand_result::{GrandResult, examined},
         grand_review::{Findings, new_defects, operation},
         resolution::{Resolution, carrying::Owing},
     },
     review_engine::{
         claims::Inventory,
         evidence::unit_name,
+        panel::Panel,
         subject::{LIMIT, Place, Unit},
     },
 };
@@ -197,14 +198,23 @@ impl<'a> Records<'a> {
     pub fn every(&self) -> Result<Vec<Before<'a>>, String> {
         // No remedy has this number, so each comes before it.
         let mut all = self.before(Some(&operation(self.epic, u16::MAX)))?;
-        for number in 1.. {
-            let place = late_place(self.epic, number);
+        all.extend(self.focused()?);
+        Ok(all)
+    }
+
+    /// The focused checks that are done.
+    ///
+    /// # Errors
+    /// A record that can't be read or is another epic's.
+    pub fn focused(&self) -> Result<Vec<Before<'a>>, String> {
+        let mut all = Vec::new();
+        loop {
+            let place = late_place(self.epic, all.len() + 1);
             let Some(done) = written::<LateChecked>(&self.dir(&place).join(OUTCOME))? else {
-                break;
+                return Ok(all);
             };
             all.push(self.settled(&place, &done.place, None)?);
         }
-        Ok(all)
     }
 
     /// Everything, for [`going_on`](larch_core::implement_epic::going_on).
@@ -213,6 +223,7 @@ impl<'a> Records<'a> {
     /// Records that are gone or don't fit.
     pub fn read(&self) -> Result<Read, String> {
         let mut read = Read::default();
+        let generic = generic(&Panel::shipped()?)?;
         for one in past(&self.before(None)?)? {
             read.findings.extend(one.findings);
             if let Some(verified) = one.verified {
@@ -223,6 +234,7 @@ impl<'a> Records<'a> {
                 place: one.settlement.place.clone(),
                 new: new_defects(&one.settlement),
                 back: one.back.into_keys().collect(),
+                examined: examined(&one.claims, &generic),
             });
         }
         read.late_checked = self.late()?.into_iter().map(|(one, _)| one).collect();

@@ -14,7 +14,7 @@ use super::{
     checkpoint::marked_by_run,
     epic_driver,
     epic_snapshot::{folder, kept},
-    finding::file_found,
+    finding::{file_found, waits_too},
     lasting, progress, read_file,
     recording::StateLock,
     recovering::earlier_dirs,
@@ -1258,27 +1258,15 @@ impl<'a> Work<'a> {
         let changed = table.get_mut(step)?;
         changed.note = noted(&changed.note, &repaired.group.findings);
         for other in new.blocked_by.iter().filter(|it| *it != step) {
-            let mut after = table.clone();
-            let own = after.get_mut(step)?;
-            if !own.blocked_by.contains(other) {
-                own.blocked_by.push(other.clone());
-            }
-            if after.validate().is_ok() {
-                table = after;
+            if waits_too(&mut table, step, other, true)? {
                 taken.blocked_by.push(other.clone());
             } else if !there {
                 return Ok(false);
             }
         }
         for other in new.merge_after.iter().filter(|it| *it != step) {
-            let mut after = table.clone();
-            let own = after.get_mut(step)?;
-            if !own.merge_after.contains(other) && !own.blocked_by.contains(other) {
-                own.merge_after.push(other.clone());
-            }
             // One that waits for this step already can't land before it.
-            if after.validate().is_ok() {
-                table = after;
+            if waits_too(&mut table, step, other, false)? {
                 taken.merge_after.push(other.clone());
             }
         }

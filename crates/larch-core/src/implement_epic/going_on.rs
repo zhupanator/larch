@@ -11,7 +11,7 @@
 //! same time: what the check of a cycle left is repaired while the next one searches.
 
 use super::{
-    epic_snapshot::{TreePath, map::Interface},
+    epic_snapshot::{TreePath, is_harm, map::Interface},
     grand_review::{Finding, Findings, New, Reference, named, repaired_in},
     phases::{LIMIT, Phase, Position, SEARCHES},
     repair_children::{Left, Searched, left, moved_defects, repaired_by},
@@ -20,6 +20,7 @@ use super::{
 };
 use crate::review_engine::{
     record::Record,
+    repairs::Due,
     subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
 };
 use serde::{Deserialize, Serialize};
@@ -50,7 +51,7 @@ pub struct Verified {
     pub new: New,
     /// What the reviews of the repairs left and the check didn't clear. The next
     /// cycle's snapshot hands it to the search, and the resolution has it when none
-    /// follows.
+    /// follows or looks at it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Harm>,
     /// What the check saw beside the repairs and that isn't ultra-serious, a line each
@@ -230,6 +231,10 @@ pub struct Harm {
     /// taken back for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unshown: bool,
+    /// The condition that was settled for it, where no finding has that. An earlier larch
+    /// kept none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<Box<Due>>,
 }
 
 /// A finished round. One that isn't complete has no figures, and so is none.
@@ -242,6 +247,9 @@ pub struct Round {
     /// round of its cycle, have each: see
     /// [`keep_open`](super::grand_review::keep_open).
     pub back: BTreeSet<ItemId>,
+    /// What was handed on to it and it looked at: see
+    /// [`examined`](super::grand_result::examined).
+    pub examined: BTreeSet<ItemId>,
 }
 
 /// All that the decision is taken from.
@@ -695,14 +703,26 @@ impl Review<'_> {
                     prs: Vec::new(),
                     older: false,
                     unshown: false,
+                    due: None,
                 });
             }
         }
-        // What an earlier check left went to a search.
+        // What an earlier check left went to a search. What it showed to fail is open until one
+        // has looked at it.
         let searched = self.searched();
+        let is_looked_at = |one: &Harm, cycle: u8| {
+            self.rounds.iter().any(|it| {
+                let of = cycle_of(&it.place);
+                let mut seen = it.examined.iter();
+                of > cycle && seen.any(|item| is_harm(item, &one.defect, of - 1))
+            })
+        };
         let left = self.verified.iter();
-        let left = left.filter(|it| cycle_of(&it.place) >= searched);
-        for one in left.flat_map(|it| &it.left) {
+        let left = left.flat_map(|it| it.left.iter().map(move |one| (cycle_of(&it.place), one)));
+        let left = left.filter(|(cycle, one)| {
+            *cycle >= searched || !one.unshown && !is_looked_at(one, *cycle)
+        });
+        for (_, one) in left {
             if harms.iter().all(|it| it.defect != one.defect) {
                 harms.push(one.clone());
             }
@@ -741,7 +761,10 @@ impl Review<'_> {
             return Err(format!("an epic's review has at most {LIMIT} cycles"));
         }
         let mut before = (0, 0);
-        for Round { place, new, back } in self.rounds {
+        for Round {
+            place, new, back, ..
+        } in self.rounds
+        {
             if !matches!(place.unit, Unit::Epic { .. }) {
                 return Err(format!("{place} is no round of an epic's review"));
             }

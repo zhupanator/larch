@@ -24,7 +24,9 @@ use crate::review_engine::{
     repairs::{Answer, Due, Fix, Repairs, Shown, inset},
     settled::{Settled, Settlement},
     settling::Earlier,
-    subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
+    subject::{
+        ClaimRef, Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -295,12 +297,16 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,
-            private: is_kept_private(&one.id) || is_private(&why, []),
+            private: is_kept_private(&one.id)
+                || is_private(&why, [])
+                || due.texts().any(|it| is_private(it, [])),
             findings: Vec::new(),
             why,
             prs: one.prs.clone(),
             older: false,
             unshown: !is_shown(one, number, verdicts)?,
+            // Of anything else it is only a question for the checkers.
+            due: matches!(one.what, Handed::Repair(_)).then(|| Box::new(due)),
         });
     }
     Ok(all)
@@ -575,12 +581,16 @@ pub fn confirmed(
 
 /// What a checker raises again, for its brief.
 ///
-/// A defect of `known`, whose claims are in `all`: `raised.md` doesn't tell what the
+/// A defect with one of the claims `confirmed`, which are in `all`: `raised.md` doesn't tell what the
 /// discussion confirmed. And with new evidence one that a child's review left, if `left`.
 #[must_use]
-pub fn returning(known: &[Earlier], all: &[Inventory], left: bool) -> String {
+pub fn returning<'a>(
+    confirmed: impl IntoIterator<Item = &'a ClaimRef>,
+    all: &[Inventory],
+    left: bool,
+) -> String {
     let mut text = String::new();
-    for one in known.iter().flat_map(|it| &it.claims) {
+    for one in confirmed {
         let claim = all.iter().find(|it| it.place == one.place);
         let claim = claim.and_then(|it| it.claim(&one.claim));
         if let Some(claim) = claim {
@@ -645,6 +655,7 @@ impl From<Confirmed> for Harm {
             prs: Vec::new(),
             older: of.older,
             unshown: false,
+            due: Some(Box::new(of.due)),
         }
     }
 }

@@ -83,6 +83,7 @@ mod going_on_tests {
                 place: at,
                 new: New { critical, blocking },
                 back: BTreeSet::new(),
+                examined: BTreeSet::new(),
             });
             self
         }
@@ -272,6 +273,7 @@ mod going_on_tests {
             place: place(cycle, round),
             new: New::default(),
             back: BTreeSet::new(),
+            examined: BTreeSet::new(),
         }
     }
 
@@ -758,6 +760,7 @@ mod going_on_tests {
     fn left(defect: &str) -> Harm {
         Harm {
             unshown: false,
+            due: None,
             private: false,
             defect: ItemId::new(defect).expect("item"),
             severity: Severity::Blocking,
@@ -813,6 +816,7 @@ mod going_on_tests {
         assert_eq!(played.due(), [late(&["s4", "b9"])]);
         let harm = Harm {
             unshown: false,
+            due: None,
             private: false,
             defect: ItemId::new("late-1").expect("item"),
             severity: Severity::Blocking,
@@ -855,6 +859,21 @@ mod going_on_tests {
         played.freeze().round(0, 1);
         played.child("b2", &["C2-R1-F1"], StepState::Done);
         played.verify(&[], |it| it.new = New::default());
+        // Nobody could look at it there. It was shown to fail, and is still open.
+        assert_eq!(played.harms(), std::slice::from_ref(&harm));
+        // That a check couldn't tell either is no more than a gap.
+        let mut untold = played.clone();
+        untold.verified[0].left[0].unshown = true;
+        assert_eq!(untold.harms(), []);
+        // By the name that the cycle handed it on with, and by its own.
+        for name in ["cycle-1.open.b1.repair.1", "kept-private.b1.repair.1"] {
+            let mut seen = played.clone();
+            let item = ItemId::new(name).expect("item");
+            seen.rounds[1].examined.insert(item);
+            assert_eq!(seen.harms(), []);
+        }
+        let item = harm.defect.clone();
+        played.rounds[1].examined.insert(item);
         assert_eq!(played.harms(), []);
         played.ended = Some(played.course().position);
         played.verified[1].left.push(harm.clone());

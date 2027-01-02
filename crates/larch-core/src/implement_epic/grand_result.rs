@@ -12,7 +12,9 @@ use crate::review_engine::{
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
     settled::Settlement,
-    subject::{Assignment, Digest, FindingRef, Obligation, Party, Place, Severity, distinct},
+    subject::{
+        Assignment, Digest, FindingRef, ItemId, Obligation, Party, Place, Severity, distinct,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -108,6 +110,19 @@ pub fn unseen<'a>(inventory: &'a Inventory, generic: &[Party]) -> Vec<(&'a Oblig
     open.collect()
 }
 
+/// The handed-on items that the search of `inventory` has an answer on: one that it examined,
+/// and one that a claim of it is about.
+#[must_use]
+pub fn examined(inventory: &Inventory, generic: &[Party]) -> BTreeSet<ItemId> {
+    let open = unseen(inventory, generic);
+    let seen = inventory.coverage.iter().filter_map(|it| match &it.what {
+        Obligation::Carried(item) if open.iter().all(|(what, _)| **what != it.what) => Some(item),
+        _ => None,
+    });
+    let claimed = inventory.claims.iter().flat_map(|it| &it.carried);
+    seen.chain(claimed).cloned().collect()
+}
+
 /// What nobody has examined by the end of the last search, whose claims are `inventory`:
 /// what it left [`unseen`], and what an earlier search left so and this one had on no list.
 ///
@@ -122,17 +137,20 @@ pub fn still_unseen(
     let all = unseen(inventory, generic).into_iter();
     let mut all: Vec<_> = all.map(|(what, why)| (what.clone(), why)).collect();
     for item in carried {
-        // It can also be examined by its own name.
+        let what = Obligation::Carried(item.id.clone());
         let of_a_search = match &item.what {
             Handed::Gap(Gap {
                 what: Some(own), ..
             }) if item.step.is_none() => {
-                let mut seen = inventory.coverage.iter();
-                !seen.any(|it| it.what == *own && matches!(it.result, Examined::Yes { .. }))
+                // On a list by its own name too, it is examined there or counts there.
+                if inventory.coverage.iter().any(|it| it.what == *own) {
+                    all.retain(|it| it.0 != what);
+                    continue;
+                }
+                true
             }
             _ => false,
         };
-        let what = Obligation::Carried(item.id.clone());
         if (of_a_search || before.iter().any(|it| it.id == item.id))
             && !inventory.coverage.iter().any(|it| it.what == what)
         {
@@ -281,10 +299,7 @@ impl Record for GrandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review_engine::{
-        claims::Sorting,
-        subject::{ItemId, Unit},
-    };
+    use crate::review_engine::{claims::Sorting, subject::Unit};
 
     /// #10751: what one search couldn't examine stays open by name in the next one, unless
     /// somebody examines it there. What an earlier review alone handed on, and what is on no
@@ -362,5 +377,8 @@ mod tests {
         let more = [item(2), item(3), requirement("r1")];
         both.coverage.extend(more.map(missed));
         assert_eq!(open(&both), [requirement("r1"), item(0)]);
+        // No answer on an item, and one that only says that nobody could tell, is none.
+        let seen = [carried[1].id.clone()].into();
+        assert_eq!(examined(&both, &[]), seen);
     }
 }

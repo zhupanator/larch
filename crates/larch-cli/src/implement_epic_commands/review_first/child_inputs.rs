@@ -282,6 +282,16 @@ async fn changes(
             });
         }
     }
+    // Any other number leaves open which change each is for. With every PR open none is read.
+    let unopened = all.iter().filter(|own| own.pr.is_none()).count();
+    let given = (args.pr_text.len(), args.target.len());
+    let is_short = unopened > 1 && given.1 < unopened;
+    if unopened > 0 && (given.0 > unopened || given.1 > unopened || is_short) {
+        return Err(format!(
+            "{unopened} of the clones have no PR: give each of these, in the order of --clone, one --pr-text and one --target, and none for a clone whose PR is open. Given were {} and {}",
+            given.0, given.1
+        ));
+    }
     if let Some((left, _)) =
         (prs.iter()).find(|(it, _)| all.iter().all(|own| own.pr.as_ref() != Some(&it.pr)))
     {

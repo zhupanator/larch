@@ -1833,6 +1833,7 @@ mod review_engine_discussion_tests {
             text.contains("Whichever you choose or write breaks no entry"),
             "{text}"
         );
+        assert!(text.contains("give a line `unread: <what"), "{text}");
         let other = talk.chosen("C1-R1-B002. as 1").expect_err("not asked");
         assert!(other.contains("needs one heading"), "{other}");
         let settled = talk.chosen(&format!("{DEFECT}. as 2")).expect("chosen");

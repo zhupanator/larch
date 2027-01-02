@@ -47,6 +47,8 @@ pub const EPIC_CONTINUATION: &str = "continuation-epic.md";
 
 /// A step's log, which an earlier run's is joined to.
 const LOG: &str = "log.md";
+/// Begins the line of a hand-back that the state doesn't have yet.
+const AHEAD: &str = "ahead ";
 
 /// The run file with every line of the logs carried into the log of `step`: a
 /// recovery carries them one at a time, and each stays before the run's own
@@ -610,11 +612,11 @@ fn read_of(run: &Run, file: Option<&Path>) -> Verb {
     }
     lines.extend(rebuilt);
     let unrecorded = ahead(run, &steps)?;
-    let waits = unrecorded.iter().any(|line| line.starts_with("ahead "));
+    let waits = unrecorded.iter().any(|line| line.starts_with(AHEAD));
     lines.extend(unrecorded);
     if waits && protocol::drives_session(run.protocol()?) {
         lines.push(format!(
-            "first session --run {}: it records each hand-back that is `ahead`, which may settle an entry. Then act on the entries, before the action that it gives",
+            "first session --run {}: it records each hand-back that is `ahead`, which may settle an entry. It may have to ask something before. Run this again after it, and act on the entries once no line here begins with `ahead`",
             argument(&run.dir)
         ));
     }
@@ -705,7 +707,7 @@ fn outstanding(
         });
     Ok(Some(match checked {
         Ok(verdict) => format!(
-            "ahead {step} {} {verdict} {}",
+            "{AHEAD}{step} {} {verdict} {}",
             row.state.as_str(),
             file.display()
         ),

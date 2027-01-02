@@ -810,8 +810,10 @@ pub(super) fn sections<'a>(
 /// Refuse an answer whose `lines` say, above every heading, that something needed could
 /// not be read.
 pub(super) fn was_read(lines: &[&str]) -> Result<(), Fault> {
-    let mut above = lines.iter().take_while(|line| !line.starts_with("## "));
-    if above.any(|line| line.starts_with("unread:")) {
+    let fenced = balanced_fence_line_indices(lines);
+    let plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    let mut above = plain.take_while(|(_, line)| !line.starts_with("## "));
+    if above.any(|(_, line)| line.starts_with("unread:")) {
         return Err(Fault::new(
             "you could not read what you need to judge".to_owned(),
         ));

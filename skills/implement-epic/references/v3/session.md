@@ -124,7 +124,7 @@ Quote, never paraphrase. Words that larch refuses to publish stay out: say only 
 
 ## Draft the plan
 
-Only after `state none`. Write `state.tsv` for the epic's plan, and `<run>/blockers.tsv`, a tab-separated row for each blocker: step, blocker, source, what the step needs from it.
+Only after `state none`. Write `state.tsv` for the epic's plan, and `<run>/blockers.tsv`, a tab-separated row for each blocker: step, blocker, source, what the step needs from it, or `-` where nobody can say.
 
 - **A step** is one repository's work. Kinds are `issue`, `skill`, `person`, `chore` and `reformat`. A step that needs a formatter's run and other work is two. Closed children are `done`. The plan's size goes into the note: `size: 400 changed lines`.
 - **`blocked_by`** is what a step can't be written or tested without. A mere order is `merge_after`, which holds no start. The source is `stated` (by an issue or the plan), `ordered` (by the operator) or `inferred` (by you). Look once at each inferred one of the longest chain. A mere order becomes `merge_after`, one not needed is dropped, and its row stays, with source `merge_after` or `dropped` and why. In doubt keep it.

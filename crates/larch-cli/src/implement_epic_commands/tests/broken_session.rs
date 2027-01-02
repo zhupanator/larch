@@ -560,7 +560,15 @@ mod broken_session_tests {
             ["continuation ok", "left 2 owed - Start s2."]
         );
         // A name that begins with the other's is another step's.
-        for other in ["Start s20.", "Start s2.1.", "Start s2-rest.", "Restart s2."] {
+        let others = [
+            "Start s20.",
+            "Start s2.1.",
+            "Start s2-rest.",
+            "Restart s2.",
+            "lib-Start s2.",
+            "Start s2.--rest",
+        ];
+        for other in others {
             let other = format!("- {other}");
             let left = ["continuation ok", "left 2 owed - Start s2."];
             assert_eq!(keep(&other), left, "{other}");

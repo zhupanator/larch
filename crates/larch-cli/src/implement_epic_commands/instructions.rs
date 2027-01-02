@@ -234,23 +234,17 @@ fn words(entry: &str) -> String {
     words.join(" ")
 }
 
-/// Whether `text` holds `own` whole. What goes on with a letter or digit, also after a
-/// mark as in `s2-rest` and `s2.1`, is another name.
+/// Whether `text` holds `own` whole. What goes on with a letter or digit, also after
+/// marks as in `s2--rest`, `s2.1` and `lib-s2`, is another name.
 fn holds(text: &str, own: &str) -> bool {
+    // The first letter or digit next to `own`, unless a space or a quote ends it before.
     let goes_on = |rest: &mut dyn Iterator<Item = char>| {
-        let next = rest.next();
-        let after = match next {
-            Some('-' | '_' | '.' | '/' | '#' | '!') => rest.next(),
-            _ => next,
-        };
-        after.is_some_and(char::is_alphanumeric)
+        let ends = |it: &char| it.is_whitespace() || "`'\"()[]".contains(*it);
+        rest.take_while(|it| !ends(it)).any(char::is_alphanumeric)
     };
     text.match_indices(own).any(|(at, _)| {
         let (before, after) = (&text[..at], &text[at + own.len()..]);
-        // The mark may be the last one of `own`.
-        let last = own.chars().last().filter(|it| !it.is_alphanumeric());
-        !before.ends_with(char::is_alphanumeric)
-            && !goes_on(&mut last.into_iter().chain(after.chars()))
+        !goes_on(&mut before.chars().rev()) && !goes_on(&mut after.chars())
     })
 }
 

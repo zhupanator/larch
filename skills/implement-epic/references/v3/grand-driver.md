@@ -98,7 +98,7 @@ Whether another cycle follows is computed from the records. Give no opinion on i
 
 ## The nearest specialist
 
-Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and one specialist each. Say which specialist is nearest to each, by what can go wrong there:
+Each item below was handed on by an earlier review: a repair that nobody checked, a disagreement, an open defect or a gap. The generic reviewer examines them all, and each specialist as many of those nearest to it as it has room for. Say which specialist is nearest to each, by what can go wrong there:
 
 - `requirements`: wrong results on valid input, or behavior that contradicts the texts.
 - `data`: interfaces, inputs, formats, records and environments.

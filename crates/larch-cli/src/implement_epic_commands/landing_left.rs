@@ -29,7 +29,7 @@ use larch_core::implement_epic::{
     },
     holder,
     identity::step_prs,
-    landing::{Outcome as Landing, SentMerge, leave_queue},
+    landing::{Outcome as Landing, SentAs, SentMerge, leave_queue},
     last_line,
     lift::{disk, lift_settings},
     read_dir_optional, read_evidence, read_optional,
@@ -506,6 +506,11 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     }
     let pr = &sent.pr;
     let left = with_forge(&run.epic(), async |forge, _| Ok(taken_out(forge, pr).await))?;
+    if matches!(left, Ok(Queued::Out)) && sent.how == SentAs::Queue {
+        // Nobody knows whether the forge took the request, or still does: what was told of
+        // it stays.
+        return Ok(());
+    }
     let told = match &left {
         Ok(Queued::Out | Queued::TakenOut) => None,
         Ok(Queued::Merged) => Some(format!("{why}, but it had merged")),
@@ -523,21 +528,23 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     Ok(())
 }
 
-/// Take `pr` out of the merge queue, unless it is closed, merged or out of it.
+/// Take `pr` out of the merge queue, unless it is out of it. That is first: no other read
+/// that fails keeps it there.
 async fn taken_out(forge: &dyn RunForge, pr: &str) -> Result<Queued, Failure> {
-    let before = forge.read_change(pr).await?.state;
-    if before == ChangeState::Open {
-        if forge.queued(pr).await == Ok(false) {
-            return Ok(Queued::Out);
-        }
-        leave_queue(forge, pr).await?;
+    let was_in = forge.queued(pr).await != Ok(false);
+    let left = if was_in {
+        leave_queue(forge, pr).await
+    } else {
+        Ok(())
+    };
+    // The queue can have merged it first. It is out then too, and so is a closed one.
+    let state = forge.read_change(pr).await.map(|change| change.state);
+    match (left, state) {
+        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged),
+        (Err(failure), Ok(ChangeState::Open) | Err(_)) | (Ok(()), Err(failure)) => Err(failure),
+        _ if was_in => Ok(Queued::TakenOut),
+        _ => Ok(Queued::Out),
     }
-    // The queue can have merged it first: it is out then too.
-    Ok(match forge.read_change(pr).await?.state {
-        ChangeState::Merged => Queued::Merged,
-        _ if before == ChangeState::Open => Queued::TakenOut,
-        _ => Queued::Out,
-    })
 }
 
 /// Whether what was `sent` merged at the head that it was sent for, by `landed`, the step at

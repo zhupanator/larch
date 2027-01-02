@@ -667,7 +667,9 @@ fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     if landing::is_too_late(line) {
-        return tell(run, line).map(|()| true);
+        // The newest of each PR stands.
+        let (pr, what) = line.split_once(": ").unwrap_or((line, ""));
+        return tell_of(run, &format!("{pr}: "), Some(what)).map(|()| true);
     }
     if let Some(said) = line.strip_prefix("escalate declined ") {
         return declined::of_owner(run, step, said).map(|()| true);

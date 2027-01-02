@@ -767,9 +767,8 @@ impl Driver<'_> {
         if let Some(ending) = Ending::begun(self.run)?
             && !self.run.exists(SUPERSEDED)
         {
-            for (step, why) in self.leave_queues() {
-                notes.push(format!("note {step}: {}", one_line(&why)));
-            }
+            let note = |(step, why): (String, String)| format!("note {step}: {}", one_line(&why));
+            notes.extend(self.leave_queues().into_iter().map(note));
             return self.give(&self.conclude(ending)?, &notes);
         }
         // The forge may have settled what a step waits for. A record that can't
@@ -1866,10 +1865,14 @@ impl Driver<'_> {
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
         self.asked.take();
-        for (step, why) in self.leave_queues() {
-            let why = format!("what the merge queue has of it isn't known: {why}");
-            view.fail(&step, &why);
-        }
+        // What fails there is told after the barrier, which it is no part of.
+        let unknown = self.leave_queues();
+        let tell = |view: &mut View| {
+            for (step, why) in &unknown {
+                let why = format!("what the merge queue has of it isn't known: {why}");
+                view.fail(step, &why);
+            }
+        };
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             let looked = |act| Act {
@@ -1877,9 +1880,11 @@ impl Driver<'_> {
                 ..act
             };
             view.acts.extend(acts.into_iter().map(looked));
+            tell(view);
             pass.barred = true;
             return Ok(pass);
         }
+        tell(view);
         for (step, why) in self.keep_holds()? {
             view.fail(&step, &why);
         }

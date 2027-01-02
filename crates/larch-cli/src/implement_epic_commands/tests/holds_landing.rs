@@ -454,6 +454,68 @@ mod holds_landing_tests {
         assert!(why.contains("not a sent merge"), "{why}");
     }
 
+    /// What was told of a PR that the forge kept is taken back once it is out, by the
+    /// landing itself too.
+    #[test]
+    fn a_pr_that_is_out_at_last_is_not_told() {
+        for kind in KINDS {
+            let (world, pr, dir) = queued(kind);
+            let before = format!("too-late {pr}: it is held, but it may still be there\n");
+            world.run.write("alone", &before).expect("told before");
+            let (run, forge) = (world.run.clone(), world.forge.clone());
+            at(&world, ("merge", 0), move || {
+                Hold::Word.begin(&run, &dir);
+                let refused = Failure::new(FailureKind::Denied, "no right to");
+                let mut state = forge.state();
+                state
+                    .refusals
+                    .insert("dequeue".to_owned(), [refused].into());
+            });
+            let lines = landed(&world);
+            assert!(!world.forge.state().queued.contains(&pr));
+            assert!(
+                !lines.iter().any(|it| it.starts_with("too-late ")),
+                "{lines:?}"
+            );
+            assert_eq!(told(&world), "");
+        }
+    }
+
+    /// The session takes it out though nothing else of it can be read, and keeps what was
+    /// told of a request that the forge may still take.
+    #[test]
+    fn the_session_takes_it_out_first() {
+        for kind in KINDS {
+            let (world, pr, dir) = queued(kind);
+            let file = world.run.step_dir("s1").expect("dir").join(MERGE_SENT);
+            let head = world.forge.state().changes[&pr].head.clone();
+            let sent = |how| format!("{pr}\t{head}\t{head}\t{how}\t5\n");
+            fs::write(&file, sent("queued")).expect("sent");
+            Hold::Word.begin(&world.run, &dir);
+            let leave = || {
+                let table = world.run.table().expect("table");
+                leave_held(&world.run, &table, table.get("s1").expect("step")).expect("looked");
+            };
+            let mut state = world.forge.state();
+            state.queued.insert(pr.clone());
+            let refused = Failure::new(FailureKind::Denied, "no right to read");
+            state
+                .refusals
+                .insert("read_change".to_owned(), [refused].into());
+            drop(state);
+            leave();
+            assert!(!world.forge.state().queued.contains(&pr));
+            leave();
+            assert_eq!(told(&world), "");
+
+            fs::write(&file, sent("queue")).expect("sent");
+            let before = format!("too-late {pr}: it is held, but a merge of it had been sent\n");
+            world.run.write("alone", &before).expect("told before");
+            leave();
+            assert_eq!(told(&world), before);
+        }
+    }
+
     /// An operator's hold that the session hasn't read keeps the scheduler back, and takes
     /// the PR out of the queue all the same.
     #[test]
@@ -485,6 +547,21 @@ mod holds_landing_tests {
         }
     }
 
+    /// What can't be read of one step keeps no other one from its start, whatever the name of
+    /// that one: `inbox` is also the name of what bars the whole session.
+    #[test]
+    fn a_damaged_record_bars_no_other_step() {
+        let host = Host::new(ForgeKind::GitHub, &[("inbox", ""), ("b", "")]).begun();
+        let why = "which way?";
+        let holds = ["inbox".to_owned()];
+        add_row(&host.run, WaitingKind::Question, "", &holds, why).expect("a question");
+        fs::create_dir_all(host.step_dir("inbox")).expect("dir");
+        fs::write(host.step_dir("inbox").join(MERGE_SENT), "?\n").expect("damaged");
+        let lines = host.call(&[]).join("\n");
+        assert!(lines.contains("not a sent merge"), "{lines}");
+        assert!(host.next().starts_with("start b"));
+    }
+
     /// A stop signal under a hold lets go of each PR too.
     #[test]
     fn a_stopped_landing_leaves_no_pr_in_the_queue() {
@@ -511,7 +588,7 @@ mod holds_landing_tests {
             assert!(state.queued.contains(&of));
             state
                 .refusals
-                .insert("dequeue".to_owned(), [refused].into());
+                .insert("dequeue".to_owned(), [refused.clone(), refused].into());
         });
         let clones = FakeWorkspace::default();
         let landing = land(world.dyn_forge(), &world.pace, &world.run, &clones, "s1");
@@ -729,14 +806,10 @@ mod holds_landing_tests {
                     .iter()
                     .filter(|line| line.starts_with(&format!("too-late {pr}: it is held: ")))
                     .collect();
-                assert_eq!(told.len(), 1 + usize::from(refused), "{lines:?}");
-                assert_eq!(
-                    told[0].contains("but it may still be in the forge's merge queue: "),
-                    refused,
-                    "{lines:?}"
-                );
-                assert_eq!(told[0].contains("no right to"), refused);
-                assert!(told[told.len() - 1].ends_with("its merge came first"));
+                // What was said of the queue before is over.
+                assert_eq!(told.len(), 1, "{lines:?}");
+                assert!(told[0].ends_with("its merge came first"), "{told:?}");
+                assert!(!told[0].contains("no right to"), "{told:?}");
             }
         }
     }

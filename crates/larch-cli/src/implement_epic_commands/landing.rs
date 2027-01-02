@@ -1224,6 +1224,7 @@ impl Lander<'_> {
             commit: commit.to_owned(),
         };
         self.log("merged", &merged.to_string())?;
+        self.is_out_of_queue(pr)?;
         // The last look before it was sent found no hold.
         let hold = self.run.table().and_then(|table| {
             let now = table.get(&self.row.name).unwrap_or(self.row);
@@ -1233,6 +1234,25 @@ impl Lander<'_> {
         hold.map_or(Ok(()), |why| {
             self.too_late(&format!("{pr}: {why}, but its merge came first"))
         })
+    }
+
+    /// Nothing that was said of the queue and `pr` holds any more.
+    fn is_out_of_queue(&mut self, pr: &str) -> Result<(), String> {
+        let about = format!("{TOO_LATE}{pr}: ");
+        self.late.retain(|line| !line.starts_with(&about));
+        super::deciding_alone::tell_of(self.run, &about, None)
+    }
+
+    /// What a hold could no longer stop, in one line for each PR.
+    fn take_late(&mut self) -> Vec<(String, String)> {
+        let mut of_pr: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for line in std::mem::take(&mut self.late) {
+            let (pr, what) = line.split_once(": ").unwrap_or((&line, ""));
+            (of_pr.entry(format!("{pr}: ")).or_default()).push(what.to_owned());
+        }
+        (of_pr.into_iter())
+            .map(|(pr, what)| (pr, what.join("; ")))
+            .collect()
     }
 
     /// Say `what` a hold could no longer stop, once.
@@ -1625,6 +1645,7 @@ impl Lander<'_> {
             {
                 self.sent_known()?;
             }
+            self.is_out_of_queue(pr)?;
             return Ok(true);
         };
         self.too_late(&format!(
@@ -1698,18 +1719,9 @@ impl Lander<'_> {
     /// part: no output says then what a hold could not stop, so the operator is told here.
     async fn broke_off(&mut self, why: String) -> String {
         self.let_go().await;
-        // One line for each PR, in place of what an earlier landing or look said of it.
-        let mut of_pr: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for line in std::mem::take(&mut self.late) {
-            let (pr, what) = line.split_once(": ").unwrap_or((&line, ""));
-            of_pr
-                .entry(format!("{pr}: "))
-                .or_default()
-                .push(what.to_owned());
-        }
         let mut why = why;
-        for (pr, what) in of_pr {
-            let what = what.join("; ");
+        // In place of what an earlier landing or look said of each.
+        for (pr, what) in self.take_late() {
             if let Err(failure) = super::deciding_alone::tell_of(self.run, &pr, Some(&what)) {
                 why = format!("{why}; {pr}{what}, which isn't told: {failure}");
             }
@@ -2679,22 +2691,22 @@ impl Lander<'_> {
         let pr = (step.mr.iter())
             .find(|pr| project_of(pr).unwrap_or_default() == project)
             .ok_or_else(|| format!("the step has no PR in {project}"))?;
-        let mut outcome = self.recover(pr).await?;
+        let mut done = self.recover(pr).await?;
         let (mut heads, mut merged_any) = (Vec::new(), false);
         for (pr, head) in step.mr.iter().zip(&step.head) {
-            if outcome.is_some() {
+            if done.is_some() {
                 break;
             }
             self.halt.check()?;
             let (end, line, now) = self.land_pr(pr, head).await?;
             merged_any |= now;
             heads.push(line);
-            outcome = end;
+            done = end;
         }
-        if outcome.is_none() {
-            outcome = self.keep_landed().await?;
+        if done.is_none() {
+            done = self.keep_landed().await?;
         }
-        if let Some(Landing::Conflict { pr, why }) = &outcome
+        if let Some(Landing::Conflict { pr, why }) = &done
             && protocol::logs_conflicts(self.run.protocol()?)
         {
             let note = LandingNote::Conflict {
@@ -2703,7 +2715,7 @@ impl Lander<'_> {
             };
             self.log("note", &note.to_string())?;
         }
-        Ok((outcome, heads, merged_any))
+        Ok((done, heads, merged_any))
     }
 
     /// Land `pr` at `head`, and note it where it is merged: how that ended, its `head`
@@ -3152,12 +3164,14 @@ async fn land_locked(
         pid: own_pid(),
         waiter,
     };
+    // Both from before the lock: no signal comes between two looks.
     let mut stops = Stops::catch();
+    let halt = Halt::new(Stops::catch());
     if !acquire(pace, run, &request, &mut stops).await? {
         let why = format!("landing queue timeout {project}");
         return Ok(vec![Landing::Blocked(why).line(&name)]);
     }
-    let held = (row, step, project.as_str(), &mut stops);
+    let held = (row, step, project.as_str(), (&mut stops, &halt));
     let result = land_held(forge, pace, run, workspace, held, settings, pre).await;
     unlock(&lock, line);
     result
@@ -3169,7 +3183,7 @@ async fn land_held(
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
-    (row, step, project, stops): (&Step, Step, &str, &mut Stops),
+    (row, step, project, (stops, halt)): (&Step, Step, &str, (&mut Stops, &Halt)),
     settings: Settings,
     pre: Before,
 ) -> Result<Vec<String>, String> {
@@ -3191,7 +3205,6 @@ async fn land_held(
         let why = why.clone();
         return Ok(vec![Landing::Blocked(why).line(&name)]);
     }
-    let halt = Halt::new(Stops::catch());
     let mut lander = Lander {
         forge,
         pace,
@@ -3208,24 +3221,25 @@ async fn land_held(
         seen: None,
         ended: BTreeMap::new(),
         merged: BTreeSet::new(),
-        halt: &halt,
+        halt,
     };
     // A stop signal after the take ends the landing, and the lock is let go, but not before
     // a lift under way has restored its settings. Every error ends in one place.
-    let ended = match look {
-        Err(why) => Err(why),
-        Ok(_) => {
-            let mut landing = std::pin::pin!(lander.land_each(project));
-            tokio::select! {
-                result = &mut landing => result,
-                signal = stops.next() => {
-                    if halt.shielded.load(Ordering::SeqCst) {
-                        landing.await
-                    } else {
-                        Err(format!("stopped by {signal}"))
-                    }
+    let ended = if let Err(why) = look {
+        Err(why)
+    } else {
+        let mut landing = std::pin::pin!(lander.land_each(project));
+        tokio::select! {
+            // A signal that is there counts before what the landing would do next.
+            biased;
+            signal = stops.next() => {
+                if halt.shielded.load(Ordering::SeqCst) {
+                    landing.await
+                } else {
+                    Err(format!("stopped by {signal}"))
                 }
             }
+            result = &mut landing => result,
         }
     };
     let (outcome, heads, merged_any) = match ended {
@@ -3240,9 +3254,10 @@ async fn land_held(
     } else {
         Landing::AlreadyMerged
     });
+    let late = lander.take_late();
     let mut lines = lander.red;
     lines.extend(lander.approvals);
-    lines.extend(lander.late);
+    lines.extend(late.into_iter().map(|(pr, what)| pr + &what));
     lines.extend(heads);
     lines.push(last.line(&name));
     Ok(lines)

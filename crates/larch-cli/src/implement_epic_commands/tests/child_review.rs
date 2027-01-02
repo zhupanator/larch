@@ -1531,6 +1531,7 @@ pub mod child_review_tests {
         let own = state.issues.get_mut(&format!("{app}#5"));
         let body = &mut own.expect("issue").body;
         *body = format!("{body}\n\nIts limits are in {other}.\n");
+        drop(state);
     }
 
     /// An older defect is told in other words where the issue names one for members alone.

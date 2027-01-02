@@ -45,6 +45,7 @@ use larch_core::{
     review_engine::{
         asking::Request,
         grouping::{Group, Grouping, MOST, On, Ordered, Ungrouped, combinable, order},
+        localizing::Audience,
         subject::{Digest, Place, Severity, Unit},
     },
 };
@@ -70,8 +71,8 @@ const LATE: Duration = Duration::from_mins(10);
 pub struct Reviewed<'a> {
     pub place: &'a Place,
     pub all: &'a [Findings],
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     /// What the code had that each cycle searched.
     pub searched: &'a Searched,
 }
@@ -701,7 +702,7 @@ impl<'a> Work<'a> {
         let children = unmerged(&self.epic, &table, &self.issues_of(&table).await?);
         Ok(then(&Ungrouped {
             place: self.reviewed.place,
-            projects: self.reviewed.projects,
+            audience: self.reviewed.audience,
             findings: findings.collect(),
             children: &children,
             full: self.is_full()?,
@@ -1511,7 +1512,7 @@ impl<'a> Work<'a> {
             }
             if open.is_none() {
                 let mut all = Vec::new();
-                for project in self.reviewed.projects {
+                for project in self.reviewed.audience.projects {
                     let listed = self.forge.open_issues(project).await;
                     for issue in listed.map_err(|why| why.to_string())? {
                         all.push((project.clone(), issue.reference));

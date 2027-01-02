@@ -723,6 +723,17 @@ mod review_engine_settling_tests {
         };
         assert!(private("lets a command injection in"));
         assert!(!private("is older"));
+        // Also where one voice alone joins them, and says it only there.
+        for (why, private) in [("one cause", false), ("both let an attacker in", true)] {
+            let played = play(&inventory, None, Vec::new(), &|ask, _| {
+                let same = format!("\nB002 | SAME | B001 | {why}");
+                let same = if is_first(ask) { &same } else { "" };
+                Some(format!("B001 | {OLD}\nB002 | {OLD}{same}"))
+            });
+            let filed = to_file(&settled(&inventory, &played).0).expect("filings");
+            let filed: Vec<bool> = filed.iter().map(|it| it.private).collect();
+            assert_eq!(filed, [private; 2], "{why}");
+        }
         for private in [false, true] {
             let inventory = claims_at(&place(), 1);
             let mut plan = planned(&inventory);

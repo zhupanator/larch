@@ -64,6 +64,7 @@ use larch_core::{
         conversation::Launched,
         costs::untaken,
         evidence::{parse_unit, unit_name},
+        localizing::Audience,
         panel::Panel,
         subject::{Digest, LIMIT, Place, SEARCHES, Unit},
     },
@@ -516,13 +517,18 @@ fn on_findings<T>(
     }
     let searched = epic_snapshot::searched_prs(&snapshots);
     let projects: Vec<String> = projects.into_iter().collect();
+    let closed: BTreeSet<String> = snapshots.iter().flat_map(|it| it.closed.clone()).collect();
+    let closed: Vec<String> = closed.into_iter().collect();
     let own = all.iter().filter(|it| it.place == *place);
     let own: Vec<Findings> = own.cloned().collect();
     with_forge(&run.epic(), async |forge, _| {
         let reviewed = Reviewed {
             place,
             all: &all,
-            projects: &projects,
+            audience: Audience {
+                projects: &projects,
+                closed: &closed,
+            },
             searched: &searched,
         };
         act(forge, &reviewed, &own).await

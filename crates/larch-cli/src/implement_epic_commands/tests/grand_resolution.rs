@@ -4,7 +4,7 @@
 mod grand_resolution_tests {
     use super::super::{
         Names, block_on, grand_findings::grand_findings_tests::Epic,
-        phases::phases_tests::in_review, review_of,
+        phases::phases_tests::in_review, review_of, whole_epic::whole_epic_tests::cases,
     };
     use crate::{
         implement_epic_commands::{
@@ -539,7 +539,8 @@ mod grand_resolution_tests {
             if what.starts_with("words") {
                 let (tree, app) = (self.tree(), self.names().app);
                 let own = format!(
-                    "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\ncase: a stop\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n"
+                    "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\n{}proof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n",
+                    cases(request, &format!("resolution-{check}-R1-B001"))
                 );
                 return to_request(request, &own);
             }

@@ -6,6 +6,7 @@ mod groups_tests {
     use super::super::{
         grouping::{Child, Grouping, Lines, On, Ungrouped, order},
         left::Cause,
+        localizing::Audience,
         record::{read, write},
         repairs::Due,
         subject::{Evidence, EvidenceKind, ItemId, Place, Severity, Unit},
@@ -97,7 +98,10 @@ mod groups_tests {
             let projects = [APP.to_owned(), WEB.to_owned()];
             let asked = Ungrouped {
                 place: &place,
-                projects: &projects,
+                audience: Audience {
+                    projects: &projects,
+                    closed: &["acme/app#4".to_owned()],
+                },
                 findings: (self.findings.iter())
                     .map(|(it, own)| (it.clone(), own))
                     .collect(),
@@ -257,6 +261,14 @@ mod groups_tests {
             (
                 vec![one.clone(), rest(&["changes: src/a.rs:9-2"]), web.clone()],
                 "<from>-<to>",
+            ),
+            (
+                vec![
+                    one.replace("one cause", "as #4 asks"),
+                    rest(&[changes]),
+                    web.clone(),
+                ],
+                "not everyone in the epic's projects can read",
             ),
             (
                 vec![one, rest(&[changes, "changes: acme/web/a.ts"]), web.clone()],

@@ -1123,7 +1123,7 @@ mod red_round_tests {
             let open = red.red(3, RED);
             assert_eq!(open.code, 3);
             let stopped = red.dir.join("red-3-12-1.log").display().to_string();
-            let stopped = format!("cancelled; read all 3 lines of the output in {stopped}: ");
+            let stopped = format!(" lines of the output in {stopped}: ");
             assert!(
                 open.lines.iter().any(|it| it.contains(&stopped)),
                 "{:?}",

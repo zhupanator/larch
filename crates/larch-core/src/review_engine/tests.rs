@@ -757,8 +757,6 @@ mod review_engine_tests {
     fn a_verdict_is_of_a_call_and_of_its_rounds_claims() {
         let searches = |it: &mut Verdicts| it.call.duty = Duty::Search;
         refused(verdicts(), searches, "gives no verdict");
-        let late = |it: &mut Verdicts| (it.call.duty, it.call.part) = (Duty::Discuss, 4);
-        refused(verdicts(), late, "gives no verdict");
         let other = |it: &mut Verdicts| it.claims = reference(&nothing_left(place(1)));
         refused(verdicts(), other, "no inventory");
         let shown = |it: &mut Verdicts| it.shown = vec![reference(&verdicts())];

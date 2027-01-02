@@ -1591,7 +1591,7 @@ After the list.
         );
         assert_eq!(facts[0], both);
         a_check_is_told(handed, &facts, &both);
-        assert!(facts.contains(&"test a test: it passes".to_owned()));
+        assert!(facts.contains(&"test the example: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");
             items.iter().map(|it| it.id.to_string()).collect()

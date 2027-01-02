@@ -34,7 +34,7 @@ mod real_trees_tests {
         ChildEnvironment, ObjectId, RepositoryRead as _, Revision,
         implement_epic::{
             caps::LastFix,
-            forge::{ChangeState, ForgeKind},
+            forge::{ChangeState, Failure, FailureKind, ForgeKind},
             identity::{ObjectSource, Target, head_ref},
             operator_answers::Carry,
             reviewed::{self as gate_rules, HandMerge},
@@ -145,6 +145,13 @@ mod real_trees_tests {
     fn recorded_same(
         source: &ObjectSource,
         pairs: &[(String, String)],
+    ) -> Result<Option<usize>, Failure> {
+        recorded(source, pairs).map_err(|why| Failure::new(FailureKind::Other, why))
+    }
+
+    fn recorded(
+        source: &ObjectSource,
+        pairs: &[(String, String)],
     ) -> Result<Option<usize>, String> {
         let case = source.url.strip_prefix(RECORDED).ok_or("another project")?;
         if !["refs/pull/7/head", "refs/merge-requests/7/head"].contains(&source.head_ref.as_str()) {
@@ -241,7 +248,7 @@ mod real_trees_tests {
         }
     }
 
-    fn judged(answer: &Result<Option<usize>, String>) -> Want {
+    fn judged(answer: &Result<Option<usize>, Failure>) -> Want {
         match answer {
             Err(_) => Want::Unread,
             Ok(Some(0)) => Want::Same,
@@ -951,7 +958,7 @@ mod real_trees_tests {
             let step = conflicted(case, kind, [&reviewed, &head], "rows");
             step.world.forge.state().tree_judge = Some(|source, pairs| {
                 if !matches!(&source.target, Target::Branch(name) if name == "main") {
-                    return Err("another target".to_owned());
+                    return Err(Failure::new(FailureKind::Other, "another target"));
                 }
                 let rows = Case("rows").ids(["reviewed", "head"]);
                 Ok(pairs
@@ -1154,7 +1161,7 @@ mod real_trees_tests {
             for name in ["refs/larch/head", "main", &reviewed[..12]] {
                 let judged = first_same(&source, &[(name.to_owned(), head.clone())]);
                 let why = format!("`{name}` is no full commit id");
-                assert_eq!(judged, Err(why), "{kind:?}");
+                assert_eq!(judged.map_err(|it| it.detail), Err(why), "{kind:?}");
             }
             let step = moved(case, kind, &reviewed, &head);
             let dir = step.world.run.step_dir("s1").expect("dir");

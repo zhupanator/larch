@@ -6,18 +6,20 @@
 
 use super::{
     ReviewFirstArgs, argument,
-    child_inputs::{Inputs, heads_of},
+    child_inputs::{Inputs, by_name, heads_of},
     child_panel::Round,
 };
 use crate::{
     implement_epic_commands::{
         binding::with_forge,
-        evidence_gate::{Fault, conflicts, failures},
+        evidence_gate::{Fault, conflicts, failures, heads_on_record},
         programs::programs,
         read_file,
         red_round::{answered as answered_reds, ended, save},
         review_cli::ReviewClone,
+        write_atomic,
     },
+    launcher_support::unix_seconds,
     review_engine_commands::{
         child_rounds::{Child, folder, keep_dispute, keep_repairs},
         driving::{keep, text},
@@ -27,7 +29,7 @@ use crate::{
 use larch_adapters::GixRepository;
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
-    implement_epic::red_round::RedRound,
+    implement_epic::{forge::FailureKind, identity::same_change, red_round::RedRound},
     redact_issue_text_outbound,
     review_engine::{
         left::Cause,
@@ -39,10 +41,15 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
+
+/// Which heads with a failure make the change of a reviewed one, in the step's directory.
+const ALIKE: &str = "same-heads.json";
+/// How long a head counts as another change without a new look.
+const UNLIKE_SECONDS: i64 = 600;
 
 /// Something that the review can't go on without.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,7 +140,8 @@ impl Round<'_> {
         let Some(stand) = child.history(|it| it.revisions().map(<[Revision]>::to_vec)) else {
             return Ok(Vec::new());
         };
-        let heads: Vec<&str> = stand.iter().map(|it| it.head.as_str()).collect();
+        let heads = self.alike(&stand)?;
+        let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
         let mut due: Vec<Due> = Vec::new();
         for one in self.unanswered(child, &heads)? {
             let cause = Cause::job(&one.name);
@@ -184,6 +192,55 @@ impl Round<'_> {
             });
         }
         Ok(due)
+    }
+
+    /// The heads of `stand`, and each at which something failed that makes the change of
+    /// one of them, as where a landing brought the target in. What failed before one of
+    /// them was made is no failure of that one.
+    fn alike(&self, stand: &[Revision]) -> Result<Vec<String>, String> {
+        let mut heads: Vec<String> = stand.iter().map(|it| it.head.to_string()).collect();
+        // The driver looks every few seconds, and each comparison is a fetch. Another target
+        // can make two heads alike, so that they aren't holds for a while only.
+        let file = self.dir.join(ALIKE);
+        let mut known: BTreeMap<String, (bool, i64)> = by_name(&file)?;
+        let inputs = Inputs::of(&self.dir, &self.place)?;
+        let now = unix_seconds();
+        for (of, head) in heads_on_record(&self.dir)? {
+            for own in stand {
+                // A check names no PR, so its head can be any one's.
+                if of.as_ref().is_some_and(|it| *it != own.of) || heads.contains(&head) {
+                    continue;
+                }
+                let pair = format!("{} {} {head}", own.of, own.head);
+                let fresh = |it: &&(bool, i64)| it.0 || now - it.1 < UNLIKE_SECONDS;
+                let told = known.get(&pair).filter(fresh).map(|it| it.0);
+                let same = if let Some(same) = told {
+                    same
+                } else {
+                    let commits = inputs.as_ref().map(|it| Commits::of(&it.commits));
+                    if let Some(Ok(commits)) = commits
+                        && commits.goes_on(&head, own.head.as_str())
+                    {
+                        continue;
+                    }
+                    let same = with_forge(&self.run.epic(), async |forge, _| {
+                        match same_change(forge, &own.of, own.head.as_str(), &head).await {
+                            // One that is gone says nothing, as in the landing's gate.
+                            Err(why) if why.kind == FailureKind::RelatedNotFound => Ok(false),
+                            same => same.map_err(|why| why.to_string()),
+                        }
+                    })?;
+                    known.insert(pair, (same, now));
+                    let told = serde_json::to_string(&known).map_err(|error| error.to_string())?;
+                    write_atomic(&file, &(told + "\n"))?;
+                    same
+                };
+                if same {
+                    heads.push(head.clone());
+                }
+            }
+        }
+        Ok(heads)
     }
 
     /// The failures at `heads` that no answer leaves as they are.
@@ -240,7 +297,7 @@ impl Round<'_> {
                 }
             }
             asks.push_str("\n# The form of the answer\n\n");
-            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");
+            asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then, and what it got for a finding stays there. Where no check follows, each changed PR has to end with a commit that an answer names, and the last one of a further PR goes in full into `change`.\n\n");
             asks.push_str("Contest first what you hold to be wrong, before you repair anything: a file with nothing but `## <item>. contested: <a fact that the discussion below doesn't have, with its file and line>` for each such item. Two engineers test it once, and what is then asked you repair. An item whose last repair was called incomplete you contest the same way, by a passing test of the case, a contract's text or the code that makes the case impossible: the reviewer that called it so looks at that once. An item is contested once in a round, and not after its repair.\n\n");
             let is_open =
                 |due: &Due| due.severity == Severity::Critical && due.cause.item().is_some();
@@ -397,9 +454,8 @@ impl Round<'_> {
         })?;
         let open = open()?;
         // Also where the PR was pushed since: its new head may show it late, or never.
-        let still: Vec<&str> = (wanted.revisions.iter())
-            .map(|before| before.head.as_str())
-            .collect();
+        let still = self.alike(&wanted.revisions)?;
+        let still: Vec<&str> = still.iter().map(String::as_str).collect();
         // One that the check of its repair met again is due as it was asked before.
         let told = |all: &[Due], one: &Fault| all.iter().any(|due| tells(due, one));
         let more: BTreeSet<String> = (self.unanswered(child, &still)?.iter())
@@ -503,6 +559,19 @@ impl Commits {
             return false;
         };
         before != head && self.0.is_ancestor(&first, &last).unwrap_or(false)
+    }
+
+    /// Whether `commit` changes no file, as one for a description alone.
+    pub(super) fn is_empty(&self, commit: &Commit) -> Result<bool, String> {
+        let tree = |of: &str| {
+            let tree = GitRevision::new(format!("{commit}{of}^{{tree}}"));
+            self.0.resolve_revision(&tree)
+        };
+        let both = (tree(""), tree("^"));
+        let (Ok(own), Ok(before)) = both else {
+            return Err(format!("{commit} can't be read"));
+        };
+        Ok(own == before)
     }
 
     /// Whether `commit` came after a head of `before`, and is in one of `now`.

@@ -19,6 +19,7 @@ pub mod child_review_tests {
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
+        review_first::child_inputs::Stays,
         review_first::{
             child_inputs::{self, AGAIN},
             dispatch::NO_JOB,
@@ -27,6 +28,7 @@ pub mod child_review_tests {
         round_files, round_inputs,
     };
     use crate::review_engine_commands::{
+        child_rounds::folder,
         confirming::told_in_private,
         settling::{SETTLEMENT, SORTED},
     };
@@ -53,6 +55,7 @@ pub mod child_review_tests {
     };
     use larch_test_support::{FakePipeline, git};
     use std::{
+        collections::BTreeMap,
         fs,
         panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
@@ -1116,6 +1119,10 @@ pub mod child_review_tests {
         assert_eq!(child.job().code, 0);
         red(&child, 2, &head, "build");
         let again = request(&child.first());
+        // The owner is told what the last repair missed.
+        let text = fs::read_to_string(&again.evidence).expect("the request");
+        let missed = "- job build: it fails as before";
+        assert!(text.contains(missed), "{text}");
         let left = "## job build. left: target: main has the same failure\n";
         let taken = child.answers(&again.id, left).expect("taken");
         // The new failure is told by itself, once.
@@ -1123,6 +1130,341 @@ pub mod child_review_tests {
         let text = fs::read_to_string(&last.evidence).expect("the request");
         assert!(text.contains(&format!("it failed at {head}")), "{text}");
         agreed(&child.answers(&last.id, left).expect("taken"), 2);
+    }
+
+    /// A child that both finders read without a finding, and its PR.
+    fn read_clean() -> (Child, String) {
+        let (child, pr) = Child::begun();
+        for program in ["codex", "sonnet"] {
+            child.finds_nothing(program, &child.head());
+        }
+        (child, pr)
+    }
+
+    /// A landing brought the target in, and CI is red there. The head makes the change
+    /// that was reviewed, so the owner is asked as for the reviewed one. A red of before
+    /// that one is none of its own.
+    #[test]
+    fn a_red_where_the_target_came_in_is_asked_for() {
+        let (child, pr) = read_clean();
+        let reviewed = child.head();
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        let says = "The target";
+        git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+        let brought = child.head();
+        child.served();
+        child.stands(&child.own, &pr);
+        let old = git(&child.own, &["rev-parse", &format!("{reviewed}~1")]);
+        red(&child, 2, &old, "docs");
+        red(&child, 1, &brought, "build");
+        let trees = |other: &str| {
+            let mut state = child.looped.world.forge.state();
+            for head in [&old, &reviewed] {
+                state.trees.insert(head.clone(), "one".to_owned());
+            }
+            state.trees.insert(brought.clone(), other.to_owned());
+        };
+        trees("another");
+        assert!(!has(&child.first(), "request "));
+        // What the forge said holds for a while, so that another target counts.
+        trees("one");
+        assert!(!has(&child.first(), "request "));
+        let known = child.step_dir().join("same-heads.json");
+        let told = fs::read_to_string(&known).expect("it was compared");
+        let told: BTreeMap<String, (bool, i64)> = serde_json::from_str(&told).expect("pairs");
+        let old: BTreeMap<_, _> = (told.into_iter())
+            .map(|(pair, (same, at))| (pair, (same, at - 600)))
+            .collect();
+        fs::write(&known, serde_json::to_string(&old).expect("JSON")).expect("written");
+        let asks = request(&child.first());
+        let text = fs::read_to_string(&asks.evidence).expect("the request");
+        assert!(text.contains(&format!("it failed at {brought}")), "{text}");
+        assert!(!text.contains("job docs"), "{text}");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let fixed = repaired("job build", &head);
+        child.answers(&asks.id, &fixed).expect("taken");
+        let red = fs::read_to_string(child.step_dir().join("red-1.json")).expect("the round");
+        assert!(red.contains(&head), "{red}");
+        child.checked(&head, "job build");
+        agreed(&child.first(), 2);
+    }
+
+    /// The owner's brief has the repair of a check beside CI pushed at once. The review
+    /// that read the head before asks for it, so that it is checked.
+    #[test]
+    fn a_failed_check_beside_ci_accounts_for_its_repair() {
+        let (child, pr) = read_clean();
+        lint_fails(&child.step_dir(), &[("", &child.head())]);
+        let list = child.step_dir().join("demanded.json");
+        fs::rename(list, child.step_dir().join("beside-ci.json")).expect("beside CI");
+        assert_eq!(child.job().code, 0);
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let asks = request(&child.first());
+        let fixed = repaired("job make lint", &head);
+        child.answers(&asks.id, &fixed).expect("taken");
+        child.checked(&head, "job make lint");
+        agreed(&child.first(), 2);
+    }
+
+    /// A check of the step's own alone failed where the target came in. An older failure
+    /// at a commit that the forge no longer has stops nothing.
+    #[test]
+    fn a_failed_check_where_the_target_came_in_is_asked_for() {
+        let (child, pr) = read_clean();
+        let reviewed = child.head();
+        assert_eq!(child.job().code, 0);
+        red(&child, 1, &"9".repeat(40), "docs");
+        agreed(&child.first(), 1);
+        git(
+            &child.own,
+            &["commit", "-q", "--allow-empty", "-m", "The target"],
+        );
+        let brought = child.head();
+        child.served();
+        child.stands(&child.own, &pr);
+        let mut state = child.looped.world.forge.state();
+        for head in [&reviewed, &brought] {
+            state.trees.insert(head.clone(), "one".to_owned());
+        }
+        drop(state);
+        lint_fails(&child.step_dir(), &[("", &brought)]);
+        let asks = request(&child.first());
+        let text = fs::read_to_string(&asks.evidence).expect("the request");
+        assert!(text.contains("## job make lint"), "{text}");
+        assert!(!text.contains("job docs"), "{text}");
+    }
+
+    /// An empty commit for the repair that the description alone has.
+    fn says_so(child: &Child, pr: &str) -> String {
+        let says = "Name the exception";
+        git(&child.own, &["commit", "-q", "--allow-empty", "-m", says]);
+        child.served();
+        child.stands(&child.own, pr);
+        child.head()
+    }
+
+    /// A finding that the description alone repairs stays repaired, through a later round
+    /// and on another machine, until the PR lands. The rest of the text is its owner's.
+    #[test]
+    fn a_description_keeps_the_repair_that_was_checked() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        let (child, pr) = Child::begun();
+        let asks = child.asked();
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+        let head = says_so(&child, &pr);
+        child
+            .answers(&asks.id, &repaired(ITEM, &head))
+            .expect("taken");
+        child.checked(&head, ITEM);
+        agreed(&child.first(), 2);
+        let lost = format!("{pr}: its title or description lost the repair of {ITEM}");
+        let stays = |back: &str| {
+            child.reword(&pr, TEXT);
+            let after = child.first();
+            assert!(has(&after, &format!("blocked {lost}")), "{:?}", after.lines);
+            assert!(after.lines.iter().any(|it| it.contains(back)));
+            child.reword(&pr, &format!("Another title\n\n{NAMED}\n\nMore.\n"));
+            agreed(&child.first(), 2);
+        };
+        stays(NAMED);
+        moves_away(&child);
+        stays(NAMED);
+        // A later round reads nothing without it, and what came with code stays nowhere.
+        red(&child, 1, &head, "build");
+        let asks = request(&child.first());
+        child.reword(&pr, "Keep\n\n- test `a`: `b`: c\n");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let fixed = repaired("job build", &head);
+        let read = folder(&child.step_dir(), 1).join("descriptions.json");
+        let told = fs::read_to_string(&read).expect("what was read");
+        assert!(told.contains(NAMED), "{told}");
+        fs::remove_file(&read).expect("lost");
+        let why = child.answers(&asks.id, &fixed).expect_err("gone");
+        assert!(why.contains("descriptions.json is gone"), "{why}");
+        fs::write(&read, &told).expect("back");
+        let why = child.answers(&asks.id, &fixed).expect_err("lost");
+        assert!(why.contains(&lost), "{why}");
+        child.reword(&pr, &format!("Keep\n\n- test `a`: `b`: c\n{NAMED}\n"));
+        child.checked(&head, "job build");
+        agreed(&child.first(), 3);
+        child.reword(&pr, &format!("Keep\n\n{NAMED}"));
+        agreed(&child.first(), 3);
+        child.reword(&pr, TEXT);
+        assert!(has(&child.first(), &format!("blocked {lost}")));
+        child.reword(&pr, &format!("Keep\n\n{NAMED}"));
+        let read = folder(&child.step_dir(), 2).join("descriptions.json");
+        fs::write(read, "{}").expect("written");
+        assert!(has(&child.first(), &format!("blocked {pr}: `review-2/")));
+    }
+
+    /// Two findings of one reviewer, which both voices hold to be repaired.
+    fn two_found(child: &Child, grade: &str) {
+        let first = FINDING.replace("\nread: src/auth.rs\nfindings: 1", "");
+        let second = FINDING
+            .replace("### 1. The login is dropped", "### 2. The text is wrong")
+            .replace("findings: 1", "findings: 2");
+        let head = child.head();
+        child.says("codex", &format!("heads: {head}\n{first}\n{second}"));
+        child.finds_nothing("sonnet", &head);
+        let repair = REPAIR.replace("moderate", grade);
+        child.both_say(&format!("{repair}\n{}", repair.replace("B001", "B002")));
+        assert_eq!(child.job().code, 0);
+    }
+
+    /// The same push repaired two findings in the description, and the check refuses one of
+    /// them. Its line can go, and the next check is told what went with the other's repair.
+    #[test]
+    fn a_description_of_two_repairs_can_be_changed_for_one() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        const WRONG: &str = "It keeps one login.";
+        const OTHER: &str = "R1-B002";
+        let (child, pr) = Child::begun();
+        two_found(&child, "severe");
+        let asks = request(&child.first());
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n{WRONG}\n"));
+        let head = says_so(&child, &pr);
+        let both = repaired(ITEM, &head) + &repaired(OTHER, &head);
+        child.answers(&asks.id, &both).expect("taken");
+        child.says(
+            "codex",
+            &format!(
+                "heads: {head}\n## {ITEM}. done: it is\n## {OTHER}. not done: it is wrong\nnew: 0"
+            ),
+        );
+        assert_eq!(child.job().code, 0);
+        let asks = request(&child.first());
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+        let head = says_so(&child, &pr);
+        child
+            .answers(&asks.id, &repaired(OTHER, &head))
+            .expect("taken");
+        child.checked(&head, OTHER);
+        let last = child.machine.panel.reads().pop().expect("a check");
+        let stage = PathBuf::from(last.rsplit(' ').next().expect("a stage"));
+        let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+        let gone = format!("lost 1 of the lines that repaired {ITEM} too");
+        assert!(brief.contains(&gone), "{brief}");
+        agreed(&child.first(), 3);
+        child.reword(&pr, TEXT);
+        assert!(has(&child.first(), &format!("blocked {pr}: its title")));
+        // The record is posted on one PR, and doesn't tell another project's text.
+        let apart = Stays::new(Vec::new(), vec![NAMED.to_owned()], false);
+        let record = serde_json::to_string(&apart).expect("JSON");
+        assert!(
+            apart.lines.len() == 1 && !record.contains(NAMED),
+            "{record}"
+        );
+    }
+
+    /// The last repair, which nobody reads, changes its own line alone. What it shares the
+    /// text with stays until the PR lands. A line that looks like a secret stops no post.
+    #[test]
+    fn a_last_repair_of_the_description_leaves_the_others() {
+        const NAMED: &str = "Departs from G-1: see task-background-processing-notes.md.";
+        const OTHER: &str = "R1-B002";
+        for (grade, texts) in [
+            ("severe", &["Not yet.", NAMED, NAMED][..]),
+            ("moderate", &[NAMED, NAMED]),
+        ] {
+            let (child, pr) = Child::begun();
+            two_found(&child, grade);
+            let last = u8::try_from(texts.len()).expect("few rounds");
+            let mut asks = request(&child.first());
+            for (round, text) in (1..).zip(texts) {
+                let wrong = if round == last {
+                    ""
+                } else {
+                    "It keeps one login.\n"
+                };
+                child.reword(&pr, &format!("{TEXT}\n{text}\n{wrong}"));
+                let head = says_so(&child, &pr);
+                let tree = (head.clone(), "one".to_owned());
+                child.looped.world.forge.state().trees.extend([tree]);
+                let other = repaired(OTHER, &head);
+                if round == last {
+                    agreed(&child.answers(&asks.id, &other).expect("taken"), last);
+                    break;
+                }
+                let both = repaired(ITEM, &head) + &other;
+                child.answers(&asks.id, &both).expect("taken");
+                let done = if round + 1 == last {
+                    "done"
+                } else {
+                    "not done"
+                };
+                child.says(
+                    "codex",
+                    &format!("heads: {head}\n## {ITEM}. {done}: it is\n## {OTHER}. not done: it is wrong\nnew: 0"),
+                );
+                let job = child.job();
+                assert_eq!(job.code, 0, "{:?}", job.lines);
+                asks = request(&child.first());
+            }
+            let goes_on = |last: u8| {
+                child.reword(&pr, TEXT);
+                assert!(has(&child.first(), &format!("blocked {pr}: its title")));
+                child.reword(&pr, &format!("{TEXT}\n{NAMED}\nMore.\n"));
+                agreed(&child.first(), last);
+            };
+            goes_on(last);
+            if last == 2 {
+                // A red CI then opens a round, which reads the text as it is by now.
+                red(&child, 1, &child.head(), "build");
+                let asks = request(&child.first());
+                let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+                let fixed = repaired("job build", &head);
+                child.answers(&asks.id, &fixed).expect("taken");
+                child.checked(&head, "job build");
+                goes_on(3);
+            }
+        }
+    }
+
+    /// The review goes to another machine between the repair of the description and its
+    /// check. The text of before is nowhere, and isn't taken to have had the repair.
+    #[test]
+    fn a_description_repaired_before_a_move_keeps_it() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        let (child, pr) = Child::begun();
+        let asks = child.asked();
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+        let head = says_so(&child, &pr);
+        moves_away(&child);
+        assert_eq!(request(&child.first()).id, asks.id);
+        child
+            .answers(&asks.id, &repaired(ITEM, &head))
+            .expect("taken");
+        child.checked(&head, ITEM);
+        agreed(&child.first(), 2);
+        child.reword(&pr, TEXT);
+        assert!(has(&child.first(), &format!("blocked {pr}: its title")));
+    }
+
+    /// A last repair lands on a machine that has the review and nothing else of the step:
+    /// what larch saw fail before it came with it.
+    #[test]
+    fn a_last_repair_goes_on_in_a_clean_directory() {
+        let (child, pr) = read_clean();
+        assert_eq!(child.job().code, 0);
+        for round in 1..=3_u32 {
+            red(&child, round, &child.head(), "build");
+            let asks = request(&child.first());
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            let fixed = repaired("job build", &head);
+            let taken = child.answers(&asks.id, &fixed).expect("taken");
+            if round == 3 {
+                agreed(&taken, 3);
+            } else {
+                child.checked(&head, "job build");
+            }
+        }
+        moves_away(&child);
+        for round in 1..=3 {
+            let red = child.step_dir().join(format!("red-{round}.json"));
+            fs::remove_file(red).expect("the red round");
+        }
+        agreed(&child.first(), 3);
     }
 
     /// Acceptance 4: an agreement holds for the commits that were read. A push that

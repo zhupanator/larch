@@ -32,6 +32,8 @@ use std::{
 pub const DEMANDED: &str = "demanded.json";
 /// That of what is due only before the merge. A step may have none.
 pub const DEMANDED_MERGE: &str = "demanded-merge.json";
+/// That of what CI runs too, which has to pass for nothing.
+const BESIDE_CI: &str = "beside-ci.json";
 const CONFIRMED: &str = "confirmed.json";
 /// How the files begin that have the demands which a reviewer was asked about.
 const ASKED_DEMANDS: &str = "asked-demands-";
@@ -149,14 +151,14 @@ pub fn has_lists(step_dir: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Every check of the owner's lists in `step_dir`, for what counts as a failure of
-/// a demanded one.
+/// Every check of the owner's lists in `step_dir`, for what counts as a failure that a
+/// repair can be of: one beside CI too, which its owner repairs at once.
 ///
 /// # Errors
 /// A list that can't be read.
 pub fn listed(step_dir: &Path) -> Result<Vec<Demand>, String> {
     let mut checks = Vec::new();
-    for name in [DEMANDED, DEMANDED_MERGE] {
+    for name in [DEMANDED, DEMANDED_MERGE, BESIDE_CI] {
         let file = step_dir.join(name);
         if file.exists() {
             checks.extend(list_in(&file)?.checks);

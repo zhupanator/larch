@@ -8,6 +8,19 @@
         "-z",
         "-M50%",
         "12c3c40850afde35c0bf503774a942deaa66839a",
+        "5c161904621c1594e1c48a255491496fe7431479"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tthree\u00001\t0\tunrelated\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "12c3c40850afde35c0bf503774a942deaa66839a",
         "ca85c966256a5dbc251cc5457c8b9755a577531c"
       ],
       "code": 0,
@@ -64,6 +77,19 @@
       ],
       "code": 0,
       "stdout": "1\t0\tchange\u00001\t0\tone\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "4f7af04b57a84e4c705e66033a8c077c9461d6eb",
+        "5c161904621c1594e1c48a255491496fe7431479"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tchange\u00001\t0\tone\u00001\t0\tthree\u00001\t0\ttwo\u00001\t0\tunrelated\u0000"
     },
     {
       "arguments": [
@@ -366,6 +392,22 @@
         "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5"
       }
     },
+    "5c161904621c1594e1c48a255491496fe7431479": {
+      "parents": [
+        "ca85c966256a5dbc251cc5457c8b9755a577531c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "unrelated\n",
+      "files": {
+        "base": "100644 8681f8b8f32615a16703053bc1eaffb3e5e720a5",
+        "change": "100644 8013df82c98d02380a7040b9b52266cc7d9a8650",
+        "one": "100644 43dd47ea691c90a5fa7827892c70241913351963",
+        "three": "100644 1d19714ffbc272ba0da6eb419d66123c20527174",
+        "two": "100644 64c5e5885a4b06010b3a0c20edb7900dd0311025",
+        "unrelated": "100644 c2ac229361735380ff2f90ed7f3a910740addd28"
+      }
+    },
     "c2296662d293db6d1e216b133f7c68ee1fa28f45": {
       "parents": [
         "4f7af04b57a84e4c705e66033a8c077c9461d6eb"
@@ -421,6 +463,7 @@
     "8013df82c98d02380a7040b9b52266cc7d9a8650": "change",
     "8681f8b8f32615a16703053bc1eaffb3e5e720a5": "base",
     "aa1005acb1e9b69476651938d2affc159bb8b6e6": "more",
+    "c2ac229361735380ff2f90ed7f3a910740addd28": "unrelated",
     "c7ad82cb7ae7fd2cde76c1bf23ecf25aa7a8693a": "mine"
   }
 }

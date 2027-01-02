@@ -23,11 +23,13 @@ mod closing_tests {
 
     fn harm(name: &str) -> Harm {
         Harm {
+            unshown: false,
             defect: item(name),
             severity: Severity::Critical,
             findings: vec!["acme/app C1-R1-F1".parse().expect("reference")],
             private: false,
             why: "nobody has repaired it".to_owned(),
+            prs: Vec::new(),
             older: false,
         }
     }

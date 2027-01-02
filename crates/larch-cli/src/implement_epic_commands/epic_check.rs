@@ -788,6 +788,7 @@ impl Known {
             owed: Vec::new(),
             prs: late.to_vec(),
             left: Vec::new(),
+            paths: BTreeMap::new(),
             described: BTreeMap::new(),
             kept: false,
             only_repairs: place.reads_only_repairs(),
@@ -796,12 +797,21 @@ impl Known {
         let landed = landings(run)?;
         let Unit::Repairs { cycle, .. } = subject.place.unit else {
             let mut works = Vec::new();
+            let mut is_whole = true;
             for Late { pr, step } in self.late.iter().filter(|it| late.contains(&it.pr)) {
                 let read = in_git(|| touched(&landed, frozen, step, std::slice::from_ref(pr)));
-                read.map_err(|why| {
+                let read = read.map_err(|why| {
                     format!("nobody can check {pr}, which landed late: {why}. Once the forge shows it, run this again")
                 })?;
+                if late.len() > 1 {
+                    subject.paths.insert(pr.clone(), read);
+                }
+                is_whole &= landed.outermost(pr).is_some_and(Landing::is_whole);
                 works.push((step.as_str(), pr.as_str()));
+            }
+            if !is_whole {
+                // What nobody knows of one can lie in any file.
+                subject.paths.clear();
             }
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
@@ -912,6 +922,12 @@ pub(super) fn left(
         all.extend(named_by(run, landing)?);
     }
     all.extend(rest);
+    for one in &mut all {
+        let own = works
+            .iter()
+            .filter(|(step, _)| one.step.as_deref() == Some(*step));
+        one.prs = own.map(|(_, pr)| (*pr).to_owned()).collect();
+    }
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     // What a review left without a repair is settled.

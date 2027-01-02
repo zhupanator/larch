@@ -63,8 +63,8 @@ impl Figures {
     }
 }
 
-/// Count `repairs`, their `checks` and the judged claims, in the order of the
-/// rounds.
+/// Count `repairs`, the checks as they were answered and as they `stand` after a
+/// dispute, and the judged claims, in the order of the rounds.
 ///
 /// # Errors
 /// A check that [`Record::check`](super::record::Record::check) refuses, and a
@@ -72,7 +72,7 @@ impl Figures {
 /// counts for the role that made it.
 pub fn figures(
     repairs: &[Repairs],
-    checks: &[Checked],
+    (checks, stand): (&[Checked], &[Checked]),
     judged: &[Inventory],
 ) -> Result<Figures, String> {
     let mut figures = Figures::default();
@@ -115,7 +115,7 @@ pub fn figures(
     let mut last: BTreeMap<(&Party, &ItemId), bool> = BTreeMap::new();
     let mut reopened: BTreeSet<(&Party, &ItemId)> = BTreeSet::new();
     let mut rounds: BTreeSet<(&Party, &Place)> = BTreeSet::new();
-    for check in checks {
+    for check in stand {
         let role = role(&check.call);
         rounds.insert((role, &check.call.place));
         for verdict in &check.verdicts {
@@ -126,7 +126,9 @@ pub fn figures(
                 }
             }
         }
-        let of = figures.roles.entry(role.clone()).or_default();
+    }
+    for check in checks {
+        let of = figures.roles.entry(role(&check.call).clone()).or_default();
         for (number, _) in (1..).zip(&check.raised) {
             of.regressions += usize::from(kept.contains(&check.reference(number)?));
         }

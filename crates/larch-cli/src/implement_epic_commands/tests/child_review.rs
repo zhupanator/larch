@@ -1294,7 +1294,7 @@ pub mod child_review_tests {
     }
 
     /// Everything of the review on this machine is gone, as on another one.
-    fn moves_away(child: &Child) {
+    pub fn moves_away(child: &Child) {
         fs::remove_dir_all(child.run.dir.join("reviews")).expect("the reviews");
         fs::remove_dir_all(child.step_dir().join("clones")).expect("the clones");
         for name in fs::read_dir(child.step_dir()).expect("the step") {

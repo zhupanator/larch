@@ -12,8 +12,8 @@ pub mod review_engine_verifying_tests {
     };
     use larch_core::{
         implement_epic::{
-            epic_check::{Owed, Subject},
-            epic_snapshot::{Carried, Handed, map::Map},
+            epic_check::{Confirmed, Owed, Subject},
+            epic_snapshot::{Carried, Handed, TreePath, map::Map},
             going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
             repair_children::{Searched, noted},
@@ -22,9 +22,10 @@ pub mod review_engine_verifying_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::Ran,
-            left::Open,
+            left::{Cause, Open},
             material::{Origin, PrChange},
             record::{take, write},
+            repairs::Due,
             subject::{Commit, ItemId, Place, Revision, Severity},
         },
     };
@@ -109,6 +110,8 @@ pub mod review_engine_verifying_tests {
         map: Map,
         root: PathBuf,
         steps: Vec<Step>,
+        /// The late PRs with the paths that each changed, where there are several.
+        late: BTreeMap<String, BTreeSet<TreePath>>,
     }
 
     impl Cycle {
@@ -130,6 +133,7 @@ pub mod review_engine_verifying_tests {
                 map: map.expect("a map"),
                 root,
                 steps: vec![child],
+                late: BTreeMap::new(),
                 epic,
             }
         }
@@ -149,6 +153,7 @@ pub mod review_engine_verifying_tests {
 
         fn subject(&self, place: Place) -> Subject {
             Subject {
+                paths: BTreeMap::new(),
                 place,
                 revisions: vec![self.revision()],
                 repairs: vec![Repaired {
@@ -174,7 +179,12 @@ pub mod review_engine_verifying_tests {
             Subject {
                 repairs: Vec::new(),
                 owed: Vec::new(),
-                prs: vec!["a/app!13".to_owned()],
+                prs: if self.late.is_empty() {
+                    vec!["a/app!13".to_owned()]
+                } else {
+                    self.late.keys().cloned().collect()
+                },
+                paths: self.late.clone(),
                 ..self.subject(late_place(EPIC, 1))
             }
         }
@@ -448,6 +458,7 @@ pub mod review_engine_verifying_tests {
     fn a_check_that_lands_on_a_private_item_is_private() {
         let mut cycle = Cycle::new();
         cycle.epic.snapshot.gathered.carried = vec![Carried {
+            prs: Vec::new(),
             id: ItemId::new("kept-private.s1.F1").expect("an item"),
             step: Some("s1".to_owned()),
             demands: None,
@@ -507,6 +518,99 @@ pub mod review_engine_verifying_tests {
         });
         let harms: Vec<&str> = done.harms.iter().map(|it| it.defect.as_str()).collect();
         assert_eq!(harms, ["C1-R1-B001"]);
+    }
+
+    /// A new defect is of the one late PR that changed the file where it lies, and of
+    /// nobody's where none or several did.
+    #[test]
+    fn a_late_defect_is_of_the_change_that_brought_it() {
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        };
+        let [app, lib] = ["a/app!13", "a/lib!14"].map(str::to_owned);
+        let (own, other) = ("a~app@main/src/a.rs", "a~app@main/src/a.rs.md");
+        for (of_app, of_lib, expected) in [
+            (own, other, vec![app.clone()]),
+            (other, own, vec![lib.clone()]),
+            (own, own, Vec::new()),
+            (other, other, Vec::new()),
+        ] {
+            let path = |it: &str| [TreePath::new(it).expect("a path")].into();
+            let mut cycle = Cycle::new();
+            cycle.late = [(app.clone(), path(of_app)), (lib.clone(), path(of_lib))].into();
+            let harms = cycle.late_to_the_end(&says).harms;
+            assert_eq!(harms[0].prs, expected);
+        }
+        // A defect of both is of neither, whichever it names first. So is one in a file
+        // whose name could be that of two.
+        let both = ["a~app@main/src/a.rs", "a~lib@main/src/b.rs"];
+        let [long, short] = ["a~app@main/docs/In, Out.md", "a~app@main/docs/In"];
+        let [apart, single] = ["a~app@main/src/z.rs", "a~app@main/src/y.rs"];
+        for (places, changed, expected) in [
+            (format!("{}:1, `{}:2-3`", both[0], both[1]), both, &[][..]),
+            (format!("{}:1, `{}:2-3`", both[1], both[0]), both, &[]),
+            (format!("{}:12,{}:34", both[0], both[1]), both, &[]),
+            (format!("{}:34,{}:12", both[1], both[0]), both, &[]),
+            (format!("{long}:12"), [long, short], &[]),
+            (
+                format!("{long}:12"),
+                [long, apart],
+                std::slice::from_ref(&app),
+            ),
+            (
+                format!("{short}:12"),
+                [long, short],
+                std::slice::from_ref(&lib),
+            ),
+            (format!("`{long}`:12"), [long, short], &[]),
+            (
+                format!("`{long}`:12"),
+                [long, apart],
+                std::slice::from_ref(&app),
+            ),
+            (format!("b{long}:12"), [long, apart], &[]),
+            (
+                format!("{apart}:1,  `{long}:12`"),
+                [long, single],
+                std::slice::from_ref(&app),
+            ),
+            (format!("{short}.md:12"), [short, apart], &[]),
+            (format!("`{short}:80`:12"), [short, apart], &[]),
+            (format!("{short}:80:12"), [short, apart], &[]),
+            (
+                format!("{short}:2-3, {long}:1"),
+                [short, apart],
+                std::slice::from_ref(&app),
+            ),
+            (format!("{apart}:1, {long}:12"), [long, short], &[]),
+        ] {
+            let found = Confirmed {
+                defect: ItemId::new("late-1-R1-B001").expect("item"),
+                known: false,
+                private: false,
+                title: "it is lost".to_owned(),
+                due: Due {
+                    cause: Cause::Item(ItemId::new("late-1-R1-B001").expect("item")),
+                    severity: Severity::Blocking,
+                    failure: "it is lost".to_owned(),
+                    required: "it is there".to_owned(),
+                    cases: Vec::new(),
+                    proof: "read it".to_owned(),
+                    evidence: Vec::new(),
+                },
+                older: false,
+                at: vec![places],
+            };
+            let path = |it: &str| [TreePath::new(it).expect("a path")].into();
+            let mut cycle = Cycle::new();
+            cycle.late = [
+                (app.clone(), path(changed[0])),
+                (lib.clone(), path(changed[1])),
+            ]
+            .into();
+            assert_eq!(cycle.late().late_harm(found).prs, expected);
+        }
     }
 
     /// Both checks raise the same, and either can end while the other is stopped.

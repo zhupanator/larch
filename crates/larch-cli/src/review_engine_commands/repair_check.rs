@@ -37,8 +37,9 @@ pub struct Asked<'a> {
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,
-    /// That of what their author disputes of the first check.
-    pub dispute: Option<&'a RecordRef>,
+    /// That of what their author disputes of a check, and the part of the work that the
+    /// check was. Another machine knows that of the records alone.
+    pub dispute: Option<(&'a RecordRef, u32)>,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// As in [`Work::ledger`].
@@ -72,14 +73,18 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
     let revisions = revisions(asked.material.changes);
     let json = |error: serde_json::Error| error.to_string();
     let before = serde_json::to_string(asked.material.before).map_err(json)?;
+    let disputed = asked.dispute.map(|(it, _)| it.clone());
     let now = Bound {
         repairs: asked.repairs.clone(),
         revisions: revisions.clone(),
         known: Digest::of(&before),
-        dispute: asked.dispute.cloned(),
+        dispute: disputed.clone(),
     };
     let bound = serde_json::to_string_pretty(&now).map_err(json)?;
     let mut call = asked.call.clone();
+    if let Some((_, part)) = asked.dispute {
+        call.part = part + 1;
+    }
     // The same repairs beside another list of claims, or after what their author disputes,
     // are a new part of the work.
     while let Some(was) = text(&asked.dir.join(begun(&call)))? {
@@ -111,7 +116,7 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
                 let repairs = (asked.material.repairs, asked.repairs);
                 let own = own(asked.demands, &reply.answer);
                 let checked = read_answer(&reply.of.call, repairs, &revisions, &own)?;
-                let dispute = asked.dispute.cloned();
+                let dispute = disputed.clone();
                 Ok(Checked { dispute, ..checked })
             },
             lost: asked.lost,
@@ -122,7 +127,7 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
                 let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {
                     return Ok(None);
                 };
-                let is_same = checked.dispute.as_ref() == asked.dispute
+                let is_same = checked.dispute == disputed
                     && (&checked.repairs, &checked.revisions) == (asked.repairs, &revisions);
                 if is_same {
                     Ok(Some(checked))

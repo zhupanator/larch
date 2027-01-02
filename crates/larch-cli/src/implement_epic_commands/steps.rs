@@ -982,11 +982,15 @@ pub(super) fn at_current_heads(
     if !matches!(step.state, StepState::Doing | StepState::Review) {
         return Ok(step);
     }
-    if step.mr.is_empty() {
+    let is_listed = !step.mr.is_empty();
+    if !is_listed {
         step.mr = super::round_inputs::last_read(dir, &step.name)?;
     }
-    let unready =
-        step.state == StepState::Doing && step.head.is_empty() && round_under_way(&names).is_none();
+    let unready = is_listed
+        && step.state == StepState::Doing
+        && step.head.is_empty()
+        && round_under_way(&names).is_none()
+        && super::round_inputs::reviewed(dir)?.is_empty();
     if step.mr.is_empty() || unready {
         return Ok(step);
     }
@@ -1037,7 +1041,7 @@ fn repair_line(step: &Step, now: &Step, fix: u32) -> String {
 }
 
 /// What an owner with no PR to name is told, after `with `.
-const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
+pub(super) const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
 
 /// The start line of the owner of `step`, which [`at_current_heads`] gives as
 /// `now`.
@@ -2525,6 +2529,9 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
         .unwrap_or(1)
 }
 
+/// What a skill step's agent writes just before its skill starts.
+pub(super) const CALLED: &str = "called";
+
 /// Whether the step's directory shows that a skill agent of the step was
 /// given its Agent call (#9208): `called`, which the skill-step brief has
 /// every agent write first, before it runs or resumes its skill; a
@@ -2536,7 +2543,7 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
 /// never had its skill started and may go back to `todo`.
 fn skill_agent_called(dir: &Path) -> bool {
     [
-        "called",
+        CALLED,
         "handback.md",
         "skill-run",
         "targets",

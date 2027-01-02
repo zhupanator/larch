@@ -246,6 +246,39 @@ fn clones_among(roots: Vec<PathBuf>, step: &str) -> (Vec<PathBuf>, Vec<String>) 
     (clones, unread)
 }
 
+/// A clone that an owner of a step worked in.
+pub(super) struct OwnersClone {
+    pub path: PathBuf,
+    /// It was put aside, since its agent fell silent.
+    pub is_left: bool,
+}
+
+/// The clones that `clone` made for the owners of `step`, in this run and in every other
+/// session's run of the epic, and the places that can't be read. A reviewer's has
+/// another name.
+pub(super) fn clones_of_owners(run: &Run, step: &str) -> (Vec<OwnersClone>, Vec<String>) {
+    let (mut clones, mut unread) = (Vec::new(), Vec::new());
+    let is_owners = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let number = name
+            .strip_prefix(step)
+            .and_then(|rest| rest.strip_prefix('-'));
+        number.is_some_and(|it| it.chars().all(|one| one.is_ascii_digit() || one == '-'))
+            && !path.is_symlink()
+    };
+    for root in scratch_roots(run) {
+        for (folder, is_left) in [(CLONES, false), (CLONES_LEFT, true)] {
+            match clones_in(&root, step, folder) {
+                Ok(found) => clones.extend(
+                    (found.into_iter().filter(is_owners)).map(|path| OwnersClone { path, is_left }),
+                ),
+                Err(kept) => unread.push(kept.trim_start_matches("kept ").to_owned()),
+            }
+        }
+    }
+    (clones, unread)
+}
+
 /// The clones of `step` in every run of the epic, also of one whose pin is another's or
 /// damaged: to move a clone aside deletes nothing.
 ///

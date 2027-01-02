@@ -635,6 +635,9 @@ pub(super) fn save_state(run: &Run, state: &DurableState) -> Result<(), String> 
     Ok(())
 }
 
+/// What the line of a checkpoint begins with that names a child without a step.
+pub(super) const NOSTEP: &str = "nostep";
+
 /// A protocol-2 run's copy of the state block's migration line (#9141).
 pub(super) const MIGRATED_FILE: &str = "migrated";
 
@@ -2087,7 +2090,7 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
     lines.extend(
         plan.nostep
             .iter()
-            .map(|(issue, status)| format!("nostep {issue} {status}")),
+            .map(|(issue, status)| format!("{NOSTEP} {issue} {status}")),
     );
     lines.push(plan.children.line());
     Ok(lines)

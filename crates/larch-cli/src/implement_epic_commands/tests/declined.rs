@@ -6,8 +6,12 @@ mod declined_tests {
         session_command::session_command_tests::{Host, KINDS, agreed, red, verb},
     };
     use crate::implement_epic_commands::{
-        binding::Pace, declined::of_owner, looping::record_answer, open_costs,
-        session_requests::requests_of, waitlist::add_row,
+        binding::Pace,
+        declined::{named_and_why, of_owner},
+        looping::record_answer,
+        open_costs,
+        session_requests::requests_of,
+        waitlist::add_row,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -479,12 +483,118 @@ mod declined_tests {
         }
     }
 
+    /// The session of `host` ended after the owner of `a` was declined `call`, and the next
+    /// one asks it again. Gives the name of that request.
+    fn asked_again(call: &str) -> (Host, String) {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        escalates_call(&host, "a", call);
+        assert_eq!(host.next(), TOLD);
+        assert_eq!(host.after(&DONE), "wait -");
+        works_to_its_end(&host, "b");
+        next_session(&mut host, 2);
+        host.read_on();
+        let next = host.next();
+        let name = next.split_once(' ').expect("an action").1.to_owned();
+        (host, name)
+    }
+
+    fn is_given_up(host: &Host) -> bool {
+        let rows = host.run.waiting().expect("rows");
+        rows.iter().any(|row| row.kind == WaitingKind::Decision)
+    }
+
+    /// B217: only the same call, declined again, gives its step up.
+    #[test]
+    fn another_call_of_the_same_tool_is_asked_about_anew() {
+        let call = "git push origin HEAD:one";
+        for (said, counts) in [("git push origin HEAD:two", false), (call, true)] {
+            let (host, name) = asked_again(call);
+            host.started(&name, "id-a", "a own");
+            escalates_call(&host, "a", said);
+            host.next();
+            assert_eq!(is_given_up(&host), counts, "{call}, then {said}");
+            let rows = host.run.waiting().expect("rows");
+            assert!(rows[0].why.contains("`git`"), "{rows:?}");
+            assert!(!public(&host).contains(said));
+        }
+    }
+
+    /// B217: no part of a call is lost, and its reason is none of it.
+    #[test]
+    fn a_declined_call_is_read_whole() {
+        for (said, call) in [
+            ("git tag v1", "git tag v1"),
+            ("git push origin HEAD:two", "git push origin HEAD:two"),
+            ("`git add \"a  b\"`", "git add \"a  b\""),
+            ("`curl -H \"A: x\" u`", "curl -H \"A: x\" u"),
+            ("`git log -S '`x`: one'`", "git log -S '`x`: one'"),
+            ("`Grep pattern=foo`", "Grep pattern=foo"),
+            ("`Grep pattern=foo``", "Grep pattern=foo`"),
+            ("`Grep pattern=`foo`", "Grep pattern=`foo"),
+        ] {
+            let said = format!("{said}: {WHY}");
+            assert_eq!(named_and_why(&said), (call, WHY));
+        }
+        assert_eq!(named_and_why("`git tag v1`"), ("git tag v1", "-"));
+    }
+
+    /// B217: a hand-back without it shows that the call went through meanwhile.
+    #[test]
+    fn a_call_that_went_through_is_asked_about_anew() {
+        // Recorded outside the pass, or by one that broke off then, it counts the same.
+        for is_recorded in [false, true] {
+            let (host, name) = asked_again("git push origin x");
+            host.started(&name, "id-a", "a own");
+            host.hand_back("a", "more", "implement the rest", None);
+            if is_recorded {
+                host.record("a");
+            }
+            host.agent("id-a", "a own", Says::Ended);
+            let next = host.next();
+            let name = next.split_once(' ').expect("an action").1.to_owned();
+            assert!(name.starts_with("a."), "{next}");
+            host.started(&name, "id-a", "a own");
+            escalates_call(&host, "a", "git push origin x");
+            host.next();
+            assert!(!is_given_up(&host), "{is_recorded}");
+        }
+    }
+
+    /// B217: a hand-back that can't be read any more shows nothing of the calls.
+    #[test]
+    fn a_damaged_hand_back_settles_no_declined_call() {
+        let (host, name) = asked_again("git push origin x");
+        host.started(&name, "id-a", "a own");
+        escalates_call(&host, "a", "git push origin x");
+        host.record("a");
+        let kept = host.looped.dir().join("declined.tsv");
+        let before = fs::read_to_string(&kept).expect("records");
+        assert!(
+            before.contains("\tback\t") || before.contains("back\t"),
+            "{before}"
+        );
+        fs::write(host.step_dir("a").join("handback.md"), "damaged").expect("hand-back");
+        host.next();
+        let after = fs::read_to_string(&kept).expect("records");
+        assert!(
+            before.lines().all(|line| after.contains(line)),
+            "{before}{after}"
+        );
+    }
+
     /// The owner of `step` hands back that its push was declined.
     fn escalates(host: &Host, step: &str) {
+        escalates_call(host, step, "git-push origin x");
+    }
+
+    fn escalates_call(host: &Host, step: &str, call: &str) {
         host.hand_back(step, "escalate", "-", None);
         let file = host.step_dir(step).join("handback.md");
         let text = fs::read_to_string(&file).expect("hand-back");
-        let line = format!("escalate: declined git-push origin x: {WHY}");
+        let line = format!("escalate: declined {call}: {WHY}");
         let text = text.replace("end: handback", &format!("{line}\nend: handback"));
         fs::write(&file, text).expect("hand-back");
         host.after_given(step, &file);

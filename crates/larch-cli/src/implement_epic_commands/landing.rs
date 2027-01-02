@@ -1321,7 +1321,7 @@ impl Lander<'_> {
             }
             Err(stop) if matches!(stop.kind, CiStopKind::Unstarted | CiStopKind::Unread) => {
                 if stop.kind == CiStopKind::Unstarted {
-                    self.red.push(format!("unstarted {pr} {}", stop.shown));
+                    self.red.push(format!("{UNSTARTED}{pr} {}", stop.shown));
                 }
                 return Ok(Some(Next::Done(Some(Landing::Blocked(stop.why)))));
             }
@@ -3450,10 +3450,17 @@ pub(super) fn unstarted(output: &str) -> Option<String> {
         Landing::parse(last_line(output)),
         Some(Landing::Blocked(why)) if why.starts_with(CI_UNSTARTED)
     );
-    let shown = output.lines().find(|line| line.starts_with("unstarted "));
-    shown
+    unstarted_line(output)
         .filter(|_| missing)
         .map(|shown| hex_lower(&Sha256::digest(shown)))
+}
+
+/// What the line of a landing begins with that says what CI waited for in vain.
+const UNSTARTED: &str = "unstarted ";
+
+/// The line that names the PR, its head, its target and the evidence.
+fn unstarted_line(output: &str) -> Option<&str> {
+    output.lines().find(|line| line.starts_with(UNSTARTED))
 }
 
 /// What the operator is asked about CI that never started for `why`, once an
@@ -3617,6 +3624,11 @@ pub async fn record_landing_checked(
     {
         let own = table.get(name).ok_or("no such step")?;
         reviewing::owe_block(run, own, head, why)?;
+    }
+    if let Some(digest) = unstarted.as_deref().filter(|_| op.is_some())
+        && protocol::keeps_owner(protocol)
+    {
+        owe_unstarted(run, name, output, digest)?;
     }
     let question = match &landing {
         Landing::Blocked(why) if unstarted.is_some() && effects.asked => {
@@ -3785,6 +3797,28 @@ fn owe_repair(
     let due = Due {
         head,
         ..Due::new(cause, vec![findings.display().to_string()])
+    };
+    one_owner::owe(&dir, &due)
+}
+
+/// The step's owner owes what brings the CI that the landing of `output` waited for in
+/// vain. Its evidence, of `digest`, is the PR's own text, so a file has it.
+fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<(), String> {
+    let shown = unstarted_line(output).unwrap_or_default();
+    let ended = last_line(output);
+    let dir = run.step_dir(name)?;
+    let file = dir.join(format!("ci-unstarted-{}.md", &digest[..12]));
+    let text = format!(
+        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. Else hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
+    );
+    super::write_atomic(&file, &text)?;
+    let head = shown
+        .split(' ')
+        .nth(2)
+        .filter(|head| timeline::is_full_sha(head));
+    let due = Due {
+        head: head.map(str::to_owned),
+        ..Due::new(Cause::Repair, vec![file.display().to_string()])
     };
     one_owner::owe(&dir, &due)
 }

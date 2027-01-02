@@ -794,7 +794,7 @@ mod broken_session_tests {
         fs::remove_file(second.path(CARRIED_PARTIAL_FILE)).expect("no mark");
         fs::create_dir(second.path(CARRIED_PARTIAL_FILE)).expect("in the way");
         let ended = recover(&RecoverArgs {
-            run: second.dir.clone(),
+            run: second.dir,
             confirmed: None,
         });
         let why = ended.map(|it| it.lines).expect_err("no mark, no carry");

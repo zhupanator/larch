@@ -635,6 +635,13 @@ pub mod review_engine_verifying_tests {
                 &[app.clone()],
             ),
             (format!("{short}.md:12"), [short, other], &[]),
+            (format!("`{short}:80`:12"), [short, other], &[]),
+            (format!("{short}:80:12"), [short, other], &[]),
+            (
+                format!("{short}:2-3, {long}:1"),
+                [short, other],
+                &[app.clone()],
+            ),
             (format!("{other}:1, {long}:12"), [long, short], &[]),
         ] {
             let found = Confirmed {

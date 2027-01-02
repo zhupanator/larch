@@ -295,12 +295,15 @@ fn is_place(at: &str, path: &str) -> bool {
         let before = before.trim_end();
         before.is_empty() || before.ends_with([',', '`'])
     };
+    let is_end =
+        |rest: &str| rest.trim().is_empty() || rest.starts_with(", ") || rest.starts_with('`');
     let ends = |rest: &str| {
-        let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
-        rest.trim().is_empty()
-            || rest.starts_with(", ")
-            || rest.starts_with('`')
-            || rest.strip_prefix(':').is_some_and(is_line)
+        // A file's name can end like a line too, and is quoted then: `a:80`:12.
+        let is_line = |it: &str| {
+            let behind = it.trim_start_matches(|it: char| it.is_ascii_digit() || it == '-');
+            behind.len() < it.len() && is_end(behind) && !behind.starts_with("`:")
+        };
+        is_end(rest) || rest.strip_prefix(':').is_some_and(is_line)
     };
     let mut found = at.match_indices(path);
     found.any(|(from, _)| begins(&at[..from]) && ends(&at[from + path.len()..]))

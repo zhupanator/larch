@@ -15,11 +15,12 @@ use crate::{
             of_epic::{Sent, is_waiting},
         },
         named_step, read_optional_file,
-        recovering::earlier_dirs,
+        recovering::{answered_question, earlier_dirs},
         relocating,
         repair_children::has_private,
         review_first::{child_inputs, child_panel},
         round_files::write_durable,
+        waitlist::ask_once,
     },
     review_engine_commands::{
         child_rounds::{Child, folder},
@@ -29,7 +30,9 @@ use crate::{
 };
 use larch_core::{
     implement_epic::{
+        deciding,
         forge::{FailureKind, RunForge},
+        operator_answers::{DELETED_PR, says_deleted},
         relocation::rename_project,
         remainder_record::{self, Named},
         sorting::record::is_private,
@@ -128,23 +131,12 @@ fn is_lost(run: &Run, step: &str) -> Result<bool, String> {
     })
 }
 
-/// Bring the review of `step` back from its PR where it [`is_missing`]. Of the PRs `gone`
-/// the operator says that they were deleted.
+/// Bring the review of `step` back from its PR where it [`is_missing`].
 ///
 /// # Errors
-/// The forge can't be read, or a file can't be read or written: it is missing still. And one
-/// of `gone` that isn't the step's.
-pub async fn seek(
-    forge: &dyn RunForge,
-    run: &Run,
-    step: &str,
-    gone: &[String],
-) -> Result<(), String> {
-    let of_step = run.table()?;
-    let of_step = &named_step(&of_step, step)?.mr;
-    if let Some(other) = gone.iter().find(|it| !of_step.contains(it)) {
-        return Err(format!("{other} is no PR of {step}"));
-    }
+/// The forge can't be read, or a file can't be read or written: it is missing still. So it
+/// is while the operator hasn't said that a PR which isn't there was deleted.
+pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), String> {
     if !is_missing(run, step)? {
         return Ok(());
     }
@@ -152,7 +144,7 @@ pub async fn seek(
     let row = named_step(&table, step)?;
     let has_ended = remainder_record::of(row).is_some();
     let dir = run.step_dir(step)?.join(BROUGHT);
-    let (mut why, mut unread, mut deleted) = ("", None, false);
+    let (mut why, mut unread, mut gone) = ("", None, Vec::new());
     for pr in &row.mr {
         match child_panel::brought_into(&dir, forge, (run, step), pr).await {
             Ok(Ok(_)) if !is_lost(run, step)? => return Ok(()),
@@ -161,33 +153,49 @@ pub async fn seek(
             Err(error) => {
                 let now = forge.read_change(pr).await;
                 let is_there = now.map_or_else(|it| it.kind != FailureKind::NotFound, |_| true);
-                unread = match (is_there, has_ended) {
-                    // A review that didn't end owes no filing, so a PR that is gone holds
-                    // nothing.
-                    (false, false) => continue,
-                    (false, true) if gone.contains(pr) => {
-                        deleted = true;
-                        continue;
-                    }
-                    (false, true) => Some(format!(
-                        "{pr}: {error}. Ask the operator whether it was deleted. Only if it was, add `--gone {pr}` to `file-older --step {step}`: the epic then ends without the older defects that its review found"
-                    )),
-                    (true, _) => Some(format!("{pr}: {error}")),
-                };
+                if is_there {
+                    unread = Some(format!("{pr}: {error}"));
+                } else if has_ended {
+                    gone.push(pr);
+                }
+                // A review that didn't end owes no filing, so a PR that is gone holds nothing.
             }
         }
     }
-    // It may be there. Nobody can tell a deleted PR from one that this account can't read.
     if let Some(error) = unread {
         return Err(error);
     }
-    if why.is_empty() && deleted {
+    // No account can tell a deleted PR from one that it can't read.
+    let mut open = Vec::new();
+    for pr in &gone {
+        open.extend(unsaid(run, step, pr)?);
+    }
+    if !open.is_empty() {
+        return Err(open.join("; "));
+    }
+    if why.is_empty() && !gone.is_empty() {
         why = DELETED;
     }
     if why.is_empty() && has_ended {
         why = "it is whole neither here nor on its PR";
     }
     write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)
+}
+
+/// What is still to be said of `pr` of `step`, which the forge doesn't have: nothing once the
+/// operator answered that it was deleted. They are asked once.
+fn unsaid(run: &Run, step: &str, pr: &str) -> Result<Option<String>, String> {
+    let question = format!(
+        "Was {pr} deleted? The forge doesn't show it, and no run has the review of the finished step {step}. \"{DELETED_PR}\" gives up the older defects that this review sent to be filed, and lets the epic end. With any other answer it waits."
+    );
+    let asked = ask_once(run, &[], &deciding::at_wall("access", &question)?)?;
+    let answer = answered_question(run, &asked);
+    if answer.is_ok_and(|(.., answer)| says_deleted(&answer)) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{pr} isn't there: {asked} asks the operator whether it was deleted. Make this call again once they answered, and settle {asked} after it"
+    )))
 }
 
 /// What the review of `step` sends to be filed, by the newest run of the loop that has

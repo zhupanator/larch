@@ -813,10 +813,16 @@ impl Round<'_> {
         let root = self.root();
         let books = Books::of(self)?;
         let (_, _, launch) = hands.calls;
+        let dir = folder(&self.dir, round);
         let ended = self.with_ground(child, inputs, claims, |material, lines| {
+            if hands.works && settling::is_read_anew(&dir, &claims.place, material)? {
+                self.tell_log(&format!(
+                    "review {round}: the epic or an issue says something else than when the settling began, and the texts of then are lost: its voices are told"
+                ));
+            }
             settling::settle(
                 &settling::Asked {
-                    dir: &folder(&self.dir, round),
+                    dir: &dir,
                     keeper: &self.keeper(&root),
                     inventory: &undecided,
                     earlier: &[],

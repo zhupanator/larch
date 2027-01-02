@@ -13,10 +13,12 @@ pub mod child_review_tests {
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
         advancing::beside::asks as asks_of,
+        binding::Pace,
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
         finding::judged::of_epic,
+        looping::record_answer,
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
@@ -37,6 +39,7 @@ pub mod child_review_tests {
         implement_epic::{
             blocks::DurableState,
             ci::{Check, CheckState, Conclusion},
+            deciding,
             epic_snapshot::is_kept_private,
             forge::{ChangeState, FailureKind, ForgeKind, RunForge},
             grand_review::Reference,
@@ -2814,21 +2817,28 @@ pub mod child_review_tests {
     fn a_deleted_pr_holds_the_end_only_until_the_operator_says_so() {
         let (mut child, pr) = done_and_unfiled(ForgeKind::GitHub);
         fs::remove_dir_all(child.step_dir()).expect("the folder");
-        let run = child.run.dir.display().to_string();
-        let says = ["file-older", "--run", &run, "--step", "s1", "--gone", &pr];
-        let forge = &child.looped.world.forge;
-        // It is there, and can't be read now.
-        forge.state().failing.insert("comments".to_owned());
-        verb(&says).expect_err("it is there");
-        forge.state().failing.clear();
-        let there = forge.state().changes.remove(&pr);
-        assert!(there.is_some());
-        let told = file_older(&child, &[]);
-        assert!(told[0].contains(&format!("add `--gone {pr}`")), "{told:?}");
+        let answer = |question: &str, words: &str| {
+            let pace = Pace::fake(0);
+            record_answer(&child.looped.dir(), question, words, None, &pace).expect("recorded");
+        };
+        let waits = || child.run.waiting().expect("the questions");
+        child.looped.world.forge.state().changes.remove(&pr);
+        for _ in 0..2 {
+            let told = file_older(&child, &[]);
+            assert!(told[0].contains(" asks the operator"), "{told:?}");
+            assert_eq!(unfiled(&child), LOST_REVIEW);
+            assert!(waits().len() == 1 && waits()[0].why.contains(&pr));
+            assert!(deciding::is_at_wall(&waits()[0].why), "nobody else decides");
+        }
+        let question = waits()[0].reference.clone();
+        answer(&question, "I don't know");
+        file_older(&child, &[]);
         assert_eq!(unfiled(&child), LOST_REVIEW);
-        let other = [&says[..6], &["a/app#77"]].concat();
-        verb(&other).expect_err("no PR of the step");
-        verb(&says).expect("given up");
+        let run = child.run.dir.display().to_string();
+        verb(&["waiting-settle", "--run", &run, "--reference", &question]).expect("settled");
+        file_older(&child, &[]);
+        answer(&waits()[0].reference, "Deleted.");
+        assert_eq!(file_older(&child, &["--step", "s1"]), [""; 0]);
         for _ in 0..2 {
             assert_eq!(unfiled(&child), [""; 0]);
             assert_eq!(older_waiting(&child.step_dir()), Ok(Vec::new()));

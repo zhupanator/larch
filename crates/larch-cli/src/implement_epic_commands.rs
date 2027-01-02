@@ -892,10 +892,6 @@ pub struct OlderArgs {
     /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
     #[arg(long, requires = "step")]
     looked: Option<PathBuf>,
-    /// A pull request of the step of which the operator says that it was deleted. What its
-    /// review sent to be filed is given up, and the epic's summary says so.
-    #[arg(long, requires = "step")]
-    gone: Vec<String>,
 }
 
 #[derive(Args)]

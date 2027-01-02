@@ -353,7 +353,8 @@ pub struct ChangeText {
 }
 
 /// A comment as read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Comment {
     pub id: String,
     pub author: String,
@@ -985,6 +986,8 @@ pub type MaySend<'a> = dyn Fn() -> Result<(), String> + Send + Sync + 'a;
 #[derive(Clone, Copy)]
 pub struct LiftRequest<'a> {
     pub change: &'a str,
+    /// The PRs of the landing's step, this one too.
+    pub own: &'a [String],
     pub head: &'a str,
     pub authorization: &'a Authorization,
     pub still_authorized: &'a StillAuthorized<'a>,
@@ -1071,6 +1074,7 @@ pub enum SquashPolicy {
 
 /// A repository's merge settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Each is an answer of the forge of its own.
 pub struct RepoSettings {
     pub default_branch: String,
     /// The methods the repository allows. On GitLab the project's merge
@@ -1086,6 +1090,17 @@ pub struct RepoSettings {
     /// The forge says that anyone can read its issues and PRs. GitLab can
     /// keep a single issue to the members: [`Issue::members_only`].
     pub public_items: bool,
+    /// The forge says that whoever can read its PRs can read its issues. GitLab can keep
+    /// the issues of a project to its members.
+    pub open_issues: bool,
+}
+
+/// The run of a merge queue that failed: its page and its failed checks, none where the
+/// forge lists none.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QueueRed {
+    pub url: String,
+    pub checks: Vec<Check>,
 }
 
 /// The default branch's own CI of a commit (protocol 2's `post-merge`,
@@ -1097,6 +1112,8 @@ pub struct DefaultCi {
     pub pipeline: String,
     /// The pipeline's own status, such as `failed` (GitLab); empty on GitHub.
     pub status: String,
+    /// The pipeline itself as a check (GitLab), for what its jobs don't show.
+    pub own: Option<Check>,
     /// When the pipeline ended (GitLab), in seconds since 1970.
     pub ended: Option<i64>,
     /// The pipeline's page (GitLab); empty on GitHub.
@@ -1701,6 +1718,9 @@ pub trait RunForge: Send + Sync {
     /// Whether the change is in the merge queue (GitHub) or set to
     /// auto-merge (GitLab).
     fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
+    /// What failed where the merge queue took the change out for its checks (GitHub), and
+    /// nothing put it in again. `None` for every other way out of a queue.
+    fn queue_red<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<QueueRed>>;
     /// The pause between two tries of one read.
     fn read_pause(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
@@ -2060,6 +2080,10 @@ macro_rules! impl_run_forge {
 
             fn queued<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
                 Box::pin(self.queued(change))
+            }
+
+            fn queue_red<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::QueueRed>> {
+                Box::pin(self.queue_red(change))
             }
 
             fn read_pause(&self) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()> + Send + '_>> {

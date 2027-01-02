@@ -20,7 +20,9 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         checkpoint::start_run,
         dispatch, epic_driver,
         locks::set_test_locks,
-        outcomes, progress,
+        outcomes,
+        owed_checks::keep_red,
+        progress,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{dir_of, operation_of, reported, requests_of, save},
@@ -909,6 +911,69 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
+    /// B313: one whose skill had begun is followed by a finish agent, and never closed over
+    /// what is still under way, also in the next session.
+    #[test]
+    fn a_skill_that_had_begun_gets_a_finish_agent() {
+        for (kind, is_over) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let mut host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            host.started("k.1", "id-k", "k skill");
+            fs::write(host.step_dir("k").join("called"), "k skill\n").expect("called");
+            if is_over {
+                host.broken_off_quietly(2);
+                host.read_on();
+            }
+            host.agent("id-k", "k skill", Says::Ended);
+            assert_eq!(host.next(), "start k.2", "{is_over}");
+            let table = host.run.table().expect("table");
+            assert_eq!(table.get("k").expect("k").state, StepState::Doing);
+        }
+    }
+
+    /// B313: where nobody can tell whether a skill had begun, its step alone is held, and the
+    /// session isn't asked to close it.
+    #[test]
+    fn a_skill_whose_records_are_damaged_holds_its_own_step_alone() {
+        let host = Host::new(ForgeKind::GitHub, &[("a", "")]);
+        let mut skill = Step::new("k", StepKind::Skill, None);
+        skill.note = "/refresh".to_owned();
+        let mut table = host.run.table().expect("table");
+        table.steps.push(skill);
+        host.run.save_table(&table).expect("table");
+        let host = host.begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start k.1");
+        host.started("k.1", "id-k", "k skill");
+        fs::write(host.step_dir("k").join("called"), "k skill\n").expect("called");
+        // No agent of it is at work any more.
+        let list = host.run.dir.join("running");
+        let running = fs::read_to_string(&list).expect("the list");
+        let others: Vec<&str> = running.lines().filter(|it| *it != "k").collect();
+        assert_ne!(others.len(), running.lines().count(), "{running}");
+        fs::write(&list, others.join("\n") + "\n").expect("the list");
+        host.agent("id-k", "k skill", Says::Ended);
+        fs::write(host.step_dir("k").join("request-1.json"), "{").expect("damaged");
+        host.hand_back("a", "more", "implement the rest", None);
+        host.agent("id-a", "a own", Says::Ended);
+        let next = verb(&["next", "--run", &host.dir()]).expect("next").lines;
+        assert!(next.contains(&"close k".to_owned()), "{next:?}");
+        let lines = host.call(&[]);
+        println!("{}", lines.join("\n"));
+        assert!(lines[0].ends_with(" a.2"), "{lines:?}");
+        host.agent("id-a", "a own", Says::Working);
+        let lines = host.call(&["--started", "a.2", "--agent", "id-a"]);
+        assert_eq!(lines[0], "action judge k", "{lines:?}");
+        assert!(lines[1].contains("request-1.json"), "{lines:?}");
+    }
+
     /// The host that can start no agent ends the session, and nothing loops.
     #[test]
     fn a_step_whose_starts_fail_twice_gets_no_third() {
@@ -1234,6 +1299,24 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 held.is_some_and(|it| it.ends_with("its steps differ")),
                 "{next:?}"
             );
+        }
+    }
+
+    /// B325: a child whose status the forge refuses has its step, and gets no other one. The
+    /// review goes on once the forge takes it.
+    #[test]
+    fn a_child_whose_status_is_refused_is_no_child_without_a_step() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.finish("a");
+            let times = [("set_status".to_owned(), 1)];
+            host.looped.world.forge.state().fail_times.extend(times);
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge child-status", "{lines:?}");
+            assert!(lines[1].starts_with("why differs a "), "{lines:?}");
+            assert!(lines[1].contains(" not repaired: "), "{lines:?}");
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.jobs().len(), 1);
         }
     }
 
@@ -1585,9 +1668,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let again = format!("{repair} 2");
         assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
         host.agent("id-r2", &again, Says::Ended);
-        // And again all the same, after a pause.
+        // And again all the same, after a pause, in which its project's steps go on.
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
         let lines = host.call(&[]);
-        assert_eq!(lines[0], "action wait -", "{lines:?}");
         assert!(
             lines.iter().any(|it| it.contains("red after 2 repairs")),
             "{lines:?}"
@@ -1614,7 +1698,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         save(&dir, &kept).expect("not given");
         host.first.borrow_mut().clear();
         host.next();
-        assert_eq!(fs::read_to_string(&tries).expect("tries"), before);
+        // The failed one has its end now, from which the next pause counts.
+        let kept = fs::read_to_string(&tries).expect("tries");
+        assert!(kept.starts_with(before.trim_end()), "{kept}");
+        assert_eq!(kept.lines().count(), 2, "{kept}");
         host.agent("id-a", "a own", Says::Working);
         host.started("a.1", "id-a", "a own");
         *host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
@@ -1702,11 +1789,48 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.jobs().len(), 2);
     }
 
+    /// The red check of an earlier session (#10465): this one has no job of it, so the
+    /// kept result is what the session reads, without a job that an ending session would stop.
+    #[test]
+    fn a_red_check_of_an_earlier_session_is_judged_by_its_kept_result() {
+        for (kind, is_ending) in [
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitLab, false),
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, true),
+        ] {
+            let host = Host::new(kind, &[("a", "-")]).begun();
+            let (app, sha) = (names(kind).app, "a".repeat(40));
+            host.row("a", |step| step.state = StepState::Done);
+            if is_ending {
+                let left = "approvals\tleft app!9 its rule\n";
+                host.run.write("approvals-left", left).expect("left");
+            }
+            let kept = [
+                "pipeline red failed u/p",
+                "failed 7 test script_failure u/7",
+            ];
+            keep_red(&host.run, (app, &sha), &kept);
+            *host.first.borrow_mut() = vec![format!("post-merge a {app} {sha} red")];
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge a", "{lines:?}");
+            let (_, file) = lines[1].split_once(" red: see ").expect("a file");
+            let text = fs::read_to_string(file).expect("the result");
+            assert_eq!(text.lines().collect::<Vec<_>>(), kept);
+            assert_eq!(host.jobs(), Vec::<String>::new());
+        }
+    }
+
     /// A red landed commit whose branch somebody repairs has its report: the
     /// emergency issue, and no other is filed.
     #[test]
     fn a_red_commit_under_repair_is_told_with_the_emergency_issues() {
-        for (answer, issues) in [("claimed 90,91", Some(["90", "91"])), ("claimed -", None)] {
+        let both = Some(["90", "91"]);
+        for (answer, issues) in [
+            ("claimed 90,91", both),
+            ("waiting 90,91", both),
+            ("claimed -", None),
+        ] {
             let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
             let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
             host.row("a", |step| step.state = StepState::Done);
@@ -1714,6 +1838,7 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 format!("red-main {app} {answer}"),
                 format!("post-merge a {app} {sha} red"),
             ];
+            keep_red(&host.run, (app, &sha), &["pipeline red failed u/p"]);
             let lines = host.call(&[]);
             assert_eq!(lines[0], "action judge a");
             // Which of them is of this commit's failure, the session reads.

@@ -36,6 +36,8 @@ use std::{collections::BTreeSet, fmt, fs, io::ErrorKind, path::Path, time::Durat
 /// The step's directory of the records, one directory a file.
 pub(super) const DIR: &str = "posting";
 const RECORD: &str = "record.json";
+/// How [`Unposted::Pending`] tells of its question.
+pub(super) const PENDING: &str = "pending: ";
 /// The start of the name of the file beside a reviewer's answer that says it
 /// is still to be posted. Where the answer can be written, it can be too.
 const OWED: &str = "owed-";
@@ -99,7 +101,7 @@ impl From<String> for Unposted {
 impl fmt::Display for Unposted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pending(question) => write!(formatter, "pending: {question}"),
+            Self::Pending(question) => write!(formatter, "{PENDING}{question}"),
             Self::Failed(why) => formatter.write_str(why),
         }
     }

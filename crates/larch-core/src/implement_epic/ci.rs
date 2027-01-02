@@ -1552,15 +1552,14 @@ pub fn superseded_line(url: &str) -> String {
 /// allowed to fail has no `infra` and is never retried. `retries` counts
 /// each label's retries, the forge's listed ones ([`listed_retries`])
 /// included. `new_jobs` holds the new job id of each job's latest retry in
-/// this call; `pipeline_failed` is the pipeline's own status, and
-/// `after_retry` says a retry ran, in this call or one the forge lists.
+/// this call; `may_lag` says that the pipeline reads failed after a retry, in this
+/// call or one the forge lists: that may be its state before the retry.
 #[must_use]
 pub fn post_merge_look(
     checks: &[Check],
     retries: &BTreeMap<String, u32>,
     new_jobs: &[String],
-    pipeline_failed: bool,
-    after_retry: bool,
+    may_lag: bool,
     elapsed: u64,
     base_requires_checks: bool,
 ) -> Look {
@@ -1579,7 +1578,7 @@ pub fn post_merge_look(
     match decide(checks, retries, elapsed, base_requires_checks) {
         Decision::Wait => Look::Wait(Unsettled::Running),
         Decision::Retry(jobs) => Look::Retry(jobs),
-        Decision::Final(CiVerdict::Green) if pipeline_failed && after_retry => {
+        Decision::Final(CiVerdict::Green | CiVerdict::None) if may_lag => {
             Look::Wait(Unsettled::FailedEmpty)
         }
         Decision::Final(verdict) => Look::Final(verdict),
@@ -2664,7 +2663,7 @@ mod tests {
         again.job = "77".to_owned();
         let broken = check("unit", CheckState::Done(Conclusion::Failure));
         let (none, retried) = (BTreeMap::new(), ["77".to_owned()]);
-        let look = post_merge_look(&[again, broken], &none, &retried, true, true, 0, false);
+        let look = post_merge_look(&[again, broken], &none, &retried, true, 0, false);
         assert_eq!(look, Look::Final(CiVerdict::Red));
     }
 
@@ -2674,7 +2673,7 @@ mod tests {
         let mut fetch = done("fetch", Conclusion::Failure);
         fetch.infra = Some("get_sources_failure".to_owned());
         assert_eq!(
-            post_merge_look(&[fetch.clone()], &none, &[], true, false, 0, false),
+            post_merge_look(&[fetch.clone()], &none, &[], false, 0, false),
             Look::Retry(vec![fetch.clone()])
         );
         assert_eq!(
@@ -2684,14 +2683,14 @@ mod tests {
         // One failure for the code's sake leaves the red as it is.
         let code = done("unit", Conclusion::Failure);
         assert_eq!(
-            post_merge_look(&[fetch.clone(), code], &none, &[], true, false, 0, false),
+            post_merge_look(&[fetch.clone(), code], &none, &[], false, 0, false),
             Look::Final(CiVerdict::Red)
         );
         // A failure reason not retried is never retried, and still shown.
         let mut stuck = done("slow", Conclusion::Failure);
         stuck.cause = Some("stuck_or_timeout_failure".to_owned());
         assert_eq!(
-            post_merge_look(&[stuck.clone()], &none, &[], true, false, 0, false),
+            post_merge_look(&[stuck.clone()], &none, &[], false, 0, false),
             Look::Final(CiVerdict::Red)
         );
         assert_eq!(
@@ -2716,7 +2715,7 @@ mod tests {
         // Two retries, listed or this call's, end the retries.
         let spent = BTreeMap::from([("ci/fetch".to_owned(), 2)]);
         assert_eq!(
-            post_merge_look(&[fetch.clone()], &spent, &[], true, true, 0, false),
+            post_merge_look(&[fetch.clone()], &spent, &[], true, 0, false),
             Look::Final(CiVerdict::Red)
         );
         // A retried job not yet listed or not yet finished is waited for.
@@ -2724,21 +2723,21 @@ mod tests {
         again.job = "77".to_owned();
         let retried = ["77".to_owned()];
         assert_eq!(
-            post_merge_look(&[again.clone()], &none, &retried, true, true, 0, false),
+            post_merge_look(&[again.clone()], &none, &retried, true, 0, false),
             Look::Wait(Unsettled::RetriedOpen)
         );
         assert_eq!(
-            post_merge_look(&[], &none, &retried, true, true, 0, false),
+            post_merge_look(&[], &none, &retried, true, 0, false),
             Look::Wait(Unsettled::RetriedOpen)
         );
         // A pipeline still failed with no failed job after a retry is waited for.
         again.state = CheckState::Done(Conclusion::Success);
         assert_eq!(
-            post_merge_look(&[again.clone()], &none, &retried, true, true, 0, false),
+            post_merge_look(&[again.clone()], &none, &retried, true, 0, false),
             Look::Wait(Unsettled::FailedEmpty)
         );
         assert_eq!(
-            post_merge_look(&[again], &none, &retried, false, true, 0, false),
+            post_merge_look(&[again], &none, &retried, false, 0, false),
             Look::Final(CiVerdict::Green)
         );
         assert_eq!(
@@ -2746,7 +2745,6 @@ mod tests {
                 &[check("b", CheckState::Running)],
                 &none,
                 &[],
-                false,
                 false,
                 0,
                 false

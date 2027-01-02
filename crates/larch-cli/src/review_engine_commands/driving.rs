@@ -6,7 +6,8 @@
 //! none that may have run until its caller counts that one as lost.
 
 use crate::{
-    implement_epic_commands::round_files::write_durable, run_and_debug_commands::review::held,
+    implement_epic_commands::round_files::write_durable, review_engine_commands::outages::causes,
+    run_and_debug_commands::review::held,
 };
 use larch_adapters::vendor_reviewers::PanelCallResult;
 use larch_core::{
@@ -16,11 +17,11 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            Call, Conversation, ConversationId, End, Execution, Launch, Launched, Missed, Next,
-            Ran, Reply, RunsOn, Silence, Spent, State, Terms,
+            Call, Conversation, ConversationId, End, Execution, Lack, Launch, Launched, Missed,
+            Next, Ran, Reply, RunsOn, Silence, Spent, State, Terms,
         },
         ledger::bounded,
-        material::earlier_file,
+        material::{correction, earlier_file},
         record::{Record, read, take, write},
         subject::Unit,
     },
@@ -35,7 +36,9 @@ use std::{
 /// A conversation's file in its reviewer's directory.
 pub const CONVERSATION: &str = "conversation.json";
 /// The files a call reads, in its directory.
-const STAGE: &str = "stage";
+pub const STAGE: &str = "stage";
+/// What a call is bound to, in its directory.
+pub const ASKED: &str = "asked.json";
 
 /// The files of a call launched so, by their paths, beside those of
 /// [`Launch::unseen`], which [`drive`] adds. The text says why the last
@@ -195,10 +198,10 @@ pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, St
 
 /// Why a call that ended so is made again, in words that a log may have: of a failure its
 /// kind alone, which stands before the first colon. What follows is a program's own words,
-/// or names a file here.
-fn untaken(end: &End) -> String {
+/// or names a file here. The reason of a refusal can have words of the answer.
+pub(super) fn untaken(end: &End) -> String {
     match end {
-        End::Refused { why } => format!("its answer was refused: {why}"),
+        End::Refused { why, .. } => format!("its answer was refused: {}", causes(&[why])),
         End::SessionLost { .. } => "its session was lost".to_owned(),
         End::Failed { why } => {
             let kind = why.split(": ").next().unwrap_or_default();
@@ -220,6 +223,8 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
     if work.call.attempt != 1 {
         return Err(format!("{} is no first attempt", work.call));
     }
+    // A role that only searched parts so far has no conversation on the whole yet.
+    fs::create_dir_all(work.dir).map_err(|error| format!("{}: {error}", work.dir.display()))?;
     let _held = held(work.dir)?;
     let mut kept = Kept::open(work)?;
     is_bound(work)?;
@@ -279,7 +284,7 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
             Next::Ended(end) => {
                 let last = kept.conversation.last_end(&id).cloned();
                 return Ok(match last.unwrap_or(end) {
-                    End::Refused { why } => Ended::Refused(why),
+                    End::Refused { why, .. } => Ended::Refused(why),
                     End::Failed { why } | End::SessionLost { why } => Ended::Failed(why),
                     End::Superseded | End::Answered => {
                         Ended::Failed("nobody knows how it ended".to_owned())
@@ -482,6 +487,11 @@ impl<'a> Kept<'a> {
             };
             files.push((earlier_file(of), answer));
         }
+        if let Some(why) = self.conversation.corrects(id)
+            && let Some((_, brief)) = files.iter_mut().find(|(name, _)| name == "brief.md")
+        {
+            *brief = correction(why);
+        }
         let stage = stage(self.dir, id, &files)?;
         // One without a price is never launched.
         let on = &chosen.runs_on;
@@ -521,6 +531,11 @@ impl<'a> Kept<'a> {
                 Ok(_) => End::Answered,
                 Err(fault) => End::Refused {
                     why: fault.correction(),
+                    of: Some(if fault.is_of_content() {
+                        Lack::Content
+                    } else {
+                        Lack::Form
+                    }),
                 },
             },
             Ran::SessionLost { why } => End::SessionLost { why: why.clone() },
@@ -548,8 +563,6 @@ impl<'a> Kept<'a> {
 fn below(id: &CallId) -> String {
     let duty = match id.duty {
         Duty::Search => "search",
-        Duty::Sort => "sort",
-        Duty::Join => "join",
         Duty::Position => "position",
         Duty::Discuss => "discuss",
         Duty::Check => "check",
@@ -607,7 +620,7 @@ pub(super) fn begun_for(dir: &Path, call: &CallId, bound: &str) -> Result<Option
 }
 
 pub(super) fn asked(call: &CallId) -> String {
-    format!("{}/asked.json", below(call))
+    format!("{}/{ASKED}", below(call))
 }
 
 /// Where the answer of `id` is, below the conversation's directory, that came

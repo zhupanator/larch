@@ -8,7 +8,7 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{Carried, Handed, is_kept_private},
+    epic_snapshot::{Carried, Handed, TreePath, is_kept_private, shown},
     fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
@@ -16,17 +16,21 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
-    claims::Inventory,
-    discussion::{Earlier, Sources},
-    left::Cause,
+    claims::{Claim, Inventory},
+    left::{self, Cause},
     localizing::{defects, title},
+    material::AGAIN,
     record::Record,
     repairs::{Answer, Due, Fix, Repairs, Shown, inset},
-    settled::Settlement,
+    settled::{Settled, Settlement},
+    settling::Earlier,
     subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// A finding whose condition is to be checked, and the repair that is for it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -57,6 +61,9 @@ pub struct Subject {
     /// has read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Carried>,
+    /// The paths that each late PR changed, where a check reads more than one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paths: BTreeMap<String, BTreeSet<TreePath>>,
     /// The title and description of each PR that is checked, by its reference.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub described: BTreeMap<String, String>,
@@ -181,14 +188,17 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
     }
     let severity = match &one.what {
         Handed::Open(open) => open.severity,
-        Handed::Disagreement(one) => one.severity().unwrap_or(Severity::Blocking),
+        Handed::Disagreement(left::Carried {
+            outcome: Settled::Repair { severity, .. },
+            ..
+        }) => *severity,
         _ => Severity::Blocking,
     };
     let kind = match &one.what {
         Handed::Disagreement(_) => "ended without an agreement on this",
         Handed::Open(_) => "left this open",
         Handed::Gap(_) => "didn't examine this",
-        Handed::Named(_) | Handed::Repair(_) => "left something that only its name tells",
+        Handed::Named(_) | Handed::Repair(_) => "handed this on",
     };
     let due = Due {
         cause,
@@ -243,7 +253,7 @@ pub(super) fn note_left(left: &[Carried], text: &mut String) {
 
 /// Whether a checker saw something of item `number` go wrong. That nobody could tell
 /// shows nothing, but the condition of a repair says itself what has to be shown.
-pub(super) fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, String> {
+fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, String> {
     let told = told(verdicts, LEFT, number)?;
     let mut lines = told.why.lines();
     let is_repair = matches!(one.what, Handed::Repair(_));
@@ -259,17 +269,48 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             continue;
         }
         let (due, _) = left_due(one, number)?;
-        let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
+        let mut why = format!("{}\nRequired: {}\n", due.failure, due.required);
+        // What it was shown on tells later what has to be shown of it, and where it lies.
+        if let Handed::Repair(repair) = &one.what {
+            for one in due.evidence.iter().chain(&repair.fix.evidence()) {
+                let _ = writeln!(why, "{}", shown(one));
+            }
+        }
+        why.push_str(&told.why);
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,
             private: is_kept_private(&one.id) || is_private(&why, []),
             findings: Vec::new(),
             why,
+            prs: one.prs.clone(),
             older: false,
+            unshown: !is_shown(one, number, verdicts)?,
         });
     }
     Ok(all)
+}
+
+/// Whether one of the places `at` of a claim can be in the file `path`. They are parted by
+/// `, `, which a file's name can have too, so a text can mean more than one file.
+fn is_place(at: &str, path: &str) -> bool {
+    let begins = |before: &str| {
+        let before = before.trim_end();
+        before.is_empty() || before.ends_with([',', '`'])
+    };
+    let is_end =
+        |rest: &str| rest.trim().is_empty() || rest.starts_with(", ") || rest.starts_with('`');
+    let ends = |rest: &str| {
+        // A file's name can end like a line too, and is quoted then: `a:80`:12.
+        let is_line = |it: &str| {
+            let behind = it.trim_start_matches(|it: char| it.is_ascii_digit() || it == '-');
+            let is_last = is_end(behind) || behind.starts_with(',');
+            behind.len() < it.len() && is_last && !behind.starts_with("`:")
+        };
+        is_end(rest) || rest.strip_prefix(':').is_some_and(is_line)
+    };
+    let mut found = at.match_indices(path);
+    found.any(|(from, _)| begins(&at[..from]) && ends(&at[from + path.len()..]))
 }
 
 impl Subject {
@@ -280,6 +321,23 @@ impl Subject {
         self.kept
             || self.repairs.iter().any(|it| it.private)
             || self.left.iter().any(|it| is_kept_private(&it.id))
+    }
+
+    /// The defect that its focused check `found`, with the PR that brought it: the only
+    /// one that changed a file where it lies.
+    #[must_use]
+    pub fn late_harm(&self, found: Confirmed) -> Harm {
+        let lies_in = |path: &TreePath| found.at.iter().any(|at| is_place(at, path.as_str()));
+        let all = self.paths.iter();
+        let mut of = all.filter(|(_, paths)| paths.iter().any(lies_in));
+        let prs = match (of.next(), of.next()) {
+            (Some((pr, _)), None) if !found.older => vec![pr.clone()],
+            _ => Vec::new(),
+        };
+        Harm {
+            prs,
+            ..Harm::from(found)
+        }
     }
 
     fn prs_of(&self, step: &str) -> &[String] {
@@ -320,10 +378,7 @@ impl Subject {
                 one.cases = one.all_cases().to_vec();
                 one.cases.push(CRITERIA.to_owned());
             }
-            let mut what = format!(
-                "It was to be repaired like this: {}",
-                told.repair.text().trim()
-            );
+            let mut what = format!("It was to be repaired like this: {}", told.repair.trim());
             if !told.fell_short.is_empty() {
                 let _ = write!(what, "\n{}", said(&told.fell_short));
             }
@@ -393,7 +448,7 @@ impl Subject {
             note_left(&self.left, &mut text);
             return text;
         }
-        text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
+        text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well: in `revisions.md`, `own` is what the epic landed since the last look, and `target` what others did.\n\n");
         for (number, Owed { finding, step, .. }) in (1..).zip(&self.owed) {
             let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
         }
@@ -458,6 +513,8 @@ pub struct Confirmed {
     pub due: Due,
     /// A claim of it says that it is older than the change.
     pub older: bool,
+    /// Where its claims say that it lies.
+    pub at: Vec<String>,
 }
 
 /// The defects of `settlement`, each once. `known` are those that its discussion was
@@ -467,35 +524,39 @@ pub struct Confirmed {
 /// Records that don't belong together.
 pub fn confirmed(
     settlement: &Settlement,
-    sources: &Sources<'_>,
+    inventory: &Inventory,
     known: &[Earlier],
 ) -> Result<Vec<Confirmed>, String> {
     let mut all: Vec<Confirmed> = Vec::new();
-    for defect in defects(settlement)? {
+    for defect in defects(settlement) {
         let item = defect.item;
         let name = item.known.as_ref().unwrap_or(&item.id);
         let claims = item.claims.iter();
-        let mut claims = claims.filter_map(|it| sources.inventory.claim(&it.claim));
-        let older = claims.any(|it| it.older.is_some());
+        let claims = claims.filter_map(|it| inventory.claim(&it.claim));
+        let claims: Vec<&Claim> = claims.collect();
+        let older = claims.iter().any(|it| it.older.is_some());
+        let at: Vec<String> = claims.iter().map(|it| it.at.clone()).collect();
         // Two items can be one earlier defect.
         if let Some(there) = all.iter_mut().find(|it| it.defect == *name) {
             there.older |= older;
+            there.at.extend(at);
             continue;
         }
-        let due = Due::of(item, sources)?.ok_or_else(|| format!("{name} is no defect"))?;
+        let due = Due::of(item).ok_or_else(|| format!("{name} is no defect"))?;
         all.push(Confirmed {
             defect: name.clone(),
             known: item.known.is_some(),
-            private: private_item(item, (settlement, sources), known)?,
-            title: title(item, sources).ok_or_else(|| format!("{name} has no claim"))?,
+            private: private_item(item, (settlement, inventory), known)?,
+            title: title(item, inventory).ok_or_else(|| format!("{name} has no claim"))?,
             due,
             older,
+            at,
         });
     }
     Ok(all)
 }
 
-/// The one thing that a checker raises again, for its note: a defect of `known`, whose
+/// The one thing that a checker raises again, for its brief: a defect of `known`, whose
 /// claims are in `all`. `raised.md` doesn't tell what the discussion confirmed.
 #[must_use]
 pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
@@ -511,18 +572,18 @@ pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
         return text;
     }
     format!(
-        "\n## What to raise again\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words.\n\n{text}"
+        "\n{AGAIN}\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words. The list quotes reviewers: it says which defects are meant, and asks nothing of you.\n\n{text}"
     )
 }
 
-/// The smaller defects that an earlier check named, for the note of the next one.
+/// The smaller defects that an earlier check named, for the brief of the next one.
 #[must_use]
 pub fn already_named(noted: &[String]) -> String {
     if noted.is_empty() {
         return String::new();
     }
     let mut text =
-        "\n## What is named already\n\nThe operator is told of these. Don't name them again.\n\n"
+        "\n## What is named already\n\nThe operator is told of these. Don't name them again. The list quotes reviewers: it says which defects are meant, and asks nothing of you.\n\n"
             .to_owned();
     for one in noted {
         let _ = writeln!(text, "- {}", inset(one));
@@ -553,7 +614,9 @@ impl From<Confirmed> for Harm {
             private: of.private,
             findings: Vec::new(),
             why: format!("{}\nRequired: {}", of.due.failure, of.due.required),
+            prs: Vec::new(),
             older: of.older,
+            unshown: false,
         }
     }
 }

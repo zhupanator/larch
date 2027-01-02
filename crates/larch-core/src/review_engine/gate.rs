@@ -61,11 +61,8 @@ impl Next {
             Self::Check { round } => {
                 format!("its repairs aren't checked: the check of round {round} is due")
             }
-            Self::Sort { round } => {
-                format!("the claims of round {round} aren't sorted: the judge's call is due")
-            }
             Self::Settle { round } => {
-                format!("the claims of round {round} aren't settled: the discussion is due")
+                format!("the claims of round {round} aren't settled: the two voices are due")
             }
             Self::Repair { round, due } => {
                 let names: Vec<String> = due.iter().map(|due| due.cause.to_string()).collect();
@@ -115,19 +112,13 @@ impl Agreed {
         });
         let claims = history.rounds.iter().filter_map(|it| it.claims.as_ref());
         let settlements = (history.rounds.iter()).filter_map(|it| it.settlement.as_ref());
-        let mut private = history.rounds.iter().any(|it| {
+        let private = history.rounds.iter().any(|it| {
             tells_private(&it.claims)
                 || tells_private(&it.checked)
                 || tells_private(&it.settlement)
+                || tells_private(&it.contest)
                 || it.repairs.iter().any(tells_private)
         });
-        for named in (history.rounds.iter())
-            .flat_map(|it| &it.settlement)
-            .flat_map(|it| &it.positions)
-        {
-            let given = (history.positions)(named).map_err(|fault| fault.to_string())?;
-            private |= tells_private(&given);
-        }
         let left = history.left()?;
         Ok(Self {
             shown: if private {

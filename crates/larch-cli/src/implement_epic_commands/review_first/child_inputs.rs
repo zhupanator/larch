@@ -15,25 +15,28 @@ use super::{
         recovering::earlier_dirs,
         review_cli::{ReviewClone, context},
         round_files::write_durable,
+        round_inputs,
     },
     child_requests::Commits,
     dispatch::{Effects, LOCK, START_LOCK, under_way},
 };
 use crate::review_engine_commands::{
     child_rounds::folder,
-    driving::{load, save, text},
+    driving::{load, save, text, written},
     keeping::{INPUTS, REVIEWS},
     searching::rule_files,
 };
-use larch_adapters::{GixRepository, remove_file_if_present};
+use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
 use larch_core::{
-    Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
+    GitPath, Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
         forge::{ChangeRequest, ChangeState, RunForge},
-        staging::{issue_text, listed_paths},
+        lasting_changes::{Listed, listed},
+        staging::{issue_text, listed_lines},
         table::project_of,
     },
     review_engine::{
+        division::{Division, File, warning},
         fixed::{Fixed, FixedChange, FixedText, Opened},
         material::{Origin, PrChange},
         rounds::ROUNDS,
@@ -55,6 +58,42 @@ const RULES: &str = "rules";
 /// clones: its cleaning removes it, and no later run copies it as a record.
 fn commits(step_dir: &Path, place: &Place) -> Result<PathBuf, String> {
     Ok(clones_dir(step_dir)?.join(format!("review-commits-{}", place.round)))
+}
+
+/// The inputs of each round of the review in `step_dir`, and the round's folder.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn rounds(step_dir: &Path) -> Result<Vec<(PathBuf, Fixed)>, String> {
+    let mut all = Vec::new();
+    for dir in (1..=ROUNDS).map(|round| folder(step_dir, round)) {
+        if let Some(fixed) = written::<Fixed>(&dir.join(INPUTS))? {
+            all.push((dir, fixed));
+        }
+    }
+    Ok(all)
+}
+
+/// The issues beside its own that the reviewers of the step in `step_dir` were given in
+/// any round. `None` where the text that lists them isn't here as a round was given it.
+///
+/// # Errors
+/// What can't be read.
+pub fn given(step_dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let mut all = Vec::new();
+    let rounds = rounds(step_dir)?;
+    for (dir, fixed) in &rounds {
+        let list = text(&dir.join(TEXTS).join(context::ISSUES))?;
+        let is_it = |list: &String| {
+            let own = FixedText::of(context::ISSUES, list);
+            fixed.texts.contains(&own)
+        };
+        let Some(list) = list.filter(is_it) else {
+            return Ok(None);
+        };
+        all.extend(context::staged(&list));
+    }
+    Ok((!rounds.is_empty()).then_some(all))
 }
 
 /// A round's inputs and where they are.
@@ -127,7 +166,7 @@ impl Inputs {
 /// `known`.
 ///
 /// # Errors
-/// One that can't be read.
+/// One that can't be read, or that is another step's.
 pub async fn opened(
     forge: &dyn RunForge,
     run: &Run,
@@ -149,6 +188,10 @@ pub async fn opened(
         let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
         if change.state != ChangeState::Open {
             continue;
+        }
+        // The review is posted there before anything else asks whose it is.
+        if let Some(why) = round_inputs::taken(run, &args.step, &pr)? {
+            return Err(why);
         }
         let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
         let opened = Opened {
@@ -201,14 +244,21 @@ async fn origin(
         .remotes()
         .map_err(|error| failed(&error.to_string()))?;
     let url = (remotes.into_iter().find(|it| it.name == b"origin")).and_then(|it| it.fetch_url);
+    let mut unread = None;
     for project in projects {
-        let settings = (forge.settings(project).await)
-            .map_err(|error| format!("cannot read {project}'s settings: {error}"))?;
+        let settings = match forge.settings(project).await {
+            Ok(settings) => settings,
+            // It counts only where no other project is the clone's.
+            Err(error) => {
+                unread.get_or_insert_with(|| format!("cannot read {project}'s settings: {error}"));
+                continue;
+            }
+        };
         if url.as_deref() == Some(settings.clone_url.as_bytes()) {
             return Ok((project.clone(), branch, settings.default_branch));
         }
     }
-    Err(failed("its `origin` is no project of this run"))
+    Err(unread.unwrap_or_else(|| failed("its `origin` is no project of this run")))
 }
 
 /// The title and the description in a prepared text, the title in its first line.
@@ -281,6 +331,19 @@ async fn changes(
                 pushed: None,
             });
         }
+    }
+    // Any other number leaves open which change each is for. With every PR open none is read.
+    let new: Vec<&Own> = all.iter().filter(|own| own.pr.is_none()).collect();
+    let unopened = new.len();
+    let given = (args.pr_text.len(), args.target.len());
+    // Without any, each goes to the default branch: two of one repository are a stack.
+    let sources: BTreeSet<&String> = new.iter().map(|own| &own.source).collect();
+    let is_short = given.1 < unopened && (given.1 > 0 || sources.len() < unopened);
+    if unopened > 0 && (given.0 > unopened || given.1 > unopened || is_short) {
+        return Err(format!(
+            "{unopened} of the clones have no PR: give each of these, in the order of --clone, one --pr-text and one --target, and none for a clone whose PR is open. Given were {} and {}",
+            given.0, given.1
+        ));
     }
     if let Some((left, _)) =
         (prs.iter()).find(|(it, _)| all.iter().all(|own| own.pr.as_ref() != Some(&it.pr)))
@@ -489,11 +552,12 @@ async fn merged(forge: &dyn RunForge, fixed: &Fixed, all: &[Own]) -> Result<Vec<
 }
 
 /// The mark of inputs whose texts and commits are being made again.
-const AGAIN: &str = "inputs-again";
+pub const AGAIN: &str = "inputs-again";
 
 /// Fix the inputs of the round `place`, of what is checked out in the owner's
 /// clones now. Nothing of the round is asked before. Those that are `known` came back
-/// from another machine without their texts and commits, which are made again.
+/// from another machine without their texts and commits, which are made again. Beside them
+/// comes what the author is told.
 ///
 /// # Errors
 /// What `args` lacks, and what can't be read, copied or written.
@@ -503,7 +567,7 @@ pub async fn fix(
     args: &ReviewFirstArgs,
     place: &Place,
     known: Option<&Fixed>,
-) -> Result<Inputs, String> {
+) -> Result<(Inputs, Vec<String>), String> {
     let step_dir = run.step_dir(&args.step)?;
     let mut all = changes(forge, run, args, &known.map_or_else(Vec::new, Fixed::prs)).await?;
     let at = |own: &Own| known.and_then(|it| it.changes.iter().position(|it| it.pr == own.pr));
@@ -535,8 +599,12 @@ pub async fn fix(
     let revisions = known.map_or(Ok(here), |known| as_reviewed(&all, known, &commits))?;
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);
-    let (mut changes, mut touched) = (Vec::new(), Vec::new());
+    let (mut changes, mut touched, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut lists = Vec::new();
     for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
+        if known.is_none() {
+            lists.push(listed(&own.description)?);
+        }
         let (base, head) = (revision.base.as_str(), revision.head.as_str());
         let diff = copy.diff(base, head, &[], false).await?;
         let diff = String::from_utf8_lossy(&diff).into_owned();
@@ -544,13 +612,18 @@ pub async fn fix(
         let text = description(&own.title, &own.description);
         texts.push((format!("pr-{number}.md"), text));
         let listed = copy.diff(base, head, &[], true).await?;
-        let paths = listed_paths(&listed)?;
-        let paths = paths.iter();
-        touched.push(
-            paths
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .collect(),
-        );
+        // Two names that aren't UTF-8 can come to one.
+        let mut paths = BTreeMap::new();
+        for (path, lines) in listed_lines(&listed)? {
+            *paths
+                .entry(String::from_utf8_lossy(path).into_owned())
+                .or_default() += lines;
+        }
+        touched.push(paths.keys().cloned().collect::<BTreeSet<String>>());
+        sizes.extend(paths.into_iter().map(|(path, lines)| {
+            let change = number;
+            (File { change, path }, lines)
+        }));
         changes.push(FixedChange {
             project: own.project.clone(),
             source: own.source.clone(),
@@ -561,23 +634,92 @@ pub async fn fix(
             description: FixedChange::described(&own.title, &own.description),
         });
     }
+    has_named_tests(&copy, &lists, &changes)?;
+    let projects = (changes.iter().map(|it| it.project.as_str()))
+        .chain(project_of(issue))
+        .collect();
+    let every = touched.iter().flatten().cloned().collect();
+    context::neighbours(forge, run, &args.step, (&projects, &every), &mut texts).await?;
     let rules = (accepted(&changes).iter().zip(&touched))
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;
     let texts_dir = dir.join(TEXTS);
+    let mut kept_texts = kept(&texts_dir, &texts)?;
+    if let Some(known) = known {
+        // Its issue can name others by now, and the answers are of those it named then.
+        let goes_by_now = |name: &str| name == context::ISSUES || context::is_neighbour(name);
+        kept_texts.retain(|it| !goes_by_now(&it.name) || known.texts.contains(it));
+    }
     let fixed = Fixed {
         place: place.clone(),
         changes: known.map_or(changes, |it| it.changes.clone()),
-        texts: kept(&texts_dir, &texts)?,
+        texts: kept_texts,
         rules: kept(&texts_dir.join(RULES), &named(rules))?,
+        division: known.map_or_else(|| Division::of(sizes), |it| it.division.clone()),
     };
     save(&dir, INPUTS, &fixed)?;
     remove_file_if_present(&dir.join(AGAIN))?;
-    Ok(Inputs {
+    let told = author_lines(fixed.division.lines, &lists);
+    let inputs = Inputs {
         dir,
         commits,
         fixed,
-    })
+    };
+    Ok((inputs, told))
+}
+
+/// What the author is told once, when the inputs are fixed: that the change of so many
+/// `lines` is large, and what of its `lists` of lasting changes larch looked at.
+fn author_lines(lines: usize, lists: &[Listed]) -> Vec<String> {
+    let tests: usize = lists.iter().map(|it| it.tests.len()).sum();
+    let records: usize = lists.iter().map(|it| it.records).sum();
+    let warned = warning(lines).map(|why| format!("large {why}"));
+    let listed = format!(
+        "lasting changes: {tests} tests named, which are there, and {records} records. Nobody checked whether the list is complete"
+    );
+    warned.into_iter().chain([listed]).collect()
+}
+
+/// Look for each test that one of `lists` names for a failure between two lasting changes,
+/// in the files that one of `changes` leaves.
+///
+/// # Errors
+/// One that isn't there, and a commit that can't be read.
+fn has_named_tests(
+    copy: &ReviewClone<'_>,
+    lists: &[Listed],
+    changes: &[FixedChange],
+) -> Result<(), String> {
+    let mut named = lists.iter().flat_map(|it| &it.tests).peekable();
+    if named.peek().is_none() {
+        return Ok(());
+    }
+    let repository = copy.repository()?;
+    let failed = |error: &dyn std::fmt::Display| format!("cannot look for a named test: {error}");
+    for test in named {
+        let mut is_there = false;
+        for change in changes {
+            let head = GitRevision::new(change.revision.head.as_str());
+            let head = repository.resolve_revision(&head);
+            let files = repository.files_of(&head.map_err(|error| failed(&error))?);
+            let files = files.map_err(|error| failed(&error))?;
+            let path = GitPath::new(test.path.as_bytes());
+            let kind = files.kind(&path).map_err(|error| failed(&error))?;
+            if kind != Some(EntryKind::File) {
+                continue;
+            }
+            let text = files.blob(&path).map_err(|error| failed(&error))?;
+            let text = text.ok_or_else(|| failed(&format!("{} has no content", test.path)))?;
+            is_there |= test.is_in(&String::from_utf8_lossy(&text));
+        }
+        if !is_there {
+            return Err(format!(
+                "the list of lasting changes names the test `{}` in `{}`, and it isn't there: name one that is, or write it",
+                test.name, test.path
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A PR's title and description as its reviewers read them.

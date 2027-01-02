@@ -5,6 +5,7 @@
 //! judgment of what was settled before.
 
 use super::{
+    asking::was_read,
     call::{CallId, Duty},
     claims::{Inventory, Proposal, even, failure},
     conversation::review_of,
@@ -279,7 +280,7 @@ impl Checked {
     pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
         together(
             &self.call.place,
-            (std::slice::from_ref(self), false),
+            (std::slice::from_ref(self), |_| false),
             before,
         )
     }
@@ -298,7 +299,7 @@ impl Checked {
 /// What [`Record::check`] refuses, no check, and checks of different revisions.
 pub fn together(
     place: &Place,
-    (all, kept): (&[Checked], bool),
+    (all, kept): (&[Checked], impl Fn(&Raised) -> bool),
     before: &[Inventory],
 ) -> Result<Inventory, String> {
     let revisions = &all.first().ok_or("nobody checked it")?.revisions;
@@ -323,8 +324,7 @@ pub fn together(
                     _ => None,
                 },
                 carried: std::collections::BTreeSet::new(),
-                unseen: None,
-                kept: kept || raised.reach.as_ref().is_some_and(Reach::is_private),
+                kept: kept(raised) || raised.reach.as_ref().is_some_and(Reach::is_private),
             });
         }
     }
@@ -403,12 +403,7 @@ pub fn read_answer(
     answer: &str,
 ) -> Result<Checked, Fault> {
     let lines = about(answer, revisions)?;
-    let mut above = lines.iter().take_while(|line| !line.starts_with("## "));
-    if above.any(|line| line.starts_with("unread:")) {
-        return Err(Fault::new(
-            "you could not read what you need to judge".to_owned(),
-        ));
-    }
+    was_read(&lines)?;
     let (body, count) = match lines.split_last() {
         Some((last, body)) if !body.is_empty() => (&body[1..], last.strip_prefix("new: ")),
         _ => (&[][..], None),

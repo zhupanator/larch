@@ -1237,6 +1237,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let line = format!("spend\t≥ 7.00\t-\t-\t{since}");
         let all = [first, unread];
         assert_eq!(spend(&all, 2), line);
+        // Alone it still says that something was spent, and from where that isn't known.
+        let alone = [all[1].clone()];
+        assert_eq!(spend(&alone, 2), format!("spend\t?\t-\t-\t{since}"));
+        let mut lost = alone[0].clone();
+        lost.body = lost.body.replace(SESSION_HEADER, "other");
+        assert_eq!(spend(&[lost], 2), format!("spend\t?\t-\t-\t{since}"));
         // Protocol 2 names none.
         let told = ledger::spend_line(&all, Some(&steps(2)), None);
         assert_eq!(told, "spend\t≥ 7.00\t-\t-");
@@ -1480,6 +1486,66 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
             assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
         }
+    }
+
+    /// A forge that can't be read holds up the lines of a cancellation, never the
+    /// cancellation (#10628): the session winds down, and the end run again is cancelled,
+    /// by whatever call.
+    #[test]
+    fn a_cancellation_holds_while_the_forge_is_down() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let started = looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("1"));
+            let started = started.expect("loop-start");
+            let (id, limit) = (value(&started, "id"), value(&started, "limit"));
+            let (run, _) = looped.run_limited(1, id, Some(limit));
+            let end = |cancel, epic: ledger::EpicNow<'_>| {
+                ledger::conclude(&looped.dir(), epic, &Pace::fake(0), None, cancel, None)
+            };
+            let down = |_: &str| Err(ledger::Unread::Failed("the forge is down".to_owned()));
+            let refused = end(true, &down).expect_err("no resume line");
+            assert!(refused.contains("the forge is down"), "{refused}");
+            assert!(run.join("cancelled").exists() && run.join("draining").exists());
+            assert!(refused.contains("the session is cancelled"), "{refused}");
+            assert_eq!(looped.ledger()[0].1, "-");
+            let (ended, _) = end(false, &ledger::read_epic).expect("loop-end");
+            assert!(ended[0].starts_with("stop\tcancelled\t"), "{ended:?}");
+        }
+    }
+
+    /// The same before the session has a run: it gets none, and one that was being made
+    /// meanwhile is cancelled too (#10465).
+    #[test]
+    fn a_session_cancelled_before_its_run_gets_none() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let started = looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("1"));
+        let started = started.expect("loop-start");
+        let (id, limit) = (value(&started, "id"), value(&started, "limit"));
+        let down = |_: &str| Err(ledger::Unread::Failed("the forge is down".to_owned()));
+        let end = |cancel, epic: ledger::EpicNow<'_>| {
+            ledger::conclude(&looped.dir(), epic, &Pace::fake(0), None, cancel, None)
+        };
+        end(true, &down).expect_err("no resume line");
+        let refused = start_run(&StartRunArgs {
+            scratch: looped.scratch(),
+            epic: looped.epic.to_owned(),
+            session: 1,
+            protocol: 2,
+            transcript: Some(looped.transcript.clone()),
+            session_id: Some(id.to_owned()),
+            loop_dir: Some(looped.dir()),
+            limit: Some(limit.to_owned()),
+        });
+        assert!(refused.is_err(), "a run of a cancelled session");
+        // One that `start-run` began before.
+        let record = looped.dir().join("cancelled");
+        let kept = fs::read_to_string(&record).expect("the record");
+        fs::remove_file(&record).expect("not yet");
+        let (run, _) = looped.run_limited(1, id, Some(limit));
+        fs::write(&record, kept).expect("the record");
+        assert_eq!(ledger::is_cancelled(&Run { dir: run }), Ok(true));
+        let (ended, _) = end(false, &ledger::read_epic).expect("loop-end");
+        assert!(ended[0].starts_with("stop\tcancelled\t"), "{ended:?}");
     }
 
     /// A repository that moved never keeps a session open: its verdict is

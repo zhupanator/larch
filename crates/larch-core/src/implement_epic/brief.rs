@@ -1065,23 +1065,29 @@ pub const HANDBACK_KEYS: [&str; 22] = [
     "left",
 ];
 
-/// The verbs that write the state tables or the limits of the run's projects,
-/// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 25] = [
+/// The verbs that write the state tables, the waiting list or the run's limits,
+/// or that file for the epic, which only the session agent runs: an owner's brief names none of them.
+pub const STATE_VERBS: [&str; 37] = [
     "add",
     "checkpoint",
     "continuation",
     "continuation-mark",
     "draft",
+    "epic-snapshot",
     "file-older",
     "finish",
+    "found",
+    "found-sorted",
     "grand-check",
     "grand-resolve",
     "grand-review",
     "land-record",
     "move",
+    "next",
     "parallel",
+    "post-merge",
     "record",
+    "recover",
     "reformat-record",
     "reopen",
     "session",
@@ -1091,8 +1097,14 @@ pub const STATE_VERBS: [&str; 25] = [
     "shared-note",
     "skill-record",
     "split",
+    "split-start",
     "step",
+    "sync",
+    "tripwire",
+    "waiting-add",
+    "waiting-check",
     "waiting-settle",
+    "work-round",
 ];
 
 /// Programs other than larch's verbs that a brief's code spans run.

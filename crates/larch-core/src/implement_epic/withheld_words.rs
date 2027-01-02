@@ -12,7 +12,7 @@ use super::{
     authority,
     blocks::DurableState,
     capped, closing,
-    cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
+    cost::{AGENTS_HEADER, SESSION_HEADER, cli::gap_with, missing_line, parse_missing_line},
     deciding, elsewhere, ended_by_word, is_token,
     landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
@@ -26,7 +26,7 @@ use super::{
     waiting::question_number,
     withheld_paths,
 };
-use crate::text::hex_lower;
+use crate::{review_engine::costs::ExecutionKey, text::hex_lower};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -122,6 +122,13 @@ impl Hidden {
     #[must_use]
     pub fn is(&self, step: &str) -> bool {
         self.any && !self.shown.contains(step)
+    }
+
+    /// Whether those of the log `label` are: a step's, or the session's own, `run`, also
+    /// where an older state has a step of that name.
+    #[must_use]
+    pub fn hides_log(&self, label: &str) -> bool {
+        self.any && label == "run" || self.is(label)
     }
 
     /// What the plan says in place of the words of `step`, and why.
@@ -307,16 +314,29 @@ fn are_steps(text: &str) -> bool {
     text.split(',').all(|step| is_token(step.trim()))
 }
 
+/// Whether `text` is a number from 1 on, as it is written.
+fn is_count(text: &str) -> bool {
+    (text.parse::<usize>()).is_ok_and(|count| count > 0 && count.to_string() == text)
+}
+
 /// The length and the id of the mark that `text` begins with.
 fn mark_at(text: &str) -> Option<(usize, &str)> {
     let inner = &text[..text.find(']')?];
     let (what, rest) = inner.strip_prefix('[')?.split_once(" withheld ")?;
-    let counted = |what: &str| {
-        what.strip_suffix(" paths")
-            .is_some_and(|count| count.parse::<usize>().is_ok())
-    };
-    let id = rest.split(": ").next()?;
-    ((what == "words" || counted(what)) && is_id(id)).then_some((inner.len() + 1, id))
+    let counted = |what: &str| what.strip_suffix(" paths").is_some_and(is_count);
+    let (id, acted) = rest
+        .split_once(": ")
+        .map_or((rest, None), |(id, acted)| (id, Some(acted)));
+    // Nobody but larch writes a mark, so one that says anything else is words like others.
+    let is_ours = acted.map_or_else(
+        || what == "words" || counted(what),
+        |acted| {
+            let named = |it: &&str| acted.split(", ").any(|one| one == *it);
+            let as_written: Vec<&str> = ACTED_ON.into_iter().filter(named).collect();
+            what == "words" && !acted.is_empty() && acted == as_written.join(", ")
+        },
+    );
+    (is_ours && is_id(id)).then_some((inner.len() + 1, id))
 }
 
 fn is_id(text: &str) -> bool {
@@ -731,8 +751,9 @@ pub fn anomalies(text: &str) -> String {
     shown
 }
 
-/// The costs' comment: an agent's description stays where it is larch's own.
-/// The session's note goes, and what a figure lacks but for its item.
+/// The costs' comment: an agent's description stays where it is larch's own, as that of a
+/// reviewer's launch is. The session's note goes, and what a figure lacks but for its item
+/// and its kind.
 #[must_use]
 pub fn costs(text: &str) -> String {
     let mut free: Option<usize> = None;
@@ -746,8 +767,8 @@ pub fn costs(text: &str) -> String {
         if column.is_some() || line.is_empty() {
             free = column;
             is_note = line == SESSION_HEADER;
-        } else if let Some((item, _)) = parse_missing_line(line) {
-            shown.push_str(&missing_line(&item, WITHHELD));
+        } else if let Some((item, gap)) = parse_missing_line(line) {
+            shown.push_str(&missing_line(&item, &gap_with(&gap, WITHHELD)));
             shown.push('\n');
             continue;
         } else if let Some((head, _)) = line
@@ -758,8 +779,10 @@ pub fn costs(text: &str) -> String {
             continue;
         } else if let Some(cell) = free {
             let mut cells: Vec<&str> = line.split('\t').collect();
+            let is_launch = !is_note && ExecutionKey::parse(cells[0]).is_some();
             if let Some(cell) = cells.get_mut(cell)
                 && *cell != "-"
+                && !is_launch
                 && (is_note || *cell != "loop driver" && !is_own_description(cell))
             {
                 *cell = WITHHELD;
@@ -788,6 +811,7 @@ mod tests {
     use super::*;
     use crate::implement_epic::{
         blocks::render_state_for,
+        cost::cli::{calls_gap, review_gap},
         landed::{How, Paths, Sure, Target},
         reports::HANDBACK_COLUMNS,
         shared_notes::define,
@@ -1001,6 +1025,43 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// The log named `run` is the session's, whatever step has the name.
+    #[test]
+    fn a_step_named_as_the_session_shows_no_log_of_it() {
+        let of = |s1| Hidden::of([("run", Some(true)), ("s1", Some(s1))], BTreeSet::new());
+        let (some, none) = (of(false), of(true));
+        assert!(some.hides_log("run") && some.hides_log("s1"));
+        assert!(!some.is("run") && !none.hides_log("run"));
+    }
+
+    /// Words in the shape of a mark are words like others.
+    #[test]
+    fn only_what_larch_writes_is_a_mark() {
+        let id = "0123456789abcdef";
+        for mark in [
+            format!("[words withheld {id}]"),
+            format!("[2 paths withheld {id}]"),
+            format!("[words withheld {id}: commits kept, after the merge]"),
+        ] {
+            assert!(is_mark(&mark) && marks().note(&mark) == mark, "{mark}");
+        }
+        for words in [
+            format!("[words withheld {id}: secret plan]"),
+            format!("[words withheld {id}: commits kept, secret plan]"),
+            format!("[words withheld {id}: commits kept: secret plan]"),
+            format!("[words withheld {id}: after the merge, commits kept]"),
+            format!("[words withheld {id}: ]"),
+            format!("[02 paths withheld {id}]"),
+            format!("[2 paths withheld {id}: commits kept]"),
+        ] {
+            assert!(marks_in(&words).is_empty(), "{words}");
+            assert_eq!(told(&words, "a run"), words);
+            for kept in [marks().note(&words), marks().paths(&words)] {
+                assert!(!kept.contains("secret"), "{kept}");
+            }
+        }
     }
 
     /// A mark says nothing to who reads it, so it is told whose the words are.
@@ -1262,6 +1323,23 @@ mod tests {
             costs(&text("look at secret", "secret own", "secret")),
             withheld
         );
+        // A gap of the panel's calls stays one, and so does a launch that isn't settled.
+        for (gap, kept) in [
+            (calls_gap("secret"), calls_gap(WITHHELD)),
+            (review_gap("secret"), review_gap(WITHHELD)),
+        ] {
+            let line = missing_line("-", &kept) + "\n";
+            assert_eq!(costs(&missing_line("-", &gap)), line);
+            assert_eq!(costs(&line), line);
+        }
+        let launch = |key: &str| {
+            let cells = row("s1 check 1 astra outstanding, usage incomplete");
+            let (_, rest) = cells.split_once('\t').expect("cells");
+            format!("table agents\n{AGENTS_HEADER}\n{key}\t{rest}\n")
+        };
+        let own = launch("cli:s1:findings-1-child-generic:1.1:run-1");
+        assert_eq!(costs(&own), own);
+        assert!(costs(&launch("cli:secret")).contains(WITHHELD));
         let mut steps = SkillSteps::default();
         for step in ["s1", "s2"] {
             let mut row = vec!["-".to_owned(); HANDBACK_COLUMNS.len()];

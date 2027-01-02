@@ -834,7 +834,14 @@ directory, and of a sibling run's whose name begins with its name, relative to
 it. It names the file paths of a step's merges and conflicts only when every
 project of the step is the epic's own, or the forge says that anyone can read
 its files. Elsewhere, or when that can't be established, it gives their count,
-and withholds the cause of a landing's conflict whole (#9971).
+and withholds the cause of a landing's conflict whole (#9971). Of a reviewer's
+refused answer it says what kind of fault it had, and no word of it. A `missing` line
+of the costs names a file of this machine without its directories.
+
+An entry that only the operator may read isn't an `anomaly`. The session writes it to
+`steps/@session/private-<n>.md` in the run directory. `finish` names that file in the
+operator's copy of the summary, and the epic's copy counts it. `loop-end` prints the
+epic's copy, and names the file that has the operator's.
 
 The same test decides over words. The epic shows a step's free words only when
 its readers can read every project that the step's issue and PRs name: its
@@ -854,7 +861,8 @@ be read, so it tells nobody which of the two it is.
 A withheld text of the state or the continuation leaves a mark with an id. The
 id is a digest keyed by the run's `words.key`, a random key with mode `0600`
 that never leaves the run directory, so the id can't be used to test a guess at
-the text. The words stay in files of this machine's user alone. One of them,
+the text. Only a text that is exactly a mark as larch writes it counts as one; any
+other is words, and is withheld. The words stay in files of this machine's user alone. One of them,
 `as-published.json` (mode `0600`), holds the state and the continuation without
 marks as the run last published them, and those of a write under way. It is
 written durably before the epic is, is replaced by the next checkpoint, and is in
@@ -918,7 +926,7 @@ that others can read.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.
-- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. As with all
+- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. So has the folder `implement-epic` under the scratch root, and each loop's and run's folder in it: a start sets that, and refuses one that is another user's. As with all
   session-private state, another process of the same user can read it.
 - **How long it stays.** The clones go when the scratch root is cleared. The rest
   stays for 30 days after the epic is done, and then the next `loop-end` of any epic
@@ -959,20 +967,26 @@ Protocol 3 (#9565) posts what a round of an epic's final
 review found in each project where the epic landed, on an issue or PR of that
 project. The owner of the posts is
 `crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
-records are made is in [Protocol 3's
-discussion](../implement-epic.md#the-discussion-of-a-reviews-claims).
+records are made is in [The
+settling of claims](../implement-epic.md#the-settling-of-claims).
+
+Words go only where each reader of the target can already read their source. A
+project, an issue or an epic whose readers the forge doesn't tell counts as
+private, so a group's epic does here.
 
 A project's record holds nothing of another project of the epic. Where there
-are several, no settled text is copied: the driver words each finding anew for
-each project, and a text that names another project or a file of its tree is
-refused. That check reads names. Whether the words give away more is left to the
+are several, or not everyone in the one can read each text that the reviewers
+were given, no settled text is copied: the driver words each finding anew for
+each project. A text that names another project or a file of its tree is
+refused, and so is evidence of any kind that doesn't name its own project. That
+check reads names. Whether the words give away more is left to the
 driver, whom the brief forbids it. A record names the epic, the project's own
 branches and commits, and names of defects such as `C1-R1-B002`, which say
 nothing by themselves.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
-finding, of its claims, of what a negotiator said or of the words for any project
+finding, of its claims, of what a voice said or of the words for any project
 is enough, or that the security specialist raised it, or that a checker gave it the
 ground `private` or `security` in its line `beside:` (#10655). The decision is one for the
 defect: it holds in every project, and each time the defect comes back.
@@ -980,7 +994,9 @@ The text stays in the review's directory on the machine of the run.
 
 Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
-read, and a posted record is never changed.
+read, and only under a name as larch writes it: lowercase letters, digits and
+hyphens, then `.md`. Any other is skipped, and the command says so. A posted
+record is never changed.
 
 ## Repair children of a final review
 
@@ -1002,12 +1018,18 @@ the reason, the files, the reasons for the order and any related issue are
 withheld too. Other
 findings of that group that aren't private keep their text. The private text goes
 to `private-<finding>.md` in the step's directory on the machine of the run, for
-the step's owner alone, before the step can start. If it is missing there and
-the text is on another machine, a line says so.
+the step's owner alone, before the step can start. The same file is in
+`steps/<step>/` of [the epic's lasting folder](../implement-epic.md#what-outlasts-the-loops-folder),
+where a later run of the epic on the machine finds it. If it is missing there and
+the text is on another machine, a line says so. No owner starts while an issue
+withholds a finding whose text is nowhere, and the step's reason has the finding's
+name alone.
 
 What is said of such a repair tells of the finding in any words, so the
 repairing step's own review stays on that machine too, in a private project as
-well. The forge gets the names of the records, the conversations without words,
+well. `review.json` beside that file has it whole, as it has any review of which a
+PR shows names alone. Of any step's agreement, `demands-met.json` there has the owner's lists of
+checks and their words for them, and `seen-failed.json` the names of failed jobs and checks. The forge gets the names of the records, the conversations without words,
 the commits, the digests and the counts. What the review left names each item
 with its grade and commits alone, and no path. An older defect that the review
 found is not filed. `round-post` refuses the step's files. The findings of a red
@@ -1015,8 +1037,8 @@ CI stay in the step's directory, and its owner reads them there. The epic shows
 the step, what it landed, and the session's own words, as it does those of a
 project that not all its readers can read.
 
-A step is such a one when a directory of it, in any run of the loop, has a
-`private-` file, or else when its issue says that something is kept back. An
+A step is such a one when a directory of it, in any run of the loop or in the
+lasting folder, has a `private-` file, or else when its issue says that something is kept back. An
 issue that doesn't show every finding of the step counts as one that does. The
 step's note keeps what it repairs when it is written anew, as long as its issue
 stays in the same project. If the issue can't be read, no record is posted, and
@@ -1032,8 +1054,13 @@ repair, in each later cycle and in the resolution. Nobody can tell which new cla
 of such a check is about that repair, so all of them are private, and in the
 resolution each harm that the check finds still there. A claim that only repeats an
 earlier one makes that one private when it answers such an item. A disagreement on
-a private defect is handed on as private. A new claim that names no such item is
-sorted by its own words, like every other one.
+a private defect is handed on as private.
+
+In a search only a reviewer that has to examine such an item reads it, and links its
+finding to it. A finding of any search or check that names such an item, or lies in a
+file that the item names, is private too: nobody can tell whether it is about the
+same defect. Every other new claim is sorted by its own words. What a lost review
+showed before it found the defect private is handed on as private.
 
 Another machine can't go on with such a review. It stops and names a record that
 it lacks, and never takes the review for one without findings. What the owner

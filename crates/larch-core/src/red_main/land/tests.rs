@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod land_tests {
     use super::super::{
-        Agreed, Checks, LandForge, Landing, Look, Merge, Own, change_own, give_up, land,
-        replace_agent, set,
+        Agreed, Checks, LandForge, Landing, Look, May, Merge, Obstacle, Own, change_own, give_up,
+        land, replace_agent, set,
     };
     use crate::{
         implement_epic::forge::RunFuture,
@@ -23,6 +23,11 @@ mod land_tests {
         merges: Mutex<Vec<(u64, String)>>,
     }
 
+    const MAY: May<'static> = May {
+        merge: true,
+        stopped: &|| Ok(None),
+    };
+
     impl LandForge for Pull {
         fn look(&self, _: u64, _: Option<u64>) -> RunFuture<'_, Look> {
             done(self.look.lock().expect("a look").clone())
@@ -32,6 +37,15 @@ mod land_tests {
             let merge = (number, head.to_owned());
             self.merges.lock().expect("merges").push(merge);
             done(self.merge.clone())
+        }
+
+        fn leave_queue(&self, _: u64) -> RunFuture<'_, ()> {
+            self.change(|look| look.is_queued = false);
+            done(())
+        }
+
+        fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
+            done(false)
         }
     }
 
@@ -85,7 +99,11 @@ mod land_tests {
             head,
             generation,
         };
-        block_on(land(fake, pull, own, agreed, me.may_merge, is_last)).expect("an answer")
+        let may = May {
+            merge: me.may_merge,
+            ..MAY
+        };
+        block_on(land(fake, pull, own, agreed, may, is_last)).expect("an answer")
     }
 
     fn done_as(number: u64) -> Merge {
@@ -110,25 +128,78 @@ mod land_tests {
         assert!(!fake.issues()[0].1.open);
     }
 
+    /// One that an earlier merge repairs has its own proof: a filter by path can
+    /// keep its check from the commit of this one.
+    #[test]
+    fn a_repair_is_not_for_what_an_earlier_one_repaired() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        fake.change_claim(|claim| {
+            let mut earlier = claim.incidents[0].clone();
+            earlier.id = crate::red_main::claim::short_hash("earlier");
+            earlier.merge_commits = vec![commit(1)];
+            claim.incidents.insert(0, earlier);
+        });
+        let merged = Landing::Merged { commit: commit(3) };
+        assert_eq!(step(&fake, &pull, &a.at(1)), merged);
+        let claim = fake.claim().expect("a claim");
+        let covered = claim.incidents.iter().map(|one| one.in_repair);
+        assert_eq!(covered.collect::<Vec<_>>(), [false, true]);
+    }
+
     #[test]
     fn nothing_but_the_reviewed_and_green_change_of_this_repair_is_merged() {
         type Spoil = fn(&mut Look);
-        let spoils: [Spoil; 7] = [
+        let spoils: [Spoil; 8] = [
             |look| look.now = ChangeNow::Open { head: commit(71) },
             |look| look.now = ChangeNow::Closed,
+            |look| {
+                look.now = ChangeNow::Merged {
+                    head: commit(71),
+                    commit: commit(3),
+                };
+            },
             // A branch of the same generation, but another incident's.
             |look| "larch/red-main-0123456789ab-1".clone_into(&mut look.branch),
             |look| look.is_ours = false,
             |look| look.is_draft = true,
-            |look| look.obstacle = Some("a conflict".to_owned()),
+            |look| look.obstacle = Some(Obstacle::Conflict("a conflict".to_owned())),
             |look| look.checks = Checks::Failed(vec!["tests".to_owned()]),
         ];
         for (case, spoil) in spoils.into_iter().enumerate() {
             let a = session("a");
             let (fake, pull) = repair(&a, done_as(3));
             pull.change(spoil);
+            let branch = fake.claim().expect("a claim").branch();
             let landing = step(&fake, &pull, &a.at(1));
-            assert!(matches!(landing, Landing::Unfit(_)), "{case}: {landing:?}");
+            // To one that is closed or merged nothing more may be pushed.
+            let is_gone = matches!(landing, Landing::Gone(_));
+            assert!(
+                is_gone || matches!(landing, Landing::Unfit(_)),
+                "{case}: {landing:?}"
+            );
+            assert_eq!(is_gone, [1, 2].contains(&case), "{landing:?}");
+            if is_gone {
+                // And says so again when its answer was lost.
+                let (own, head) = (
+                    Own {
+                        token: &a.token,
+                        now: a.at(1).now,
+                        waited: 0,
+                    },
+                    &commit(70),
+                );
+                let agreed = Agreed {
+                    number: 7,
+                    head,
+                    generation: 1,
+                };
+                let again = block_on(land(&fake, &pull, own, agreed, MAY, false));
+                assert!(matches!(again, Ok(Landing::Gone(_))), "{again:?}");
+            }
+            let next = fake.enter(&a.at(2));
+            assert_eq!(next.entry, Entry::Mine);
+            assert_eq!(next.branch() != branch, is_gone, "{case}");
             assert_eq!(pull.merges(), 0, "{case}");
             assert_eq!(fake.claim().expect("a claim").repair, Repair::Working);
         }
@@ -236,7 +307,7 @@ mod land_tests {
                 head: &commit(70),
                 generation: before.generation,
             };
-            let landing = block_on(land(&fake, &pull, own(4), agreed, true, false));
+            let landing = block_on(land(&fake, &pull, own(4), agreed, MAY, false));
             assert!(matches!(landing, Ok(Landing::Unfit(_))), "{landing:?}");
             let asks = Repair::Submitted {
                 change: change.clone(),
@@ -362,7 +433,7 @@ mod land_tests {
             generation: fake.claim().expect("a claim").generation,
         };
         fake.change_claim(|claim| claim.generation += 2);
-        let landing = block_on(land(&fake, &pull, own, agreed, true, false));
+        let landing = block_on(land(&fake, &pull, own, agreed, MAY, false));
         assert!(matches!(landing, Ok(Landing::Unfit(_))), "{landing:?}");
         assert_eq!(pull.merges(), 0);
     }

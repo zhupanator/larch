@@ -512,7 +512,7 @@ fn pin_in(dir: &Path, recovery: &Recovery) -> Result<Option<Installation>, Strin
 /// # Errors
 /// Fails when either can't be written.
 pub fn keep(dir: &Path, epic: &str, pin: &Installation) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    super::ledger::own_loop(dir)?;
     record(epic, &key_of(dir)?, pin)?;
     write_atomic(&dir.join(INSTALLATION_FILE), &pin.render()?)
 }

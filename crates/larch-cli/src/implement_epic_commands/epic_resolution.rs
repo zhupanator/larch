@@ -25,13 +25,12 @@ use super::{
 };
 use crate::review_engine_commands::{
     discovering::add_architecture,
-    discussing::{EVIDENCE, keep_evidence},
-    driving::{Work, drive, save, written},
-    grand::{Calls, GENERIC, Held, PEER, Question as ToDriver, Stand, material, take_judgment},
+    driving::{Work, drive, keep as keep_file, save, text, written},
+    grand::{Calls, GENERIC, Held, PEER, Stand, make, material, take_judgment},
     keeping::{Keeper, REVIEWS},
     local_findings::past,
     records::{LEDGER, OWING, RESOLUTION, Records},
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
     verifying::{Check, Merged, Several},
 };
 use crate::run_and_debug_commands::review::held_in_turn;
@@ -42,7 +41,7 @@ use larch_core::{
         fell_short::{disputed, said},
         forge::{ChangeState, Failure, FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
-        going_on::{Action, Harm as Left, LateChecked},
+        going_on::{self, Action, Harm as Left, LateChecked},
         grand_driver::{Asked, Standing},
         grand_review::{self, Finding, named, operation},
         landed::Sure,
@@ -64,9 +63,12 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
-        localizing::as_name,
+        examined::DESCRIPTIONS,
+        ledger::Status,
+        localizing::{Audience, as_name, project_in},
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
+        searching::staged,
         subject::{Digest, Party, Place, Revision, Unit},
     },
 };
@@ -81,6 +83,9 @@ use std::{
 
 /// The name of the work among those of the driver.
 pub(super) const WORK: &str = RESOLUTION;
+/// The folder beside the driver's requests with the texts of the review's material that
+/// it has nowhere else: see [`keep_evidence`].
+const EVIDENCE: &str = "evidence";
 /// The folder of the code that a check reads, in its own.
 /// What says of a private text where it is.
 const KEPT: &str = "the file ";
@@ -158,7 +163,8 @@ pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
-/// The steps that make operation `number`.
+/// The steps that make operation `number`, with those that hold what one of them left of
+/// its issue.
 fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
     let place = operation(&run.epic(), number);
     let own = |step: &Step| {
@@ -166,7 +172,16 @@ fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
             .iter()
             .any(|it| *it == repaired(&it.project, &place.subject, number))
     };
-    Ok(run.table()?.steps.into_iter().filter(own).collect())
+    let table = run.table()?;
+    let mut all: Vec<Step> = Vec::new();
+    for step in table.steps.iter().filter(|it| own(it)) {
+        for part in going_on::parts(&table, step) {
+            if all.iter().all(|it| it.name != part.name) {
+                all.push(part.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
@@ -614,10 +629,28 @@ impl Job<'_> {
         }))
     }
 
+    /// The epic's projects by now: those of its last search, and each that it has gone into
+    /// since, also while this job runs.
+    fn projects(&self) -> Result<Vec<String>, String> {
+        let landed = landed::of_run(self.run)?.unwrap_or_default();
+        let searched = self.snapshot.revisions.iter().map(|it| it.project.clone());
+        let all = searched.chain(landed.targets.into_iter().map(|it| it.project));
+        let all: BTreeSet<String> = all.collect();
+        Ok(all.into_iter().collect())
+    }
+
+    fn audience<'p>(&'p self, projects: &'p [String]) -> Audience<'p> {
+        Audience {
+            projects,
+            closed: &self.snapshot.closed,
+        }
+    }
+
     /// What of `left` each project was told.
     fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
         let read = self.records().read()?;
-        let (mut all, projects) = (Vec::new(), self.projects());
+        let projects = self.projects()?;
+        let mut all = Vec::new();
         for harm in left {
             if harm.findings.is_empty() {
                 // Whose check has it: that of late work, or of a cycle's repairs.
@@ -627,7 +660,7 @@ impl Job<'_> {
                 let repairs = repairs.into_iter().flat_map(|it| &it.repairs);
                 let mut prs: Vec<String> = repairs.flat_map(|it| it.prs.clone()).collect();
                 prs.extend(late.into_iter().flat_map(|it| it.prs.clone()));
-                all.extend(found_late(harm, &prs, &projects));
+                all.extend(found_late(harm, &prs, self.audience(&projects)));
                 continue;
             }
             for reference in &harm.findings {
@@ -647,24 +680,52 @@ impl Job<'_> {
         Ok(all)
     }
 
+    /// The harm's documentation that landed all of `prs`, whether its record has them yet
+    /// or not: what a check found in them is no later discovery.
+    fn note_of(&self, state: &State, prs: &[String]) -> Result<Option<u16>, String> {
+        let all = state.series.iter().flatten().flat_map(|it| &it.operations);
+        for one in all.filter(|it| it.choice == Choice::Document) {
+            let own = self.prs_of(&steps_of(self.run, one.number)?)?;
+            if !prs.is_empty() && prs.iter().all(|it| own.contains(it)) {
+                return Ok(Some(one.number));
+            }
+        }
+        Ok(None)
+    }
+
     /// Take in what the checks of late work found since.
     fn discoveries(&self, mut ledger: Resolution) -> Result<Resolution, String> {
         let all = late(self.run)?;
+        let projects = self.projects()?;
         for (at, one) in all.iter().enumerate().skip(taken_late(self.run)?) {
             for harm in &one.harms {
-                let open = found_late(harm, &one.prs, &self.projects());
-                let open = ledger.state()?.news(open);
+                let prs = if harm.prs.is_empty() {
+                    &one.prs
+                } else {
+                    &harm.prs
+                };
+                let open = found_late(harm, &one.prs, self.audience(&projects));
+                let state = ledger.state()?;
+                let open = state.news(open);
                 if open.is_empty() {
                     continue;
                 }
+                // What was there before, or that nobody could tell, was brought by nothing.
+                let is_brought = !harm.older && !harm.unshown;
+                let of = if is_brought {
+                    self.note_of(&state, prs)?
+                } else {
+                    None
+                };
                 let found = Event::Found {
+                    of,
                     harm: Harm {
                         open,
                         // Nobody has said where it lies.
                         touches: BTreeSet::new(),
                     },
-                    change: match &one.prs[..] {
-                        [only] if !harm.older => Some(only.clone()),
+                    change: match &prs[..] {
+                        [only] if is_brought => Some(only.clone()),
                         _ => None,
                     },
                 };
@@ -797,22 +858,31 @@ impl Job<'_> {
         self.records().dir(place)
     }
 
-    /// The epic's exit criteria: id and text.
+    /// The epic's exit criteria: id and text. The text is that of the map, which has what a
+    /// later comment decided. A criterion that no longer applies is none.
     fn criteria(&self) -> Vec<(String, String)> {
         let own = self.snapshot.criteria.iter();
         let own = own.filter(|it| it.source == self.epic);
         let text = |it: &Criterion| {
-            let source = self.snapshot.gathered.sources.iter();
-            let source = source.filter(|one| one.reference == it.source);
-            let body = source.map(|one| epic_snapshot::lines_of(&one.body, it));
-            (it.id.clone(), body.collect::<String>())
+            let rows = self.map.requirements.iter();
+            let ids: Vec<&String> = (rows.filter(|row| row.criteria.contains(&it.id)))
+                .map(|row| &row.id)
+                .collect();
+            let all = self.map.ledger.obligations.iter();
+            let all = all.filter(|one| one.status != Status::NotApplicable);
+            let demanded: Vec<&str> = (all.filter(|one| ids.contains(&&one.id)))
+                .map(|one| one.requirement.as_str())
+                .collect();
+            (!demanded.is_empty()).then(|| (it.id.clone(), demanded.join("; ")))
         };
-        own.map(text).collect()
+        own.filter_map(text).collect()
     }
 
-    fn projects(&self) -> Vec<String> {
-        let all = self.snapshot.revisions.iter().map(|it| it.project.clone());
-        all.collect::<BTreeSet<_>>().into_iter().collect()
+    /// Those of its projects that the three read for a question.
+    fn projects_in(&self, frozen: &Frozen) -> Result<Vec<String>, String> {
+        let read = self.today(frozen)?;
+        let read: BTreeSet<String> = read.iter().filter_map(|it| project_in(&it.of)).collect();
+        Ok(read.into_iter().collect())
     }
 
     /// Have all `tasks` go on at the same time.
@@ -848,7 +918,7 @@ impl Job<'_> {
 
     /// Have the three judge what is left for a harm.
     fn weigh(&self, asking: &Asking<'_>, calls: &Calls<'_>) -> Result<Said, String> {
-        let (criteria, projects) = (self.criteria(), self.projects());
+        let (criteria, projects) = (self.criteria(), self.projects_in(&asking.frozen)?);
         let question = Question {
             harm: &asking.series.name,
             open: &asking.open,
@@ -946,11 +1016,17 @@ impl Job<'_> {
         frozen: &Frozen,
     ) -> Result<BTreeSet<String>, String> {
         let mut paths = Vec::new();
+        let read = self.today(frozen)?;
         for plan in choice.map_or(&[][..], |it| plans(weighed, it)) {
-            let own = self.snapshot.revisions.iter();
-            for tree in own.filter(|it| it.project == plan.project) {
+            let own = |it: &&Revision| project_in(&it.of).as_ref() == Some(&plan.project);
+            let mut own = read.iter().filter(own).peekable();
+            if own.peek().is_none() {
+                // Nobody can tell where it lies, so it may meet every other.
+                return Ok(BTreeSet::new());
+            }
+            for tree in own {
                 let lines = plan.changes.iter();
-                paths.extend(lines.map(|it| format!("{}/{}", tree.tree(), it.path())));
+                paths.extend(lines.map(|it| format!("{}/{}", tree.of, it.path())));
             }
         }
         let landed = self.landed(frozen)?;
@@ -1105,25 +1181,8 @@ impl Job<'_> {
             kept: owing.is_kept(),
         };
         let name = |one: &str| format!("x{number}-{one}");
-        let tell = |all: &[ToDriver]| {
-            let driver = epic_driver::dir(self.run, self.cycle);
-            let mut open = Vec::new();
-            for one in all {
-                let first = format!("{}-1", name(&one.name));
-                if !driver.join(answer_file(WORK, &first)).exists() {
-                    let text = with_evidence(
-                        &super::read_file(&one.file)?,
-                        &frozen.trees,
-                        &beside(&one.file),
-                    );
-                    let asked = self.driver(&name(&one.name), &text, |_| Ok(()))?;
-                    open.extend(asked.err());
-                }
-            }
-            self.tell(&format!("x{number}"), open)
-        };
         loop {
-            let (outcome, findings) = match merged.worded(&of, calls, &tell)? {
+            let (outcome, findings) = match merged.worded(&of, calls)? {
                 Ok(outcome) => outcome,
                 Err(Stand::Asked(all)) => {
                     let mut open = Vec::new();
@@ -1152,7 +1211,10 @@ impl Job<'_> {
             let before = past(&self.records().before(Some(&place))?)?;
             let before: Vec<_> = before.into_iter().flat_map(|it| it.findings).collect();
             let owing = renamed(owing, since)?;
-            let events = owing.events(number, told, &before, (state, &self.projects()))?;
+            // Read after the check's branches, so none that it read is missing.
+            let projects = self.projects()?;
+            let audience = self.audience(&projects);
+            let events = owing.events(number, told, &before, (state, audience))?;
             return Ok(Said::Events(events));
         }
     }
@@ -1181,7 +1243,7 @@ impl Job<'_> {
                     self.documented(forge, series, operation, &mut carried)
                         .await
                 } else {
-                    self.remedied(forge, operation, &mut carried).await
+                    self.remedied(forge, series, operation, &mut carried).await
                 };
                 // The others go on.
                 if let Err(why) = done {
@@ -1203,25 +1265,33 @@ impl Job<'_> {
     async fn children(
         &self,
         forge: &dyn RunForge,
-        operation: &Operation,
+        (series, operation): (&Series, &Operation),
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
         let steps = steps_of(self.run, operation.number)?;
-        let Some(handed) = operation.children(&self.epic, &self.reviewed())? else {
+        let mut read = self.reviewed();
+        let known: Vec<String> = read.iter().map(|it| it.of.clone()).collect();
+        // A project that no search read stands as the three read it.
+        let new = operation.read.iter().filter(|it| !known.contains(&it.of));
+        read.extend(new.cloned());
+        let Some(handed) = operation.children(series, &self.epic, &read)? else {
             return Ok(Some(steps));
         };
-        if steps.len() > handed.findings.len() {
+        let own = steps.iter().filter(|it| !repaired_by(it).is_empty());
+        let own = own.count();
+        if own > handed.findings.len() {
             // One of its projects became private since, and has no child any more.
             return Ok(Some(steps));
         }
+        let projects = self.projects()?;
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
-            projects: &self.projects(),
+            projects: &projects,
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
-        if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
+        if own == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));
         }
         let all = self.folder.join(REPAIRS);
@@ -1240,6 +1310,7 @@ impl Job<'_> {
     async fn remedied(
         &self,
         forge: &dyn RunForge,
+        series: &Series,
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<(), String> {
@@ -1250,7 +1321,7 @@ impl Job<'_> {
             carried.ready.push((operation.number, Vec::new()));
             return Ok(());
         }
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let merged = self.taken_back(forge, (&steps, false), carried).await?;
@@ -1336,7 +1407,7 @@ impl Job<'_> {
             }
             // Nothing is closed when all of it is there already.
             let mut merged: Vec<String> = Vec::new();
-            let prs = one_owner::known_prs(step, &self.run.step_dir(&step.name)?)?;
+            let prs = one_owner::known_prs(forge, self.run, step).await?;
             for pr in &prs {
                 let state = forge.read_change(pr).await;
                 let state = state.map_err(|why| format!("{pr}: {why}"))?.state;
@@ -1377,7 +1448,7 @@ impl Job<'_> {
             Some(Ended::Documented(writes)) => &writes[..],
             _ => &[],
         };
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let mut writes: Vec<Write> = Vec::new();
@@ -1396,7 +1467,12 @@ impl Job<'_> {
             if private {
                 // Nothing public follows any more.
                 let own = |it: &&Step| repaired_by(it).iter().any(|it| it.project == project);
-                let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+                let issues = steps.iter().filter(own).filter_map(|it| it.issue.as_ref());
+                let issues: BTreeSet<&String> = issues.collect();
+                // So does nothing that holds the rest of its issue.
+                let shared = |it: &&Step| it.issue.as_ref().is_some_and(|it| issues.contains(it));
+                let own = steps.iter().filter(|it| own(it) || shared(it));
+                let own: Vec<Step> = own.cloned().collect();
                 self.taken_back(forge, (&own, true), carried).await?;
                 if let Some(kept) = there(Means::Private) {
                     writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));
@@ -1487,10 +1563,11 @@ impl Job<'_> {
         if progress::review(self.run)? == 1 {
             return Ok(String::new());
         }
+        let projects = self.projects()?;
         let mut text = String::new();
         with_forge(&self.epic, async |forge, _| {
-            for project in self.projects() {
-                let open = forge.open_issues(&project).await;
+            for project in &projects {
+                let open = forge.open_issues(project).await;
                 let open = open.map_err(|why| format!("{project}: {why}"))?;
                 for one in self.left_before(forge, &open).await? {
                     let _ = writeln!(text, "- {}: {}", one.reference, one_line(&one.title));
@@ -1517,7 +1594,8 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
+        let alone = !self.audience(&self.projects()?).has_others();
+        let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),
@@ -1569,10 +1647,12 @@ impl Job<'_> {
             )));
         };
         let issue = step.issue.as_deref().unwrap_or("-");
-        if !step.state.is_finished() {
+        let own = |it: &&Step| it.name == step.name || it.issue.as_deref() == Some(issue);
+        let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+        if own.iter().any(|it| !it.state.is_finished()) {
             return Ok(Err(format!("{issue} is under way")));
         }
-        let prs = self.prs_of(std::slice::from_ref(step))?;
+        let prs = self.prs_of(&own)?;
         Ok(prs
             .into_iter()
             .next()
@@ -1599,9 +1679,27 @@ fn with_evidence(request: &str, trees: &Path, evidence: &Path) -> String {
     text
 }
 
-/// The evidence beside the request `file` of a discussion.
+/// The evidence beside the request `file`.
 fn beside(file: &Path) -> PathBuf {
     file.with_file_name(EVIDENCE)
+}
+
+/// Keep below `dir` what the driver reads of `material` beside its requests: the
+/// architecture files and what each PR says of itself.
+fn keep_evidence(dir: &Path, material: &[(String, String)]) -> Result<(), String> {
+    let is_for_driver =
+        |name: &str| name.starts_with(&staged("")) || name.starts_with(DESCRIPTIONS);
+    for (name, own) in material.iter().filter(|(name, _)| is_for_driver(name)) {
+        let path = dir.join(EVIDENCE).join(name);
+        if text(&path)?.as_ref() == Some(own) {
+            continue;
+        }
+        let (folder, name) = (path.parent().unwrap_or(dir), path.file_name());
+        make(folder)?;
+        let name = name.unwrap_or_default().to_string_lossy();
+        keep_file(folder, &name, own.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn outstanding(what: &str, why: &Failure) -> String {

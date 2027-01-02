@@ -389,6 +389,30 @@ kept
         );
     }
 
+    /// What the driver's text says of evidence that stays open is what is taken.
+    #[test]
+    fn the_driver_is_told_which_evidence_stays_open() {
+        let text =
+            include_str!("../../../../../skills/implement-epic/references/v3/grand-driver.md");
+        let (rest, _) = text.split_once(" stay `open`").expect("the exception");
+        let (_, rule) = rest.rsplit_once(". Only the ").expect("its beginning");
+        for (status, word) in [
+            (Status::Satisfied, "satisfied"),
+            (Status::Gap, "gap"),
+            (Status::NotApplicable, "not_applicable"),
+            (Status::Blocked, "blocked"),
+        ] {
+            let mut ledger = ledger();
+            let entry = &mut ledger.obligations[0];
+            entry.status = status;
+            entry.code_evidence = Answer::Open;
+            entry.test_evidence = Answer::Open;
+            "it is not ours".clone_into(&mut entry.reason);
+            let taken = ledger.check(&inventory()).is_ok();
+            assert_eq!(rule.contains(&format!("`{word}`")), taken, "{word}");
+        }
+    }
+
     #[test]
     fn a_long_text_loses_its_middle() {
         assert_eq!(bounded("a\u{1b}b\nc"), "a?b?c");

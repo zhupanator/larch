@@ -12,7 +12,7 @@
 
 use super::{
     epic_snapshot::{TreePath, map::Interface},
-    grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
+    grand_review::{Finding, Findings, New, Reference, named, repaired_in},
     phases::{LIMIT, Phase, Position, SEARCHES},
     repair_children::{Left, Searched, left, moved_defects, repaired_by},
     sorting::record::is_private,
@@ -95,6 +95,17 @@ fn bound(place: &Place, revisions: &[Revision], ours: bool) -> Result<(), String
         return Err(format!("{place} is bound to no revision"));
     }
     place.check()
+}
+
+/// The steps of `table` that do the work of `repair`: itself, and those that hold what it
+/// left of its issue.
+#[must_use]
+pub fn parts<'a>(table: &'a StateTable, repair: &'a Step) -> Vec<&'a Step> {
+    let issue = repair.issue.as_deref();
+    let shared = issue.map_or_else(Vec::new, |it| table.sharing(it));
+    let rest = shared.into_iter();
+    let rest = rest.filter(|it| it.name != repair.name && repaired_by(it).is_empty());
+    std::iter::once(repair).chain(rest).collect()
 }
 
 /// What a repair that changed `paths` changed of the shared `interfaces` in the
@@ -208,9 +219,17 @@ pub struct Harm {
     /// In words for the whole epic. They can name any of its projects, so none is
     /// told them as they are.
     pub why: String,
+    /// The PRs that it came with, where only some of those that were checked can have
+    /// brought it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<String>,
     /// A focused check found it, and it is older than what was checked.
     #[serde(default)]
     pub older: bool,
+    /// A checker couldn't tell whether it is there. It is told of, and no change is
+    /// taken back for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unshown: bool,
 }
 
 /// A finished round. One that isn't complete has no figures, and so is none.
@@ -457,6 +476,7 @@ impl Review<'_> {
         let repairs = at(Phase::Repairs, round);
         if !self.is_over(cycle) {
             let open = self.repairs(cycle).into_iter();
+            let open = open.flat_map(|it| parts(self.table, it));
             let open = open.filter(|it| !it.state.is_finished());
             let open: Vec<String> = open.map(|it| it.name.clone()).collect();
             if !open.is_empty() {
@@ -504,7 +524,9 @@ impl Review<'_> {
     fn unread(&self, coming: bool) -> Vec<String> {
         let own: Vec<&str> = if coming {
             let own = self.repairs(self.cycle).into_iter();
-            own.map(|it| it.name.as_str()).collect()
+            own.flat_map(|it| parts(self.table, it))
+                .map(|it| it.name.as_str())
+                .collect()
         } else {
             Vec::new()
         };
@@ -650,12 +672,9 @@ impl Review<'_> {
             {
                 continue;
             }
-            let open = (finding.told.as_ref())
-                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
             let why = match verdict {
                 Some(it) if it.done => format!("it is back after its repair by {}", it.step),
                 Some(it) => format!("its repair by {} doesn't hold: {}", it.step, it.why),
-                None if open => "no repair was possible".to_owned(),
                 None => "nobody has repaired it".to_owned(),
             };
             // A checker's reason was never told as a finding's text is.
@@ -673,7 +692,9 @@ impl Review<'_> {
                     private,
                     findings: vec![reference],
                     why,
+                    prs: Vec::new(),
                     older: false,
+                    unshown: false,
                 });
             }
         }

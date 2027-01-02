@@ -46,6 +46,8 @@ pub struct Launching<'a> {
     /// only in the directory that it began in.
     pub clone: &'a (dyn Fn(&CallId) -> Result<PathBuf, String> + Sync),
     pub limits: &'a ProbeLimits,
+    /// Those of a search, where it has its own.
+    pub searches: Option<&'a ProbeLimits>,
     pub given: &'a CallEnvironment,
     /// Turns true when the command is to stop, as [`stoppable`] has it.
     pub stop: watch::Receiver<bool>,
@@ -72,11 +74,18 @@ impl<'a> Launching<'a> {
             child,
             clone,
             limits,
+            searches: None,
             given,
             stop,
             over: None,
             ready: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// How long a call with this duty may take.
+    pub fn limits_of(&self, duty: Duty) -> &ProbeLimits {
+        let own = self.searches.filter(|_| duty == Duty::Search);
+        own.unwrap_or(self.limits)
     }
 
     fn goes_on(&self) -> bool {
@@ -145,7 +154,7 @@ impl<'a> Launching<'a> {
             workdir: &clone,
             prompt: &prompt(&stage.to_string_lossy(), &clone.to_string_lossy()),
             session: session.as_ref(),
-            limits: self.limits,
+            limits: self.limits_of(call.duty),
             output_dir: &output,
             environment: &self.given.variables,
             codex_env_key: self.given.codex_env_key,

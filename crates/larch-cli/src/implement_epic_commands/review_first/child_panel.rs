@@ -26,9 +26,12 @@ use crate::{
         clone::Git,
         epic_driver,
         evidence_gate::{demands_at, put_on_record},
+        lasting,
         ledger::not_cancelled,
         named_step,
         outage::Waiting,
+        read_file,
+        readers::reads_review,
         repair_children::reviewed_in_private,
         review_cli::{
             call_environment,
@@ -40,11 +43,12 @@ use crate::{
     },
     review_engine_commands::{
         child_rounds::Child,
+        confirming::keep_demands,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
-        sorting::Launcher,
+        settling::Launcher,
     },
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -61,7 +65,8 @@ use larch_core::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
         figures::figures,
-        panel::{Level, Panel, Reviewer, SetupProbe},
+        panel::{Level, Panel, Reviewer, Right, SetupProbe},
+        rounds::Round as Records,
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -88,7 +93,10 @@ const BUDGET_SECONDS: u32 = 24 * 3600;
 const POSTS: u32 = 3;
 const POST_SECONDS: u64 = 5;
 
-pub(super) const WHOLE: &str = "whole";
+/// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
+const WHOLE_REVIEW: &str = "review.json";
+/// How the line begins that says why the review can't go on.
+pub(in super::super) const BLOCKED: &str = "blocked ";
 
 /// How a call begins, ends and is made: [`Ledger::admit`], [`Ledger::leave`]
 /// and the launch.
@@ -107,23 +115,22 @@ pub(super) struct Round<'a> {
     /// The first round.
     pub place: Place,
     pub panel: Panel,
-    pub finders: Vec<(Party, Assignment)>,
 }
 
 /// Where one look left the review.
 pub struct Looked {
     pub outcome: Outcome,
-    /// What the owner is asked now, beside a job too.
+    /// What the owner is asked now.
     pub request: Option<Request>,
     /// Why the review can't go on by itself, `None` while a job of it works.
     pub stand: Option<Stand>,
 }
 
 impl Looked {
-    const fn works(outcome: Outcome, request: Option<Request>) -> Self {
+    const fn works(outcome: Outcome) -> Self {
         Self {
             outcome,
-            request,
+            request: None,
             stand: None,
         }
     }
@@ -219,12 +226,7 @@ pub fn look(
     let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
         lines.extend(waits);
-        let mut request = None;
-        if let Some(inputs) = &known {
-            request = round.asks_meanwhile()?;
-            lines.extend(request.iter().flat_map(|it| it.lines(args, inputs)));
-        }
-        return Ok(Looked::works(Outcome::ok(lines), request));
+        return Ok(Looked::works(Outcome::ok(lines)));
     }
     let (inputs, told, counts) = round.inputs(args, effects)?;
     lines.extend(round.panel_lines());
@@ -247,7 +249,7 @@ pub fn look(
     }
     if begun && child.rounds().len() == 1 {
         said = ended(
-            &round.finders,
+            &round.finders(&inputs)?,
             &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
         );
     }
@@ -293,7 +295,7 @@ pub fn look(
         }
         Stand::Asks => 0,
         Stand::Blocked(why) => {
-            lines.push(format!("blocked {}", one_line(why)));
+            lines.push(format!("{BLOCKED}{}", one_line(why)));
             REFUSED_EXIT
         }
         Stand::Agreed(number) => match round.ended(&inputs, *number) {
@@ -302,7 +304,7 @@ pub fn look(
                 0
             }
             Err(why) => {
-                lines.push(format!("blocked {}", one_line(&why)));
+                lines.push(format!("{BLOCKED}{}", one_line(&why)));
                 let outcome = Outcome::with_code(lines, REFUSED_EXIT);
                 return Ok(Looked::over(outcome, Stand::Blocked(why)));
             }
@@ -315,13 +317,31 @@ pub fn look(
     })
 }
 
+/// Have the review of `step` here for the gate, in a run that has nothing of it: a new one
+/// after the loop's folder was lost. The inner error is as [`Round::brought_back`]'s.
+///
+/// # Errors
+/// The forge, or a file of the step, can't be read or written.
+pub(in super::super) async fn restored(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+) -> Result<Result<(), String>, String> {
+    let round = Round::of(run, step)?;
+    let is_here = || Inputs::of(&round.dir, &round.place).map(|it| it.is_some());
+    if is_here()? {
+        return Ok(Ok(()));
+    }
+    let _held = round.held()?;
+    if is_here()? {
+        return Ok(Ok(()));
+    }
+    Ok(round.brought_back(forge, &[]).await?.map(drop))
+}
+
 impl<'a> Round<'a> {
     pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
-        let whole = Assignment::new(WHOLE)?;
-        let finders = (panel.finders(Level::Child))
-            .map(|one| Ok((Party::new(one.role.id)?, whole.clone())))
-            .collect::<Result<_, String>>()?;
         Ok(Self {
             run,
             step,
@@ -334,8 +354,23 @@ impl<'a> Round<'a> {
                 round: 1,
             },
             panel,
-            finders,
         })
+    }
+
+    /// The searches of the first round: the reviewer that checks later makes one for each
+    /// part of the change, and every other finder one of the whole.
+    pub(super) fn finders(&self, inputs: &Inputs) -> Result<Vec<(Party, Assignment)>, String> {
+        let mut all = Vec::new();
+        for one in self.panel.finders(Level::Child) {
+            let finder = Party::new(one.role.id)?;
+            let assignments = if one.role.may(Right::Check) {
+                inputs.fixed.division.assignments()?
+            } else {
+                vec![Assignment::whole()]
+            };
+            all.extend(assignments.into_iter().map(|it| (finder.clone(), it)));
+        }
+        Ok(all)
     }
 
     /// The review in words, for the operator.
@@ -384,11 +419,13 @@ impl<'a> Round<'a> {
     /// The reviewers by id, each with what it runs on, then the stand-ins.
     fn panel_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        for (finder, _) in &self.finders {
-            if let Ok(one) = self.panel.reviewer(finder) {
-                lines.push(format!("panel {finder} {}", one.setup));
-            }
-            if let Some(other) = self.panel.substitute(finder) {
+        for one in self.panel.finders(Level::Child) {
+            let finder = one.role.id;
+            lines.push(format!("panel {finder} {}", one.setup));
+            if let Some(other) = Party::new(finder)
+                .ok()
+                .and_then(|it| self.panel.substitute(&it))
+            {
                 lines.push(format!(
                     "stand-in {} for {finder} {}",
                     other.role.id, other.setup
@@ -441,18 +478,18 @@ impl<'a> Round<'a> {
         self.adopted(effects)?;
         with_forge(&self.run.epic(), async |forge, _| {
             let mut known = Inputs::of(&self.dir, &self.place)?;
-            if known.is_none() && self.brought_back(forge, args).await? {
+            if known.is_none() && self.brought_back(forge, &args.prs).await?? {
                 known = Inputs::of(&self.dir, &self.place)?;
             }
             let mut inputs = match known {
                 Some(inputs) if inputs.is_whole() => inputs,
                 Some(inputs) => {
                     let known = Some(&inputs.fixed);
-                    fix(forge, self.run, args, &self.place, known).await?
+                    fix(forge, self.run, args, &self.place, known).await?.0
                 }
                 None => {
-                    let fixed = fix(forge, self.run, args, &self.place, None).await?;
-                    return Ok((fixed, Vec::new(), true));
+                    let (fixed, told) = fix(forge, self.run, args, &self.place, None).await?;
+                    return Ok((fixed, told, true));
                 }
             };
             let now = opened(forge, self.run, args, &inputs.fixed.prs()).await?;
@@ -468,7 +505,7 @@ impl<'a> Round<'a> {
             };
             if joined != inputs.fixed {
                 // Cut off here, the next call does all of it again.
-                for (finder, assignment) in &self.finders {
+                for (finder, assignment) in &self.finders(&inputs)? {
                     self.read_anew(finder, assignment, &joined.revisions())?;
                 }
                 inputs.replace(joined)?;
@@ -509,35 +546,38 @@ impl<'a> Round<'a> {
     /// again after more of them adds a line.
     fn counted(&self) -> Result<(), String> {
         let child = Child::load(&self.dir, &self.place)?;
+        self.log_settled(&child)?;
         let rounds = child.rounds();
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
         let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
-        let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
+        let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
         let line = figures(&repairs, &checks, &judged)?.line();
         line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }
 
     /// Whether the review came back from the comments of one of the step's PRs, on a
-    /// machine that has nothing of it.
+    /// machine that has nothing of it. `prs` are more of them than the table has. The
+    /// inner error is a review that is only on the machine that ran it.
     async fn brought_back(
         &self,
         forge: &dyn RunForge,
-        args: &ReviewFirstArgs,
-    ) -> Result<bool, String> {
+        prs: &[String],
+    ) -> Result<Result<bool, String>, String> {
         let table = self.run.table()?;
         let own = (table.get(self.step)).map_or_else(Vec::new, |step| step.mr.clone());
         let root = self.root();
         let keeper = self.keeper(&root);
-        for pr in own
-            .iter()
-            .chain(args.prs.iter().filter(|pr| !own.contains(pr)))
-        {
-            if keeper.bring_back(forge, pr, &self.dir).await? {
-                return Ok(true);
+        let kept = lasting::kept(self.run, self.step)?;
+        let whole = kept.iter().find(|it| it.ends_with(WHOLE_REVIEW));
+        let whole = whole.map(|it| read_file(it)).transpose()?;
+        for pr in own.iter().chain(prs.iter().filter(|pr| !own.contains(pr))) {
+            match (keeper.bring_back(forge, pr, &self.dir, whole.as_deref())).await? {
+                Ok(false) => {}
+                there => return Ok(there),
             }
         }
-        Ok(false)
+        Ok(Ok(false))
     }
 
     /// Post what is here before `stand` waits for somebody, else say why not. A job does
@@ -575,12 +615,14 @@ impl<'a> Round<'a> {
         with_forge(&self.run.epic(), async |forge, pace| {
             let post = async || {
                 let private = reviewed_in_private(forge, self.run, (&table, step)).await?;
-                let shown = if private {
+                let shown = if private || !reads_review(forge, self.run, (step, &prs), pr).await? {
                     Shown::NamesAlone
                 } else {
                     Shown::ToReaders
                 };
-                keeper.post_all(forge, pr, &self.dir, shown).await
+                let keep =
+                    |text: &str| lasting::keep(self.run, self.step, (WHOLE_REVIEW, text)).map(drop);
+                (keeper.post_all(forge, pr, &self.dir, shown, &keep)).await
             };
             let mut left = POSTS;
             loop {
@@ -642,7 +684,7 @@ impl<'a> Round<'a> {
         assignment: &Assignment,
         revisions: &[Revision],
     ) -> Result<(), String> {
-        let call = first_call(&self.place, finder, assignment);
+        let call = first_call(&self.place, finder, assignment, 1);
         let mut by = vec![call.clone()];
         if let Some(other) = self.panel.substitute(finder) {
             by.push(CallId {
@@ -691,13 +733,17 @@ impl<'a> Round<'a> {
         };
         let mut lost = Vec::new();
         for name in &args.spent {
-            let one = (open.iter().find(|it| it.call.reviewer.as_str() == name))
-                .ok_or_else(|| format!("no call of {name} is uncertain"))?;
-            let cli = self.panel.reviewer(&one.call.reviewer)?.setup.cli;
-            if let Some(places) = Places::of(&self.place.subject, cli)? {
-                places.forget(&one.call.to_string())?;
+            let mut own = (open.iter().filter(|it| it.call.reviewer.as_str() == name)).peekable();
+            if own.peek().is_none() {
+                return Err(format!("no call of {name} is uncertain"));
             }
-            lost.push(one.clone());
+            for one in own {
+                let cli = self.panel.reviewer(&one.call.reviewer)?.setup.cli;
+                if let Some(places) = Places::of(&self.place.subject, cli)? {
+                    places.forget(&one.call.to_string())?;
+                }
+                lost.push(one.clone());
+            }
         }
         Ok(lost)
     }
@@ -714,13 +760,14 @@ impl<'a> Round<'a> {
         let keeper = self.keeper(&root);
         // Without a stand-in the round goes on without a reviewer that was out.
         let given_up = |one: &Reviewer| {
-            let own = (self.finders.iter()).find(|(finder, _)| finder.as_str() == one.role.id);
-            let (finder, assignment) = own?;
-            if self.panel.substitute(finder).is_some() {
+            let finder = Party::new(one.role.id).ok().filter(|_| one.role.finds())?;
+            if self.panel.substitute(&finder).is_some() {
                 return None;
             }
-            let dir = keeper.conversation(finder, assignment);
-            missed(&dir, &first_call(&self.place, finder, assignment)).transpose()
+            // Only the one with a stand-in has parts.
+            let whole = Assignment::whole();
+            let dir = keeper.conversation(&finder, &whole);
+            missed(&dir, &first_call(&self.place, &finder, &whole, 1)).transpose()
         };
         let anyone = |one: &Reviewer| {
             given_up(one).map_or_else(
@@ -747,7 +794,13 @@ impl<'a> Round<'a> {
         let scope = self.scope(FILES)?;
         let revisions = inputs.fixed.revisions();
         let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
-        let demands = demands.flatten();
+        // Of several searches none is the one that confirms: it is asked for that alone.
+        let demands = demands
+            .flatten()
+            .filter(|_| inputs.fixed.division.parts.is_empty());
+        if let Some(demands) = &demands {
+            keep_demands(&self.dir, &self.place, demands)?;
+        }
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;
@@ -758,7 +811,9 @@ impl<'a> Round<'a> {
                 demands: demands.as_ref(),
                 keeper: &self.keeper(&root),
                 place: &self.place,
-                finders: &self.finders,
+                finders: &self.finders(inputs)?,
+                part: 1,
+                division: Some(&inputs.fixed.division),
                 material: &Material {
                     scope: &scope,
                     files: &files,
@@ -919,7 +974,12 @@ impl<'a> Round<'a> {
         let read = read.unwrap_or_else(|| inputs.fixed.revisions());
         let head = &read.last().ok_or("nothing is to be reviewed")?.head;
         let clones = clones_dir(&self.dir)?;
-        let name = format!("review-{}", call.reviewer);
+        // The searches of the parts run at the same time, and no clone is for two calls.
+        let name = if call.assignment == Assignment::whole() {
+            format!("review-{}", call.reviewer)
+        } else {
+            format!("review-{}-{}", call.reviewer, call.assignment)
+        };
         let path = clones.join(&name);
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         runtime.block_on(async {

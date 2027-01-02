@@ -11,7 +11,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     epic_driver::{
         self, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log, lost,
-        post, questions, standing, stands, through_outages, unread, waiting, with_calls,
+        post, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
     epic_snapshot::{self, clones, left_by, mapped, messages, named_by, tree, trees},
@@ -27,12 +27,12 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{Calls, GENERIC, Question, WHOLE, take_judgment},
+    grand::{Calls, GENERIC, WHOLE, generic, take_judgment},
     keeping::REVIEWS,
     local_findings::{Past, past},
     records::{Read, Records},
-    repair_check::since,
-    sorting::{Begin, at_once},
+    repair_check::{Ours, since_landed},
+    settling::{Begin, at_once},
     verifying::{Merged, SUBJECT},
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -49,17 +49,16 @@ use larch_core::{
         grand_driver::Standing,
         grand_result::still_unseen,
         grand_review::{Reference, named},
-        landed::{Landed, merged_prs, owed as unrecorded},
+        landed::{Landed, Landing, Sure, merged_prs, owed as unrecorded},
         lift_carry::CarryGit as _,
         phases::{Phase, Position},
         repair_children::{Searched, repaired_by, traced},
         settings::Settings,
-        table::{StateTable, project_of},
+        table::{StateTable, Step, project_of},
     },
     read_optional_text,
     review_engine::{
         call::CallId,
-        claims::Claim,
         conversation::Launched,
         evidence::unit_name,
         left::{Gap, Left, Open},
@@ -93,6 +92,10 @@ struct Target {
     pinned: Pinned,
     /// The commit that was read before.
     reviewed: Commit,
+    /// What of the change since then is the epic's own. A folder of an earlier build
+    /// lacks it: see [`kept`].
+    #[serde(default)]
+    landed: Option<Ours>,
 }
 
 /// What a folder of frozen branches holds, by the names of the day it was made.
@@ -122,9 +125,19 @@ pub(super) fn code(run: &Run, unit: &Unit) -> PathBuf {
 
 fn kept(dir: &Path) -> Result<Option<Kept>, String> {
     let path = dir.join(PINNED);
-    let text = read_optional_text(&path)?;
-    text.map(|text| serde_json::from_str(&text).map_err(|error| unread(&path, &error)))
-        .transpose()
+    let Some(text) = read_optional_text(&path)? else {
+        return Ok(None);
+    };
+    let mut kept: Kept = serde_json::from_str(&text).map_err(|error| unread(&path, &error))?;
+    for it in &mut kept.targets {
+        // An earlier build told its readers that all of the change is the epic's, and one
+        // that reads later is told the same.
+        it.landed.get_or_insert_with(|| Ours {
+            ranges: vec![(it.reviewed.clone(), it.pinned.head.clone())],
+            is_all: true,
+        });
+    }
+    Ok(Some(kept))
 }
 
 /// Freeze each target branch of the epic in `dir`, where the forge shows it now,
@@ -140,29 +153,39 @@ pub(super) async fn freeze(
     before: &[Revision],
 ) -> Result<Frozen, String> {
     let moves = relocating::moves(run)?;
-    let kept = if let Some(kept) = kept(dir)? {
+    let mut kept = if let Some(kept) = kept(dir)? {
         kept
     } else {
         fs::create_dir_all(dir).map_err(|error| unread(dir, &error))?;
         super::landed::name_again(forge, run).await?;
-        let made = Kept {
+        Kept {
             moves: moves.len(),
-            targets: targets(forge, run, before).await?,
-        };
-        let text = serde_json::to_string_pretty(&made).map_err(|error| error.to_string())?;
-        write_atomic(&dir.join(PINNED), &(text + "\n"))?;
-        made
+            targets: targets(forge, run, &trees(run, dir), before).await?,
+        }
     };
     let since = moves.get(kept.moves..);
     let since = since.ok_or("the run lost a change of name")?;
     let projects = kept.targets.iter().map(|it| it.pinned.project.as_str());
     let clones = clones(forge, projects, since).await;
     let trees = trees(run, dir);
+    let landed = landings(run)?;
+    let is_new = kept.targets.iter().any(|it| it.landed.is_none());
     let changes = in_git(|| {
-        let all = kept.targets.iter().map(|it| {
-            tree(&trees, &it.pinned, &clones)?;
-            changed(&trees, it)
-        });
+        for it in &mut kept.targets {
+            let bare = tree(&trees, &it.pinned, &clones)?;
+            if it.landed.is_none() {
+                let now = clones.get(&it.pinned.project);
+                let (_, project) = now.ok_or("a project's settings were not read")?.as_ref()?;
+                it.landed = Some(landed_since(&landed, project, it, &bare)?);
+            }
+        }
+        if is_new {
+            // Every reader of this folder gets the same commits, and the same words on
+            // whose they are, whatever the record of the landings says later.
+            let text = serde_json::to_string_pretty(&kept).map_err(|error| error.to_string())?;
+            write_atomic(&dir.join(PINNED), &(text + "\n"))?;
+        }
+        let all = kept.targets.iter().map(|it| changed(&trees, it));
         all.collect::<Result<Vec<_>, _>>()
     })?;
     Ok(Frozen {
@@ -227,28 +250,128 @@ pub(super) async fn had_landed(
 async fn targets(
     forge: &dyn RunForge,
     run: &Run,
+    trees: &Path,
     before: &[Revision],
 ) -> Result<Vec<Target>, String> {
     let mut all = Vec::new();
-    for target in &landings(run)?.targets {
+    let landed = landings(run)?;
+    let lost = landed.landings.iter().filter(|it| it.within.is_none());
+    let is_unseen = |it: &Landing| {
+        // The forge never told the branch of some.
+        let is_named = !matches!(it.branch.as_str(), "" | "-");
+        is_named && landed.target(it.project(), &it.branch).is_none()
+    };
+    let mut lost = lost.filter(|it| match &it.sure {
+        Sure::Unknown(why) => why == landed::GONE || is_unseen(it),
+        _ => false,
+    });
+    if let Some(lost) = lost.next() {
+        // No tree that is known has it, so nobody can check it.
+        return Err(format!(
+            "nobody knows which commits {} landed in {}, so no check can read them: see that the forge shows that branch and run `landed`, which reads it again",
+            lost.pr, lost.branch
+        ));
+    }
+    for target in &landed.targets {
         let (project, branch) = (&target.project, &target.branch);
         let found = forge.branch(project, branch).await;
         let found = found.map_err(|error| format!("{project} {branch}: {error}"))?;
-        let found = found.ok_or_else(|| format!("{project} {branch}: the branch is gone"))?;
         let mut pinned = Pinned {
             project: project.clone(),
             branch: branch.clone(),
             start: Commit::new(&target.start)?,
-            head: Commit::new(&found.head)?,
+            head: Commit::new(found.as_ref().map_or(&target.seen, |it| &it.head))?,
         };
         let known = before.iter().find(|it| it.of == pinned.tree());
         if let Some(known) = known {
             pinned.start = known.base.clone();
+            if found.is_none() && !is_later(forge, trees, (&pinned, &landed), &known.head).await? {
+                pinned.head = known.head.clone();
+            }
         }
         let reviewed = known.map_or_else(|| pinned.start.clone(), |it| it.head.clone());
-        all.push(Target { pinned, reviewed });
+        all.push(Target {
+            pinned,
+            reviewed,
+            landed: None,
+        });
     }
     Ok(all)
+}
+
+/// Whether the commit that is `pinned` of a branch that is gone came after `read`.
+///
+/// # Errors
+/// Neither holds the other: what `landed` there since isn't in what was read.
+async fn is_later(
+    forge: &dyn RunForge,
+    trees: &Path,
+    (pinned, landed): (&Pinned, &Landed),
+    read: &Commit,
+) -> Result<bool, String> {
+    let clones = clones(forge, std::iter::once(pinned.project.as_str()), &[]).await;
+    in_git(|| {
+        let bare = tree(trees, pinned, &clones)?;
+        let (of, head) = (pinned.tree(), pinned.head.as_str());
+        let read = (bare.find(read.as_str())?)
+            .ok_or_else(|| format!("the commit {read} of {of} can't be read"))?;
+        let git = BareGit::open(&bare)?;
+        let is_later = git.is_ancestor(&read, head)?;
+        if !is_later && !git.is_ancestor(head, &read)? {
+            let own = on_branch(landed, &pinned.project, &pinned.branch);
+            let own = own.filter(|it| it.last.as_deref() == Some(head));
+            let own: Vec<&str> = own.map(|it| it.pr.as_str()).collect();
+            return Err(format!(
+                "{of} is gone, and its commits {read}, which was read before, and {head} ({}) don't hold each other",
+                own.join(", ")
+            ));
+        }
+        Ok(is_later)
+    })
+}
+
+/// The landings in `branch` of `project` itself, not those that came in with another.
+fn on_branch<'a>(
+    landed: &'a Landed,
+    project: &'a str,
+    branch: &'a str,
+) -> impl Iterator<Item = &'a Landing> {
+    let all = landed.landings.iter().filter(|it| it.within.is_none());
+    all.filter(move |it| (it.project(), it.branch.as_str()) == (project, branch))
+}
+
+/// What the epic landed in the branch `of`, which its project calls `project` now, since
+/// it was read before.
+///
+/// # Errors
+/// Commits that can't be read or compared now.
+fn landed_since(landed: &Landed, project: &str, of: &Target, bare: &Bare) -> Result<Ours, String> {
+    let git = BareGit::open(bare)?;
+    let mut ours = Ours {
+        ranges: Vec::new(),
+        is_all: true,
+    };
+    for landing in on_branch(landed, project, &of.pinned.branch) {
+        let commit = landing.last.as_ref().map(|it| bare.find(it)).transpose()?;
+        let Some(commit) = commit.flatten() else {
+            // Nobody knows what of the branch it is.
+            ours.is_all = false;
+            continue;
+        };
+        if git.is_ancestor(&commit, of.reviewed.as_str())? {
+            continue;
+        }
+        match landing.range() {
+            None => ours.is_all = false,
+            Some((before, last)) => {
+                if git.is_ancestor(&commit, of.pinned.head.as_str())? {
+                    ours.ranges.push((Commit::new(before)?, Commit::new(last)?));
+                    ours.is_all &= landing.is_whole();
+                }
+            }
+        }
+    }
+    Ok(ours)
 }
 
 /// What changed in the branch `of` since it was read before, by its tree in `trees`.
@@ -258,10 +381,11 @@ fn changed(trees: &Path, of: &Target) -> Result<PrChange, String> {
         head: of.reviewed.clone(),
         ..now.clone()
     };
+    let ours = of.landed.as_ref().ok_or("nobody has told what landed")?;
     let runner = programs();
     let clone = ReviewClone::new(&trees.join(&now.of), &runner);
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
-    runtime.block_on(since(&clone, (&reviewed, &now), &[]))
+    runtime.block_on(since_landed(&clone, (&reviewed, &now), ours))
 }
 
 fn landings(run: &Run) -> Result<Landed, String> {
@@ -359,11 +483,11 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     let snapshot = snapshot.ok_or_else(|| format!("cycle {cycle} is not the last one"))?;
     let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
     let (reviewer, assignment) = (Party::new(GENERIC)?, Assignment::new(WHOLE)?);
-    let gaps = unseen(&rounds).into_iter().map(|(what, claim)| Gap {
+    let gaps = unseen(run, &rounds)?.into_iter().map(|(what, why)| Gap {
         reviewer: reviewer.clone(),
         assignment: assignment.clone(),
-        what: Some(what.clone()),
-        why: claim.texts.join("\n"),
+        what: Some(what),
+        why,
     });
     let gaps = gaps.collect();
     let (mut place, mut disagreements) = (None, Vec::new());
@@ -398,26 +522,41 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     })
 }
 
-/// What the last search of `rounds` left unexamined, each with its claim.
-fn unseen(rounds: &[Past]) -> Vec<(&Obligation, &Claim)> {
-    let searches = rounds
-        .iter()
-        .filter(|it| matches!(it.claims.place.unit, Unit::Epic { .. }));
-    let searches: Vec<_> = searches.map(|it| (&it.claims, &it.settlement)).collect();
-    still_unseen(&searches)
+/// What nobody has examined by the end of the last search of `rounds`, each with what was
+/// missing.
+fn unseen(run: &Run, rounds: &[Past]) -> Result<Vec<(Obligation, String)>, String> {
+    let mut searches = rounds.iter().map(|it| &it.claims);
+    let last = searches.rfind(|it| matches!(it.place.unit, Unit::Epic { .. }));
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    let carried = |cycle: u8| {
+        let frozen = epic_snapshot::of_cycle(run, cycle)?;
+        Ok::<_, String>(frozen.map_or_else(Vec::new, |it| it.0.gathered.carried))
+    };
+    let handed = match last.place.unit {
+        Unit::Epic { cycle } if cycle > 1 => (carried(cycle)?, carried(cycle - 1)?),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let generic = generic(&Panel::shipped()?)?;
+    Ok(still_unseen(last, &generic, (&handed.0, &handed.1)))
 }
 
-/// A line for each obligation that nobody could examine by the end of the review of
-/// `run`'s epic. Only the operator may read them.
+/// A line for each thing of `run`'s epic that a search should have examined and nobody
+/// could. Only the operator may read them.
 ///
 /// # Errors
 /// Records that can't be read.
 pub(super) fn named_unseen(run: &Run) -> Result<Vec<String>, String> {
     let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
-    let told = unseen(&rounds).into_iter().map(|(_, claim)| {
-        let text = claim.texts.join(" ");
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        format!("{}: {text}", claim.at)
+    let told = unseen(run, &rounds)?.into_iter().map(|(what, why)| {
+        let what = match what {
+            Obligation::Requirement(id) => format!("requirement {id}"),
+            Obligation::Interface(name) => format!("interface {name}"),
+            Obligation::Carried(id) => format!("item {id}"),
+        };
+        let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{what}: {why}")
     });
     Ok(told.collect())
 }
@@ -432,6 +571,25 @@ pub(super) fn named_smaller(run: &Run) -> Result<Vec<String>, String> {
     Ok(verified.into_iter().flat_map(|it| it.noted).collect())
 }
 
+/// How each settled round and check of `cycle` was settled, and each of what ends the
+/// epic: a line for the log.
+fn settlings(run: &Run, cycle: u8) -> Result<Vec<String>, String> {
+    epic_snapshot::with_records(run, |records| {
+        let mut all = Vec::new();
+        for before in records.every()? {
+            let (Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. }) = before.place.unit
+            else {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+                continue;
+            };
+            if of == cycle {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+            }
+        }
+        Ok(all)
+    })
+}
+
 /// Log each decision of `cycle`, the newest one, with its figures, once.
 ///
 /// # Errors
@@ -443,10 +601,14 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
     if known.cycle() != cycle {
         return Ok(());
     }
-    for (place, line) in known.review().course()?.decided {
-        let own = matches!(place.unit,
-            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle);
-        if own && !told.lines().any(|it| it == line) {
+    let decided = known.review().course()?.decided.into_iter();
+    let decided = decided.filter(|(place, _)| {
+        matches!(place.unit,
+            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle)
+    });
+    let settled = settlings(run, cycle)?.into_iter();
+    for line in settled.chain(decided.map(|(_, line)| line)) {
+        if !told.lines().any(|it| it == line) {
             log(run, cycle, &line)?;
             told.push_str(&line);
             told.push('\n');
@@ -458,14 +620,7 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
 
 impl Known {
     fn of(run: &Run) -> Result<Self, String> {
-        let gone = if run.moved()?.is_empty() {
-            BTreeSet::new()
-        } else {
-            with_forge(&run.epic(), async |forge, _| {
-                repair_children::moved_out(forge, run).await
-            })?
-        };
-        Self::with(run, gone)
+        Self::with(run, repair_children::moved_out(run)?)
     }
 
     /// `gone` are the findings whose children were moved out of the epic.
@@ -496,8 +651,15 @@ impl Known {
         let notes: BTreeSet<u16> = notes.map(|it| it.number).collect();
         let is_read = |one: &Reference| one.cycle > LIMIT && !notes.contains(&one.round);
         let is_remedy = |step: &str| {
-            let step = table.get(step);
-            step.is_some_and(|it| repaired_by(it).iter().any(is_read))
+            let Some(step) = table.get(step) else {
+                return false;
+            };
+            // What a remedy left of its issue is checked with it.
+            let issue = step.issue.as_deref();
+            let shared = issue.filter(|_| repaired_by(step).is_empty());
+            let shared = shared.map_or_else(Vec::new, |it| table.sharing(it));
+            let mut all = shared.into_iter().chain([step]).flat_map(repaired_by);
+            all.any(|it| is_read(&it))
         };
         let late = all.filter(|(step, pr)| last.is_some() && !searched.has(pr) && !is_remedy(step));
         let late = late.map(|(step, pr)| Late { pr, step }).collect();
@@ -640,6 +802,7 @@ impl Known {
             owed: Vec::new(),
             prs: late.to_vec(),
             left: Vec::new(),
+            paths: BTreeMap::new(),
             described: BTreeMap::new(),
             kept: false,
             only_repairs: place.reads_only_repairs(),
@@ -648,12 +811,21 @@ impl Known {
         let landed = landings(run)?;
         let Unit::Repairs { cycle, .. } = subject.place.unit else {
             let mut works = Vec::new();
+            let mut is_whole = true;
             for Late { pr, step } in self.late.iter().filter(|it| late.contains(&it.pr)) {
                 let read = in_git(|| touched(&landed, frozen, step, std::slice::from_ref(pr)));
-                read.map_err(|why| {
+                let read = read.map_err(|why| {
                     format!("nobody can check {pr}, which landed late: {why}. Once the forge shows it, run this again")
                 })?;
+                if late.len() > 1 {
+                    subject.paths.insert(pr.clone(), read);
+                }
+                is_whole &= landed.outermost(pr).is_some_and(Landing::is_whole);
                 works.push((step.as_str(), pr.as_str()));
+            }
+            if !is_whole {
+                // What nobody knows of one can lie in any file.
+                subject.paths.clear();
             }
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
@@ -665,8 +837,14 @@ impl Known {
             )?;
             return Ok(subject);
         };
-        for step in self.review().repairs(cycle) {
-            let prs: Vec<String> = merged_prs(step).cloned().collect();
+        let mut works: Vec<(&Step, &String)> = Vec::new();
+        let review = self.review();
+        for step in review.repairs(cycle) {
+            let parts = going_on::parts(&self.table, step);
+            let prs: BTreeSet<String> = (parts.iter())
+                .flat_map(|it| merged_prs(it).cloned())
+                .collect();
+            let prs: Vec<String> = prs.into_iter().collect();
             let changed = if prs.is_empty() {
                 Vec::new()
             } else {
@@ -689,9 +867,12 @@ impl Known {
                     step: step.name.clone(),
                 }
             }));
-            let private = with_forge(&run.epic(), async |forge, _| {
-                is_kept_private(forge, (&run.epic(), Some(run)), (&self.table, step)).await
-            })?;
+            let private = is_any_kept(run, parts.iter().map(|it| it.name.as_str()))?;
+            works.extend(
+                parts
+                    .into_iter()
+                    .flat_map(|it| merged_prs(it).map(move |pr| (it, pr))),
+            );
             subject.repairs.push(Repaired {
                 step: step.name.clone(),
                 prs,
@@ -699,8 +880,7 @@ impl Known {
                 private,
             });
         }
-        let works = subject.repairs.iter();
-        let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
+        let works = works.iter().map(|(it, pr)| (it.name.as_str(), pr.as_str()));
         subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         // A repair can lie in what another PR says of itself.
         subject.described = described(run, landed.landings.iter().map(|it| &it.pr))?;
@@ -756,6 +936,12 @@ pub(super) fn left(
         all.extend(named_by(run, landing)?);
     }
     all.extend(rest);
+    for one in &mut all {
+        let own = works
+            .iter()
+            .filter(|(step, _)| one.step.as_deref() == Some(*step));
+        one.prs = own.map(|(_, pr)| (*pr).to_owned()).collect();
+    }
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));
@@ -1055,16 +1241,11 @@ impl Ready {
             trees: &self.frozen.trees,
             described: &self.subject.described,
         };
-        let of = unit_name(&place.unit);
-        let tell = |all: &[Question]| {
-            let asking = Standing::asking(questions(run, all)?);
-            keep(run, job.dir, &of, asking)
-        };
         let is_late = matches!(place.unit, Unit::Closing { .. });
         let stand = if is_late {
-            merged.late(&self.subject, calls, &tell)?.err()
+            merged.late(&self.subject, calls)?.err()
         } else {
-            merged.verify(&self.subject, calls, &tell)?.err()
+            merged.verify(&self.subject, calls)?.err()
         };
         if let Some(stand) = stand {
             return waiting(run, &stand);

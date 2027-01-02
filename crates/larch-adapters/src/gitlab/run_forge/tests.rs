@@ -17,6 +17,29 @@ pub(super) mod gitlab_run_forge_tests {
         .expect("job")
     }
 
+    /// #10724: a job that has ended in an unknown status is told, and nobody waits for it.
+    #[test]
+    fn a_job_that_ended_in_an_unknown_status_is_refused_by_name() {
+        let check = |job: &GitLabJob| job_check(job, false, "", "");
+        let (odd, failed) = (job("odd", None, false), job("failed", None, false));
+        assert_eq!(check(&odd).state, CheckState::Missing);
+        let refused = known_ends(&[check(&odd)]).expect_err("unread");
+        assert_eq!(refused.kind, FailureKind::Contradicted);
+        assert!(
+            refused.detail.contains("`test` has the status `odd`"),
+            "{refused}"
+        );
+        // A failure decides without it, and one that may fail decides nothing.
+        known_ends(&[check(&odd), check(&failed)]).expect("a red");
+        assert_eq!(
+            check(&job("odd", None, true)).state,
+            CheckState::Done(Conclusion::Neutral)
+        );
+        let mut open = odd;
+        open.finished_at = None;
+        assert_eq!(check(&open).state, CheckState::Pending);
+    }
+
     /// #10690
     #[test]
     fn an_epic_in_an_unknown_state_is_no_closed_audit_item() {
@@ -1001,9 +1024,13 @@ pub(super) mod gitlab_run_forge_tests {
             (&["larch::implementing"][..], Some(Resolution::Other), None),
             (&["bug"][..], Some(Resolution::Completed), None),
         ] {
-            let item = work_item(false, None, labels);
+            let mut item = work_item(false, None, labels);
             assert_eq!(read(&item, false), closed, "{labels:?}");
             assert_eq!(read(&item, true), open, "{labels:?}");
+            // More labels than GitLab gave show no issue as done.
+            item.evidence_gap = Some("more labels than one page");
+            assert_eq!(read(&item, false), Some(Resolution::Other), "{labels:?}");
+            assert_eq!(read(&item, true), None, "{labels:?}");
         }
     }
 
@@ -1541,6 +1568,11 @@ pub(super) mod gitlab_run_forge_tests {
             ("7", "running"),
             "the newer pipeline on the same commit and branch is not read"
         );
+        let own = ci.own.as_ref().expect("the pipeline itself");
+        assert_eq!(
+            (own.name.as_str(), own.state),
+            ("pipeline-7", CheckState::Running)
+        );
         assert_eq!(ci.retries.get("ci/build"), Some(&1));
         assert_eq!(ci.retries.get("ci/lint"), Some(&0));
         let by_job = |id: &str| {
@@ -1679,6 +1711,25 @@ pub(super) mod gitlab_run_forge_tests {
             }));
             let read = public_items(&project.expect("project"));
             assert_eq!(read, expected, "{visibility:?} {issues:?} {requests:?}");
+        }
+    }
+
+    #[test]
+    fn who_reads_the_requests_reads_the_issues_only_when_gitlab_says_so() {
+        for (visibility, issues, expected) in [
+            (Some("public"), Some("enabled"), true),
+            (Some("internal"), Some("enabled"), true),
+            (Some("public"), Some("private"), false),
+            (Some("public"), None, false),
+            (Some("private"), Some("private"), true),
+            (None, None, false),
+        ] {
+            let project = serde_json::from_value(serde_json::json!({
+                "id": 1, "path_with_namespace": "g/p", "merge_method": "merge",
+                "visibility": visibility, "issues_access_level": issues,
+            }));
+            let read = open_issues(&project.expect("project"));
+            assert_eq!(read, expected, "{visibility:?} {issues:?}");
         }
     }
 

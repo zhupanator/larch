@@ -181,13 +181,13 @@ pub fn after_check(files: &Files, to: &str) -> Option<String> {
 /// asked only once rules 1 to 3 hold.
 ///
 /// # Errors
-/// A `git` failure before the range-diff ran.
+/// A `git` failure, or a check that can't be read: nothing is decided then.
 pub fn decide(
     git: &impl CarryGit,
     target: &str,
     from: &str,
     to: &str,
-    checked: impl FnOnce() -> Option<String>,
+    checked: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<Decision, String> {
     let from_base = git.merge_base(from, target)?;
     let to_base = git.merge_base(to, target)?;
@@ -243,7 +243,7 @@ pub fn decide(
             )));
         }
     }
-    let not_carried = checked();
+    let not_carried = checked()?;
     Ok(Decision {
         range_diff,
         not_carried,

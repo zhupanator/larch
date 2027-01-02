@@ -13,13 +13,17 @@ use crate::{
         read_file, read_optional_file,
         review_first::{filed, sent as of_step},
     },
-    review_engine_commands::records::Records,
+    review_engine_commands::{records::Records, settling::SORTED},
 };
 use larch_core::{
     implement_epic::{epic_snapshot::renamed, relocation::rename_project, sorting::record::Filing},
     review_engine::claims::Inventory,
 };
 use std::path::PathBuf;
+
+/// How the lines of [`Sent::read`] begin.
+const CLAIMS: &str = "claims ";
+const RECORDS: &str = "records ";
 
 /// What one round or check sends.
 pub(in crate::implement_epic_commands) struct Sent {
@@ -36,6 +40,14 @@ impl Sent {
             inventory: &self.claims,
             filings: self.filings.clone(),
         }
+    }
+
+    /// The lines that say where the session's agent reads of them.
+    pub fn read(&self) -> [String; 2] {
+        [
+            format!("{CLAIMS}{}", self.report.display()),
+            format!("{RECORDS}{}", self.talk.display()),
+        ]
     }
 
     /// The same by the names that the projects have after `moves`.
@@ -71,13 +83,13 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
     epic_snapshot::with_records(run, |records: &Records<'_>| {
         let mut all = Vec::new();
         for before in records.every()? {
-            let filings = before.settled(|settlement, sources, known| {
-                Ok(Due::of(&before.claims, Some((settlement, sources, known)))?.filings)
-            })?;
+            let held = before.held()?;
+            let settled = Some((&held.settlement, held.earlier.as_slice()));
+            let filings = Due::of(&held.claims, settled)?.filings;
             let one = Sent {
-                report: records.claims_file(&before.claims.place),
+                report: before.dir.join(SORTED),
                 talk: before.dir.clone(),
-                claims: before.claims.clone(),
+                claims: held.claims,
                 filings,
             };
             all.push(one.renamed(before.moves)?);
@@ -173,9 +185,7 @@ pub fn file_older(args: &OlderArgs) -> Verb {
             let waits = done.iter().any(|it| is_waiting(it));
             lines.extend(done.into_iter().map(|line| format!("{name} {line}")));
             if waits {
-                let Sent { report, talk, .. } = sent;
-                lines.push(format!("{name} claims {}", report.display()));
-                lines.push(format!("{name} discussion {}", talk.display()));
+                lines.extend(sent.read().map(|line| format!("{name} {line}")));
             }
         }
         Ok::<_, String>(())
@@ -206,9 +216,29 @@ pub(in crate::implement_epic_commands) fn is_waiting(line: &str) -> bool {
 pub(in crate::implement_epic_commands) fn waiting(lines: &mut Vec<String>) {
     lines.retain(|line| {
         let (of, line) = line.split_once(' ').unwrap_or_default();
-        let told = ["claims ", "discussion "]
-            .iter()
-            .any(|it| line.starts_with(it));
+        let told = [CLAIMS, RECORDS].iter().any(|it| line.starts_with(it));
         of.starts_with('@') && (told || is_waiting(line))
     });
+}
+
+#[cfg(test)]
+mod of_epic_tests {
+    use super::waiting;
+
+    /// What `session.md` calls `claims` and `records` reaches the session's agent.
+    #[test]
+    fn what_waits_says_where_its_records_are() {
+        let all = [
+            "@cycle-1 maybe 1 B001 a/b#8",
+            "@cycle-1 claims /r/sorted.json",
+        ];
+        let own = "@cycle-1 records /r";
+        let mut lines: Vec<String> = all
+            .into_iter()
+            .chain([own, "s1 records /r"])
+            .map(str::to_owned)
+            .collect();
+        waiting(&mut lines);
+        assert_eq!(lines, [all[0], all[1], own]);
+    }
 }

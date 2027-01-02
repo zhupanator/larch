@@ -52,6 +52,13 @@ mod accounts_tests {
     /// of the resolution that it carries out.
     const MARKS: [&str; 2] = ["<!-- implement-epic:repairs ", "<!-- larch:epic-left "];
 
+    /// What the epic tells of a reviewer's refused answer.
+    const REFUSALS: [&str; 3] = [
+        "no answer in the form asked for",
+        "an entry that is missing or refused",
+        "no answer in the form asked for, and an entry that is missing or refused",
+    ];
+
     fn each_once<T: Ord + Debug>(what: &str, all: &[T]) {
         let mut seen = BTreeSet::new();
         for one in all {
@@ -152,7 +159,7 @@ mod accounts_tests {
             if row["Step"].is_empty() || row["Kind"].is_empty() {
                 continue;
             }
-            let by = ["Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other"];
+            let by = ["Own", "Fix", "Search", "Settle", "Check", "Other"];
             let sum: u64 = by.iter().map(|name| cents(&row[*name])).sum();
             assert_eq!(sum, cents(&row["Dollars"]), "{row:?}");
             for (name, text) in &row {
@@ -235,10 +242,12 @@ mod accounts_tests {
             let launches: Vec<ExecutionKey> = rows.iter().filter_map(of).collect();
             let named: Vec<String> = launches.iter().map(ToString::to_string).collect();
             each_once("charged", &named);
-            // An attempt has one launch, and the attempts of a duty follow each other.
+            // An attempt has one launch, and the attempts of a duty follow each other, in
+            // each review of the epic anew.
             let mut duties: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for key in &launches {
-                let duty = format!("{:?} {}", key.unit, key.of);
+                let review = key.run.rsplit_once(".r").map_or("1", |(_, it)| it);
+                let duty = format!("{:?} {} {review}", key.unit, key.of);
                 duties.entry(duty).or_default().push(key.attempt);
             }
             for (duty, mut attempts) in duties {
@@ -280,11 +289,26 @@ mod accounts_tests {
                     .map(|it| it.1)
                     .collect();
                 assert_eq!(whys.len(), 1, "{key} in {log}");
+                // The epic shows the log, so no word of an answer is in it.
+                let refused = whys[0].strip_prefix("its answer was refused: ");
+                let is_plain = refused.map_or_else(
+                    || whys[0].starts_with("it") || whys[0].starts_with("nobody"),
+                    |kind| REFUSALS.contains(&kind),
+                );
+                assert!(is_plain, "{whys:?}");
+                let shown = format!("{why}{}", whys[0]);
                 assert!(
-                    whys[0].starts_with("it") || whys[0].starts_with("nobody"),
-                    "{whys:?}"
+                    refused.is_none() || self.public_texts().iter().any(|it| it.contains(&shown)),
+                    "{shown}"
                 );
             }
+        }
+
+        /// No text that others can read has `word`.
+        pub(in super::super) fn tells_no_word(&self, word: &str) {
+            let texts = self.public_texts();
+            assert!(!texts.iter().any(|it| it.contains(word)), "{word}");
+            assert!(texts.iter().any(|it| it.contains(" note: review: s2 ")));
         }
 
         /// Item 6 of #9576: the summary counts each defect that the judge of the epic's own

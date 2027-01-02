@@ -89,13 +89,13 @@ mod panel_by_role_tests {
             down,
             [
                 "child-proposer",
-                "child-judge-substitute",
+                "child-peer-substitute",
                 "epic-requirements",
                 "epic-data",
                 "epic-state",
                 "epic-security",
                 "epic-tests",
-                "epic-judge-substitute"
+                "epic-peer-substitute"
             ]
         );
     }

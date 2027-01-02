@@ -11,12 +11,12 @@ use larch_core::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
             Mergeability, RunForge, RunFuture,
         },
-        landing::{MergeCall, settle_merge},
+        landing::{MergeCall, leave_queue, settle_merge},
         timeline::is_full_sha,
     },
     red_main::{
         enter::ChangeNow,
-        land::{Checks, LandForge, Look, Merge},
+        land::{Checks, LandForge, Look, Merge, Obstacle},
     },
 };
 use serde_json::Value;
@@ -234,9 +234,13 @@ pub fn look_of(
     let source = change.source_project.as_deref().unwrap_or_default();
     let is_ours = source.eq_ignore_ascii_case(project) && change.base == default_branch;
     let obstacle = if change.mergeable == Mergeability::Conflict {
-        Some(format!("it conflicts with {default_branch}"))
+        Some(Obstacle::Conflict(format!(
+            "it conflicts with {default_branch}"
+        )))
     } else if change.behind || change.mergeable == Mergeability::Behind {
-        Some(format!("it needs the newest {default_branch}"))
+        Some(Obstacle::Behind(format!(
+            "it needs the newest {default_branch}"
+        )))
     } else {
         None
     };
@@ -279,6 +283,14 @@ impl LandForge for GitHubRepair<'_> {
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
         Box::pin(self.merge_at(number, head))
+    }
+
+    fn leave_queue(&self, number: u64) -> RunFuture<'_, ()> {
+        Box::pin(async move { leave_queue(self.forge, &self.issue_name(number)).await })
+    }
+
+    fn owes_approval(&self, number: u64) -> RunFuture<'_, bool> {
+        Box::pin(async move { self.forge.approval_owed(&self.issue_name(number)).await })
     }
 }
 

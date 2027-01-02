@@ -47,6 +47,8 @@ use nix::{
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 
+/// Says that the fingerprint names the whole request.
+pub const REUSE_RECOVERED_FLAG: &str = "--reuse-recovered-result";
 const DESIGN_SESSION_ENV_KEYS: &[&str] = &[
     "DESIGN_TMPDIR",
     "SESSION_TMPDIR",
@@ -75,6 +77,7 @@ struct ParsedArguments {
     session_env_path: String,
     clear_on_fresh: String,
     replace_completed_result: bool,
+    reuse_recovered_result: bool,
     input_fingerprint: String,
     merge_result_env: String,
     initial_merge_rows: Vec<(String, String)>,
@@ -85,6 +88,9 @@ struct ParsedArguments {
 struct AdaptOptions {
     clear_on_fresh: Option<PathBuf>,
     replace_completed_result: bool,
+    /// The fingerprint names the whole request, so finished work of it that a
+    /// replacement recovers is its answer.
+    reuse_recovered_result: bool,
     input_fingerprint: String,
 }
 
@@ -297,6 +303,9 @@ fn parse_arguments(arguments: &[OsString]) -> Result<ParsedArguments, String> {
             "--replace-completed-result" if inline.is_none() => {
                 parsed.replace_completed_result = true;
             }
+            REUSE_RECOVERED_FLAG if inline.is_none() => {
+                parsed.reuse_recovered_result = true;
+            }
             _ => return Err("invalid-input".to_owned()),
         }
         index += 1;
@@ -357,6 +366,7 @@ fn build_request(
         clear_on_fresh: (!parsed.clear_on_fresh.is_empty())
             .then(|| PathBuf::from(parsed.clear_on_fresh)),
         replace_completed_result: parsed.replace_completed_result,
+        reuse_recovered_result: parsed.reuse_recovered_result,
         input_fingerprint: parsed.input_fingerprint,
     };
     Ok((spec, options, session_values, parsed.owner_pid))
@@ -758,10 +768,12 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         if self.options.replace_completed_result {
             self.replacement_registry_check(&snapshot)?;
             if completed.is_none() {
-                // What a recovery just published, nobody has seen, so there is
-                // nothing to replace unless it is of other inputs.
+                // What a recovery just published is the answer only to a caller
+                // that can tell its request from every other.
                 completed = self.read_completed_result()?;
-                if !self.is_of_other_inputs()?
+                if self.options.reuse_recovered_result
+                    && !self.options.input_fingerprint.is_empty()
+                    && !self.is_of_other_inputs()?
                     && let Some(output) = completed
                 {
                     return Ok(output);
@@ -2066,16 +2078,20 @@ mod tests {
     }
 
     /// A dead daemon's worker recorded its end. Whether that is the answer or the
-    /// work starts again: of the inputs `asked`, with or without a replacement.
+    /// work starts again: of the inputs `asked`, with or without a replacement,
+    /// which may `reuse` work of the same request.
     #[test]
     fn recovered_work_is_returned_unless_other_inputs_are_asked_for() {
-        for (asked, replace_completed_result, is_returned) in [
-            ("theirs", false, true),
-            ("theirs", true, true),
-            ("", false, true),
-            ("", true, true),
-            ("mine", false, false),
-            ("mine", true, false),
+        for (asked, replace_completed_result, reuse, is_returned) in [
+            ("theirs", false, false, true),
+            ("theirs", true, false, false),
+            ("theirs", true, true, true),
+            ("", false, false, true),
+            ("", true, false, false),
+            ("", true, true, false),
+            ("mine", false, false, false),
+            ("mine", true, false, false),
+            ("mine", true, true, false),
         ] {
             let sandbox = tempfile::tempdir().expect("tempdir");
             let registry = sandbox.path().join("registry");
@@ -2091,9 +2107,10 @@ mod tests {
             let options = AdaptOptions {
                 input_fingerprint: asked.to_owned(),
                 replace_completed_result,
+                reuse_recovered_result: reuse,
                 ..AdaptOptions::default()
             };
-            let case = format!("{asked:?}, {replace_completed_result}");
+            let case = format!("{asked:?}, {replace_completed_result}, {reuse}");
             let output = run_scenario(&host, &registry, job, options).expect(&case);
             let status = if is_returned {
                 "DONE\nBGJOB_RC=0"
@@ -2708,6 +2725,7 @@ mod tests {
             "--initial-merge-row",
             "OUTCOME=continue=now",
             "--replace-completed-result",
+            "--reuse-recovered-result",
             "--",
             "/bin/echo",
             "worker argument",
@@ -2725,7 +2743,7 @@ mod tests {
             parsed.initial_merge_rows,
             vec![("OUTCOME".to_owned(), "continue=now".to_owned())]
         );
-        assert!(parsed.replace_completed_result);
+        assert!(parsed.replace_completed_result && parsed.reuse_recovered_result);
         assert_eq!(parsed.command, ["/bin/echo", "worker argument"]);
 
         let malformed = [

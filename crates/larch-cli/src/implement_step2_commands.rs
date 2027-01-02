@@ -585,6 +585,9 @@ mod commands_tests {
         let calls = observed.lock().expect("adapter argv lock").clone();
         assert_eq!(calls.len(), 5);
         assert!(!calls[0].contains(&"--input-fingerprint".to_owned()));
+        let reuses =
+            |call: &Vec<String>| call.iter().any(|word| word == "--reuse-recovered-result");
+        assert!(!reuses(&calls[0]) && calls[1..].iter().all(reuses));
         let inputs = |call: usize| option_value(&calls[call], "--input-fingerprint");
         assert_eq!(inputs(2), inputs(3));
         assert_ne!(inputs(1), inputs(2));

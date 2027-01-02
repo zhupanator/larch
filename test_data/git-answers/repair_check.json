@@ -20,6 +20,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d"
+      ],
+      "code": 0,
+      "stdout": "1\t0\trepair.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "a2510a3d3e0166568bd30d49cd0eba61e72f9a45",
         "bb85ec303cf7d755caa1af4516c28271aa6980a3"
       ],
@@ -56,6 +69,19 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "a6fe382a0fca31f1bab4f1a1d91ebcb959147499",
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d"
+      ],
+      "code": 0,
+      "stdout": "1\t1\ta.txt\u00001\t0\trepair.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
         "bb85ec303cf7d755caa1af4516c28271aa6980a3",
         "--",
@@ -77,6 +103,28 @@
       ],
       "code": 0,
       "stdout": "diff --git a/a.txt b/a.txt\nindex b19a1e9..49f33a8 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-ours\n+both\ndiff --git a/repair.txt b/repair.txt\nnew file mode 100644\nindex 0000000..14254c1\n--- /dev/null\n+++ b/repair.txt\n@@ -0,0 +1 @@\n+repair\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "bb85ec303cf7d755caa1af4516c28271aa6980a3",
+        "--",
+        ":(top,literal)later.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/later.txt b/later.txt\nnew file mode 100644\nindex 0000000..e974158\n--- /dev/null\n+++ b/later.txt\n@@ -0,0 +1 @@\n+later\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "74a75f5cebb8dc64c77017dfd8f1c3f054de3c91",
+        "ec3b09cee5216e16821eacd28c65cca16a1cef8d"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/repair.txt b/repair.txt\nnew file mode 100644\nindex 0000000..14254c1\n--- /dev/null\n+++ b/repair.txt\n@@ -0,0 +1 @@\n+repair\n"
     },
     {
       "arguments": [

@@ -5,7 +5,7 @@ use super::{
     covering::{Cover, Covered, cover},
     driving::{Ended, Ledger, Out, Work, answered, counting},
     keeping::{Keeper, restored},
-    sorting::{Begin, Launcher, at_once},
+    settling::{Begin, Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_adapters::{CommitFiles, EntryKind};
@@ -15,8 +15,9 @@ use larch_core::{
     implement_epic::table::one_line,
     review_engine::{
         call::{CallId, Duty},
-        confirmed::{Demands, split},
+        confirmed::{Demands, own},
         conversation::{Launched, Missed, RunsOn},
+        division::Division,
         evidence::{AnswerFile, Findings},
         left::Gap,
         panel::{Panel, Reviewer, Right},
@@ -36,6 +37,10 @@ pub struct Asked<'a> {
     pub place: &'a Place,
     /// Each finder with what it is assigned.
     pub finders: &'a [(Party, Assignment)],
+    /// Which question of each one's conversation in this round it is, from 1.
+    pub part: u32,
+    /// How what is searched is divided among those of them that have a part.
+    pub division: Option<&'a Division>,
     pub material: &'a Material<'a>,
     pub panel: &'a Panel,
     /// What a reviewer runs on, or why it can't be called.
@@ -56,7 +61,7 @@ pub struct Asked<'a> {
     pub demands: Option<&'a Demands>,
 }
 
-/// How a round's searches ended. Only the first goes on to the judge. After the
+/// How a round's searches ended. Only the first goes on to the two voices. After the
 /// others the same command asks again only those that didn't answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Searched {
@@ -85,17 +90,23 @@ pub fn search(asked: &Asked<'_>, launch: &Launcher<'_>) -> Ends {
     at_once(asked.finders, |finder| one(asked, finder, launch))
 }
 
+/// Why nobody of `missed` answered.
+pub fn nobody(missed: &[Missed]) -> String {
+    let each = missed
+        .iter()
+        .map(|it| format!("{}: {}", it.call.reviewer, it.why));
+    each.collect::<Vec<_>>().join("; ")
+}
+
 /// One line for each of `finders`, as its search ended in `ends`: `answered`
-/// with the number of findings, `empty`, or `failed` with the reason.
+/// with the number of findings, `empty`, or `failed` with the reason. The search of a part
+/// has its name behind the finder's.
 pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
-    let one = |((finder, _), end): (&(Party, Assignment), &Result<Covered<Findings>, String>)| {
+    let one = |((finder, assignment), end): (
+        &(Party, Assignment),
+        &Result<Covered<Findings>, String>,
+    )| {
         let failed = |why: &str| format!("failed {}", one_line(why));
-        let whys = |missed: &[Missed]| {
-            let each = missed
-                .iter()
-                .map(|it| format!("{}: {}", it.call.reviewer, it.why));
-            each.collect::<Vec<_>>().join("; ")
-        };
         let end = match end {
             Err(why) | Ok(Covered::NotLaunched(why)) => failed(why),
             Ok(Covered::Answered { answer, instead_of }) => {
@@ -110,12 +121,16 @@ pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
                 found + by.as_deref().unwrap_or_default()
             }
             Ok(Covered::Gap(gap)) => failed(&gap.why),
-            Ok(Covered::NoReviewer(missed)) => failed(&whys(missed)),
+            Ok(Covered::NoReviewer(missed)) => failed(&nobody(missed)),
             Ok(Covered::SignedOut(party)) => failed(&format!("{party} has no login")),
             Ok(Covered::Stopped) => failed("it was stopped"),
             Ok(Covered::Uncertain(open)) => failed(&format!("nobody knows whether {open} ran")),
         };
-        format!("reviewer {finder} {end}")
+        if *assignment == Assignment::whole() {
+            format!("reviewer {finder} {end}")
+        } else {
+            format!("reviewer {finder} {assignment} {end}")
+        }
     };
     finders.iter().zip(ends).map(one).collect()
 }
@@ -166,15 +181,16 @@ pub fn together(ends: Ends) -> Result<Searched, String> {
     })
 }
 
-/// The first attempt of `finder` at its search in the round `place`.
-pub fn first_call(place: &Place, finder: &Party, assignment: &Assignment) -> CallId {
+/// The first attempt of `finder` at the question `part` of its search in the round
+/// `place`.
+pub fn first_call(place: &Place, finder: &Party, assignment: &Assignment, part: u32) -> CallId {
     CallId {
         place: place.clone(),
         reviewer: finder.clone(),
         stands_for: None,
         assignment: assignment.clone(),
         duty: Duty::Search,
-        part: 1,
+        part,
         attempt: 1,
     }
 }
@@ -196,7 +212,7 @@ pub fn one(
     (finder, assignment): &(Party, Assignment),
     launch: &Launcher<'_>,
 ) -> Result<Covered<Findings>, String> {
-    let call = first_call(asked.place, finder, assignment);
+    let call = first_call(asked.place, finder, assignment, asked.part);
     let dir = asked.keeper.conversation(finder, assignment);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let before = before(asked, &call)?;
@@ -204,6 +220,14 @@ pub fn one(
     let bound = bound(revisions)?;
     let checks = asked.panel.reviewer(finder)?.role.may(Right::Check);
     let demands = asked.demands.filter(|_| checks);
+    let part = asked
+        .division
+        .map_or_else(String::new, |it| it.told(assignment));
+    let scope = [asked.material.scope, &part].join("\n\n");
+    let material = Material {
+        scope: &scope,
+        ..*asked.material
+    };
     let texts = Texts::of(&call)?;
     let version = texts.version();
     let with = Cover {
@@ -238,7 +262,7 @@ pub fn one(
                 runs_on,
                 bound: &bound,
                 files: &|chosen, refused| {
-                    let mut files = texts.files(asked.material, chosen, refused);
+                    let mut files = texts.files(&material, chosen, refused);
                     if let Some(demands) = demands {
                         demands.join(&mut files);
                     }
@@ -246,9 +270,8 @@ pub fn one(
                 },
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
-                    let own = split(&reply.answer).map(|(own, _)| own);
-                    let own = own.as_ref().unwrap_or(&reply.answer);
-                    read_answer(of, (revisions, asked.material.owes), before, own)
+                    let own = own(demands, &reply.answer);
+                    read_answer(of, (revisions, asked.material.owes), before, &own)
                 },
                 lost,
                 holds: asked.holds,
@@ -267,13 +290,17 @@ pub fn one(
     })
 }
 
-/// How many findings the role raised on its assignment in the rounds before,
-/// itself or by its stand-in.
+/// How many findings the role raised on its assignment in the rounds and questions
+/// before, itself or by its stand-in.
 fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
     let mut count = 0;
-    for round in 1..call.place.round {
-        let mut own = AnswerFile::of(call);
-        own.round = round;
+    let rounds = (1..call.place.round).flat_map(|round| [(round, 1), (round, 2)]);
+    for (round, part) in rounds.chain((1..call.part).map(|part| (call.place.round, part))) {
+        let own = AnswerFile {
+            round,
+            part,
+            ..AnswerFile::of(call)
+        };
         let mut files = vec![own.clone()];
         if let Some(substitute) = asked.panel.substitute(&call.reviewer) {
             files.push(AnswerFile {

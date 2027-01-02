@@ -25,23 +25,16 @@ use std::fmt;
 /// The attempts one reviewer has at one duty and part of a round.
 pub const ATTEMPTS: u32 = 2;
 
-/// The attempts of the reviewer of `call`: [`ATTEMPTS`], and one for whoever
-/// stands in for a judge (contract 7).
-#[must_use]
-pub const fn attempts(call: &CallId) -> u32 {
-    if matches!(call.duty, Duty::Sort | Duty::Join) && call.stands_for.is_some() {
-        1
-    } else {
-        ATTEMPTS
-    }
-}
-
 /// Why one is [`Missed`] that had no attempt left at a work before it began. Nobody
 /// waits for it: it isn't out.
 pub const SPENT: &str = "it has no attempt left at this";
 
 /// Why one is [`Missed`] that may not stand in. Nobody waits for it either.
 pub const TAKES_PART: &str = "it takes part in this review already";
+
+/// Why nobody waits for a voice that gave no answer: the other one did, and the claims
+/// are settled by it alone (contract 7).
+pub const ALONE: &str = "it gave no answer, and the other voice goes on alone";
 
 /// Which of its [`ATTEMPTS`] the attempt number `attempt` is. The numbers go on
 /// where an outage gave a reviewer new ones.
@@ -263,7 +256,7 @@ impl Call {
     fn refusal(&self) -> Option<&str> {
         match &self.state {
             State::Ended {
-                end: End::Refused { why },
+                end: End::Refused { why, .. },
             } => Some(why),
             _ => None,
         }
@@ -323,11 +316,25 @@ pub enum End {
     /// It gave no answer.
     Failed { why: String },
     /// It answered in a form that can't be read. The next attempt is told why.
-    Refused { why: String },
+    Refused {
+        why: String,
+        /// What of it was refused. An older record doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<Lack>,
+    },
     /// Its session is gone or can't be used.
     SessionLost { why: String },
     /// Another attempt began first. An answer of it is never taken.
     Superseded,
+}
+
+/// What of an answer was refused.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lack {
+    Form,
+    /// Its form was right, and what it says does not hold.
+    Content,
 }
 
 /// What a call used.
@@ -605,9 +612,6 @@ impl Conversation {
     }
 
     fn unseen(&self, call: &Call) -> Vec<Launched> {
-        if matches!(call.id.duty, Duty::Sort | Duty::Join) {
-            return Vec::new();
-        }
         let own = |it: &Call| it.answered() && it.generation == call.generation;
         let known = (call.resumes.as_ref())
             .and_then(|_| self.calls.iter().rposition(own))
@@ -800,12 +804,10 @@ impl Conversation {
         Ok(missed)
     }
 
-    /// Who gave no answer to work that still has none. A judge is never waited for: its
-    /// claims go on undecided (contract 7).
+    /// Who gave no answer to work that still has none and waits for one.
     fn unanswered(&self) -> impl Iterator<Item = &Missed> {
         self.missed.iter().filter(|it| {
-            !matches!(it.call.duty, Duty::Sort | Duty::Join)
-                && ![SPENT, TAKES_PART].contains(&it.why.as_str())
+            ![SPENT, TAKES_PART, ALONE].contains(&it.why.as_str())
                 && self.answered_by(&it.call).is_none()
         })
     }
@@ -936,14 +938,14 @@ impl Conversation {
     }
 
     /// The number of the last attempt that the reviewer of `id` has at that work, by
-    /// `most` where fewer than its [`attempts`] are left. Those from before
+    /// `most` where fewer than [`ATTEMPTS`] are left. Those from before
     /// it got new ones don't count.
     #[must_use]
     pub fn limit(&self, id: &CallId, most: u32) -> u32 {
         let before = &self.calls[..self.renewed(id).unwrap_or(0)];
         let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
         let before = before.iter().filter(own).count();
-        attempts(id).min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
+        ATTEMPTS.min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
     }
 
     /// Why the answer of the attempt before `id` could not be read, if that is
@@ -967,6 +969,41 @@ impl Conversation {
         }
         let all = self.reasons(id);
         (!all.is_empty()).then(|| all.join("; and another one: "))
+    }
+
+    /// Why the answer before the call `id`, which is chosen, was refused, where that
+    /// call goes on in the session that gave it, and so has only to correct it.
+    #[must_use]
+    pub fn corrects(&self, id: &CallId) -> Option<&str> {
+        let now = self.calls.iter().find(|it| it.id == *id)?;
+        let before = self.before(id)?;
+        let goes_on = now.resumes.is_some() && now.generation == before.generation;
+        before.refusal().filter(|_| goes_on)
+    }
+
+    /// Whether the call `id` is made again since the answer before it was refused for
+    /// its form.
+    #[must_use]
+    pub fn repeats_for_form(&self, id: &CallId) -> bool {
+        self.before(id).is_some_and(|it| {
+            matches!(
+                it.state,
+                State::Ended {
+                    end: End::Refused {
+                        of: Some(Lack::Form),
+                        ..
+                    }
+                }
+            )
+        })
+    }
+
+    /// The attempt of the same reviewer before `id`.
+    fn before(&self, id: &CallId) -> Option<&Call> {
+        let attempt = id.attempt.checked_sub(1)?;
+        self.calls.iter().find(|it| {
+            it.id.reviewer == id.reviewer && it.id.attempt == attempt && same_work(&it.id, id)
+        })
     }
 
     /// The different reasons for which answers to the work of `id` were refused, whoever
@@ -1036,7 +1073,7 @@ impl Conversation {
         let mut shown = self.clone();
         for call in &mut shown.calls {
             if let State::Ended {
-                end: End::Failed { why } | End::Refused { why } | End::SessionLost { why },
+                end: End::Failed { why } | End::Refused { why, .. } | End::SessionLost { why },
             } = &mut call.state
             {
                 LOCAL.clone_into(why);

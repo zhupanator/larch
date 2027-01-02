@@ -11,13 +11,15 @@ use super::{
     Run, all_file_names,
     cleaning::clones_of,
     landed::in_git,
+    lasting,
     lift_carry::{Bare, target_of},
-    one_owner, programs,
+    one_owner, programs, read_file,
+    readers::reads_review,
     recovering::earlier_dirs,
-    red_round, remainders,
+    red_round, relocating, remainders,
     repair_children::is_kept_private,
     review_cli::ReviewClone,
-    review_first::child_inputs::goes_elsewhere,
+    review_first::{child_inputs::goes_elsewhere, child_panel},
     same::LocalGit,
     write_atomic,
 };
@@ -29,7 +31,7 @@ use crate::review_engine_commands::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision,
+    RepositoryRead as _, Revision as GitRevision, balanced_fence_line_indices,
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
         ci::{Check, CheckState as CiState, Conclusion},
@@ -38,7 +40,8 @@ use larch_core::{
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
         last_line, read_optional,
-        red_round::End,
+        red_round::{End, is_label},
+        relocation::rename_values,
         remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
@@ -66,6 +69,10 @@ use std::{
 
 /// The evidence for the landing, in the step directory.
 const EVIDENCE: &str = "review-landing.json";
+/// What [`lasting::keep`] has of a step whose demanded checks were met.
+const MET: &str = "demands-met.json";
+/// What it has of one whose last repair no reviewer read: what larch saw fail.
+const SEEN: &str = "seen-failed.json";
 /// How the file of a red that a landing met begins; its round follows.
 const LANDING_RED: &str = "landing-red-";
 /// How the file of a conflict that larch met begins; its round follows.
@@ -195,7 +202,7 @@ pub(super) async fn judge(
     }
     // A change that nothing accounts for comes first: what the review left is put
     // on record only where it left the PR.
-    let (landing, repaired) = match accounted(forge, &dir, &agreed, &now).await? {
+    let (landing, repaired) = match accounted(forge, (run, step), &agreed, &now).await? {
         Ok(found) => found,
         Err(why) => return blocked(why),
     };
@@ -225,9 +232,44 @@ pub(super) async fn judge(
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
     let dir = run.step_dir(&step.name)?;
-    demands_of(run, &step.name, &agreed.left.revisions, repaired)?.map_or(Ok(()), |demands| {
-        confirming::confirmed(&dir, agreed.place(), &demands)
-    })
+    let demands = match demands_of(run, &step.name, &agreed.left.revisions, repaired) {
+        Ok(Some(demands)) => demands,
+        Ok(None) => return Ok(()),
+        Err(why) => match met_before(run, step, agreed)? {
+            Some(met) if met.repaired == repaired => return Ok(()),
+            _ => return Err(why),
+        },
+    };
+    confirming::confirmed(&dir, agreed.place(), &demands)?;
+    let met = serde_json::to_string(&demands).map_err(|error| error.to_string())?;
+    lasting::keep(run, &step.name, (MET, &met)).map(drop)
+}
+
+/// The demands of `step` that an earlier run found met where the review left it, for a run
+/// that has neither its lists nor its clones, since the loop's folder was lost. `None` once
+/// this run has lists of its own: then they count.
+///
+/// # Errors
+/// The reviewer, by the review that is here, doesn't confirm these.
+fn met_before(run: &Run, step: &Step, agreed: &Agreed) -> Result<Option<Demands>, String> {
+    let dir = run.step_dir(&step.name)?;
+    if confirming::has_lists(&dir)? {
+        return Ok(None);
+    }
+    let kept = lasting::kept(run, &step.name)?;
+    let Some(file) = kept.iter().find(|it| it.ends_with(MET)) else {
+        return Ok(None);
+    };
+    let met: Demands = of_json(file)?;
+    if met.revisions != agreed.left.revisions {
+        return Ok(None);
+    }
+    confirming::confirmed(&dir, agreed.place(), &met)?;
+    Ok(Some(met))
+}
+
+fn of_json<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+    serde_json::from_str(&read_file(file)?).map_err(|error| format!("{}: {error}", file.display()))
 }
 
 /// The demanded checks of `step` where its review left it; `None` in a test that
@@ -284,7 +326,7 @@ pub(super) async fn unconfirmed(
     let left = agreed.left.revisions.iter();
     let prs: Vec<String> = left.map(|it| it.of.clone()).collect();
     let now = Now::read(forge, &prs, &vec!["-".to_owned(); prs.len()]).await?;
-    let repaired = match accounted(forge, &dir, &agreed, &now).await? {
+    let repaired = match accounted(forge, (run, step), &agreed, &now).await? {
         Ok((_, repaired)) => repaired,
         Err(why) => return Ok(Err(why)),
     };
@@ -295,6 +337,8 @@ pub(super) async fn unconfirmed(
     if let Some(why) = not_green(forge, &now, &demands.left, When::Agreed).await? {
         return Ok(Err(why));
     }
+    // Before anybody is asked about them, and beside an answer that came back.
+    confirming::keep_demands(&dir, agreed.place(), &demands)?;
     let open = confirming::confirmed(&dir, agreed.place(), &demands).is_err();
     Ok(Ok(open.then_some(demands)))
 }
@@ -347,7 +391,10 @@ async fn left_on(
     match demands_of(run, &step.name, &agreed.left.revisions, &[]) {
         Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
         Ok(None) => Ok(None),
-        Err(why) => Ok(Some(one_line(&why))),
+        Err(why) => match met_before(run, step, agreed)? {
+            Some(met) => not_green(forge, now, &met.left, when).await,
+            None => Ok(Some(one_line(&why))),
+        },
     }
 }
 
@@ -414,6 +461,24 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
     Ok(agreed_in(run, step, &run.step_dir(&step.name)?))
 }
 
+/// Why the review of `step` doesn't show that a reviewer read `pr` at `head`, and that
+/// nothing serious is open there. `None` where it does.
+///
+/// # Errors
+/// A review that didn't end, or whose records can't be read: nobody knows yet.
+pub(super) fn unread_at(
+    run: &Run,
+    step: &str,
+    pr: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
+    let place = remainders::place(run, step, 1);
+    let agreed = Child::load(&run.step_dir(step)?, &place)?.history(Agreed::of)?;
+    let is_read = |it: &Revision| it.of == pr && it.head.as_str() == head;
+    let is_there = agreed.reviewed.iter().any(is_read);
+    Ok((!is_there).then(|| format!("no reviewer of the step has read {head}")))
+}
+
 /// [`agreed`], by the step's directory `dir` of this run or an earlier one.
 fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
     let first = Place {
@@ -433,30 +498,57 @@ fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
     Ok(digests.eq(named.digests.iter().cloned()))
 }
 
-/// Whether `named` is the file of what `agreed` left, as any reader may see it.
-fn is_any_of(named: &Named, agreed: &Agreed) -> Result<bool, String> {
-    Ok(is_of(named, &agreed.left)?
-        || is_of(named, &agreed.shown)?
-        || is_of(named, &agreed.left.without_words())?)
+/// Whether `named` is the file of what `agreed` left, as any reader may see it. One put
+/// on record before one of `moves` names the epic and its changes as they were.
+fn is_any_of(named: &Named, agreed: &Agreed, moves: &[(String, String)]) -> Result<bool, String> {
+    for left in [&agreed.left, &agreed.shown, &agreed.left.without_words()] {
+        if is_of(named, left)? {
+            return Ok(true);
+        }
+        let mut text = serde_json::to_string(left).map_err(|error| error.to_string())?;
+        for (from, to) in moves.iter().rev() {
+            text = rename_values(&text, to, from);
+            let before: Left = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+            if is_of(named, &before)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What the review of `step` left, with the words that a project which anyone may read
-/// doesn't show, from the review's own records. `shown` where no run here has them.
+/// doesn't show, from the review's own records. `shown` where this machine has none.
 ///
 /// # Errors
-/// The runs or their records can't be read.
-pub(super) fn with_words(run: &Run, step: &Step, shown: Left) -> Result<Left, String> {
+/// The runs or their records can't be read, or the forge.
+pub(super) async fn with_words(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    shown: Left,
+) -> Result<Left, String> {
     let Some(named) = remainder_record::of(step).filter(|_| shown.lacks_words()) else {
         return Ok(shown);
     };
+    let moves = relocating::moves(run)?;
     let mut dirs = earlier_dirs(run, &step.name)?;
     dirs.push(run.step_dir(&step.name)?);
     for dir in dirs.iter().rev() {
         if let Ok(agreed) = agreed_in(run, step, dir)
-            && is_any_of(&named, &agreed)?
+            && is_any_of(&named, &agreed, &moves)?
         {
             return Ok(agreed.left);
         }
+    }
+    // Where the folder of those runs is lost, the machine may still have the review. Its
+    // records name the epic as it was: after a move they aren't this one's.
+    if moves.is_empty()
+        && child_panel::restored(forge, run, &step.name).await?.is_ok()
+        && let Ok(agreed) = agreed(run, step)?
+        && is_any_of(&named, &agreed, &moves)?
+    {
+        return Ok(agreed.left);
     }
     Ok(shown)
 }
@@ -466,10 +558,11 @@ pub(super) fn with_words(run: &Run, step: &Step, shown: Left) -> Result<Left, St
 /// inner error says what isn't.
 async fn accounted(
     forge: &dyn RunForge,
-    dir: &Path,
+    (run, step): (&Run, &Step),
     agreed: &Agreed,
     now: &Now<'_>,
 ) -> Result<Result<(Landing, Vec<String>), String>, String> {
+    let dir = &run.step_dir(&step.name)?;
     let moved = match moved(forge, now, agreed).await? {
         Ok(moved) => moved,
         Err(why) => return Ok(Err(why)),
@@ -477,10 +570,20 @@ async fn accounted(
     let landing = if moved.is_empty() && agreed.pushes.is_empty() {
         (agreed.landing(&[])?, Vec::new())
     } else {
-        let seen = match failed(dir) {
+        let mut seen = match failed(dir) {
             Ok(seen) => seen,
             Err(why) => return Ok(Err(why)),
         };
+        // What an earlier run of a loop whose folder is lost saw fail.
+        let kept = lasting::kept(run, &step.name)?;
+        if let Some(file) = kept.iter().find(|it| it.ends_with(SEEN)) {
+            let before: Vec<Failed> = of_json(file)?;
+            // A list that is here says itself which of the step's own checks count.
+            let listed = confirming::has_lists(dir)?;
+            let new = |it: &Failed| !(seen.contains(it) || listed && it.of.is_none());
+            let before: Vec<Failed> = before.into_iter().filter(new).collect();
+            seen.extend(before);
+        }
         let judge = Judge {
             agreed,
             seen: &seen,
@@ -498,7 +601,13 @@ async fn accounted(
             sources.push((pr.as_str(), source));
         }
         match in_git(|| judge.prove(&sources, &moved))? {
-            Ok((proven, repaired)) => (agreed.landing(&proven)?, repaired),
+            Ok((proven, repaired)) => {
+                if !agreed.pushes.is_empty() {
+                    let seen = serde_json::to_string(&seen).map_err(|error| error.to_string())?;
+                    lasting::keep(run, &step.name, (SEEN, &seen))?;
+                }
+                (agreed.landing(&proven)?, repaired)
+            }
             Err(why) => return Ok(Err(why)),
         }
     };
@@ -645,7 +754,7 @@ async fn unpublished(
     let mut known = named.round == u32::from(agreed.place().round);
     if known {
         // Who may read the project can have changed since.
-        known = is_any_of(&named, agreed)?;
+        known = is_any_of(&named, agreed, &relocating::moves(run)?)?;
     }
     if !known {
         return Ok(Some(format!(
@@ -687,17 +796,29 @@ async fn for_readers<'a>(
     agreed: &'a Agreed,
 ) -> Result<Cow<'a, Left>, String> {
     let table = run.table()?;
-    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await? {
+    let prs: Vec<String> = agreed
+        .left
+        .revisions
+        .iter()
+        .map(|it| it.of.clone())
+        .collect();
+    if is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await?
+        || !reads_review(forge, run, (step, &prs), pr).await?
+    {
         return Ok(Cow::Owned(agreed.left.without_words()));
     }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
     let settings = forge.settings(project).await;
     let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-    Ok(Cow::Borrowed(if settings.public_files {
-        &agreed.shown
+    if !settings.public_files {
+        return Ok(Cow::Borrowed(&agreed.left));
+    }
+    let dir = run.step_dir(&step.name)?;
+    Ok(if confirming::told_in_private(&dir, agreed.place())? {
+        Cow::Owned(agreed.left.without_words())
     } else {
-        &agreed.left
-    }))
+        Cow::Borrowed(&agreed.shown)
+    })
 }
 
 /// Name what the ended review of `step` left again, where a session that broke off
@@ -930,6 +1051,7 @@ fn as_recorded(
 }
 
 /// Something that larch saw fail.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 struct Failed {
     /// The PR it was seen on; `None` for a check in the step's own clone.
     of: Option<String>,
@@ -966,7 +1088,10 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
     let head = output.lines().rev().find_map(|it| it.strip_prefix(&start));
     let head = head.and_then(|it| it.split(' ').next());
     let head = head.ok_or_else(|| format!("the landing names no head of {pr}"))?;
-    let jobs = findings.lines().filter_map(|line| {
+    let lines: Vec<&str> = findings.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let own = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    let jobs = own.filter_map(|(_, line)| {
         let (_, job) = line
             .strip_prefix("## ")?
             .split_once(". blocking: the job ")?;
@@ -1088,10 +1213,13 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
     let mut found: Vec<Fault> = Vec::new();
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut runs = BTreeSet::new();
+    let mut jobs: Vec<(String, String)> = Vec::new();
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
             continue;
         };
+        let own = round.jobs.iter();
+        jobs.extend(own.map(|job| (round.head.clone(), job.name.clone())));
         // A rerun at a head takes the place of the run before.
         if !runs.insert((round.subject.clone(), round.head.clone())) {
             continue;
@@ -1121,8 +1249,12 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             .iter()
             .filter(|_| heads.contains(&red.head.as_str()))
         {
+            // The landing has the name in one word. An answer goes by the red rounds'.
+            let known = { jobs.iter() }
+                .find(|(head, job)| *head == red.head && is_label(name, job))
+                .map(|(_, job)| job.clone());
             found.push(Fault {
-                name: name.clone(),
+                name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
                 told: format!("a landing met it, and `findings-{number}.md` tells of it"),
                 url: String::new(),

@@ -28,7 +28,7 @@ pub mod review_engine_keeping_tests {
             panel::Setup,
             posted::{Answer as _, answer_comments, bundle_comments, public},
             record::write,
-            subject::{Assignment, Commit, Party, Place, Revision, Unit},
+            subject::{Assignment, Commit, Digest, Party, Place, Revision, Unit},
         },
         reviewer_panel::PanelUsage,
     };
@@ -157,7 +157,9 @@ pub mod review_engine_keeping_tests {
 
     /// Post what `root` has of the review.
     fn post(forge: &FakeRunForge, runtime: &LarchRuntime, root: &Path) -> Result<(), String> {
-        runtime.block_on(keeper(root).post_all(forge, TARGET, &root.join("step"), Shown::ToReaders))
+        let (keeper, step) = (keeper(root), root.join("step"));
+        let keep = |_: &str| Ok(());
+        runtime.block_on(keeper.post_all(forge, TARGET, &step, Shown::ToReaders, &keep))
     }
 
     /// Post of what `root` has the conversations alone, as a call that is cut off may.
@@ -167,6 +169,37 @@ pub mod review_engine_keeping_tests {
         for body in bundle_comments(&CYCLE, &files).expect("comments") {
             (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
         }
+    }
+
+    /// A record counts by a name as larch writes it, and any other is told.
+    #[test]
+    fn a_record_has_a_name_as_larch_writes_it() {
+        on_both(|forge, runtime| {
+            let text = "a note\n";
+            let digest = Digest::of(text).as_str()[..16].to_owned();
+            let own = format!("review-note-1-{digest}.md");
+            let others = ["/note", "\\note", "..note", "\u{7}note", "Note"]
+                .map(|it| format!("review-{it}-{digest}.md"));
+            for name in others.iter().chain([&own]) {
+                let body = format!(
+                    "<!-- implement-epic:@cycle-1:{name} -->\nA note\n\n```text\n{text}```\n"
+                );
+                (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
+            }
+            let there = tempfile::tempdir().expect("directory");
+            let lines = runtime.block_on(keeper(there.path()).fetch(forge, TARGET));
+            let lines = lines.expect("fetched");
+            let records = fs::read_dir(there.path().join("@cycle-1/records")).expect("records");
+            let only: Vec<_> = records
+                .map(|it| it.expect("entry").file_name().into_string().expect("name"))
+                .collect();
+            assert_eq!(only, [own], "{lines:?}");
+            for name in &others {
+                let told = format!("skipped {name} comment ");
+                let told = lines.iter().filter(|it| it.starts_with(&told));
+                assert_eq!(told.count(), 1, "{name:?}: {lines:?}");
+            }
+        });
     }
 
     type Launcher<'a> = &'a mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>;
@@ -471,6 +504,45 @@ pub mod review_engine_keeping_tests {
             assert_eq!(next("epic-data", "two", "one"), (own, 0));
             let new = (None, 1);
             assert_eq!(next("epic-state", "one", "other"), new);
+        });
+    }
+
+    /// What the comments only name comes back from what this machine kept whole, and
+    /// without that nothing does.
+    #[test]
+    fn a_withheld_review_comes_back_on_its_own_machine_alone() {
+        on_both(|forge, runtime| {
+            let here = tempfile::tempdir().expect("directory");
+            let call = call("epic-data", "one", 1);
+            let answer = answered(ask(here.path(), &call, "one", None, &mut |_, _| {
+                Ok(brought(Ran::Answered, "nobody may see this", "thread"))
+            }));
+            let step = here.path().join("step");
+            fs::create_dir_all(step.join("review-1")).expect("a round");
+            fs::write(step.join("review-1/inputs.json"), "{}\n").expect("inputs");
+            let whole = Mutex::new(None);
+            let keep = |text: &str| {
+                whole.lock().expect("held").replace(text.to_owned());
+                Ok(())
+            };
+            let keeping = keeper(here.path());
+            let posted = keeping.post_all(forge, TARGET, &step, Shown::NamesAlone, &keep);
+            runtime.block_on(posted).expect("posted");
+            let words = &answer.findings[0].text;
+            let comments = forge.state().issues[TARGET].comments.clone();
+            assert!(comments.iter().all(|it| !it.body.contains(words)));
+            let whole = whole.into_inner().expect("held").expect("kept");
+            assert!(whole.contains(words));
+
+            let there = tempfile::tempdir().expect("directory");
+            let theirs = keeper(there.path());
+            let step = there.path().join("step");
+            let back = |whole| runtime.block_on(theirs.bring_back(forge, TARGET, &step, whole));
+            let why = back(None).expect("read").expect_err("not here");
+            assert!(why.contains("only the machine that ran"), "{why}");
+            assert_eq!(back(Some(&whole)), Ok(Ok(true)));
+            let back = answered(ask(there.path(), &call, "one", None, &mut nobody));
+            assert_eq!(back, answer);
         });
     }
 

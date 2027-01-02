@@ -86,10 +86,36 @@
         "-z",
         "-M50%",
         "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "940c42a95912e2692f1ddb0efc9969b6288af325"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/b116.ex\u00003\t0\tlib/b123.ex\u00003\t0\tlib/s1.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
         "c0e8dca4ff796e251080eff1cfcf87475eebb48b"
       ],
       "code": 0,
       "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/s1.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b109.ex\u00003\t0\tlib/b116.ex\u00003\t0\tlib/s1.ex\u0000"
     },
     {
       "arguments": [
@@ -246,6 +272,16 @@
       ],
       "code": 0,
       "stdout": "diff --git a/lib/b116.ex b/lib/b116.ex\nnew file mode 100644\nindex 0000000..4a30118\n--- /dev/null\n+++ b/lib/b116.ex\n@@ -0,0 +1,3 @@\n+defmodule b116 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c7d6de15e9a736e8c7ee2f1f1f6ab64576233c26",
+        "940c42a95912e2692f1ddb0efc9969b6288af325"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b123.ex b/lib/b123.ex\nnew file mode 100644\nindex 0000000..c024edb\n--- /dev/null\n+++ b/lib/b123.ex\n@@ -0,0 +1,3 @@\n+defmodule b123 do\n+  def run, do: :ok\n+end\n"
     },
     {
       "arguments": [

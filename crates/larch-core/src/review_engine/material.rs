@@ -2,21 +2,36 @@
 
 use super::{
     checked::{form, only_repairs},
-    claims::{Claim, Inventory, Outcome, Sorting},
+    claims::{Claim, Inventory, Sorting},
     conversation::{Began, Launch, Launched},
     panel::{HostRole, Panel},
     repairs::{Repairs, asked, inset},
     subject::{Commit, Revision, Unit},
 };
-use crate::implement_epic::brief::shared_text;
+use crate::implement_epic::{
+    brief::shared_text,
+    panel_answer::{CLOSE, OPEN},
+};
 use std::fmt::Write as _;
 
 const CHECK: &str = include_str!("../../../../skills/shared/review/check.md");
 
+/// The heading of what a checker may raise once more, in [`Material::directions`].
+pub const AGAIN: &str = "## What to raise again";
+
+/// [`Material::directions`] of a child's round that a repair was checked before.
+#[must_use]
+pub fn returned() -> String {
+    format!("\n{AGAIN}\n\nA defect of `raised.md` that was repaired and is back.\n")
+}
+
 /// Everything a check is about.
 pub struct Material<'a> {
-    /// The step's note.
+    /// What the change is about, in the words of its author and of the plan: evidence.
     pub note: &'a str,
+    /// What larch itself tells the checker of this round. It stands in the brief, since
+    /// no text beside that can give leave.
+    pub directions: &'a str,
     pub repairs: &'a Repairs,
     /// One for each PR, in the order of the repairs' revisions.
     pub changes: &'a [PrChange],
@@ -56,6 +71,8 @@ pub enum Origin {
     /// The target branch alone.
     Target,
     Both,
+    /// Nobody can tell whether it is the change's own.
+    Unknown,
 }
 
 impl Origin {
@@ -64,6 +81,7 @@ impl Origin {
             Self::Own => "own",
             Self::Target => "target",
             Self::Both => "both",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -92,7 +110,18 @@ pub fn files(
         ("revisions.md".to_owned(), since(material.changes)),
         ("raised.md".to_owned(), raised(material.before)),
     ];
-    for (number, change) in (1..).zip(material.changes) {
+    files.extend(patches(material.changes));
+    let review = material.review.iter();
+    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
+    files
+}
+
+/// What each of `changes` changed: by the PR itself, by its target, and where a merge
+/// resolved a conflict.
+#[must_use]
+pub fn patches(changes: &[PrChange]) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for (number, change) in (1..).zip(changes) {
         files.push((format!("own-{number}.patch"), change.own.clone()));
         for (name, text) in [
             ("target", &change.target),
@@ -103,8 +132,6 @@ pub fn files(
             }
         }
     }
-    let review = material.review.iter();
-    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
     files
 }
 
@@ -114,6 +141,7 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
     if material.repairs.only_repairs {
         text.push_str(&only_repairs());
     }
+    text.push_str(material.directions);
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");
@@ -130,6 +158,15 @@ pub(super) struct Read<'a> {
 
 /// For a session that finds the review's material in `review/`.
 pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.";
+
+/// The brief of a second call in the conversation that gave the refused answer
+/// to it: `why` it was refused and the form, and nothing of the work again.
+#[must_use]
+pub fn correction(why: &str) -> String {
+    format!(
+        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for, between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n"
+    )
+}
 
 /// What a reviewer is told of its session and of what it reads, and why its
 /// last answer was `refused`.
@@ -234,14 +271,13 @@ fn became(inventory: &Inventory, claim: &Claim) -> String {
         return "none yet".to_owned();
     };
     let group = groups.iter().find(|group| group.claims.contains(&claim.id));
-    match group.map(|group| &group.outcome) {
-        Some(Outcome::Decided { decision, fact }) => {
-            let (decision, reason) = decision.words();
-            format!("{decision} {reason}: {}", inset(fact))
-        }
-        Some(Outcome::Unfiltered) => "none, it went to the discussion undecided".to_owned(),
-        None => "none yet".to_owned(),
-    }
+    group.map_or_else(
+        || "none yet".to_owned(),
+        |group| {
+            let outcome = &group.outcome;
+            format!("{}: {}", outcome.side.word(), inset(&outcome.last()))
+        },
+    )
 }
 
 /// `revisions.md`.

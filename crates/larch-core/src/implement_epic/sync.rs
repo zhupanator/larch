@@ -123,6 +123,12 @@ impl NotChild {
     }
 }
 
+/// How a note of larch on an issue ends that has no mark of its own.
+pub const SIGNATURE: &str = "(/implement-epic)";
+
+/// How the epic's comment on a changed plan begins.
+pub const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
+
 /// The comment a sync posts once on the epic for an issue the forge will
 /// not make a child (`why`): a found issue (`found`) or a plan's. The
 /// marker line comes first.
@@ -452,6 +458,7 @@ mod tests {
         let moved = vec![MovedRow {
             issue: "o/r#9".to_owned(),
             to: None,
+            repairs: None,
         }];
         let plan = plan(&table, &children, &found, &moved);
         assert_eq!(

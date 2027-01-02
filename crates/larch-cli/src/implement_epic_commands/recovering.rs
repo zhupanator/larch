@@ -32,7 +32,10 @@ use super::{
     },
     write_atomic,
 };
-use crate::{bgjob_commands::jobs_left_under, issue_places::is_idle};
+use crate::{
+    bgjob_commands::jobs_left_under, issue_places::is_idle,
+    red_main_commands::replace_agent_for_epic,
+};
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
@@ -67,8 +70,17 @@ pub(super) const COSTS: &str = "costs";
 /// the second since which they are known to be silent.
 const SILENT: &str = "silent.tsv";
 
+/// How the line begins that says why a silent agent keeps its repair of a red default branch.
+pub(super) const KEPT_REPAIR: &str = "kept the repair of ";
+
+/// How the line begins that says why a silent agent keeps its clones, and its steps.
+pub(super) const KEPT_CLONES: &str = "kept the clones of ";
+
 /// The step's folder of the clones of such agents.
 pub(super) const CLONES_LEFT: &str = "clones-left";
+
+/// What git knows of such a clone, in place of its `.git`.
+pub(super) const GIT_LEFT: &str = "git-left";
 
 /// How long such an agent is waited for, where the run decides alone, on top of
 /// [`QUIET_SECONDS`]: an owner's longest job in the background is no longer without a
@@ -144,7 +156,7 @@ impl Hold {
             Kind::Handback(_) => "unrecorded",
             Kind::Files => "files",
         };
-        let steps = self.all_steps().join(",");
+        let steps = super::steps::dashed(&self.all_steps());
         format!(
             "recovering {steps} session {} {kind} {}: {}",
             self.session, self.who, self.what
@@ -495,7 +507,8 @@ fn taken(dir: &Path) -> Result<Vec<Taken>, String> {
         .collect())
 }
 
-fn run_name(run: &Path) -> String {
+/// What a run is called: its directory's name.
+pub(super) fn run_name(run: &Path) -> String {
     let name = run.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -670,11 +683,18 @@ impl<'a> Broken<'a> {
                 AgentEnd::Unread(why) => (Kind::Unsure, why.as_str()),
             };
             let what = format!("`{}` {why}", agent.chain[0]);
+            // The repair of a default branch is no step's work, whatever a step is called.
+            if let Some(project) = project_repaired(agent) {
+                holds.push(Hold {
+                    repairs: Some(project),
+                    steps: Vec::new(),
+                    finished: Vec::new(),
+                    ..self.hold(kind, None, &agent.stem, &what)
+                });
+                continue;
+            }
             let step = self.step_of(&agent.chain);
-            holds.push(Hold {
-                repairs: project_repaired(agent),
-                ..self.hold(kind, step.as_deref(), &agent.stem, &what)
-            });
+            holds.push(self.hold(kind, step.as_deref(), &agent.stem, &what));
         }
         holds.extend(self.lost_starts(&agents, each_brief)?);
         Ok(holds)
@@ -1534,7 +1554,24 @@ fn count_silent(run: &Run, dir: &Path, holds: &[Hold]) -> Result<Vec<String>, St
             let _ = writeln!(kept, "{key}{since}");
             continue;
         }
-        leave(run, &steps)?;
+        // Its successor has a branch of its own, and it can't merge or give up any more.
+        if let Some(project) = hold.repairs.as_deref().filter(|own| *own != ANY_PROJECT) {
+            let replaced = replace_agent_for_epic(project, super::binding::is_gitlab(&run.epic()));
+            if replaced != Ok(true) {
+                let why = replaced.err();
+                let why = why.unwrap_or_else(|| "the merge it asked for hasn't ended".to_owned());
+                let why = one_line(&why);
+                lines.push(format!("{KEPT_REPAIR}{project} {}: {why}", hold.who));
+                let _ = writeln!(kept, "{key}{since}");
+                continue;
+            }
+        }
+        if let Err(why) = leave(run, &steps) {
+            let (of, why) = (steps.join(","), one_line(&why));
+            lines.push(format!("{KEPT_CLONES}{of} {}: {why}", hold.who));
+            let _ = writeln!(kept, "{key}{since}");
+            continue;
+        }
         let why = format!(
             "silent for {} minutes, so it counts as ended",
             (now - since) / 60
@@ -1586,30 +1623,38 @@ fn written_by(run: &Run, hold: &Hold) -> Result<Vec<String>, String> {
 }
 
 /// Move the clones of `steps` aside, whose last agent may write in them without anybody
-/// knowing, and let none of them push any more: one agent alone writes to a branch. Each
-/// call of an agent goes into its clone by its path, so it finds none, and the successor
-/// makes its own. What wasn't pushed stays in there.
+/// knowing, and take their `.git` from them: one agent alone writes to a branch. Each
+/// call of an agent goes into its clone by its path, so it finds none, and no git command
+/// works in there, whatever remotes it has. The successor makes a clone of its own. What
+/// wasn't pushed stays in there.
+///
+/// # Errors
+/// A place that may have such a clone can't be read, or a clone can't be moved: then the
+/// agent may still write in it.
 pub(super) fn leave(run: &Run, steps: &[String]) -> Result<(), String> {
     for step in steps {
-        for clone in cleaning::clones_of(run, step).0 {
+        for clone in cleaning::clones_to_leave(run, step)? {
+            let failed = |error: std::io::Error| format!("{}: {error}", clone.display());
             let (Some(dir), Some(name)) =
                 (clone.parent().and_then(Path::parent), clone.file_name())
             else {
                 continue;
             };
-            let config = clone.join(".git/config");
-            if config.is_file() {
-                let text = super::read_file(&config)?;
-                let none = "[remote \"origin\"]\n\tpushurl = /dev/null/the-agent-counts-as-ended\n";
-                write_atomic(&config, &format!("{}\n{none}", text.trim_end()))?;
+            let (git, left) = (clone.join(".git"), clone.join(GIT_LEFT));
+            if git.symlink_metadata().is_ok() && left.symlink_metadata().is_err() {
+                fs::rename(&git, &left).map_err(failed)?;
+            }
+            if left.symlink_metadata().is_ok() {
+                // Without it git would look for a repository above.
+                write_atomic(&git, "gitdir: /dev/null/the-agent-counts-as-ended\n")?;
             }
             let aside = dir.join(CLONES_LEFT);
             fs::create_dir_all(&aside).map_err(|error| format!("{}: {error}", aside.display()))?;
             let had = super::file_names(&aside).len();
             let to = aside.join(format!("{}-{}", name.to_string_lossy(), had + 1));
-            fs::rename(&clone, &to).map_err(|error| format!("{}: {error}", clone.display()))?;
+            fs::rename(&clone, &to).map_err(failed)?;
             let note = format!(
-                "the clone of an agent that fell silent is left at {}",
+                "the clone of an agent that fell silent is left at {}, its .git as {GIT_LEFT}",
                 to.display()
             );
             run.log(step, &waiting::log_line(&utc_now(), "note", &note))?;
@@ -1622,7 +1667,7 @@ pub(super) fn leave(run: &Run, steps: &[String]) -> Result<(), String> {
 /// as ended. The next session goes on with its `step`, in a clone of its own.
 ///
 /// # Errors
-/// A file that can't be written.
+/// As [`leave`], and a file that can't be written: it doesn't count as ended then.
 pub(super) fn retire(run: &Run, who: &str, step: &str) -> Result<(), String> {
     let dir = loop_of(run).ok_or("the run is no loop's")?;
     leave(run, &[step.to_owned()])?;
@@ -1809,10 +1854,11 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         }
     }
     if late_costs::any_ended(&run)? {
-        let carry = async |forge: &dyn RunForge, _: &Pace| carry_ended(forge, &run).await;
+        // What of the run itself fails ends the command, and a forge that is away doesn't.
+        let carry = async |forge: &dyn RunForge, _: &Pace| Ok(carry_ended(forge, &run).await);
         lines.extend(
             with_forge(&run.epic(), carry)
-                .unwrap_or_else(|why| vec![format!("carried unread {}", one_line(&why))]),
+                .unwrap_or_else(|why| Ok(vec![format!("carried unread {}", one_line(&why))]))?,
         );
     }
     let holds = all_holds(&run)?;

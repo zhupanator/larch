@@ -10,6 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
+    epic_snapshot::{Carried, Handed, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -20,14 +21,13 @@ use crate::implement_epic::{
 use crate::{
     redact_issue_text_outbound,
     review_engine::{
-        asking::severity as grade,
         claims,
-        discussion::{Earlier, Sources},
         localizing::{project_in, projects_in, stays_in},
+        posted::is_sensitive,
         record::{RecordRef, write},
         settled::{Settled, Settlement},
-        sorting::places,
-        subject::{ClaimRef, Evidence, FindingRef, Revision, check_evidence, filled},
+        settling::{Earlier, places},
+        subject::{ClaimId, Evidence, FindingRef, Revision, check_evidence, filled},
     },
     triage_text_is_security_sensitive,
 };
@@ -422,20 +422,22 @@ impl Older {
         )
     }
 
-    /// The issue's title: the claim's, as a table cell takes it.
-    #[must_use]
-    pub fn title(&self) -> String {
-        let words: Vec<&str> = self
-            .claim
-            .title
+    /// The issue's title: the claim's, as a table cell takes it, redacted.
+    ///
+    /// # Errors
+    /// It can't be redacted.
+    pub fn title(&self) -> Result<String, String> {
+        // Whole first, as in `fitted`.
+        let title = redact_issue_text_outbound(&self.claim.title).map_err(|it| it.to_string())?;
+        let words: Vec<&str> = title
             .split(|c: char| c.is_whitespace() || c == '|')
             .filter(|word| !word.is_empty())
             .collect();
-        words.join(" ").chars().take(TITLE_LIMIT).collect()
+        Ok(words.join(" ").chars().take(TITLE_LIMIT).collect())
     }
 }
 
-/// One issue that protocol 3's judge sent to be filed.
+/// One issue that the voices of a protocol 3 review sent to be filed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Filing {
     pub older: Older,
@@ -445,8 +447,6 @@ pub struct Filing {
     /// The one project that it lies in, `None` when that can't be told. Then it
     /// isn't filed.
     pub project: Option<String>,
-    /// What its reports say is of another item too: one claim that was split.
-    pub shared: bool,
     /// The files it lies in, by their paths in the project.
     pub files: BTreeSet<String>,
 }
@@ -503,45 +503,78 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// The serious older defects that the discussion settled on (#9565).
+/// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
+/// words show: it names it, or lies in a file that the item names.
+#[must_use]
+pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
+    let facts = item.what.facts();
+    let told: BTreeSet<String> = facts
+        .iter()
+        .flat_map(|it| words(it))
+        .map(|it| it.0)
+        .collect();
+    // A path can have any character, so it is looked for whole.
+    let is_changed = match &item.what {
+        Handed::Repair(repair) => {
+            let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
+            paths.any(|it| at.contains(it.as_str()))
+        }
+        _ => false,
+    };
+    // A file at the root can have a name like any word: alone it is a place.
+    let mut alone = at.split([',', ';']).map(str::trim);
+    is_changed
+        || at.contains(item.id.as_str())
+        || said.iter().any(|it| it.contains(item.id.as_str()))
+        || words(at).any(|(it, is_path)| is_path && told.contains(&it))
+        || alone.any(|it| {
+            !it.contains(char::is_whitespace) && words(it).any(|(it, _)| told.contains(&it))
+        })
+}
+
+/// The words of `text`, each as the path in a tree that it can be, and whether it looks
+/// like one.
+fn words(text: &str) -> impl Iterator<Item = (String, bool)> {
+    let words = text.split(|c: char| c.is_whitespace() || ",;`'\"()[]".contains(c));
+    words.filter(|it| !it.is_empty()).filter_map(|word| {
+        let inside = project_in(word).and_then(|_| word.split_once('/'));
+        let path = inside.map_or(word, |(_, path)| path);
+        let mut parts = path.split(':');
+        let path = parts.next()?.trim_start_matches("./");
+        let path = path.trim_end_matches('.');
+        let has_line = parts
+            .next()
+            .is_some_and(|it| it.starts_with(|c: char| c.is_ascii_digit()));
+        Some((path.to_owned(), has_line || path.contains(['/', '.']))).filter(|it| !it.0.is_empty())
+    })
+}
+
+/// The older defects that the owner's contest showed to lie outside the required work.
 ///
-/// They lie outside the required work, and so are filed. Each is one issue, under
-/// its item's id. `known` are the earlier defects that the discussion was shown.
+/// They are filed, each as one issue under its item's id. `known` are the earlier
+/// defects that the voices were shown.
 ///
 /// # Errors
-/// A settlement of other claims, positions or an earlier defect that aren't
-/// there, and a text that can't be redacted.
+/// A settlement of other claims, an earlier defect that isn't there, and a text that
+/// can't be redacted.
 pub fn settled_to_file(
     settlement: &Settlement,
-    sources: &Sources<'_>,
+    inventory: &claims::Inventory,
     known: &[Earlier],
 ) -> Result<Vec<Filing>, String> {
-    let inventory = sources.inventory;
     if settlement.claims != RecordRef::of(inventory, &write(inventory)?) {
         return Err(format!("{} settles other claims", settlement.place));
     }
     let mut all = Vec::new();
-    for item in &settlement.items {
-        let Settled::File {
-            severity: Some(severity),
-        } = item.outcome
-        else {
-            continue;
-        };
+    for item in (settlement.items.iter()).filter(|it| it.outcome == Settled::File) {
         let claims: Vec<_> = (item.claims.iter())
             .filter_map(|it| inventory.claim(&it.claim))
             .collect();
-        let mut lines = vec![format!(
-            "{} | settled as older and {} | not repaired here",
-            item.id,
-            grade(severity)
-        )];
+        let mut lines = vec![format!("{} | older | not repaired here", item.id)];
         lines.extend(shown(&item.evidence));
-        if let Some(mut one) = filing(inventory, &claims, lines, false)? {
-            one.private |= private_item(item, (settlement, sources), known)?;
+        if let Some(mut one) = filing(inventory, &claims, lines)? {
+            one.private |= private_item(item, (settlement, inventory), known)?;
             one.older.claim.id = item.id.to_string();
-            let mut others = settlement.items.iter().filter(|it| it.id != item.id);
-            one.shared = others.any(|it| it.claims.iter().any(|it| item.claims.contains(it)));
             all.push(one);
         }
     }
@@ -572,90 +605,27 @@ fn project_of_claims(inventory: &claims::Inventory, claims: &[&claims::Claim]) -
     (all.is_empty() && read.contains(&own)).then_some(own)
 }
 
-/// What the judge of protocol 3 sent to be filed (#9553).
-///
-/// Before settlement, with `None`, this leaves out every claim held back. After
-/// it, a claim held beside a kept one is filed only when settlement `released`
-/// it. Claims that may be one defect, because the call for duplicates failed,
-/// are one issue.
+/// What the voices of a protocol 3 review sent to be filed.
 ///
 /// # Errors
-/// Claims not sorted to the end, and a released claim that was not held back.
-pub fn to_file(
-    inventory: &claims::Inventory,
-    released: Option<&[&ClaimRef]>,
-) -> Result<Vec<Filing>, String> {
-    let claims::Routed {
-        kept,
-        file: mut due,
-        held,
-        ..
-    } = inventory.routed()?;
-    let claims::Sorting::Ended { maybe_same, .. } = &inventory.sorting else {
-        return Ok(Vec::new());
-    };
-    let linked = |one: &claims::Group, other: &claims::Group| {
-        let heads = (&one.claims[0], &other.claims[0]);
-        (maybe_same.iter()).any(|(a, b)| (a, b) == heads || (b, a) == heads)
-    };
-    if let Some(released) = released {
-        let released: Vec<_> = (released.iter())
-            .filter(|it| it.place == inventory.place)
-            .map(|it| &it.claim)
+/// Claims not settled.
+pub fn to_file(inventory: &claims::Inventory) -> Result<Vec<Filing>, String> {
+    let mut all = Vec::new();
+    for group in inventory.routed()?.file {
+        let own: Vec<_> = (group.claims.iter())
+            .filter_map(|id| inventory.claim(id))
             .collect();
-        if let Some(other) = released
-            .iter()
-            .find(|id| !held.iter().any(|it| it.claims[0] == ***id))
-        {
-            return Err(format!("{other} was not held back"));
-        }
-        due.extend(held.into_iter().filter(|group| {
-            released.contains(&&group.claims[0]) || !kept.iter().any(|it| linked(it, group))
-        }));
+        let line = format!("{} | older | {}", group.claims[0], group.outcome.last());
+        all.extend(filing(inventory, &own, vec![line])?);
     }
-    let mut issues: Vec<Vec<&claims::Group>> = Vec::new();
-    for group in due {
-        let (with, apart): (Vec<_>, Vec<_>) =
-            (issues.into_iter()).partition(|issue| issue.iter().any(|other| linked(other, group)));
-        let mut one = with.concat();
-        one.push(group);
-        one.sort_by(|a, b| a.claims[0].cmp(&b.claims[0]));
-        issues = apart;
-        issues.push(one);
-    }
-    issues.sort_by(|a, b| a[0].claims[0].cmp(&b[0].claims[0]));
-    (issues.iter())
-        .filter_map(|issue| judged(inventory, issue).transpose())
-        .collect()
-}
-
-/// The one issue of `groups`.
-fn judged(
-    inventory: &claims::Inventory,
-    groups: &[&claims::Group],
-) -> Result<Option<Filing>, String> {
-    let ids = groups.iter().flat_map(|group| &group.claims);
-    let all: Vec<_> = ids.filter_map(|id| inventory.claim(id)).collect();
-    let lines = (groups.iter())
-        .filter_map(|group| match &group.outcome {
-            claims::Outcome::Decided { decision, fact } => {
-                let (decision, reason) = decision.words();
-                let id = &group.claims[0];
-                Some(format!("{id} | {decision} | {reason} | {fact}"))
-            }
-            claims::Outcome::Unfiltered => None,
-        })
-        .collect();
-    filing(inventory, &all, lines, groups.len() > 1)
+    Ok(all)
 }
 
 /// The one issue of the claims `all`, with the `lines` of who decided on them.
-/// They are `several` when nobody could tell whether they are one defect.
 fn filing(
     inventory: &claims::Inventory,
     all: &[&claims::Claim],
     lines: Vec<String>,
-    several: bool,
 ) -> Result<Option<Filing>, String> {
     let Some(first) = all.first() else {
         return Ok(None);
@@ -669,18 +639,9 @@ fn filing(
             text
         })
         .collect();
-    let titles = all.iter().map(|claim| claim.title.as_str());
-    let whole: Vec<&str> = (titles.chain(texts.iter().map(String::as_str)))
-        .chain(lines.iter().map(String::as_str))
-        .collect();
-    let finders = all.iter().flat_map(|claim| &claim.from);
-    let whole = whole.join("\n");
-    let private = all.iter().any(|claim| claim.kept) || is_private(&whole, finders);
-    let (mut texts, line) = fitted(texts, lines)?;
-    if several {
-        let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
-        texts.insert(0, note.to_owned());
-    }
+    let private = told_in_private(inventory, all.iter().map(|claim| &claim.id))
+        || is_private(&lines.join("\n"), []);
+    let (texts, line) = fitted(texts, lines)?;
     Ok(Some(Filing {
         older: Older {
             round: u32::from(inventory.place.round),
@@ -694,7 +655,6 @@ fn filing(
         },
         private,
         project: project_of_claims(inventory, all),
-        shared: false,
         files: all.iter().flat_map(|claim| files(&claim.at)).collect(),
     }))
 }
@@ -713,12 +673,29 @@ fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>
     Ok((texts, lines.join("\n")))
 }
 
+/// Whether anything that `inventory` has on one of the `claims` is about security, or may
+/// be, or came of something that is kept on this machine: their finders' words, and all
+/// that the voices said of them, also before they changed their side, and why they took
+/// them for one defect. Then nothing of them goes to a forge.
+pub(crate) fn told_in_private<'a>(
+    inventory: &claims::Inventory,
+    claims: impl IntoIterator<Item = &'a ClaimId>,
+) -> bool {
+    let claims: BTreeSet<&ClaimId> = claims.into_iter().collect();
+    let said = (inventory.claims.iter())
+        .filter(|it| claims.contains(&it.id))
+        .any(|it| it.kept || it.carried.iter().any(is_kept_private) || is_sensitive(it));
+    let claims::Sorting::Ended { groups, .. } = &inventory.sorting else {
+        return said;
+    };
+    said || (groups.iter())
+        .filter(|group| group.claims.iter().any(|it| claims.contains(it)))
+        .any(|group| group.outcome.private || is_sensitive(&group.outcome))
+}
+
 /// Whether `text`, what the `finders` said, is about security or may be. Then it
 /// goes to no forge.
-pub(crate) fn is_private<'a>(
-    text: &str,
-    finders: impl IntoIterator<Item = &'a FindingRef>,
-) -> bool {
+pub fn is_private<'a>(text: &str, finders: impl IntoIterator<Item = &'a FindingRef>) -> bool {
     let lowered = text.to_lowercase();
     triage_text_is_security_sensitive(text)
         || ATTACKS.iter().any(|word| lowered.contains(word))

@@ -10,36 +10,37 @@ pub mod filing_tests {
         epic_snapshot,
         finding::judged::{Due, Looked, file_judged},
     };
+    use crate::review_engine_commands::child_rounds_tests::review_engine_child_rounds_tests::{
+        said, settled, settlement,
+    };
     use larch_core::{
         implement_epic::{
             forge::{Account, ForgeKind},
             sorting::record::Words,
+            table::epic_for,
         },
         review_engine::{
             call::{CallId, Duty},
-            claims::{Claim, Group, Inventory, Outcome, Sorting},
-            decision::Decision,
-            discussion::Sources,
-            position::{Positions, Same},
-            record::{Fault, RecordRef, write},
+            claims::{Claim, Group, Inventory, Sorting},
             settled::{Item, Settled, Settlement},
             subject::{
                 Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
-                ItemId, Party, Place, Revision, Severity, Unit,
+                ItemId, Party, Place, Revision, Unit,
             },
+            verdict::{CONTEST, Side},
         },
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
-    const FILE: Decision = Decision::FileOlder;
+    const FILE: Side = Side::File;
 
-    /// A sorted round with one group for each of the claims `(place, title,
-    /// decision)`.
+    /// A settled round with one group for each of the claims `(place, title,
+    /// side)`.
     pub fn round(
         epic: &str,
         unit: Unit,
         of: &[String],
-        claims: &[(&str, &str, Decision)],
+        claims: &[(&str, &str, Side)],
     ) -> Inventory {
         let place = Place {
             subject: epic.to_owned(),
@@ -58,7 +59,7 @@ pub mod filing_tests {
             attempt: 1,
         };
         let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
-        let claim = |(number, (at, title, _)): (u32, &(&str, &str, Decision))| Claim {
+        let claim = |(number, (at, title, _)): (u32, &(&str, &str, Side))| Claim {
             id: id(number),
             title: (*title).to_owned(),
             at: (*at).to_owned(),
@@ -73,15 +74,11 @@ pub mod filing_tests {
             older: Some("the base has it".to_owned()),
             beside: None,
             carried: std::collections::BTreeSet::new(),
-            unseen: None,
             kept: false,
         };
-        let group = |(number, (.., decision)): (u32, &(&str, &str, Decision))| Group {
+        let group = |(number, (.., side)): (u32, &(&str, &str, Side))| Group {
             claims: vec![id(number)],
-            outcome: Outcome::Decided {
-                decision: *decision,
-                fact: "a.rs:1 did it before".to_owned(),
-            },
+            outcome: settled(*side),
         };
         Inventory {
             revisions: (of.iter())
@@ -96,10 +93,8 @@ pub mod filing_tests {
             claims: (1..).zip(claims).map(claim).collect(),
             known: Vec::new(),
             sorting: Sorting::Ended {
-                calls: vec![call("child-judge", Duty::Sort)],
+                calls: vec![call("child-peer", Duty::Position)],
                 groups: (1..).zip(claims).map(group).collect(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
             place,
         }
@@ -110,7 +105,7 @@ pub mod filing_tests {
     }
 
     /// The round of step `s1`, whose PR is in the first project, or of `s2`.
-    fn child(epic: &Epic, step: &str, claims: &[(&str, &str, Decision)]) -> Inventory {
+    fn child(epic: &Epic, step: &str, claims: &[(&str, &str, Side)]) -> Inventory {
         let project = if step == "s1" {
             epic.names().app
         } else {
@@ -128,7 +123,7 @@ pub mod filing_tests {
     }
 
     /// The first round of the epic's review, over both projects.
-    fn grand(epic: &Epic, claims: &[(&str, &str, Decision)]) -> Inventory {
+    fn grand(epic: &Epic, claims: &[(&str, &str, Side)]) -> Inventory {
         let n = epic.names();
         let trees = [n.app, n.lib].map(|it| format!("{}@main", it.replace('/', "~")));
         round(
@@ -154,17 +149,7 @@ pub mod filing_tests {
         settlement: Option<&Settlement>,
         looked: &[Looked],
     ) -> Result<Vec<String>, String> {
-        let none = |_: &RecordRef| -> Result<Positions, Fault> {
-            Err(Fault::Unreadable {
-                name: "positions".to_owned(),
-                why: "none is referred to".to_owned(),
-            })
-        };
-        let sources = Sources {
-            inventory,
-            positions: &none,
-        };
-        let settled = settlement.map(|it| (it, &sources, &[][..]));
+        let settled = settlement.map(|it| (it, &[][..]));
         let (forge, run) = (epic.world.dyn_forge(), &epic.world.run);
         let due = Due::of(inventory, settled)?;
         block_on(file_judged(forge, run, &due, looked)).map(|it| it.lines)
@@ -208,24 +193,18 @@ pub mod filing_tests {
         }
     }
 
-    /// #9553, acceptances 9, 11 and 12: what the judge sends is filed once, one
-    /// held back beside a kept claim waits for settlement, and a restart files
-    /// nothing twice.
+    /// #9553, acceptances 9 and 11: what the voices send is filed once, and so is what a
+    /// contest showed to be older. A restart files nothing twice.
     #[test]
-    fn what_the_judge_sends_to_be_filed_is_filed_once() {
+    fn what_the_voices_send_to_be_filed_is_filed_once() {
         for kind in KINDS {
             let epic = in_one_project(kind);
             let claims = [
-                ("src/a.rs:1", "a kept one", Decision::KeepHarm),
+                ("src/a.rs:1", "a kept one", Side::Repair),
                 ("src/a.rs:2", "an old stop", FILE),
-                ("src/a.rs:4", "an old wait", FILE),
-                ("src/a.rs:5", "a small thing", Decision::DiscardMinor),
+                ("src/a.rs:5", "a small thing", Side::Leave),
             ];
             let mut inventory = child(&epic, "s1", &claims);
-            let Sorting::Ended { maybe_same, .. } = &mut inventory.sorting else {
-                panic!("not ended");
-            };
-            maybe_same.push((id(1), id(3)));
             let first = send(&epic, &inventory, None, &[]).expect("filed");
             filed(&first[0]);
             let before = issues(&epic);
@@ -243,26 +222,14 @@ pub mod filing_tests {
             };
             assert_eq!(one.parent, None);
             let body = &one.body;
-            for part in [
-                "src/a.rs:2",
-                "B002 | FILE | older |",
-                "Situation: an old stop",
-            ] {
+            for part in ["src/a.rs:2", "B002 | older |", "Situation: an old stop"] {
                 assert!(body.contains(part), "{part}: {body}");
             }
             assert!(!body.contains("child-proposer"));
             let kept = [format!("kept 1 B002 {issue}")];
             assert_eq!(send(&epic, &inventory, None, &[]), Ok(kept.to_vec()));
 
-            let settlement = settled(&inventory, |item| {
-                item.beside = vec![Same {
-                    claim: ClaimRef {
-                        place: inventory.place.clone(),
-                        claim: id(3),
-                    },
-                    one_defect: false,
-                }];
-            });
+            let settlement = contested(&inventory);
             let both = send(&epic, &inventory, Some(&settlement), &[]).expect("released");
             assert_eq!((both.len(), &both[0]), (2, &kept[0]), "{both:?}");
             filed(&both[1]);
@@ -279,42 +246,34 @@ pub mod filing_tests {
             assert!(refused.contains("nothing was filed"), "{refused}");
             inventory.sorting = Sorting::Pending;
             let refused = send(&epic, &inventory, None, &[]).expect_err("not decided");
-            assert!(refused.contains("not sorted"), "{refused}");
+            assert!(refused.contains("not settled"), "{refused}");
         }
     }
 
-    /// A settlement of the first claim of `inventory`, changed by `then`.
-    fn settled(inventory: &Inventory, then: impl FnOnce(&mut Item)) -> Settlement {
+    /// The settlement of `inventory` whose first claim a contest showed to be older.
+    fn contested(inventory: &Inventory) -> Settlement {
         let before = match inventory.place.unit {
             Unit::Epic { cycle } => format!("C{cycle}-"),
             _ => String::new(),
         };
-        let mut item = Item {
+        let item = Item {
             id: ItemId::new(&format!("{before}R1-B001")).expect("item"),
             claims: vec![ClaimRef {
                 place: inventory.place.clone(),
                 claim: id(1),
             }],
             finders: inventory.claims[0].from.clone(),
-            outcome: Settled::NotNeeded { severity: None },
+            outcome: Settled::File,
             evidence: vec![Evidence {
                 kind: EvidenceKind::Run,
                 reference: "make check".to_owned(),
                 shows: "the base fails too".to_owned(),
             }],
-            unfiltered: false,
-            beside: Vec::new(),
-            disagreement: None,
+            said: vec![said("child-peer", Side::File, CONTEST)],
+            apart: None,
             known: None,
         };
-        then(&mut item);
-        Settlement {
-            place: inventory.place.clone(),
-            claims: RecordRef::of(inventory, &write(inventory).expect("claims")),
-            positions: Vec::new(),
-            choices: None,
-            items: vec![item],
-        }
+        settlement(inventory, vec![item])
     }
 
     /// Acceptance 5 of #9565: an older defect that two children and the epic's
@@ -363,16 +322,12 @@ pub mod filing_tests {
             }
             let (a, b) = (at(n.app, "src/c.rs:1"), at(n.lib, "src/a.rs:2"));
             let claims = [
-                (a.as_str(), "a stop loses the tail", Decision::KeepHarm),
+                (a.as_str(), "a stop loses the tail", Side::Repair),
                 (b.as_str(), "the lib waits", FILE),
-                (a.as_str(), "a small thing", Decision::DiscardMinor),
+                (a.as_str(), "a small thing", Side::Leave),
             ];
             let three = grand(&epic, &claims);
-            let settlement = settled(&three, |item| {
-                item.outcome = Settled::File {
-                    severity: Some(Severity::Blocking),
-                };
-            });
+            let settlement = contested(&three);
             let words = [worded("B002", "the lib waits", &b)];
             let all = send(&epic, &three, Some(&settlement), &words).expect("asked");
             let other = filed(&all[0]);
@@ -433,7 +388,7 @@ pub mod filing_tests {
             let epic = in_one_project(kind);
             let run = &epic.world.run;
             let app = [format!("{}#9", epic.names().app)];
-            let found = |older: &[(&str, &str, Decision)]| {
+            let found = |older: &[(&str, &str, Side)]| {
                 round(&run.epic(), Unit::Epic { cycle: 1 }, &app, older)
             };
             for (review, file, title) in [
@@ -528,59 +483,10 @@ pub mod filing_tests {
             assert_eq!(send(&epic, &inventory, None, &[]), kept);
             assert!(!seen.contains(&issue));
             seen.push(issue);
-            let small = [(at.as_str(), "small", Decision::DiscardMinor)];
+            let small = [(at.as_str(), "small", Side::Leave)];
             let nothing = round(&epic.world.run.epic(), unit, &tree, &small);
             assert_eq!(send(&epic, &nothing, None, &[]), Ok(Vec::new()));
         }
-    }
-
-    /// One claim that the discussion split is an issue for each part, and each
-    /// says its own part alone.
-    #[test]
-    fn each_part_of_a_split_claim_is_an_issue_of_its_own() {
-        let epic = in_one_project(ForgeKind::GitHub);
-        let both = [("src/a.rs:2", "two old stops", Decision::KeepHarm)];
-        let inventory = child(&epic, "s1", &both);
-        let mut settlement = settled(&inventory, |item| {
-            item.outcome = Settled::File {
-                severity: Some(Severity::Blocking),
-            };
-        });
-        let whole = settlement.items.remove(0);
-        for part in ["R1-B001a", "R1-B001b"] {
-            let mut one = whole.clone();
-            one.id = ItemId::new(part).expect("item");
-            settlement.items.push(one);
-        }
-        let asked = send(&epic, &inventory, Some(&settlement), &[]).expect("asked");
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        for (line, part) in asked.iter().zip(["R1-B001a", "R1-B001b"]) {
-            assert!(line.starts_with(&format!("word 1 {part}: ")), "{line}");
-        }
-        for at in [
-            "a~client@main/a.rs:2",
-            "a~app@main/a.rs:2→a~client@main/b.rs:7",
-        ] {
-            let foreign = [worded("R1-B001a", "it stops", at)];
-            let refused = send(&epic, &inventory, Some(&settlement), &foreign);
-            assert!(refused.is_err(), "{refused:?}");
-        }
-        let words = [
-            worded("R1-B001a", "the reader stops", "src/a.rs:2"),
-            worded("R1-B001b", "the writer stops", "src/a.rs:2"),
-        ];
-        let told = send(&epic, &inventory, Some(&settlement), &words).expect("filed");
-        let own: Vec<String> = told.iter().map(|line| filed(line)).collect();
-        assert_ne!(own[0], own[1]);
-        let all = epic.world.forge.state().issues.clone();
-        assert_eq!(all[&own[1]].title, "the writer stops");
-        assert!(!all[&own[1]].body.contains("two old stops"));
-        let kept = [("R1-B001a", &own[0]), ("R1-B001b", &own[1])];
-        let kept = kept.map(|(part, issue)| format!("kept 1 {part} {issue}"));
-        assert_eq!(
-            send(&epic, &inventory, Some(&settlement), &[]),
-            Ok(kept.to_vec())
-        );
     }
 
     /// Contract 26 of #10465: in an epic over several projects an issue has the
@@ -596,6 +502,11 @@ pub mod filing_tests {
             let asked = send(&epic, &one, None, &[]).expect("asked");
             assert!(asked[0].starts_with("word 1 B001: "), "{asked:?}");
             let [own, foreign] = [n.app, n.lib].map(|it| it.replace('/', "~"));
+            // It is told how evidence of this project begins.
+            assert!(
+                asked[0].contains(&format!(" {own}@<branch>/<path>")),
+                "{asked:?}"
+            );
             let own = format!("{own}@main/src/a.rs:2");
             for (title, at) in [
                 (format!("{} waits", n.lib), own.as_str()),
@@ -621,7 +532,7 @@ pub mod filing_tests {
                 &epic,
                 "s1",
                 &[
-                    ("src/a.rs:1", "small", Decision::DiscardMinor),
+                    ("src/a.rs:1", "small", Side::Leave),
                     ("src/a.rs:2", secret, FILE),
                 ],
             );
@@ -636,8 +547,8 @@ pub mod filing_tests {
             let like = format!("{}#60", n.app);
             epic.world.forge.add_issue(&like, "a slow start", "");
             let three = [
-                ("src/z.rs:1", "small", Decision::DiscardMinor),
-                ("src/z.rs:1", "smaller", Decision::DiscardMinor),
+                ("src/z.rs:1", "small", Side::Leave),
+                ("src/z.rs:1", "smaller", Side::Leave),
                 ("src/z.rs:2", "a slow start", FILE),
             ];
             let mut words = worded("B003", "it starts late", &own);
@@ -645,6 +556,89 @@ pub mod filing_tests {
             words.same = Some(like.clone());
             let told = send(&epic, &child(&epic, "s1", &three), None, &[words]);
             assert_eq!(told, Ok(vec![format!("same 1 B003 {like}")]));
+        }
+    }
+
+    /// An issue names the change of its own project, in whatever order the PRs are, and
+    /// none where its project has none.
+    #[test]
+    fn an_issue_names_the_change_of_its_own_project() {
+        for kind in KINDS {
+            let epic = Epic::new(kind);
+            let n = epic.names();
+            let [app, lib] = [n.app, n.lib].map(|it| format!("{it}#9"));
+            let at = format!("{}@main/src/a.rs:2", n.lib.replace('/', "~"));
+            let claims = [(at.as_str(), "an old stop", FILE)];
+            for (step, of) in [("s1", [&app, &lib]), ("s2", [&lib, &app])] {
+                let unit = Unit::Child {
+                    step: step.to_owned(),
+                };
+                let of = of.map(Clone::clone);
+                let one = round(&epic.world.run.epic(), unit, &of, &claims);
+                let title = format!("a stop in {step}");
+                let mut words = worded("B001", &title, &at);
+                let told = send(&epic, &one, None, &[words.clone()]).expect("told");
+                words.at = (told.iter())
+                    .filter_map(|it| it.strip_prefix("maybe 1 B001 "))
+                    .map(|it| it.split(' ').next().expect("an issue").to_owned())
+                    .collect();
+                let told = if words.at.is_empty() {
+                    told
+                } else {
+                    send(&epic, &one, None, &[words]).expect("filed")
+                };
+                let body = epic.world.forge.state().issues[&filed(&told[0])]
+                    .body
+                    .clone();
+                assert!(body.contains(&format!("Found while {lib} was")), "{body}");
+                assert!(!body.contains(&app), "{body}");
+            }
+        }
+    }
+
+    /// An epic that is tracked in a project of its own counts among the projects, and an
+    /// issue of another one doesn't name it.
+    #[test]
+    fn an_issue_of_another_project_names_no_epic() {
+        let epic = in_one_project(ForgeKind::GitHub);
+        let mut table = epic.world.run.table().expect("table");
+        let own = format!("{}#", epic.names().app);
+        for step in &mut table.steps {
+            for of in step.issue.iter_mut().chain(&mut step.mr) {
+                *of = of.replace(&own, "a/elsewhere#");
+            }
+        }
+        epic.world.run.save_table(&table).expect("table");
+        epic.world.forge.add_project("a/elsewhere");
+        let unit = Unit::Child {
+            step: "s1".to_owned(),
+        };
+        let claims = [("src/a.rs:2", "an old stop", FILE)];
+        let of = ["a/elsewhere#9".to_owned()];
+        let one = round(&epic.world.run.epic(), unit, &of, &claims);
+        let told = send(&epic, &one, None, &[]).expect("told");
+        assert!(told[0].starts_with("word 1 B001: "), "{told:?}");
+        for (project, named) in [("a/elsewhere", false), (epic.names().app, true)] {
+            assert_eq!(
+                epic_for(&epic.world.run.epic(), project).contains('#'),
+                named
+            );
+        }
+    }
+
+    /// A long title is redacted whole, and then cut.
+    #[test]
+    fn a_title_is_redacted_before_it_is_cut() {
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        for before in [150, 185, 192] {
+            let epic = in_one_project(ForgeKind::GitHub);
+            let title = format!("{} {secret} waits", "x".repeat(before));
+            let mut one = child(&epic, "s1", &[("src/a.rs:1", title.as_str(), FILE)]);
+            one.claims[0].texts = vec!["Situation: it waits".to_owned()];
+            let told = send(&epic, &one, None, &[]).expect("filed");
+            let issue = epic.world.forge.state().issues[&filed(&told[0])].clone();
+            assert!(!issue.title.contains("ghp_"), "{}", issue.title);
+            assert!(issue.title.starts_with("xxx") && issue.title.chars().count() <= 200);
         }
     }
 

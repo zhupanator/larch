@@ -3,6 +3,7 @@
 //! checks that other providers report for the branch's commits.
 
 use super::{
+    super::ci_pages::unknown_conclusion,
     super::{JudgedRuns, encode_path_segment, other_checks, run_file, status_check},
     GitHubRepair, failure, repository, route, settled, text,
 };
@@ -10,7 +11,7 @@ use larch_core::{
     GitHubRepositoryRef,
     implement_epic::{
         ci::Check,
-        ci_absence::{after_merge, after_push, after_run},
+        ci_absence::{after_merge, after_push, after_run, runs_after},
         forge::{Failure, FailureKind},
     },
     red_main::{
@@ -20,6 +21,7 @@ use larch_core::{
         enter::{Checked, PushRun, Reach},
         main_state, result, shown,
     },
+    unknown_result,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +55,7 @@ const FOLLOWS: std::ops::RangeInclusive<i64> = -5..=120;
 pub(super) struct Branch {
     /// The workflows by file, each with its text where that can be read.
     /// `None` when nobody knows which there are.
-    files: Option<BTreeMap<String, Option<String>>>,
+    files: Option<Files>,
     /// Along the first parents, the newest first.
     commits: Vec<Commit>,
     unread: Option<String>,
@@ -82,7 +84,7 @@ struct Commit {
     statuses: Vec<Check>,
     suites: Vec<Suite>,
     /// Why not all its checks are known.
-    unread: Option<&'static str>,
+    unread: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +151,15 @@ fn commit(row: &Value) -> Commit {
             .then_some("has more check suites than GitHub lists at once"),
         _ => Some("shows no readable checks"),
     };
+    let unknown = || {
+        let all = statuses.unwrap_or_default().iter();
+        let mut all = all.map(|row| (text(row, "context"), text(row, "state")));
+        let known = ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"];
+        let (name, word) = all.find(|(_, word)| !known.contains(&word.as_str()))?;
+        let why = unknown_result("commit status", &name, "state", &word);
+        Some(format!("has an unreadable result ({why})"))
+    };
+    let unread = unread.map(str::to_owned).or_else(unknown);
     Commit {
         id: text(row, "oid"),
         statuses: statuses.unwrap_or_default().iter().map(status).collect(),
@@ -185,17 +196,38 @@ fn follow(commits: &mut Vec<Commit>, history: &[Value]) -> Option<String> {
     None
 }
 
+/// The workflows by file, each with its text where that can be read.
+type Files = BTreeMap<String, Option<String>>;
+
+/// When a run that a merge started began or ended, and the name of its workflow
+/// where that is known: a run that has a title of its own shows that instead.
+struct Cause {
+    at: i64,
+    name: Option<String>,
+}
+
 /// Whether a merge into `branch` started the run `row`. One that follows another
-/// run names it nowhere, so `causes`, the times at which those that a merge
-/// started began or ended, have to show it.
-fn is_of_merge(row: &Value, branch: &str, causes: &[i64]) -> bool {
+/// run names it nowhere, so the time of one of the `causes` has to show it, which
+/// its file in `files` names.
+fn is_of_merge(row: &Value, branch: &str, causes: &[Cause], files: Option<&Files>) -> bool {
     if text(row, "head_branch") != branch {
         return false;
     }
     match text(row, "event").as_str() {
         "push" => true,
-        "workflow_run" => time(row, "created_at")
-            .is_some_and(|at| causes.iter().any(|cause| FOLLOWS.contains(&(at - cause)))),
+        "workflow_run" => {
+            let file = files.and_then(|files| files.get(&run_file(row)));
+            let file = file.and_then(Option::as_deref);
+            let named = file.and_then(runs_after);
+            let is_named = |cause: &Cause| match (&named, &cause.name) {
+                (Some(named), Some(name)) => named.contains(name),
+                _ => true,
+            };
+            time(row, "created_at").is_some_and(|at| {
+                let mut causes = causes.iter().filter(|cause| is_named(cause));
+                causes.any(|cause| FOLLOWS.contains(&(at - cause.at)))
+            })
+        }
         "dynamic" => {
             let path = run_file(row);
             PUSHED.iter().any(|own| path.starts_with(own))
@@ -206,19 +238,24 @@ fn is_of_merge(row: &Value, branch: &str, causes: &[i64]) -> bool {
 }
 
 /// Those of `listed` that a merge started, also through another run.
-fn of_merges(listed: Vec<Value>, branch: &str) -> Vec<Value> {
+fn of_merges(listed: Vec<Value>, branch: &str, files: Option<&Files>) -> Vec<Value> {
     let mut causes = Vec::new();
     let mut left = listed;
     let mut found = Vec::new();
     loop {
         let (own, others): (Vec<_>, Vec<_>) =
-            (left.into_iter()).partition(|row| is_of_merge(row, branch, &causes));
+            (left.into_iter()).partition(|row| is_of_merge(row, branch, &causes, files));
         if own.is_empty() {
             break;
         }
         for row in &own {
-            causes.extend(time(row, "created_at"));
-            causes.extend(time(row, "updated_at"));
+            let name = text(row, "name");
+            let name = (!name.is_empty() && name != text(row, "display_title")).then_some(name);
+            let times = ["created_at", "updated_at"].map(|key| time(row, key));
+            causes.extend(times.into_iter().flatten().map(|at| Cause {
+                at,
+                name: name.clone(),
+            }));
         }
         found.extend(own);
         left = others;
@@ -307,7 +344,7 @@ impl GitHubRepair<'_> {
         branch.unread = next.map(|id| {
             format!("the checks of {id}, an earlier commit of the default branch, can't be read")
         });
-        let why = |commit: &Commit| Some((commit.id.clone(), commit.unread?));
+        let why = |commit: &Commit| Some((commit.id.clone(), commit.unread.clone()?));
         if let Some((id, why)) = branch.commits.iter().find_map(why) {
             branch.unread = Some(format!("{id} {why}, so not all were read"));
         }
@@ -419,7 +456,7 @@ impl GitHubRepair<'_> {
             is_follow_cut = own.is_cut;
             listed.extend(own.rows);
         }
-        let mut found = of_merges(listed.clone(), name);
+        let mut found = of_merges(listed.clone(), name, files);
         let has_result = |found: &[Value], path: &str| {
             let mut own = found.iter().filter(|row| run_file(row) == path);
             own.any(|row| {
@@ -478,7 +515,7 @@ impl GitHubRepair<'_> {
             }
             listed.extend(own.rows);
         }
-        found = of_merges(listed.clone(), name);
+        found = of_merges(listed.clone(), name, files);
         // A run that isn't listed may follow the oldest known merge.
         let first = oldest(&found);
         let missed = followers.into_iter();
@@ -555,6 +592,7 @@ impl GitHubRepair<'_> {
             state,
             unread,
             names: suites.names,
+            broken: Vec::new(),
         })
     }
 
@@ -605,14 +643,18 @@ impl GitHubRepair<'_> {
                         continue;
                     }
                     known.has_own |= is_actions;
-                    runs.push(settled(
+                    let run = settled(
                         &json!({"id": row.get("databaseId"), "name": row.get("name"),
                         "status": text(row, "status").to_lowercase(),
                         "conclusion": text(row, "conclusion").to_lowercase(),
                         "started_at": row.get("startedAt"),
                         "completed_at": row.get("completedAt"),
                         "html_url": page, "app": app}),
-                    ));
+                    );
+                    if let Some(why) = unknown_conclusion(&run) {
+                        unread.get_or_insert(why);
+                    }
+                    runs.push(run);
                 }
             }
         }

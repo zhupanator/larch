@@ -81,9 +81,9 @@ mod by_reviewer_tests {
             call
         };
         let part = CallId {
-            duty: Duty::Sort,
+            duty: Duty::Position,
             part: 2,
-            ..call("epic-judge", WHOLE)
+            ..call("epic-generic", WHOLE)
         };
         for (call, name) in [
             (call("epic-data", WHOLE), "findings-1-epic-data.md"),
@@ -99,7 +99,7 @@ mod by_reviewer_tests {
                 stands(call("epic-generic-substitute", "for"), "epic-generic"),
                 "findings-1-epic-generic-substitute.for.for.epic-generic.md",
             ),
-            (part, "sort-1-2-epic-judge.md"),
+            (part, "position-1-2-epic-generic.md"),
         ] {
             let file = AnswerFile::of(&call);
             assert_eq!(file.to_string(), name);
@@ -136,7 +136,7 @@ mod by_reviewer_tests {
         for role in ROLES {
             for (duty, assignment) in [
                 (Duty::Search, WHOLE),
-                (Duty::Sort, WHOLE),
+                (Duty::Position, WHOLE),
                 (Duty::Discuss, "interfaces"),
             ] {
                 let mut call = call(role.id, assignment);
@@ -423,9 +423,48 @@ mod by_reviewer_tests {
                 r#"{"due": [{"cause": {"item": "R1-B004"}}], "answers": [{"fixed": {"change": "no attacker gets in"}}]}"#,
                 "R1-B004",
             ),
+            // What came of something kept is private in any words.
+            (
+                r#"{"claims": [{"id": "B006", "kept": true, "texts": ["x"]}]}"#,
+                "B006",
+            ),
+            (
+                r#"{"known": [{"claim": {"place": {}, "claim": "B007"}, "kept": true}]}"#,
+                "B007",
+            ),
+            // What a reviewer says of a job, a conflict, a demanded check or an
+            // obligation has no name of its own.
+            (
+                r#"{"verdicts": [{"cause": {"job": "build"}, "done": false, "why": "an attacker gets in"}]}"#,
+                "a check",
+            ),
+            (
+                r#"{"verdicts": [{"cause": {"conflict": "abc"}, "done": true, "why": "no attacker gets in"}]}"#,
+                "a check",
+            ),
+            (
+                r#"{"lists": {"holds": false, "why": "an attacker gets in"}, "words": []}"#,
+                "a check",
+            ),
+            (
+                r#"{"lists": {"holds": true, "why": "x"}, "words": [{"holds": false, "why": "an attacker gets in"}]}"#,
+                "a check",
+            ),
+            (
+                r#"{"examined": [{"what": {"requirement": "R1"}, "result": {"no": {"why": "an attacker gets in"}}}]}"#,
+                "a check",
+            ),
         ] {
             let one = Posted::at("review-1/sorted.json", text.to_owned());
             assert_eq!(everyone(&[&one])[0].text, format!("[\"{name}\"]\n"));
+        }
+        // The name of a job or of an obligation tells of no claim.
+        for text in [
+            r#"{"verdicts": [{"cause": {"job": "security scan"}, "done": true, "why": "it passes"}]}"#,
+            r#"{"examined": [{"what": {"requirement": "an attacker is refused"}, "result": {"yes": {"evidence": []}}}]}"#,
+        ] {
+            let one = Posted::at("review-1/checked.json", text.to_owned());
+            assert_eq!(everyone(&[&one])[0], one);
         }
         // What came before stays, and what follows tells of it in any words.
         let at = |path: &str, text: &str| Posted::at(path, text.to_owned());

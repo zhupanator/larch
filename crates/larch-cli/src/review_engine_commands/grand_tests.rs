@@ -1,29 +1,27 @@
 #[cfg(test)]
 pub mod review_engine_grand_tests {
     use super::super::{
-        discussing::EVIDENCE,
         driving::{Brought, Ledger, Out, written},
-        grand::{
-            Calls, Discovered, Discovering, Held, MAP, Question, Review, Stand, TO_JUDGE, material,
-        },
+        grand::{Calls, Discovered, Discovering, Held, MAP, Review, Stand, TO_JUDGE, material},
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::{ledger, ledger_of},
         searching::{Asked, Searched, search, together},
-        sorting::Begin,
+        settling::Begin,
     };
     use larch_core::{
         implement_epic::{
             cost::prices::Billing,
             epic_snapshot::{
-                Carried, Change, Child, Collected, Gathered, Handed, Pinned, Role, Snapshot,
-                Source, Touched, TreePath, criteria,
+                Carried, Change, Child, Collected, Gathered, Handed, LaterEdit, Pinned, Role,
+                Snapshot, Source, Touched, TreePath, criteria,
                 map::{Interface, Judged, Kind, Map, inventory},
                 place, renamed,
             },
-            grand_result::{Count, GrandResult, owed},
+            forge::Comment,
+            grand_result::{Count, GrandResult, named},
+            panel_answer::{CLOSE, OPEN},
         },
         review_engine::{
-            asking::REQUEST,
             call::{CallId, Duty},
             claims::{Coverage, Examined},
             conversation::{ATTEMPTS, Launched, Ran, RunsOn, Spent},
@@ -73,30 +71,23 @@ pub mod review_engine_grand_tests {
         }
     }
 
-    /// The answer to a request of the discussion.
-    pub fn positions(request: &str, items: &str) -> String {
+    /// The answer to a request of the driver or of the resolution.
+    pub fn to_request(request: &str, items: &str) -> String {
         let binding = request.lines().next().expect("binding");
         format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{items}\nIMPLEMENT-EPIC-ANSWER>>>\n")
     }
 
-    /// What the judge says of the one claim.
-    pub type Judge = fn() -> Brought;
+    /// What each of the two voices says of the one claim.
+    pub type Voice = fn() -> Brought;
 
-    /// The judge keeps the one claim.
-    /// The judge keeps the one claim.
+    /// Both voices want the one claim repaired.
     pub fn kept() -> Brought {
-        sorted("B001 | KEEP | harm | src/a.rs:1 loses it")
+        verdict("B001 | repair | severe | src/a.rs:1 loses it")
     }
 
-    /// The judge's answer.
-    pub fn sorted(line: &str) -> Brought {
-        brought(Ran::Answered, line.to_owned())
-    }
-
-    pub fn wants(way: &str) -> String {
-        format!(
-            "## C1-R1-B001. repair critical\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code {TREE}/src/a.rs:1: it drops the tail\nrepair: way {way}\n"
-        )
+    /// A voice's answer.
+    pub fn verdict(lines: &str) -> Brought {
+        brought(Ran::Answered, format!("{OPEN}\n{lines}\n{CLOSE}\n"))
     }
 
     pub(in super::super) type Says<'a> = dyn Fn(&CallId, &Path) -> Brought + Sync + 'a;
@@ -112,7 +103,6 @@ pub mod review_engine_grand_tests {
         launched: Mutex<Vec<String>>,
         /// The batches that were let begin, by their sizes.
         batches: Mutex<Vec<usize>>,
-        told: Mutex<Vec<Question>>,
         /// The epic's changes of name.
         pub(in super::super) moves: Vec<(String, String)>,
     }
@@ -129,7 +119,6 @@ pub mod review_engine_grand_tests {
                 panel: Panel::shipped().expect("panel"),
                 launched: Mutex::default(),
                 batches: Mutex::default(),
-                told: Mutex::default(),
                 moves: Vec::new(),
             }
         }
@@ -217,11 +206,7 @@ pub mod review_engine_grand_tests {
                     Ok(says(call, stage))
                 },
             };
-            let tell = |all: &[Question]| {
-                self.told.lock().expect("told").extend(all.to_vec());
-                Ok(())
-            };
-            self.with(|review| review.go_on(&calls, discover, &tell))
+            self.with(|review| review.go_on(&calls, discover))
         }
 
         pub(in super::super) fn launched(&self) -> Vec<String> {
@@ -298,16 +283,15 @@ pub mod review_engine_grand_tests {
     }
 
     /// Take `review` on with a panel of the generic reviewer alone, which finds
-    /// something in a round that has a `judge` for it, and note each call in `launched`.
+    /// something in a round that has a `voice` for it, and note each call in `launched`.
     pub fn a_round(
         review: &Review<'_>,
         (begin, lost): (&Begin<'_>, &[Launched]),
-        tell: &dyn Fn(&[Question]) -> Result<(), String>,
-        (launched, judge): (&Mutex<Vec<String>>, Option<Judge>),
+        (launched, voice): (&Mutex<Vec<String>>, Option<Voice>),
     ) -> Result<Stand, String> {
-        a_round_by(review, ("run-1", begin, lost), tell, &|call, stage| {
+        a_round_by(review, ("run-1", begin, lost), &|call, stage| {
             launched.lock().expect("launched").push(call.to_string());
-            plays(call, stage, judge)
+            plays(call, stage, voice)
         })
     }
 
@@ -315,7 +299,6 @@ pub mod review_engine_grand_tests {
     pub fn a_round_by(
         review: &Review<'_>,
         (run, begin, lost): (&str, &Begin<'_>, &[Launched]),
-        tell: &dyn Fn(&[Question]) -> Result<(), String>,
         says: &(dyn Fn(&CallId, &Path) -> Brought + Sync),
     ) -> Result<Stand, String> {
         let calls = Calls {
@@ -326,19 +309,14 @@ pub mod review_engine_grand_tests {
             begin,
             launch: &|call, _, stage| Ok(says(call, stage)),
         };
-        review.go_on(&calls, &alone, tell)
+        review.go_on(&calls, &alone)
     }
 
     /// What a reviewer of [`a_round`] answers to `call`.
-    pub fn plays(call: &CallId, stage: &Path, judge: Option<Judge>) -> Brought {
+    pub fn plays(call: &CallId, stage: &Path, voice: Option<Voice>) -> Brought {
         match call.duty {
-            Duty::Search => finds(stage, judge.is_some()),
-            Duty::Sort => judge.expect("a claim")(),
-            _ => {
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                let own = positions(&request, &wants(call.reviewer.as_str()));
-                brought(Ran::Answered, own)
-            }
+            Duty::Search => finds(stage, voice.is_some()),
+            _ => voice.expect("a claim")(),
         }
     }
 
@@ -397,6 +375,7 @@ pub mod review_engine_grand_tests {
             later: Vec::new(),
             told: Vec::new(),
             touches: Vec::new(),
+            closed: Vec::new(),
             missing: Vec::new(),
         }
     }
@@ -450,6 +429,8 @@ pub mod review_engine_grand_tests {
             keeper: given.keeper,
             place: given.place,
             finders,
+            part: 1,
+            division: None,
             material: &Material {
                 scope: given.scope,
                 files: given.material,
@@ -475,7 +456,7 @@ pub mod review_engine_grand_tests {
             Searched::NotLaunched(why) => return Ok(Discovered::Held(Held::NotLaunched(why))),
             other => panic!("{other:?}"),
         };
-        let coverage = owed(given.map).into_iter().filter(|it| examined(it));
+        let coverage = named(given.map).into_iter().filter(|it| examined(it));
         let coverage = coverage.map(|what| Coverage {
             what,
             reviewer: party("epic-generic"),
@@ -541,33 +522,34 @@ pub mod review_engine_grand_tests {
         )
     }
 
-    /// What each reviewer says in the round: one claim, kept, and a repair that
-    /// the generic reviewer and its peer want otherwise. These two are out at
-    /// the same time.
+    /// What each reviewer says in the round: one claim, which the voices settle in the
+    /// last exchange. These two are out at the same time.
     fn a_whole_round(
         (begun, more): (&Mutex<usize>, &Condvar),
         call: &CallId,
         stage: &Path,
     ) -> Brought {
-        match call.duty {
-            Duty::Search => finds(stage, true),
-            Duty::Sort => kept(),
-            Duty::Position | Duty::Discuss => {
-                *begun.lock().expect("begun") += 1;
-                more.notify_all();
-                let due = if call.duty == Duty::Position { 2 } else { 4 };
-                let limit = Duration::from_secs(30);
-                let all =
-                    more.wait_timeout_while(begun.lock().expect("begun"), limit, |it| *it < due);
-                assert!(all.is_ok_and(|(all, _)| *all >= due), "not at once");
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                brought(
-                    Ran::Answered,
-                    positions(&request, &wants(call.reviewer.as_str())),
-                )
-            }
-            Duty::Join | Duty::Check | Duty::Confirm => panic!("{call}"),
-        }
+        let exchange = match call.duty {
+            Duty::Search => return finds(stage, true),
+            Duty::Position => 0,
+            Duty::Discuss => call.part as usize,
+            Duty::Check | Duty::Confirm => panic!("{call}"),
+        };
+        *begun.lock().expect("begun") += 1;
+        more.notify_all();
+        let due = 2 * (exchange + 1);
+        let limit = Duration::from_secs(30);
+        let all = more.wait_timeout_while(begun.lock().expect("begun"), limit, |it| *it < due);
+        assert!(all.is_ok_and(|(all, _)| *all >= due), "not at once");
+        let at = format!("{TREE}/src/a.rs:1");
+        let is_peer = call.reviewer == party("epic-peer");
+        verdict(&match (exchange, is_peer) {
+            (0, false) => format!("B001 | repair | severe | {at} loses it"),
+            (_, false) => format!("B001 | repair | severe | stays | {at} loses it all the same"),
+            (0, true) => format!("B001 | leave | slight | {at} stops it"),
+            (1, true) => format!("B001 | leave | slight | stays | {at} stops it before"),
+            (_, true) => format!("B001 | repair | severe | changed: {at} | {at} loses it"),
+        })
     }
 
     /// Acceptance 1, 2, 4 and 6 of #9563 on the engine's side: a round from the
@@ -614,30 +596,10 @@ pub mod review_engine_grand_tests {
 
         let (begun, more) = (Mutex::new(0), Condvar::new());
         let says = |call: &CallId, stage: &Path| a_whole_round((&begun, &more), call, stage);
-        for exchange in 1..=2 {
-            let stand = epic.goes(own(), &panel_that_asks, &says).expect("a stand");
-            let (name, file) = asked(&stand);
-            assert_eq!(name, format!("positions-{exchange}"));
-            // It heard of the question before anyone was called.
-            let told = epic.told.lock().expect("told").clone();
-            assert_eq!(Stand::Asked(told[told.len() - 1..].to_vec()), stand);
-            let request = fs::read_to_string(file).expect("request");
-            let answer = positions(&request, &wants("driver"));
-            epic.answer(name, &answer).expect("a position");
-        }
-        // The search, the judge, and both negotiators at once in each exchange.
-        assert_eq!(*epic.batches.lock().expect("batches"), [1, 1, 2, 2]);
-        assert_eq!(epic.launched().len(), 6);
-
-        let stand = epic
-            .goes(own(), &panel_that_asks, &nobody)
-            .expect("a stand");
-        assert_eq!(asked(&stand).0, "choice");
-        assert_eq!(epic.result(), Ok(None));
-        let request = fs::read_to_string(asked(&stand).1).expect("request");
-        let choice = positions(&request, "## C1-R1-B001. as 2\n");
-        epic.answer("choice", &choice).expect("chosen");
-        let stand = epic.goes(own(), &panel_that_asks, &nobody);
+        let stand = epic.goes(own(), &panel_that_asks, &says);
+        // The search, and both voices at once in each exchange.
+        assert_eq!(*epic.batches.lock().expect("batches"), [1, 2, 2, 2]);
+        assert_eq!(epic.launched().len(), 7);
         let Ok(Stand::Done(result)) = stand else {
             panic!("{stand:?}");
         };
@@ -646,7 +608,10 @@ pub mod review_engine_grand_tests {
             blocking: 0,
         };
         assert_eq!((result.confirmed, result.new), (one, one));
-        assert_eq!((result.owed, result.examined, result.gaps), (3, 3, 0));
+        assert_eq!(
+            (result.examined, result.unlisted.len(), result.gaps),
+            (3, 0, 0)
+        );
         assert_eq!(result.snapshot, epic.id);
         assert_eq!(result.findings[0].to_string(), "a/app C1-R1-F1");
         assert_eq!(epic.result(), Ok(Some(*result)));
@@ -662,28 +627,27 @@ pub mod review_engine_grand_tests {
         assert!(epic.goes(own(), &panel_that_asks, &nobody).is_err());
     }
 
-    /// Acceptance 6: what nobody examined holds the round before the judge.
+    /// #10751: what was on no reviewer's list holds nobody up. The result says so by name,
+    /// apart from what was examined, and it is no gap.
     #[test]
-    fn an_unexamined_interface_holds_the_round() {
+    fn what_was_on_no_list_is_on_record_and_no_gap() {
         let epic = Epic::mapped();
         let panel = |given: &Discovering<'_>| {
             let finders = [(party("epic-generic"), assignment("whole"))];
             let not = Obligation::Interface("run".to_owned());
             searches(given, &finders, &|what| *what != not)
         };
-        let finding = |_: &CallId, stage: &Path| finds(stage, true);
-        let says: [&Says<'_>; 2] = [&finding, &nobody];
-        for says in says {
-            let stand = epic.goes((&[], ledger()), &panel, says);
-            let Ok(Stand::Held(Held::Incomplete(gaps))) = stand else {
-                panic!("{stand:?}");
-            };
-            assert_eq!(
-                gaps[0].what,
-                Some(Obligation::Interface("run".to_owned())),
-                "{gaps:?}"
-            );
-        }
+        let finds_none = |_: &CallId, stage: &Path| finds(stage, false);
+        let stand = epic.goes((&[], ledger()), &panel, &finds_none);
+        let Ok(Stand::Done(result)) = stand else {
+            panic!("{stand:?}");
+        };
+        assert_eq!(
+            result.unlisted,
+            [Obligation::Interface("run".to_owned())],
+            "{result:?}"
+        );
+        assert_eq!((result.unseen.len(), result.gaps), (0, 0));
         assert_eq!(epic.launched(), ["epic-generic whole"]);
     }
 
@@ -739,14 +703,13 @@ pub mod review_engine_grand_tests {
         assert_eq!(epic.launched(), others.map(|it| format!("epic-{it} whole")));
 
         // Counted as lost, it is asked once more. A round without a claim asks no
-        // judge, no negotiator and no driver.
+        // voice and no driver.
         let stand = epic.goes((&open, ledger()), &panel, &says);
         let Ok(Stand::Done(result)) = stand else {
             panic!("{stand:?}");
         };
         assert_eq!(epic.launched(), [lost_one]);
         assert_eq!(result.confirmed, Count::default());
-        assert!(epic.told.lock().expect("told").is_empty());
     }
 
     /// What the generic reviewer alone finds, and says it of everything.
@@ -755,10 +718,10 @@ pub mod review_engine_grand_tests {
         searches(given, &finders, &|_| true)
     }
 
-    /// A gap that the driver saw is a claim, though no reviewer raised it. The judge
+    /// A gap that the driver saw is a claim, though no reviewer raised it. The voices
     /// may refute it by a line of the frozen tree, under the tree's name.
     #[test]
-    fn a_gap_of_the_map_is_judged() {
+    fn a_gap_of_the_map_is_settled() {
         let epic = Epic::new();
         epic.answer("map", &epic.judged(Status::Gap))
             .expect("the map");
@@ -766,11 +729,11 @@ pub mod review_engine_grand_tests {
             if call.duty == Duty::Search {
                 return finds(stage, false);
             }
-            assert_eq!(call.duty, Duty::Sort);
+            assert_eq!(call.duty, Duty::Position);
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             assert!(brief.contains("half of it is missing"), "{brief}");
-            let line = |id| format!("B00{id} | DISCARD | false | {TREE}/src/a.rs:1 has it");
-            brought(Ran::Answered, format!("{}\n{}", line(1), line(2)))
+            let line = |id| format!("B00{id} | leave | slight | {TREE}/src/a.rs:1 has it");
+            verdict(&format!("{}\n{}", line(1), line(2)))
         };
         let stand = epic.goes((&[], ledger()), &alone, &says);
         let Ok(Stand::Done(result)) = stand else {
@@ -779,7 +742,11 @@ pub mod review_engine_grand_tests {
         assert_eq!((result.gaps, result.confirmed), (2, Count::default()));
         assert_eq!(
             epic.launched(),
-            ["epic-generic whole", "epic-judge sort-1-1"]
+            [
+                "epic-generic verdict-1-1",
+                "epic-generic whole",
+                "epic-peer verdict-1-1"
+            ]
         );
     }
 
@@ -815,7 +782,7 @@ pub mod review_engine_grand_tests {
 
     /// Acceptance 5 of #10626: everybody in the review of an epic has the architecture
     /// files as the epic found them, though it took the entry out, and the descriptions
-    /// of its PRs. What the judge keeps for a rule goes to the discussion.
+    /// of its PRs.
     #[test]
     fn a_broken_invariant_of_an_epic_is_kept() {
         let mut epic = Epic::new();
@@ -853,39 +820,112 @@ pub mod review_engine_grand_tests {
             assert_eq!(words, "Keep it\n\nAs asked.");
             assert!(commits.contains("no messages"), "{commits}");
         };
-        let negotiators = Mutex::new(0);
-        let says = |call: &CallId, stage: &Path| match call.duty {
-            Duty::Search => finds(stage, true),
-            Duty::Sort => {
-                has_them(stage);
-                let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
-                assert!(brief.contains(&format!("\n- `{beside}`\n")), "{brief}");
-                sorted("B001 | KEEP | requirement | ARCHITECTURAL_INVARIANTS.md:1 is broken")
+        let voices = Mutex::new(0);
+        let says = |call: &CallId, stage: &Path| {
+            if call.duty == Duty::Search {
+                return finds(stage, true);
             }
-            _ => {
-                has_them(&stage.join("review"));
-                *negotiators.lock().expect("a count") += 1;
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                let own = positions(&request, &wants(call.reviewer.as_str()));
-                brought(Ran::Answered, own)
-            }
+            has_them(stage);
+            *voices.lock().expect("a count") += 1;
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            assert!(brief.contains(&format!("\n- `{beside}`\n")), "{brief}");
+            verdict("B001 | repair | moderate | ARCHITECTURAL_INVARIANTS.md:1 is broken")
         };
-        let stand = (epic.goes((&[], ledger()), &alone, &says)).expect("a stand");
-        let (name, file) = asked(&stand);
-        assert_eq!(name, "positions-1");
-        // So has the driver.
-        has_them(&file.with_file_name(EVIDENCE));
-        assert_eq!(*negotiators.lock().expect("a count"), 2);
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        let Ok(Stand::Done(result)) = stand else {
+            panic!("{stand:?}");
+        };
+        assert_eq!(result.confirmed.blocking, 1);
+        assert_eq!(*voices.lock().expect("a count"), 2);
     }
 
-    /// The judge reads the facts of what was handed on, and no earlier judgment.
+    /// Who settles a claim can tell the epic's own change from what others changed there
+    /// since: both voices get the patches of the files that the claims name.
     #[test]
-    fn the_judge_knows_no_earlier_judgment() {
+    fn the_voices_read_the_patches_of_what_a_claim_names() {
+        let mut epic = Epic::new();
+        let changes = epic.folder.path().join("cycle-1/changes");
+        fs::create_dir_all(&changes).expect("changes");
+        let landed = epic.snapshot.gathered.changes[0].patch();
+        fs::write(changes.join(&landed), "+two\n").expect("patch");
+        let later = |digit: &str, file: &str| LaterEdit {
+            tree: TREE.to_owned(),
+            commit: Commit::new(&digit.repeat(40)).expect("commit"),
+            relation: "edits".to_owned(),
+            pr: None,
+            same_lines: Vec::new(),
+            paths: vec![Touched {
+                path: TreePath::new(&format!("{TREE}/{file}")).expect("path"),
+                lines: 1,
+            }],
+        };
+        let all = [
+            later("c", "src/a.rs"),
+            later("d", "src/a.rs"),
+            later("e", "src/other.rs"),
+        ];
+        let [since, lost, other] = all.each_ref().map(LaterEdit::patch);
+        for name in [&since, &other] {
+            fs::write(changes.join(name), "-two\n").expect("patch");
+        }
+        epic.snapshot.later = all.into();
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        epic.answer("map", &epic.judged(Status::Satisfied))
+            .expect("the map");
+        let says = |call: &CallId, stage: &Path| {
+            if call.duty == Duty::Search {
+                return finds(stage, true);
+            }
+            let read = |name: &str| fs::read_to_string(stage.join("epic/changes").join(name)).ok();
+            assert_eq!(read(&landed).as_deref(), Some("+two\n"), "{call}");
+            assert_eq!(read(&since).as_deref(), Some("-two\n"), "{call}");
+            assert_eq!((read(&other), read(&lost)), (None, None), "{call}");
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+            assert!(
+                brief.contains(&format!("trees instead: {lost}.")),
+                "{brief}"
+            );
+            kept()
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says);
+        assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
+    }
+
+    /// Where not everyone in the one project can read all that the voices were given, no
+    /// word of theirs goes there: the driver is asked to word the finding.
+    #[test]
+    fn what_not_everyone_can_read_has_the_findings_worded() {
+        let mut epic = Epic::new();
+        epic.snapshot.closed = vec!["acme/plans#1".to_owned()];
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        epic.answer("map", &epic.judged(Status::Satisfied))
+            .expect("the map");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Search => finds(stage, true),
+            _ => kept(),
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says).expect("a stand");
+        let (name, file) = asked(&stand);
+        assert_eq!(name, "words");
+        let asked = fs::read_to_string(file).expect("the question");
+        assert!(asked.contains("\n- `acme/plans#1`\n"), "{asked}");
+    }
+
+    /// A voice reads the facts of what was handed on, and no earlier judgment.
+    #[test]
+    fn a_voice_knows_no_earlier_judgment() {
         let mut epic = Epic::new();
         epic.snapshot.gathered.carried = vec![Carried {
             demands: None,
             id: ItemId::new("s1.gap.child-generic.whole").expect("id"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Gap(Gap {
                 reviewer: party("child-generic"),
                 assignment: assignment("whole"),
@@ -927,19 +967,18 @@ pub mod review_engine_grand_tests {
             for text in [facts, map, brief] {
                 assert!(!text.contains("child-generic"), "{text}");
             }
-            brought(
-                Ran::Answered,
-                "B001 | DISCARD | minor | a rerun gets past it".to_owned(),
-            )
+            verdict(&format!(
+                "B001 | leave | slight | {TREE}/src/a.rs:1 heals it"
+            ))
         };
         let stand = epic.goes((&[], ledger()), &alone, &says);
         assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
     }
 
-    /// Two negotiators that start together are let begin together, so a refusal
+    /// Two voices that start together are let begin together, so a refusal
     /// leaves neither of them out.
     #[test]
-    fn refused_negotiators_are_not_launched() {
+    fn refused_voices_are_not_launched() {
         let epic = Epic::mapped();
         let calls = Calls {
             runs_on: &runs_on,
@@ -947,19 +986,18 @@ pub mod review_engine_grand_tests {
             ledger: ledger(),
             lost: &[],
             begin: &|batch| {
-                let discussed = batch.iter().any(|it| it.duty == Duty::Position);
-                assert!(!discussed || batch.len() == 2, "{batch:?}");
-                Ok(discussed.then(|| "the tripwire".to_owned()))
+                let is_settled = batch.iter().any(|it| it.duty == Duty::Position);
+                assert!(!is_settled || batch.len() == 2, "{batch:?}");
+                Ok(is_settled.then(|| "the tripwire".to_owned()))
             },
             launch: &|call, _, stage| {
                 Ok(match call.duty {
                     Duty::Search => finds(stage, true),
-                    Duty::Sort => kept(),
                     _ => panic!("{call}"),
                 })
             },
         };
-        let stand = epic.with(|review| review.go_on(&calls, &alone, &|_| Ok(())));
+        let stand = epic.with(|review| review.go_on(&calls, &alone));
         let refused = Stand::Held(Held::Refused("the tripwire".to_owned()));
         assert_eq!(stand, Ok(refused));
     }
@@ -978,10 +1016,9 @@ pub mod review_engine_grand_tests {
         let epic = Epic::mapped();
         let says = |call: &CallId, stage: &Path| match call.duty {
             Duty::Search => finds(stage, true),
-            _ => brought(
-                Ran::Answered,
-                "B001 | DISCARD | minor | a rerun gets past it".to_owned(),
-            ),
+            _ => verdict(&format!(
+                "B001 | leave | slight | {TREE}/src/a.rs:1 heals it"
+            )),
         };
         let stand = epic.goes((&[], ledger()), &alone, &says);
         assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
@@ -1012,8 +1049,19 @@ pub mod review_engine_grand_tests {
             demands: None,
             id: ItemId::new("s1.q3").expect("id"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Named("unread:q3".to_owned()),
         }];
+        let source = snapshot.gathered.sources[0].clone();
+        snapshot.gathered.sources[0] = source.commented(vec![Comment {
+            id: "1".to_owned(),
+            author: "operator".to_owned(),
+            author_id: "7".to_owned(),
+            trusted: true,
+            body: "One copy.".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+            system: false,
+        }]);
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
@@ -1025,6 +1073,7 @@ pub mod review_engine_grand_tests {
             epic.map(|(name, _)| &**name),
             Some("epic/sources/a~app+1.md")
         );
+        assert!(epic.is_some_and(|(_, text)| text.contains("One copy.")));
     }
 
     /// Nothing is launched once the caller lets nothing begin.
@@ -1043,7 +1092,7 @@ pub mod review_engine_grand_tests {
             let why = (given.calls.begin)(&[])?.expect("refused");
             Ok(Discovered::Held(Held::Refused(why)))
         };
-        let stand = epic.with(|review| review.go_on(&calls, &panel, &|_| Ok(())));
+        let stand = epic.with(|review| review.go_on(&calls, &panel));
         let refused = Stand::Held(Held::Refused("the tripwire".to_owned()));
         assert_eq!(stand, Ok(refused));
     }

@@ -657,10 +657,10 @@ fn verdict_v2(
         .iter()
         .all(|step| step.state.is_finished())
     {
-        return if inputs.waiting.is_empty() {
-            "done"
-        } else {
+        return if inputs.waiting.iter().any(WaitingRow::is_open_work) {
             "blocked"
+        } else {
+            "done"
         }
         .to_owned();
     }
@@ -1218,6 +1218,9 @@ mod tests {
             ["waiting question q1 - t why", "blocked"]
         );
         assert_eq!(run(&table, &[], &[], 12), ["done"]);
+        // The approval that the repair of a red default branch owes holds no step.
+        let approval = [row(WaitingKind::Approval, "o/r#5", &[])];
+        assert_eq!(run(&table, &approval, &[], 12).last().unwrap(), "done");
         assert_eq!(drain(&table, &[], &[], &[], &[]), ["done"]);
         table.protocol = 1;
         assert_eq!(

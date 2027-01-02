@@ -2,7 +2,7 @@
 mod review_engine_covering_tests {
     use super::super::{
         covering::{Cover, Covered, cover},
-        driving::{Brought, CONVERSATION, Ended, Out, Work, drive},
+        driving::{Brought, CONVERSATION, Ended, Out, Work, drive, untaken},
         keeping_tests::review_engine_keeping_tests::ledger,
         outages::{GivenUp, Waits, given_up, question},
     };
@@ -11,7 +11,7 @@ mod review_engine_covering_tests {
         review_engine::{
             call::{CallId, Duty},
             conversation::{
-                ATTEMPTS, Began, Conversation, ConversationId, Launch, Ran, RunsOn, Silence, Spent,
+                ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Ran, RunsOn, Spent,
                 State,
             },
             panel::{Panel, Reviewer, SHIPPED},
@@ -343,11 +343,12 @@ mod review_engine_covering_tests {
         for duty in [Duty::Position, Duty::Check] {
             assert!(sonnet.cover(&call("child-proposer", 2, duty), &[]).is_err());
         }
-        // Nobody covers an epic's second negotiator, and that is no mere gap.
+        // Sonnet stands in for an epic's second voice, and both out is no mere gap.
         let mut peer = call("epic-peer", 1, Duty::Position);
         peer.place.unit = Unit::Epic { cycle: 1 };
-        let covered = Child::new().cover(&peer, &[Fails, Fails]);
-        assert_eq!(missing(&covered), [("epic-peer", failed)]);
+        let covered = Child::new().cover(&peer, &[Fails; 4]);
+        let both = ["epic-peer", "epic-peer-substitute"];
+        assert_eq!(missing(&covered), both.map(|it| (it, failed)));
     }
 
     /// The probe says who is out. A missing login waits, whoever finds it, and
@@ -740,6 +741,12 @@ mod review_engine_covering_tests {
         for private in ["private-name", "customer"] {
             assert!(!ask.contains(private), "{ask}");
         }
+        // The step's log tells of the next attempt, and the epic shows the log.
+        let why = own.to_owned();
+        assert_eq!(
+            untaken(&End::Refused { why, of: None }),
+            "its answer was refused: an entry that is missing or refused"
+        );
     }
 
     /// A new set of attempts that can't be recorded isn't given: the job ends instead.
@@ -785,15 +792,5 @@ mod review_engine_covering_tests {
             assert_eq!(waited.looks, [60, 0]);
             assert_eq!(child.conversation_of(&work).given_up().len(), 2);
         }
-    }
-
-    /// A judge that is out is never waited for (contract 7).
-    #[test]
-    fn a_judge_is_not_waited_for() {
-        let work = call("child-judge", 1, Duty::Sort);
-        let mut conversation = Conversation::new(&work);
-        let missed = conversation.miss(&work, (Silence::Out, "gone"));
-        assert_eq!(missed.as_ref(), Ok(&conversation.missed[0]));
-        assert_eq!(conversation.outages(), Vec::<&_>::new());
     }
 }

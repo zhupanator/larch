@@ -260,9 +260,30 @@ mod standing_tests {
                 "has no words",
             ),
             (r#"{"read": ["a"], "checks": [], "skip": true}"#, "skip"),
+            (
+                r#"{"read": ["a"], "checks": [{"rule": "a:1", "words": ["make"], "directory": "../api"}]}"#,
+                "from the top of the checkout down",
+            ),
         ] {
             let error = Demanded::parse(list).expect_err(list);
             assert!(error.contains(why), "{error}");
+        }
+    }
+
+    /// A run's record has `api` of each.
+    #[test]
+    fn every_spelling_of_a_directory_is_read_as_a_record_has_it() {
+        for (written, read) in [
+            ("api", "api"),
+            ("api/", "api"),
+            ("./api//v1/.", "api/v1"),
+            (".", ""),
+        ] {
+            let list = serde_json::json!({"read": ["a"], "checks": [
+                {"rule": "a:1", "words": ["make"], "directory": written},
+            ]});
+            let list = Demanded::parse(&list.to_string()).expect("a list");
+            assert_eq!(list.checks[0].directory, read);
         }
     }
 

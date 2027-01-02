@@ -111,6 +111,28 @@ use apart::{Apart, Held, Unheld};
 /// Most bytes of one diff kept; a longer one is refused, never cut.
 const DIFF_LIMIT: usize = 64 * 1024 * 1024;
 
+/// The most bytes of the paths that one call of git gets, well below what a system lets
+/// a program have beside its environment.
+const PATHS_LIMIT: usize = 128 * 1024;
+
+/// `paths` in parts that one call may have each, and one empty part where there are none.
+fn by_length(paths: &[String]) -> Vec<&[String]> {
+    let (mut parts, mut from, mut length) = (Vec::new(), 0, 0);
+    for (at, path) in paths.iter().enumerate() {
+        if length + path.len() >= PATHS_LIMIT && at > from {
+            parts.push(&paths[from..at]);
+            (from, length) = (at, 0);
+        }
+        length += path.len() + 1;
+    }
+    parts.push(&paths[from..]);
+    parts
+}
+
+fn passes_limit(base: &str, head: &str) -> String {
+    format!("the diff of {base} and {head} passes {DIFF_LIMIT} bytes")
+}
+
 /// The exit of a call stopped by a signal.
 const STOPPED_EXIT: u8 = 143;
 
@@ -152,7 +174,7 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
 fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
-    let pins = read_pins(reviewers_setting(lookup))?;
+    let pins = pins_of(run.protocol()?, lookup)?;
     let given = call_environment();
     signed_in(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
@@ -164,6 +186,20 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
             codex_route: given.codex_route,
             account: Some(account),
         })
+    })
+}
+
+/// The models for a run of `protocol`. Protocol 3's calls are priced by its own table, which
+/// has each shipped model, and no setting replaces either.
+pub(super) fn pins_of(
+    protocol: u8,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<PanelPins, String> {
+    let is_own = larch_core::implement_epic::protocol::names_reviewers(protocol);
+    read_pins(if is_own {
+        None
+    } else {
+        reviewers_setting(lookup)
     })
 }
 
@@ -3027,8 +3063,26 @@ impl<'a> ReviewClone<'a> {
         Ok(())
     }
 
-    /// `git diff <base> <head>`, limited to `paths` when given.
+    /// `git diff <base> <head>`, limited to `paths` when given. Many paths are more than
+    /// one call may have, so each call gets a part of them.
     pub async fn diff(
+        &self,
+        base: &str,
+        head: &str,
+        paths: &[String],
+        numstat: bool,
+    ) -> Result<Vec<u8>, String> {
+        let mut whole = Vec::new();
+        for part in by_length(paths) {
+            whole.extend(self.diff_of(base, head, part, numstat).await?);
+            if whole.len() > DIFF_LIMIT {
+                return Err(passes_limit(base, head));
+            }
+        }
+        Ok(whole)
+    }
+
+    async fn diff_of(
         &self,
         base: &str,
         head: &str,
@@ -3059,9 +3113,7 @@ impl<'a> ReviewClone<'a> {
             .await
             .map_err(|error| failed(&format!("diff {base} and {head}"), &error))?;
         if result.truncated() {
-            return Err(format!(
-                "the diff of {base} and {head} passes {DIFF_LIMIT} bytes"
-            ));
+            return Err(passes_limit(base, head));
         }
         Ok(result.output().stdout().to_vec())
     }

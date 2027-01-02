@@ -14,7 +14,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     bindings,
     clone::Git,
-    epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
+    declined, epic_check, epic_resolution, epic_snapshot, grand_findings, one_owner,
     outage::Waiting,
     programs::handed_on,
     progress, read_file, read_optional_file, relocating,
@@ -36,7 +36,7 @@ use crate::{
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
         outages::{calls_in, given_up, question, told},
-        sorting::Begin,
+        settling::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
 };
@@ -55,12 +55,12 @@ use larch_core::{
         phases::{Phase, Position},
         records::parse_costs,
         requests::{Back, Channel, Due, Request},
-        settings::{Settings, cli_limits, probe_limits},
+        settings::{Settings, cli_limits, probe_limits, search_limits},
         timeline, utc_now,
     },
     read_optional_text,
     review_engine::{
-        call::CallId,
+        call::{CallId, tally},
         conversation::Launched,
         costs::untaken,
         evidence::{parse_unit, unit_name},
@@ -386,7 +386,11 @@ pub(super) fn turn_at(args: &GrandTurnArgs, pace: &Pace, settings: &Settings) ->
         let open = open(&run, &dir)?;
         if let Some(request) = given.filter(|_| !open.is_empty()) {
             one_owner::acts(&dir)?;
+            if let Some(why) = one_owner::session_over(&run, &requests)? {
+                return Ok(Outcome::ok(vec![format!("end: {why}. End your turn")]));
+            }
             let mut lines = vec![format!("request {}", request.name())];
+            lines.extend(declined::notes(&run)?);
             let shown = open.iter().filter_map(asked_in);
             let shown = shown.map(|(of, asked)| answered_line(of, &asked) + "\n");
             let told = format!("{}\n{}", request.name(), shown.collect::<String>());
@@ -527,14 +531,10 @@ fn on_findings<T>(
 
 // ---- the job -----------------------------------------------------------
 
-/// Takes a review on with real calls or a test's: what lets a batch begin, the
-/// launches that count as failed, and who hears of each question.
-pub(super) type Goes<'a> = &'a dyn Fn(
-    &Review<'_>,
-    &Begin<'_>,
-    &[Launched],
-    &dyn Fn(&[Question]) -> Result<(), String>,
-) -> Result<Stand, String>;
+/// Takes a review on with real calls or a test's: what lets a batch begin, and the
+/// launches that count as failed.
+pub(super) type Goes<'a> =
+    &'a dyn Fn(&Review<'_>, &Begin<'_>, &[Launched]) -> Result<Stand, String>;
 
 /// `grand-review`: the present round, as far as it goes.
 ///
@@ -543,11 +543,8 @@ pub(super) type Goes<'a> = &'a dyn Fn(
 /// named. What holds the round is kept for the session.
 pub fn review(args: &GrandReviewArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let goes = |review: &Review<'_>,
-                begin: &Begin<'_>,
-                lost: &[Launched],
-                tell: &dyn Fn(&[Question]) -> Result<(), String>| {
-        called(&run, review, (begin, lost), tell)
+    let goes = |review: &Review<'_>, begin: &Begin<'_>, lost: &[Launched]| {
+        called(&run, review, (begin, lost))
     };
     review_at(args, &goes, &job_pace(), &Run::settings()?)
 }
@@ -570,10 +567,7 @@ pub(super) fn review_at(
         let now = beside_filing(&run, (at.cycle, &dir), pace, || {
             with_review(&run, (at.cycle, at.round), |review| {
                 let begin = begins(&run, settings, pace, at.cycle);
-                let tell = |all: &[Question]| {
-                    keep(&run, &dir, &of, Standing::asking(questions(&run, all)?))
-                };
-                let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
+                let stand = goes(review, &begin, &lost(&dir)?)?;
                 stood(&run, review, &stand, pace)
             })
         });
@@ -701,7 +695,8 @@ pub(super) fn stands(run: &Run, (cycle, dir): (u8, &Path), of: &str, now: Standi
 }
 
 /// What lets a batch of calls of `cycle` begin: it prices what has ended, looks
-/// whether the session stops, and logs the calls.
+/// whether the session stops, and logs how many there are and which. The searches of a
+/// round are one batch, so it says how many the round makes before the first of them.
 pub(super) fn begins<'a>(
     run: &'a Run,
     settings: &'a Settings,
@@ -716,7 +711,8 @@ pub(super) fn begins<'a>(
             return Ok(Some(why));
         }
         let names: Vec<String> = calls.iter().map(ToString::to_string).collect();
-        log(run, cycle, &format!("begin {}", names.join(", ")))?;
+        let begun = format!("begin {}: {}", tally(calls), names.join(", "));
+        log(run, cycle, &begun)?;
         Ok(None)
     }
 }
@@ -846,7 +842,6 @@ pub(super) fn why(held: &Held) -> String {
             }
             text
         }
-        Held::NoNegotiator(party, why) => format!("{party} and its stand-in took no part: {why}"),
         Held::SignedOut(party) => format!("{party} isn't signed in: the operator signs in"),
         Held::Stopped => "the job was stopped".to_owned(),
         Held::NotLaunched(why) | Held::Refused(why) => why.clone(),
@@ -990,25 +985,28 @@ fn called(
     run: &Run,
     review: &Review<'_>,
     (begin, lost): (&Begin<'_>, &[Launched]),
-    tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
     let trees = review.trees;
     let trees = |_: &CallId| Ok(trees.to_owned());
     with_calls(run, of, &trees, (begin, lost), |calls| {
-        review.go_on(calls, &discover, tell)
+        review.go_on(calls, &discover)
     })
 }
 
 /// Say once in the log of `step`, or of the cycle that it names, why a reviewer's call is
 /// made again (#10705).
 pub(super) fn log_retry(run: &Run, step: &str, (call, why): (&CallId, &str)) -> Result<(), String> {
-    let text = untaken(call, why);
+    log_once(run, step, &untaken(call, why))
+}
+
+/// Say `text` in the log of `step`, or of the cycle that it names, unless it is there.
+pub(super) fn log_once(run: &Run, step: &str, text: &str) -> Result<(), String> {
     let log = read_optional_file(&run.dir.join("steps").join(step).join("log.md"))?;
-    if log.lines().any(|line| line.ends_with(&text)) {
+    if log.lines().any(|line| line.ends_with(text)) {
         return Ok(());
     }
-    run.log(step, &timeline::line(&utc_now(), "note", &text))
+    run.log(step, &timeline::line(&utc_now(), "note", text))
 }
 
 /// Let `act` call the reviewers of `panel` for the epic's review in `cycle`, each
@@ -1033,6 +1031,7 @@ pub(super) fn with_calls<T>(
     let probing = probe_limits(bindings::env)?;
     let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
     let (limits, given) = (cli_limits(bindings::env)?, call_environment());
+    let searches = search_limits(bindings::env)?;
     let turn = Mutex::new(());
     let clone = |call: &CallId| {
         let trees = trees(call)?;
@@ -1052,6 +1051,7 @@ pub(super) fn with_calls<T>(
         let over = || stops(run);
         let mut launching = Launching::new((run, &own), &clone, (&limits, &given), stop);
         launching.over = Some(&over);
+        launching.searches = Some(&searches);
         let calls = Calls {
             runs_on: &|one| called_as(one, &probes, &admission.signed_out),
             holds: &|id| account.holds(id),

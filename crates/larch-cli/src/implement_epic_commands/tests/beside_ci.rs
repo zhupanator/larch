@@ -5,24 +5,40 @@ mod beside_ci_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, has},
-        child_review::child_review_tests::{
-            ITEM, REPAIR, Request, Told, ours, repaired, repairs, request, second,
-        },
+        child_review::child_review_tests::{ITEM, Told, repaired, repairs, request, second},
         names,
     };
     use crate::implement_epic_commands::{
-        AdvanceArgs, Outcome,
-        advancing::{Ports, advance_at, beside},
+        AdvanceArgs, LoopRelocateArgs, Outcome, ReviewedArgs,
+        advancing::{Ports, advance_at, asked, beside},
+        binding::Pace,
+        bindings::env,
+        evidence_gate::TEST_DEMANDS,
+        looping,
+        posting::Unposted,
+        recovering::RECOVERED,
         red_round,
+        relocating::{relocate, set_test_break},
         review_first::dispatch::{Effects, LiveJob, NO_JOB, STARTED},
+        reviewing::reviewed,
     };
-    use larch_core::implement_epic::{
-        ci::{Check, CheckState, Conclusion},
-        forge::{Branch, ChangeState, ForgeKind, Mergeability},
-        handback::recording::{RecordLine, digest},
+    use crate::review_engine_commands::confirming;
+    use larch_core::{
+        implement_epic::{
+            advance::Ending,
+            ci::{Check, CheckState, Conclusion},
+            forge::{Branch, ChangeState, ForgeKind, Mergeability, Moved},
+            handback::recording::{RecordLine, digest},
+            red_round::End,
+        },
+        review_engine::{
+            call::{CallId, Duty},
+            confirmed::{Confirmed, Demands, LeftToCi, Opinion},
+            subject::{Assignment, Party, Place, Unit},
+        },
     };
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{fs, path::Path};
+    use std::{fs, path::Path, rc::Rc, sync::Arc};
 
     const ACCOUNT: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
 
@@ -153,15 +169,12 @@ mod beside_ci_tests {
         let (child, pr) = Child::begun();
         let head = child.head();
         child.found();
-        // The negotiator answers while the owner does.
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         ci(&child, &head, vec![vec![running("test")]]);
         let slow = "slow 7 ci/test 400 100 u/test";
         fs::write(child.step_dir().join("advance-slow.md"), slow).expect("slow");
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
 
         let app = names(ForgeKind::GitHub).app;
         let forge = &child.looped.world.forge;
@@ -171,20 +184,15 @@ mod beside_ci_tests {
             beside::asks(&child.run, "s1", &prs, &NO_JOB).expect("asks")
         };
         let lines = seen();
-        assert!(lines.contains(&format!("review request {id}")), "{lines:?}");
         assert!(
             lines[0].starts_with("ci ") && lines[0].contains("failed"),
             "{lines:?}"
         );
-        let evidence = lines
-            .iter()
-            .find_map(|it| it.strip_prefix("review evidence "));
-        let asks = Request {
-            id: id.to_owned(),
-            evidence: evidence.expect("evidence").into(),
-        };
-        let taken = child.answers(id, &ours(&asks, &item)).expect("taken");
-        let repair = request(&taken);
+        // The red joins what the review asks.
+        let repair = request(&child.first());
+        assert_ne!(repair.id, id);
+        let asks = format!("review request {}", repair.id);
+        assert!(lines.contains(&asks), "{lines:?}");
         let text = fs::read_to_string(&repair.evidence).expect("the request");
         assert!(text.contains(ITEM) && text.contains("job "), "{text}");
         let job = text.lines().find_map(|it| it.strip_prefix("## job "));
@@ -238,12 +246,10 @@ mod beside_ci_tests {
         let (child, pr) = Child::begun();
         let head = child.head();
         child.found();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         ci(&child, &head, vec![vec![running("test")]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
         let succeeds = |n: u32| {
             let brief = child.step_dir().join(format!("brief-own-{n}.md"));
             fs::write(brief, "the brief").expect("brief");
@@ -253,10 +259,8 @@ mod beside_ci_tests {
             assert!(looks.expect("asks").contains(&own));
             asks
         };
-        let first = succeeds(2);
-        assert_eq!(first.id, id);
-        child.answers(id, &ours(&first, &item)).expect("taken");
-        let repair = request(&child.first());
+        let repair = succeeds(2);
+        assert_eq!(repair.id, id);
 
         // It has pushed, and said nothing yet.
         let now = child.pushes(&pr, "fn login() { keep_both() }\n");
@@ -385,6 +389,27 @@ mod beside_ci_tests {
         assert!(!record.exists());
     }
 
+    /// A rerun begins between two looks: CI is asked again, and its end counts.
+    #[test]
+    fn a_red_that_is_gone_at_the_next_look_has_ci_asked_again() {
+        let (child, pr) = Child::begun();
+        let head = child.head();
+        finds_nothing(&child);
+        let failing = check("test", Conclusion::Failure);
+        ci(&child, &head, vec![vec![failing.clone()]]);
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
+        let left = "## job ci/test. left: target: main has the same failure\n";
+        child.answers(id, left).expect("taken");
+        let green = check("test", Conclusion::Success);
+        ci(&child, &head, vec![vec![failing], vec![green]]);
+        handed(&child, &pr, "round 1 check");
+        let own = child.step_dir().join("red-2.json");
+        agrees(&child);
+        assert!(!own.exists());
+    }
+
     /// A red that the owner left holds the agreement up, a rerun with another failure is
     /// asked for by itself, and one that is green ends the step without a new review.
     #[test]
@@ -397,7 +422,7 @@ mod beside_ci_tests {
             job: "status-integration tests".to_owned(),
             ..check("test", Conclusion::Failure)
         };
-        ci(&child, &head, vec![vec![failing]]);
+        ci(&child, &head, vec![vec![failing.clone()]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
         let id = next.strip_prefix("round 1 fix: ").expect("a repair");
@@ -406,9 +431,28 @@ mod beside_ci_tests {
         handed(&child, &pr, "round 1 check");
         let why = came_to(&child, "escalate");
         assert!(
-            why.starts_with(&format!("stuck red-ci {pr} at {head}")),
+            why.starts_with(&format!("infra red-ci {pr} at {head}")),
             "{why}"
         );
+        assert!(
+            why.contains("merge the target into the PR's branch"),
+            "{why}"
+        );
+
+        // Green in between, and red again under the same id and page.
+        let prs = [(pr.clone(), head.clone())];
+        let green = Check {
+            state: CheckState::Done(Conclusion::Success),
+            ..failing.clone()
+        };
+        ci(&child, &head, vec![vec![green]]);
+        let lines = beside::asks(&child.run, "s1", &prs, &NO_JOB).expect("the owner's look");
+        assert_eq!(lines, ["review asks nothing: agreed round 1"]);
+        ci(&child, &head, vec![vec![failing]]);
+        handed(&child, &pr, "round 1 check");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a new repair");
+        child.answers(id, left).expect("taken");
 
         let rerun = Check {
             job: "docs-2".to_owned(),
@@ -435,6 +479,24 @@ mod beside_ci_tests {
         assert_eq!(child.machine.panel.reads().len(), 2);
     }
 
+    /// A post of the review that got no answer is settled by larch, in whatever words the
+    /// command tells of it.
+    #[test]
+    fn a_post_without_an_answer_is_asked_about() {
+        let question = "Whether x/app!9 holds step a's remainder-1.md is unknown: posting it ended with no answer, sha256 0, send 1, account 1";
+        let pending = Unposted::Pending(question.to_owned());
+        let told = Ending::Escalate(format!("question {question}"));
+        for why in [
+            question.to_owned(),
+            pending.to_string(),
+            format!("blocked {pending}"),
+            format!("pending x/app!9 remainder-1.md {question}"),
+        ] {
+            assert_eq!(asked(&why).as_ref(), Some(&told), "{why}");
+        }
+        assert_eq!(asked("blocked its review can't be read"), None);
+    }
+
     /// What CI shows an owner before a push: only a job that runs holds the push, and a
     /// slow one is for the next check.
     #[test]
@@ -455,7 +517,15 @@ mod beside_ci_tests {
         let line = seen(vec![failed(), running("docs")]);
         assert!(line.contains("push nothing before"), "{line}");
         let first = red_round::read(&child.step_dir(), 1).expect("read");
-        assert_eq!(first.expect("a round").still_to_end(), "ci/docs");
+        let mut first = first.expect("a round");
+        assert_eq!(first.still_to_end(), "ci/docs");
+        // An optional job that still runs holds no push once the round waits for none.
+        first.end = End::Limit;
+        let file = child.step_dir().join("red-1.json");
+        fs::write(&file, first.write().expect("text")).expect("ended");
+        let line = seen(vec![failed(), running("docs")]);
+        assert!(line.contains("ci/test failed: "), "{line}");
+        assert!(!line.contains("push nothing"), "{line}");
         let line = seen(vec![of("docs", CheckState::Missing)]);
         assert!(line.contains("ci/docs waits for an approval"), "{line}");
         let infra = Check {
@@ -545,5 +615,226 @@ mod beside_ci_tests {
         );
         handed(&child, &both, "round 1 check");
         agrees(&child);
+    }
+
+    /// The repository of `child`'s step becomes `new/r`, and its stopped loop goes along.
+    fn relocated(child: &mut Child) {
+        let project = child
+            .looped
+            .epic
+            .split_once('#')
+            .map(|(project, _)| project);
+        // A GitLab epic is a group's, and keeps its name.
+        let given = project.is_none().then(|| names(ForgeKind::GitLab).app);
+        let from = project.or(given).expect("a repository").to_owned();
+        let run = child.run.dir.clone();
+        // The loop itself is of protocol 2.
+        fs::write(run.join("protocol"), "2\n").expect("protocol");
+        let looped = Rc::get_mut(&mut child.looped).expect("its only owner");
+        let settled = format!("{}\t-\tnothing runs\n", child.run.session().1);
+        fs::write(looped.dir().join(RECOVERED), settled).expect("settled");
+        {
+            let now = |name: &String| name.replacen(&from, "new/r", 1);
+            let mut state = looped.world.forge.state();
+            let moved = Moved {
+                from: from.clone(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            };
+            state.moved_projects.insert(from.clone(), moved);
+            macro_rules! renamed {
+                ($($field:ident),*) => {$(
+                    let all = std::mem::take(&mut state.$field);
+                    state.$field = all.into_iter().map(|(name, it)| (now(&name), it)).collect();
+                )*};
+            }
+            renamed!(
+                issues,
+                changes,
+                checks,
+                settings,
+                branches,
+                requires_checks,
+                sources
+            );
+            renamed!(merge_bases, contents, parents);
+        }
+        // Its driver is gone. The relocation ends the session.
+        let locks = looping::epic_locks(looped.epic, &env).expect("locks");
+        fs::remove_file(locks.looping).expect("the driver's lock");
+        let args = LoopRelocateArgs {
+            dir: looped.dir(),
+            from: given.map(str::to_owned),
+            to: "new/r".to_owned(),
+            dry_run: false,
+        };
+        if given.is_some() {
+            // Any larch can read this epic, so its session is ended before.
+            let file = args.dir.join("sessions.tsv");
+            let text = fs::read_to_string(&file).expect("ledger");
+            let (rest, row) = text.trim_end().rsplit_once('\n').expect("a row");
+            let mut cells: Vec<&str> = row.split('\t').collect();
+            assert_eq!(cells[5], "-");
+            cells[5] = "broken";
+            fs::write(&file, format!("{rest}\n{}\n", cells.join("\t"))).expect("ended");
+        }
+        // Broken off after any of its writes, it goes on from there.
+        for writes in 1.. {
+            set_test_break(Some(writes));
+            let done = relocate(&args, &Pace::fake(0));
+            set_test_break(None);
+            let Err(why) = done else { break };
+            assert_eq!(why, "broken off", "after {writes}");
+        }
+        looped.epic = Box::leak(child.run.epic().into_boxed_str());
+        assert_eq!(looped.epic.starts_with("new/r#"), given.is_none());
+        fs::write(run.join("protocol"), "3\n").expect("protocol");
+    }
+
+    /// Whether the review lets `pr` land at the child's head.
+    fn gate(child: &Child, pr: &str) -> Outcome {
+        reviewed(&ReviewedArgs {
+            run: child.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: vec![pr.to_owned()],
+            heads: vec![child.head()],
+            merged: Vec::new(),
+            fetch: true,
+        })
+        .expect("judged")
+    }
+
+    /// B710 of #10465: the records of a review name its epic and its PR, and each other
+    /// by their digests. A step that is agreed lands after `loop-relocate` too.
+    #[test]
+    fn an_agreed_step_lands_under_the_new_name() {
+        let (mut child, pr) = Child::begun();
+        let head = child.head();
+        finds_nothing(&child);
+        ci(
+            &child,
+            &head,
+            vec![vec![check("test", Conclusion::Failure)]],
+        );
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
+        let left = "## job ci/test. left: target: main has the same failure\n";
+        child.answers(id, left).expect("taken");
+        ci(
+            &child,
+            &head,
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        handed(&child, &pr, "round 1 check");
+        agrees(&child);
+        // The reviewer confirmed what the repository demands.
+        let demands = |child: &Child, pr: &str| Demands {
+            lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+            words: Vec::new(),
+            left: vec![LeftToCi {
+                of: pr.to_owned(),
+                check: "`make test`".to_owned(),
+                by: "test".to_owned(),
+                why: "the machine is busy".to_owned(),
+            }],
+            repaired: Vec::new(),
+            revisions: child.fixed().revisions(),
+        };
+        let demanded = demands(&child, &pr);
+        let place = Place {
+            subject: child.run.epic(),
+            unit: Unit::Child {
+                step: "s1".to_owned(),
+            },
+            round: 1,
+        };
+        let word = Confirmed {
+            demands: demanded.digest().expect("digest"),
+            revisions: demanded.revisions.clone(),
+            lists: Opinion {
+                holds: true,
+                why: "AGENTS.md:1".to_owned(),
+            },
+            words: Vec::new(),
+            call: CallId {
+                place: place.clone(),
+                reviewer: Party::new("child-generic").expect("party"),
+                stands_for: None,
+                assignment: Assignment::whole(),
+                duty: Duty::Confirm,
+                part: 1,
+                attempt: 1,
+            },
+        };
+        let dir = child.step_dir();
+        confirming::keep_demands(&dir, &place, &demanded).expect("kept");
+        confirming::keep_confirmed(&dir, &word).expect("kept");
+        TEST_DEMANDS.set(Some(Arc::new(move |_| Ok(demanded.clone()))));
+        let before = gate(&child, &pr);
+        assert_eq!(before.code, 0, "{:?}", before.lines);
+        relocated(&mut child);
+        let pr = pr.replace("a/app", "new/r");
+        let demanded = demands(&child, &pr);
+        TEST_DEMANDS.set(Some(Arc::new(move |_| Ok(demanded.clone()))));
+        let after = gate(&child, &pr);
+        TEST_DEMANDS.set(None);
+        assert_eq!(after.code, 0, "{:?}", after.lines);
+    }
+
+    /// As above, where the voices had answered, and the round wasn't told yet: their
+    /// answers count, and nobody is asked anew.
+    #[test]
+    fn the_voices_answers_count_under_the_new_name() {
+        let (mut child, _) = Child::begun();
+        child.found();
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        let sorted = child.step_dir().join("review-1/sorted.json");
+        fs::remove_file(&sorted).expect("what became of the claims");
+        fs::remove_file(sorted.with_file_name("settlement.json")).expect("their settlement");
+        let asked = child.machine.panel.reads().len();
+        relocated(&mut child);
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        assert!(sorted.exists(), "{:?}", job.lines);
+        assert_eq!(child.machine.panel.reads().len(), asked);
+    }
+
+    /// As above, of a review that isn't at its end: the repair is checked under the new
+    /// name, by what the records say was raised and answered under the old one.
+    #[test]
+    fn a_review_goes_on_under_the_new_name() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            goes_on(kind);
+        }
+    }
+
+    fn goes_on(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (mut child, pr) = Child::begun_on(kind);
+        child.found();
+        handed(&child, &pr, "first review");
+        let green = vec![vec![check("test", Conclusion::Success)]];
+        let forge = &child.looped.world.forge;
+        forge.script_checks(app, &child.head(), green.clone());
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
+        let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+        child.answers(id, &repaired(ITEM, &now)).expect("taken");
+
+        relocated(&mut child);
+        let pr = pr.replace(app, "new/r");
+        child.says(
+            "codex",
+            &format!("heads: {now}\n## {ITEM}. done: it is\nnew: 0"),
+        );
+        let forge = &child.looped.world.forge;
+        forge.script_checks("new/r", &now, green);
+        handed(&child, &pr, "round 1 check");
+        let text = agrees(&child);
+        assert!(text.contains("rounds: 2\nblocking: 1\n"), "{text}");
+        let landed = gate(&child, &pr);
+        assert_eq!(landed.code, 0, "{:?}", landed.lines);
     }
 }

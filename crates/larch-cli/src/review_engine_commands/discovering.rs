@@ -1,28 +1,28 @@
 //! The panel of an epic's review (#9564): it has the whole epic searched once, by
 //! the assignments of [`grand_panel`](larch_core::implement_epic::grand_panel).
 //!
-//! The assignments are on record before the first call. What an answer leaves out
-//! is asked again in the same round, while attempts are left for it. Asked again
-//! itself, this goes on from the records and repeats no answered call.
+//! The assignments are on record before the first call. What an answer of the generic
+//! reviewer leaves out of its list is asked once more, in the same conversation. Asked
+//! again itself, this goes on from the records and repeats no answered call.
 
 use super::{
     covering::Covered,
     driving::{answered, load, save, text},
-    grand::{Discovered, Discovering, Held},
+    grand::{CARRIED, Discovered, Discovering, Held, handed_on},
     searching::{Asked, Ends, Searched, architecture_files, first_call, one, rule_files, together},
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
 };
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
         epic_snapshot::{
-            Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath,
-            is_kept_private, is_shown_before,
+            Carried, Handed, Pinned, Snapshot, Touched, TreePath, is_kept_private, is_shown_before,
         },
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
         },
+        sorting::record::is_on,
     },
     review_engine::{
         call::CallId,
@@ -68,16 +68,21 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
         match searched(given, &revisions, &batch)? {
             Ok((found, gaps)) => {
                 answers.extend(found);
-                missing.extend(gaps.into_iter().flat_map(|gap| unanswered(&batch, gap)));
+                // What nobody said of a thing when asked once more stays open by its name.
+                let again = |gap: &Gap| {
+                    let mut all = batch.iter();
+                    all.any(|it| it.part.kind == Kind::Again && it.assignment == gap.assignment)
+                };
+                missing.extend(gaps.into_iter().filter(|it| !again(it)));
             }
             Err(held) => return Ok(Discovered::Held(held)),
         }
         let seen = looked(given, &answers);
         let own = by_assignment(&plan, &answers, &seen)?;
-        let next = plan.next(&own)?;
+        let next = plan.next(&own);
         if next.is_empty() {
-            // What an answer couldn't tell holds nobody up: the caller looks at who else
-            // examined it. Only an assignment without an answer does.
+            // What an answer couldn't tell holds nobody up. Only an assignment without
+            // an answer does.
             if !missing.is_empty() {
                 return Ok(Discovered::Held(Held::Incomplete(missing)));
             }
@@ -86,6 +91,7 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             let settled = settled(given.snapshot);
             let mut carried = Vec::new();
             for answer in &answers {
+                carried.extend(on_private(given.snapshot, answer));
                 for one in &answer.examined {
                     if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
                         && (settled.contains(item) || is_kept_private(item))
@@ -106,6 +112,27 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
         plan.waves.push(next);
         save(given.dir, PLAN, &plan)?;
     }
+}
+
+/// The findings of `answer` on items that are kept private, as their own words show it:
+/// whoever doesn't have such an item on its list can't link a finding to it.
+fn on_private(snapshot: &Snapshot, answer: &Findings) -> Vec<StillFails> {
+    let mut all = Vec::new();
+    for item in (snapshot.gathered.carried.iter()).filter(|it| is_kept_private(&it.id)) {
+        for (finding, one) in (1..).zip(&answer.findings) {
+            let older = one.older.as_deref().unwrap_or_default();
+            if is_on(item, &one.at, &[&*one.title, &*one.text, older]) {
+                all.push(StillFails {
+                    call: answer.call.clone(),
+                    finding,
+                    item: item.id.clone(),
+                    settled: false,
+                    kept: true,
+                });
+            }
+        }
+    }
+    all
 }
 
 /// The items that an earlier review settled and handed on. That one of them still
@@ -220,9 +247,8 @@ fn searched(
     let ends = at_once(&both, |(it, brief)| {
         let end = brief.ask(given, (it, revisions), &begin)?;
         Ok(match end {
-            // What an answer left out is a gap where nobody looks again. It takes
-            // no review away.
-            Covered::NoReviewer(missed) if it.part.kind == Kind::Gap => {
+            // The conversation has answered once, so there is a review.
+            Covered::NoReviewer(missed) if it.part.kind == Kind::Again => {
                 let whys = missed.iter().map(|one| one.why.as_str());
                 Covered::Gap(Gap {
                     reviewer: it.reviewer.clone(),
@@ -242,22 +268,6 @@ fn searched(
     })
 }
 
-/// `gap`, an assignment without an answer. One that was to close gaps leaves each of
-/// them open.
-fn unanswered(batch: &[&Assigned], gap: Gap) -> Vec<Gap> {
-    let own = batch.iter().find(|it| {
-        it.part.kind == Kind::Gap && it.reviewer == gap.reviewer && it.assignment == gap.assignment
-    });
-    let Some(own) = own else {
-        return vec![gap];
-    };
-    let open = own.part.owes.iter().map(|what| Gap {
-        what: Some(what.clone()),
-        ..gap.clone()
-    });
-    open.collect()
-}
-
 fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
     Ok(Err(match together(ends)? {
         Searched::Done { answers, gaps, .. } => return Ok(Ok((answers, gaps))),
@@ -271,7 +281,7 @@ fn held(ends: Ends) -> Result<Result<Found, Held>, String> {
 
 /// The first call that `it` can come to.
 fn first(given: &Discovering<'_>, it: &Assigned) -> Result<CallId, String> {
-    let mut call = first_call(given.place, &it.reviewer, &it.assignment);
+    let mut call = first_call(given.place, &it.reviewer, &it.assignment, it.ask);
     if it.attempts[0] == 0
         && let Some(second) = given.panel.substitute(&it.reviewer)
     {
@@ -294,6 +304,17 @@ impl Brief {
     fn of(given: &Discovering<'_>, it: &Assigned) -> Result<Self, String> {
         let later = given.earlier.iter().any(|round| !round.claims.is_empty());
         let mut files = given.material.to_vec();
+        // Whoever reads a private item has to say which finding is on it.
+        if let Some((_, text)) = files.iter_mut().find(|(name, _)| name == CARRIED) {
+            let all = given.snapshot.gathered.carried.iter();
+            let own: Vec<&Carried> = all
+                .filter(|one| {
+                    !is_kept_private(&one.id)
+                        || it.part.owes.contains(&Obligation::Carried(one.id.clone()))
+                })
+                .collect();
+            *text = handed_on(&own)?;
+        }
         files.push(("assigned.md".to_owned(), it.list(given.map, given.snapshot)));
         if later {
             files.push((
@@ -301,21 +322,10 @@ impl Brief {
                 earlier(given.place, given.earlier)?,
             ));
         }
-        let whole = it.part.kind == Kind::Whole;
         let about = it.paths(given.map);
-        let own = |paths: &[Touched]| {
-            let mut paths = paths.iter();
-            whole || paths.any(|one| about.contains(&one.path))
-        };
-        let changes = given.snapshot.gathered.changes.iter();
-        // One whose commits nobody knows has no patch.
-        let changes = changes.filter(|it| own(&it.paths) && it.patched().is_some());
-        let changes = changes.map(Change::patch);
-        // What others changed there since, as context.
-        let since = given.snapshot.later.iter();
-        let since = since.filter(|it| own(&it.paths)).map(LaterEdit::patch);
+        let own = |paths: &[Touched]| paths.iter().any(|one| about.contains(&one.path));
         let mut lacks = Vec::new();
-        for name in changes.chain(since) {
+        for name in given.snapshot.patches(own) {
             match text(&given.changes.join(&name))? {
                 Some(patch) => files.push((format!("epic/changes/{name}"), patch)),
                 None => lacks.push(name),
@@ -341,6 +351,8 @@ impl Brief {
             keeper: given.keeper,
             place: given.place,
             finders: std::slice::from_ref(&finder),
+            part: it.ask,
+            division: None,
             material: &Material {
                 scope: &self.scope,
                 files: &self.files,
@@ -368,7 +380,7 @@ impl Brief {
 /// itself, and the others as they are after it.
 fn rules(given: &Discovering<'_>, it: &Assigned) -> Result<Vec<(String, String)>, String> {
     let about = it.paths(given.map);
-    let is_own = |path: &TreePath| it.part.kind == Kind::Whole || about.contains(path);
+    let is_own = |path: &TreePath| about.contains(path);
     let changed = by_tree(given.snapshot, &is_own);
     let found: Vec<Revision> = (given.snapshot.revisions.iter())
         .map(Pinned::revision)
@@ -543,7 +555,9 @@ fn by_assignment<'a>(
         let call = &answer.call;
         let role = call.stands_for.as_ref().unwrap_or(&call.reviewer);
         let mut all = plan.all();
-        let own = all.find(|it| it.reviewer == *role && it.assignment == call.assignment);
+        let own = all.find(|it| {
+            it.reviewer == *role && it.assignment == call.assignment && it.ask == call.part
+        });
         let own = own.ok_or_else(|| format!("{call} has no assignment"))?;
         Ok((own, call, seen.as_slice()))
     };

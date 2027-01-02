@@ -193,6 +193,13 @@ A retry in the same session is told why the form of its last answer was refused.
 The prompt gets the checker's own bounded words alone; text the fault quotes from
 the refused answer is replaced by `…`.
 
+The final review of an epic judges by the frozen texts of its issues, and a later
+comment can override what the text demands. So it is given only comments of
+accounts that the forge says can write to the issue's project
+(`authority::check_writers`), and none that larch wrote. Whether an author can
+write is read at each freeze. Where that can't be read, the evidence is missing
+and the snapshot is incomplete.
+
 Under protocol 3 answers and conversations are read back from comments
 under the same trust as protocol 2's round files: only the run's own accounts
 count, then the first readable comment of an answer and the conversation that goes
@@ -202,8 +209,7 @@ taken for an answer without findings. An answer is redacted before it is kept,
 and one not in that form is not posted. One with the BEGIN mark of a private key
 is neither kept, posted nor read back. A posted conversation holds the CLI's
 session ids and token counts. It leaves out why a call failed, which can quote
-the CLI's output, and its account is a plain name, never an address. A
-substitute's positions leave that reason out too. A session that comes back from a
+the CLI's output, and its account is a plain name, never an address. A session that comes back from a
 comment is resumed only if the operator's private account record holds it. See
 [The review's evidence](../implement-epic.md#the-reviews-evidence).
 
@@ -216,17 +222,20 @@ and no words. Why a reviewer gave no answer is on no PR. A machine that lacks su
 the review, and names those claims. See
 [What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr).
 
-The judge of protocol 3's new claims reads them as evidence, never as
-instructions, in a read-only call that tells it no finder. Its words are redacted
-before its decisions are kept. What it sends to be filed goes through the same
-redacting route as protocol 2's, and nothing is filed from claims whose sorting
-hasn't ended. A claim of the security specialist, and one whose text names
-security or a known kind of vulnerability, is neither filed nor commented. No
+The two voices that settle the claims of a protocol 3 review read them as
+evidence, never as instructions, in read-only calls that name no finder. Neither
+voice alone leaves a claim that the other calls severe, unless it changed that
+view with a fact, and the step's owner and the driver of the final review decide
+on none. An owner's contest is data for both voices, like a claim. Their words
+are redacted before they are kept. What they send to be filed goes through the
+same redacting route as protocol 2's, and nothing is filed from claims that aren't
+settled. A claim of the security specialist, and one whose text or whose verdicts
+name security or a known kind of vulnerability, is neither filed nor commented. No
 option changes that. It stays in the review's own record. The same holds for an
-older defect that the discussion settled on, also when it is an earlier private
-one come back. In an epic over several projects an issue has the session agent's
-own words, and those that name another project are refused. See
-[The judge of new claims](../implement-epic.md#the-judge-of-new-claims).
+older defect that a contest showed, also when it is an earlier private one come
+back. In an epic over several projects an issue has the session agent's own words,
+and those that name another project are refused. See
+[The settling of claims](../implement-epic.md#the-settling-of-claims).
 
 A landing under protocol 3 rests on independent evidence for the revision that a
 reviewer read and for every change since. The word of the step's owner opens
@@ -785,12 +794,16 @@ job is proven gone.
 The registry root must be a directory of the current user that no other user can
 write; otherwise no row or stop journal in it is trusted. Each row and stop
 journal must itself be a regular file of the current user that no other user can
-write, and one that is not counts as unreadable. While a row is unreadable,
+write, and one that is not counts as unreadable. A registry that can't be listed
+whole is no empty one: a run may then have a live job, and `reap` says so and
+exits 2, as it does for a row that it can't remove. While a row is unreadable,
 `wait` reports neither `DONE` nor `DEAD`: it prints `WAIT` with
 `BGJOB_RECOVERY=retryable`. `adapt` returns or clears a published result only
 once the job of a row without a live daemon is proven gone. It passes such a row
 to the shared recovery, and starts a replacement only when that has proven every
-process group gone and no result is left to return. A caller that names its inputs gets neither the running job nor
+process group gone and no result is left to return. With
+`--replace-completed-result` a recovered result is returned only for
+`--reuse-recovered-result` and the same fingerprint, and replaced otherwise. A caller that names its inputs gets neither the running job nor
 the result of other ones: `input-fingerprint-mismatch` refuses it while that job has
 its row. An `adapt` start without a fingerprint removes the one of an earlier start. Without `HOME` and
 without an explicit root, larch refuses instead of using a shared path.
@@ -1123,7 +1136,7 @@ land their steps, so they may merge a repair too.
   of a schedule, of a person or of a pull request don't, nor does a workflow whose
   file is gone from the default branch, that no merge starts any more, or that a
   person switched off. A run that follows another one names it nowhere, so its time
-  shows it. Beside the runs count the commit statuses and the checks of other
+  shows it, among the runs of the workflows that its own file names. Beside the runs count the commit statuses and the checks of other
   providers for the branch's newest commits.
 - Each workflow and each check counts by its own newest result, required or not. One
   that may fail isn't red. One that is missing, runs, waits for a person, was
@@ -1140,23 +1153,27 @@ land their steps, so they may merge a repair too.
 - What can't be read is not taken for green: the answer names it in
   `RED_MAIN_UNREAD`, and the run goes on by what can be read.
 - A claim names each failed workflow, and the checks together. The log of a failed
-  job is read for the names of tests; without one the name of the check is the
-  failure. A repair is proven only by what failed: it needs a newer good result of
+  job is read for the names of tests; without one, also when it can't be read now,
+  the name of the check is the failure. A repair is proven only by what failed: it needs a newer good result of
   the same workflow, or of the same check by its provider and its name, on a commit
-  with the repair; each of these commits has to have it. A workflow or a job on
+  with the repair. Each failure is proven by the results of its own checks, whatever
+  another one waits for. A workflow or a job on
   GitLab that isn't there any more, and a check that none of the 10 newest commits
   has, prove nothing: what waits for them ends without a proof once nobody has the
-  claim, and its issue stays open.
+  claim, and its issue stays open, also when the branch has no check left.
 - An open alert of code scanning is repaired like any other failure. Its text is
   not public: the command doesn't read it, and the agent that repairs names at most
   its number in anything public. The agent never dismisses an alert and takes
-  nothing out of the scan. For a false alarm it gives up, and asks the person in its
-  own session.
+  nothing out of the scan. For a false alarm it gives up, and tells the person why in
+  its own session. Under protocol 3 of `/implement-epic` it names the reason with
+  `give-up --why`, which writes it into a file of the loop that only this user of the
+  machine can read. No issue, log or comment shows it.
 - After it is given up, the claim is free. After two failed
   repairs, `/implement-epic` leaves the branch to the person until a person starts or
-  resumes the loop. Under protocol 3 these are two in all sessions of the loop, and
-  closing their emergency issues, or once a green branch, has it repaired again too.
-  Nothing waits for that.
+  resumes the loop. Under protocol 3 it goes on by itself: after two failed repairs, or
+  one that was given up, each next one begins after a pause that grows up to a day, in
+  all sessions of the loop. Nothing waits meanwhile. A repair that owes a person's
+  approval is asked for once, and no other begins.
 - A repair whose head has no check merges only once larch would take that head for
   one without CI. Until then, and when that can't be read, `land` waits, and at the
   end of its time leaves the pull request to a person.
@@ -1172,8 +1189,17 @@ land their steps, so they may merge a repair too.
   request blocked, because an administrator's login would bypass the rule.
   An agent of `/implement-epic` names itself with `--repair`. While it has the repair,
   a command with another name or with none is refused, also when who has it can't be
-  read. After an hour of silence another agent gets it, and what was reviewed for the
-  branch before doesn't count any more.
+  read. After an hour of silence another agent gets it, also when the first one was of
+  a session that broke off, and what was reviewed for the branch before doesn't count
+  any more. One rule holds for all that an agent does to the claim, its issues and the
+  merge: the command takes the repair's lock on this machine, then looks whether the
+  agent still has the repair. A replacement takes the same lock, so nothing of the
+  first agent comes after it. An agreement is for the agent that had the review made,
+  and each review writes into a directory of its own.
+- Once the operator has cancelled the epic's run, or while the session hasn't read a
+  hold of theirs, `land` merges nothing. It looks for that at each step and again right
+  before the merge, and takes a pull request that waits in the merge queue out of it.
+  When that can't be read, nothing merges either.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever
@@ -1187,7 +1213,10 @@ failed job, as by its configuration, is a failure of its own. So do the pipeline
 that these start, in the project or in another one that the account may read, and
 the statuses of other providers. Pipelines of a schedule, a person or the API don't
 count. The 3 newest are read, and up to 10 where one of them failed or a claim waits
-for one. No job is run again.
+for one. Where the list of the 50 newest of each kind ends before that,
+`RED_MAIN_UNREAD` says so. A job of the project that failed on GitLab's own machines
+before its script began is run again once, when that is the newest result of its
+check. One that they fail twice is named in `RED_MAIN_UNREAD`.
 
 - Larch writes these into the project: the ref `refs/larch-repair/v1`, which
   GitLab's pages don't show, the issues named above, and the repair's branch and
@@ -1202,11 +1231,15 @@ for one. No job is run again.
   for it, nobody claims the repair. `/implement-epic` says so
   once in a run. Only a refusal that the server names counts, or Git's own word
   that it has no name or password (#9576). Any other failure, as of the
-  connection or of a ref that is locked, may pass and is tried again. A word in
+  connection, of a ref that is locked or of the commit on this machine, may pass and
+  is tried again. A word in
   the project's address counts for nothing.
 - `larch red-main land` merges by the project's own method, and only a merge
   request that GitLab calls mergeable and that owes no approval. It merges
-  nothing while an approval rule of the project is lifted. A head without a
+  nothing while a landing on this machine has an approval rule of the project
+  lifted. A lift from another machine it can't see: GitLab shows a lifted rule as
+  one that needs no approval, which is how it shows an optional one. So a repair can
+  merge without its approval in that time. A head without a
   pipeline waits for one.
 - No test of larch reaches a real GitLab. The tests use a stand-in for its API and
   the installed Git with a local repository. That GitLab takes a push to this ref
@@ -1604,9 +1637,24 @@ every tool of the session, under the same brief.
 Under protocol 3 the session runs as `larch:epic-session`, with Agent and
 SendMessage and no Edit, and a step's owner as `larch:epic-child-owner`, which
 can start no agent. Neither has an MCP tool. Bash is no sandbox here either.
+An owner's or a fixer's handle is refused by each verb that writes the state
+tables, the waiting list or the run's limits, or that files for the epic: those
+are the session's. That keeps an honest agent to its step. It is no sandbox,
+since the explicit arguments stay open to who has Bash.
+
+Where the final review's resolution takes a remedy back, larch closes the step's
+open PRs alone: those of its row, its transfer and its rounds' records, and of
+its reservations and its review's inputs each one that something else shows to be
+the step's too. A PR that two steps claim closes nothing: the command names it.
+
 What an owner writes about a rule of its repository becomes an issue in the
 step's own project alone. `found --outside` refuses another project, and the
-operator is asked.
+operator is asked. What reads like a security matter, and all that comes from a
+step that repairs a private finding, stays in the step's directory.
+
+Whether a checker may raise a repaired defect once more is larch's to say, in
+the brief that larch writes. The description of a PR and the step's note stand
+beside it in `note.md` as evidence, and allow nothing.
 
 Under protocol 3 too, the driver of an epic's final
 review runs as `larch:epic-driver`, with file and search tools, Write and Bash,
@@ -1961,7 +2009,7 @@ The initial GitHub conversion uses the centralized issue-mutation owner before a
 
 ### Epic on GitLab
 
-On a GitLab `origin`, `/epic` creates a new group epic through the epic interface instead of converting an issue in place. The source issue's body becomes the epic's context with quick-action lines escaped, and every leaf body is escaped the same way before its identity is hashed. Then the record matches the body GitLab stores. Sensitive local paths in the context are redacted before it is published, and a record that redaction would change is refused before anything is created. The record's own common context stays empty, because the context is the description itself. `epic gitlab-create` re-reads the source and refuses one that changed or closed since it was prepared. It closes the source with a note that links the epic. Creating an epic is not idempotent. So `epic gitlab-create` writes an attempt marker before the create, prints the epic reference as soon as the epic exists, and refuses to run again in the same scratch directory. After the create it writes the record both to the epic and to the local scratch directory, so either copy can continue the run. A source that already carries a proposal record, a plan block, or an unfenced `/implement-epic` block is refused, and so is a source a larch run owns by its lifecycle status or label. A project in a personal namespace, a group without epics, and a batch with dependency edges in a group that cannot be shown to offer blocking links are refused before anything is created. The prepared-partition path stays GitHub-only.
+On a GitLab `origin`, `/epic` creates a new group epic through the epic interface instead of converting an issue in place. The source issue's body becomes the epic's context with quick-action lines escaped, and every leaf body is escaped the same way before its identity is hashed. Then the record matches the body GitLab stores. Sensitive local paths in the context are redacted before it is published, and a record that redaction would change is refused before anything is created. The record's own common context stays empty, because the context is the description itself. `epic gitlab-create` re-reads the source and refuses one that changed or closed since it was prepared. It closes the source with a note that links the epic. Creating an epic is not idempotent. So `epic gitlab-create` writes an attempt marker before the create, prints the epic reference as soon as the epic exists, and refuses to run again in the same scratch directory. After the create it writes the record both to the epic and to the local scratch directory, so either copy can continue the run. A source that already carries a proposal record, a plan block, or an unfenced `/implement-epic` block is refused, and so is a source a larch run owns by its lifecycle status or label. A project in a personal namespace and a group without epics are refused before anything is created. In a group that cannot be shown to offer blocking links no dependency edge is recorded or filed, and each blocked leaf's body alone names its blockers. The prepared-partition path stays GitHub-only.
 
 Sync and resume require an open group epic, matching typed and editor-verified descriptions, and an existing proposal block before staging notes. The durable proposal record lives in the epic's description, inside the `<!-- larch:epic-proposal:start -->` and `<!-- larch:epic-proposal:end -->` block, as one JSON line. Every write of that block goes through the GitLab issue-mutation owner as a named-block write, so the rest of the description must come through byte for byte.
 

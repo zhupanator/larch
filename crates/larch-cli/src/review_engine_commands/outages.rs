@@ -3,9 +3,9 @@
 //!
 //! The one owner of that wait, for every duty of a child's review and of an epic's
 //! final review. An outage uses up no round and no attempt, and it is on record in the
-//! conversations, so another session, here or elsewhere, goes on with it. Two duties
-//! never wait: a judge's claims go on undecided, and a child goes on without its
-//! proposer.
+//! conversations, so another session, here or elsewhere, goes on with it. Two things
+//! never wait: claims that one of the two voices answered go on with that one alone, and
+//! a child goes on without its proposer.
 //!
 //! A reviewer whose answers are refused is not out, and time doesn't help it (#10657).
 //! Once those of everybody who may do a work were refused, each has one more set of
@@ -217,8 +217,8 @@ pub fn given_up(
 fn work_of(call: &CallId) -> String {
     let what = match call.duty {
         Duty::Search => "the search",
-        Duty::Sort | Duty::Join => "the sorting",
-        Duty::Position | Duty::Discuss => "the positions",
+        Duty::Position => "the separate verdicts",
+        Duty::Discuss => "the discussion",
         Duty::Check => "the check of repairs",
         Duty::Confirm => "the confirmation",
     };
@@ -233,7 +233,7 @@ fn work_of(call: &CallId) -> String {
 
 /// What is wrong with the refused answers, by the checks' `reasons`. Each can have a name that
 /// the reviewer wrote, and the epic shows the question, so no word of them is in it.
-fn causes(reasons: &[&str]) -> String {
+pub(super) fn causes(reasons: &[&str]) -> String {
     const FORM: [&str; 4] = [
         "no markers: ",
         "an empty answer between the markers",

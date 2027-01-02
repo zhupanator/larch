@@ -23,11 +23,13 @@ mod closing_tests {
 
     fn harm(name: &str) -> Harm {
         Harm {
+            unshown: false,
             defect: item(name),
             severity: Severity::Critical,
             findings: vec!["acme/app C1-R1-F1".parse().expect("reference")],
             private: false,
             why: "nobody has repaired it".to_owned(),
+            prs: Vec::new(),
             older: false,
         }
     }
@@ -380,12 +382,18 @@ Dollars of each finished issue, repairs too: app#2 9.00, app#3 4.00. On average 
             text.contains("acme/app#2 1.00, other/app#2 1.01. On average 1.00,"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_cost_that_cannot_be_read_says_why_to_the_operator_alone() {
         let unread = Figures {
             times: None,
             spent: Err("a comment is damaged"),
         };
         let text = summary(None, &over(), unread);
         assert!(text.contains("steps: time unknown, ?"), "{text}");
-        assert!(text.contains("can't be read: a comment is damaged"));
+        assert!(text.ends_with("- the cost can't be read"), "{text}");
+        let own = summary(Some("Done."), &over(), unread);
+        assert!(own.ends_with("- the cost can't be read: a comment is damaged"));
     }
 }

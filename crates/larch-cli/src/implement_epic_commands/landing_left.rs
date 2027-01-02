@@ -2,11 +2,15 @@
 //! what the forge shows of a landing that ended with no result.
 
 use super::{
-    Run, bindings,
+    Run,
+    advancing::live_jobs,
+    binding::with_forge,
+    bindings,
     checkpoint::under_way,
+    deciding_alone::tell_of,
     landing::{
-        MERGE_SENT, PR_UNREAD, landed_lines, note_lifts, proven_landed, reviewed_gate,
-        unchanged_since_asked, unstarted,
+        HAD_MERGED, MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge,
+        merge_is_told, note_lifts, proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -18,20 +22,21 @@ use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
     attempt::AttemptVerb,
     elsewhere,
-    forge::{ChangeState, RunForge},
+    forge::{ChangeState, Failure, FailureKind, RunForge},
     handback::{
         recording::{digest, utc_nanos},
         unfinished::LandingEffects,
     },
     holder,
     identity::step_prs,
-    landing::{Outcome as Landing, SentMerge},
+    landing::{Outcome as Landing, SentAs, SentMerge, leave_queue},
     last_line,
     lift::{disk, lift_settings},
     read_dir_optional, read_evidence, read_optional,
     rounds::round_of_any,
-    table::{Step, StepState, WaitingKind, one_line},
+    table::{StateTable, Step, StepState, WaitingKind, one_line},
     timeline::{Holder, is_full_sha},
+    utc_now, waiting,
 };
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -401,12 +406,7 @@ pub(super) async fn reconciled(
         }
     }
     // Only another change that merged, read below, needs no landing to be told.
-    let sent = read_optional(&dir.join(MERGE_SENT))?.map(|text| {
-        let pr = SentMerge::parse(&text).map_or_else(|| "a PR".to_owned(), |sent| sent.pr);
-        format!(
-            "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
-        )
-    });
+    let sent = read_optional(&dir.join(MERGE_SENT))?.map(|text| SentMerge::parse(&text));
     if step.mr.is_empty() || step.mr.len() != step.head.len() {
         return Ok(Err("the step has no agreed PR: land again".to_owned()));
     }
@@ -454,12 +454,137 @@ pub(super) async fn reconciled(
             });
         }
     }
-    if let Some(why) = sent.or(unjudged) {
+    let sent = sent
+        .filter(|it| unjudged.is_some() || !it.as_ref().is_some_and(|it| is_there(it, &landed)));
+    if let Some(why) = sent.map(|sent| to_check(sent.as_ref())).or(unjudged) {
         return Ok(Err(why));
     }
     output.push_str(&Landing::AlreadyMerged.line(name));
     let unproven = unproven(forge, run, (step, &landed)).await?;
     Ok(unproven.map_or(Ok((output, None)), Err))
+}
+
+/// What became of a PR in the merge queue whose step is held.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Queued {
+    /// The queue wasn't seen to have it, and it is out.
+    Out,
+    TakenOut,
+    /// It merged before it was out. Whether it did that since the look began.
+    Merged(bool),
+}
+
+/// Take out of the merge queue what a landing that ended, or was cut off, left there of
+/// `step`, once something holds the step: no landing starts under a hold. What the forge
+/// doesn't do is told, and asked again at the next look.
+///
+/// # Errors
+/// Nobody can tell what was sent or whether a landing runs, and the run's own files that
+/// can't be written.
+pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(), String> {
+    // One that didn't start has none, and gets none here.
+    let dir = run.path("steps").join(&step.name);
+    let file = dir.join(MERGE_SENT);
+    let Some(text) = read_optional(&file)? else {
+        return Ok(());
+    };
+    let (Ok(Some(why)) | Err(why)) = may_not_merge(run, table, step) else {
+        return Ok(());
+    };
+    let sent = SentMerge::parse(&text)
+        .ok_or_else(|| format!("{}: not a sent merge, and {why}", file.display()))?;
+    if !sent.how.is_to_queue() {
+        return Ok(());
+    }
+    let (jobs, unread) = live_jobs(&dir);
+    if let Some(unread) = unread {
+        return Err(unread);
+    }
+    // A landing that is there does it itself.
+    let lands = |job: &String| AttemptVerb::of_job(job) == Some(AttemptVerb::Land);
+    if jobs.iter().any(lands) {
+        return Ok(());
+    }
+    let pr = &sent.pr;
+    let about = format!("{TOO_LATE}{pr}: ");
+    if merge_is_told(run, &about) {
+        // That is final.
+        return Ok(());
+    }
+    let left = with_forge(&run.epic(), async |forge, _| {
+        Ok(taken_out(forge, pr, true).await)
+    })?;
+    if matches!(left, Ok(Queued::Out)) && sent.how == SentAs::Queue {
+        // Nobody knows whether the forge took the request, or still does: what was told of
+        // it stays.
+        return Ok(());
+    }
+    let told = match &left {
+        Ok(Queued::Out | Queued::TakenOut) => None,
+        Ok(Queued::Merged(_)) => Some(format!("{why}, {HAD_MERGED}")),
+        Err(failure) => Some(format!("{why}, {MAY_BE_QUEUED}{failure}")),
+    };
+    // One line for each PR: the newest.
+    tell_of(run, &about, told.as_deref())?;
+    if matches!(left, Ok(Queued::TakenOut)) {
+        let note = format!("{pr} taken out of the merge queue: {why}");
+        let line = waiting::log_line(&utc_now(), "note", &one_line(&note));
+        run.log(&step.name, &line)?;
+    }
+    Ok(())
+}
+
+/// Take `pr` out of the merge queue, unless it is out of it, merged or closed. Where the
+/// queue is known to have it, no other read that fails keeps it there. Of a PR whose merge
+/// was `sent`, it is also asked whether it merged when the queue doesn't have it.
+///
+/// # Errors
+/// Why it may still be there, or may have merged.
+pub(super) async fn taken_out(
+    forge: &dyn RunForge,
+    pr: &str,
+    sent: bool,
+) -> Result<Queued, Failure> {
+    let state = async || forge.read_change(pr).await.map(|change| change.state);
+    let was_in = forge.queued(pr).await;
+    let left = match &was_in {
+        Ok(false) if !sent => return Ok(Queued::Out),
+        Ok(false) => Ok(()),
+        Ok(true) => leave_queue(forge, pr).await,
+        // Nothing is asked of another repository.
+        Err(failure) if failure.kind == FailureKind::Moved => return Err(failure.clone()),
+        // Without that, only an open one is asked to leave.
+        Err(failure) => match state().await {
+            // It can merge only from here on.
+            Ok(ChangeState::Open) => leave_queue(forge, pr).await,
+            Ok(ChangeState::Merged) => return Ok(Queued::Merged(false)),
+            Ok(_) => return Ok(Queued::Out),
+            Err(_) => return Err(failure.clone()),
+        },
+    };
+    let (was_open, was_in) = (was_in != Ok(false), was_in == Ok(true));
+    // The queue can have merged it first. It is out then too, and so is a closed one.
+    match (left, state().await) {
+        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged(was_open)),
+        (Err(failure), Ok(ChangeState::Open) | Err(_)) | (Ok(()), Err(failure)) => Err(failure),
+        _ if was_in => Ok(Queued::TakenOut),
+        _ => Ok(Queued::Out),
+    }
+}
+
+/// Whether what was `sent` merged at the head that it was sent for, by `landed`, the step at
+/// the heads that merged: then it is checked with that.
+fn is_there(sent: &SentMerge, landed: &Step) -> bool {
+    let mut merged = landed.mr.iter().zip(&landed.head);
+    merged.any(|(pr, head)| *pr == sent.pr && *head == sent.head)
+}
+
+/// Why a merge that was sent, or a receipt of one that can't be read, asks for a landing.
+fn to_check(sent: Option<&SentMerge>) -> String {
+    let pr = sent.map_or("a PR", |sent| &sent.pr);
+    format!(
+        "the merge it sent for {pr} is still to be checked: land again, which checks it and sends no second one"
+    )
 }
 
 /// Why the step can't be recorded as merged: its agreement at the heads of

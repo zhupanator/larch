@@ -5,11 +5,11 @@ use super::{
     checked::Checked,
     claims::{Inventory, Sorting},
     conversation::role,
-    decision::Route,
     evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
     subject::{FindingRef, ItemId, Party, Place},
+    verdict::Side,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -141,7 +141,7 @@ fn kept(inventory: &Inventory) -> Vec<&FindingRef> {
     let Sorting::Ended { groups, .. } = &inventory.sorting else {
         return Vec::new();
     };
-    let taken = (groups.iter()).filter(|group| group.outcome.route() == Route::Keep);
+    let taken = (groups.iter()).filter(|group| group.outcome.side == Side::Repair);
     let first = taken.filter_map(|group| {
         let claim =
             (inventory.claims.iter()).find(|claim| group.claims.first() == Some(&claim.id))?;

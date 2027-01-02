@@ -1192,11 +1192,9 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     }
     if protocol::names_reviewers(run.protocol()?) {
         // The epic's own review is shared by the sessions of the loop.
-        for root in [run.dir.clone(), super::epic_snapshot::folder(run)] {
-            let launched = conversed(&root.join(REVIEWS), &session);
-            rows.extend(launched.rows);
-            gaps.extend(launched.gaps);
-        }
+        let launched = reviewed(run, &session);
+        rows.extend(launched.rows);
+        gaps.extend(launched.gaps);
     }
     Ok(CliCosts {
         rows,
@@ -1205,11 +1203,41 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     })
 }
 
+/// The launches of `session` in the reviews of the steps of `run` and of the epic.
+fn reviewed(run: &Run, session: &str) -> CliCosts {
+    // A step's go with the run, so their gaps stand.
+    let mut all = conversed(&run.dir.join(REVIEWS), session, 1, cli::calls_gap);
+    let folder = super::epic_snapshot::folder(run);
+    all.add(in_reviews(&folder, session, || {
+        super::progress::review(run)
+    }));
+    match super::review_anew::launches_gone(run) {
+        Ok(false) => {}
+        Ok(true) => all.gaps.push(format!(
+            "{}: the records of the epic's review are gone",
+            cli::CALLS_GAP
+        )),
+        Err(why) => all.gaps.push(cli::review_gap(&why)),
+    }
+    all
+}
+
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
-/// one for each launch in a conversation of the reviews in `root`, and what
-/// can't be read.
-fn conversed(root: &Path, session: &str) -> CliCosts {
+/// one for each launch in a conversation of the reviews in `root`, of the epic's
+/// `review` by number, and what can't be read.
+fn conversed(root: &Path, session: &str, review: u32, gap: fn(&str) -> String) -> CliCosts {
     let mut faults = Vec::new();
+    // The epic shows a fault, so it names its place from `reviews/` on, and which of the
+    // epic's reviews it is in.
+    let place = |path: &Path| {
+        let above = root.parent().unwrap_or(root);
+        let path = path.strip_prefix(above).unwrap_or(path).display();
+        if review > 1 {
+            format!("review {review}, {path}")
+        } else {
+            path.to_string()
+        }
+    };
     let mut dirs = vec![root.to_owned()];
     // `<review>/<role>/<assignment>`, as `Keeper::conversation` has it.
     for _ in 0..3 {
@@ -1219,7 +1247,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    faults.push(format!("{}: {error}", dir.display()));
+                    faults.push(format!("{}: {error}", place(&dir)));
                     continue;
                 }
             };
@@ -1227,7 +1255,7 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
                 match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
                     Ok((kind, path)) if kind.is_dir() => below.push(path),
                     Ok(_) => {}
-                    Err(error) => faults.push(format!("{}: {error}", dir.display())),
+                    Err(error) => faults.push(format!("{}: {error}", place(&dir))),
                 }
             }
         }
@@ -1236,10 +1264,10 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
     dirs.sort();
     let mut rows = Vec::new();
     for path in dirs.iter().map(|dir| dir.join(CONVERSATION)) {
-        let name = path.display().to_string();
+        let name = place(&path);
         match fs::read_to_string(&path) {
             Ok(text) => match costs::conversation(&name, &text) {
-                Ok(conversation) => rows.extend(costs::rows(&conversation, session)),
+                Ok(conversation) => rows.extend(costs::rows(&conversation, session, review)),
                 Err(why) => faults.push(why),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1248,22 +1276,54 @@ fn conversed(root: &Path, session: &str) -> CliCosts {
     }
     CliCosts {
         rows,
-        gaps: faults.iter().map(|fault| cli::review_gap(fault)).collect(),
+        gaps: faults.iter().map(|fault| gap(fault)).collect(),
         under_way: Vec::new(),
     }
 }
 
-/// The launches that the session `key` made in the epic's review, as the place that
-/// outlasts the loop in `dir` has them (#10696).
-pub(super) fn launched_by(dir: &Path, key: &str) -> CliCosts {
-    let place = super::lasting::of_loop(dir);
-    let review = place.map(|place| super::epic_snapshot::in_loop(&place).join(REVIEWS));
-    review.map_or_default(|review| conversed(&review, key))
+/// The launches that the session `key` made in the epic's reviews: in the present one, whose
+/// records are in `folder`, and in those set aside (#10725). The epic is in `review`.
+fn in_reviews(folder: &Path, key: &str, review: impl FnOnce() -> Result<u32, String>) -> CliCosts {
+    let mut faults = Vec::new();
+    let present = super::review_anew::present(folder, review).unwrap_or_else(|why| {
+        faults.push(why);
+        None
+    });
+    let conversed =
+        |root: &Path, review| conversed(&root.join(REVIEWS), key, review, cli::review_gap);
+    let mut all = conversed(folder, present.unwrap_or(1));
+    match super::review_anew::asides(folder) {
+        Ok(lost) => {
+            for (number, at) in lost {
+                all.add(conversed(&at, number));
+            }
+        }
+        Err(why) => faults.push(why),
+    }
+    let named = faults.iter().map(|why| cli::review_gap(why));
+    all.gaps.extend(named);
+    all
+}
+
+/// The same, as the place that outlasts the loop in `dir` has them (#10696). `None`
+/// without such a place.
+pub(super) fn launched_by(dir: &Path, key: &str, review: u32) -> Option<CliCosts> {
+    let place = super::lasting::of_loop(dir)?;
+    let folder = super::epic_snapshot::in_loop(&place);
+    Some(in_reviews(&folder, key, || Ok(review)))
+}
+
+/// Why they may still come to more, if they may: [`unsettled`] in the review that goes on.
+/// Nobody settles one of a lost review any more.
+pub(super) fn awaited_of(dir: &Path, key: &str) -> Option<String> {
+    let place = super::lasting::of_loop(dir)?;
+    let present = super::epic_snapshot::in_loop(&place).join(REVIEWS);
+    unsettled(&conversed(&present, key, 1, cli::review_gap))
 }
 
 /// Why `launches` may still come to more: a conversation that can't be read, or a launch
 /// that no reply has settled. The review that goes on settles it, whoever launched it.
-pub(super) fn unsettled(launches: &CliCosts) -> Option<String> {
+fn unsettled(launches: &CliCosts) -> Option<String> {
     let open = launches.rows.iter().find(|row| costs::is_outstanding(row));
     let open = open.map(|row| format!("{} isn't settled", row.description));
     launches.gaps.first().cloned().or(open)

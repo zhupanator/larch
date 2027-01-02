@@ -10,11 +10,12 @@
 
 use super::{
     FoundArgs, Repairs, Run,
+    binding::with_forge,
     checkpoint::marked_by_run,
     epic_driver,
     epic_snapshot::{folder, kept},
     finding::file_found,
-    progress,
+    lasting, progress, read_file,
     recording::StateLock,
     recovering::earlier_dirs,
     relocating,
@@ -34,11 +35,12 @@ use larch_core::{
         protocol,
         relocation::rename_project,
         repair_children::{
-            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, keeps_back,
-            kept_alone, left, marked, marked_ever, marker as repair_marker, markers, noted,
-            outlived, private_file, repaired_by, unmerged, waited,
+            Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
+            keeps_back, kept_alone, left, marked, marker as repair_marker, markers, noted,
+            outlived, private_file, repaired_before, repaired_by, step_moved, unmarked, unmerged,
+            waited, withholds,
         },
-        table::{StateTable, Step, StepState, project_of},
+        table::{MovedRow, StateTable, Step, StepState, project_of},
     },
     review_engine::{
         asking::Request,
@@ -113,7 +115,7 @@ pub async fn answered(
 ) -> Result<(), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     if work.is_pending()? {
         return Err(
             "nobody knows yet whether an issue of the kept groups was made: ask what is next first"
@@ -138,7 +140,7 @@ pub(super) async fn file_groups(
 ) -> Result<(bool, Vec<String>), String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     // As they were first filed, by the names that the projects have now.
     let known = kept::<Grouping>(&work.dir.join(GROUPS), reviewed.place, &work.moves)?;
     let known = known.map(|it| renamed(&it, &work.moves)).transpose()?;
@@ -153,11 +155,16 @@ pub(super) async fn file_groups(
     Ok((filed, work.lines))
 }
 
-/// The text of an issue with the comments that the run's account made there.
+/// The text of an issue with the comments that the run's account made there. A line that
+/// says what the issue repairs is in it only where that account wrote it.
 async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
     let failed = |why: Failure| format!("{reference}: {why}");
     let mut issue = forge.read_issue(reference).await.map_err(failed)?;
     let account = forge.current_user().await.map_err(failed)?;
+    let by = issue.author.as_ref();
+    if by.is_none_or(|by| by.login != account.login) {
+        issue.body = unmarked(&issue.body);
+    }
     for comment in forge.comments(reference).await.map_err(failed)? {
         if comment.author == account.login {
             issue.body = format!("{}\n{}", issue.body, comment.body);
@@ -166,44 +173,28 @@ async fn whole(forge: &dyn RunForge, reference: &str) -> Result<Issue, String> {
     Ok(issue)
 }
 
-/// The findings of the children that the operator moved out of the epic.
+/// The findings of the children that the operator moved out of the epic, by larch's own
+/// record of each move.
 ///
 /// # Errors
-/// An issue that can't be read.
-pub(super) async fn moved_out(
-    forge: &dyn RunForge,
-    run: &Run,
-) -> Result<BTreeSet<Reference>, String> {
-    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
-    let epic = progress::epic_in_review(run)?;
-    for row in run.moved()? {
-        if let Some(project) = project_of(&row.issue) {
-            let text = whole(forge, &row.issue).await?.body;
-            all.extend(marked(&by_now(&text, &moves), &epic, project));
-        }
-    }
-    Ok(all)
+/// The record can't be read.
+pub(super) fn moved_out(run: &Run) -> Result<BTreeSet<Reference>, String> {
+    let moved = run.moved()?;
+    let each = moved.iter().flat_map(|row| repaired_by(&step_moved(row)));
+    Ok(each.collect())
 }
 
 /// The findings of lost reviews whose children the operator moved out of the epic, each
 /// with its review.
 ///
 /// # Errors
-/// An issue that can't be read.
-pub(super) async fn moved_out_before(
-    forge: &dyn RunForge,
-    run: &Run,
-) -> Result<BTreeSet<(u32, Reference)>, String> {
-    let (mut all, moves) = (BTreeSet::new(), relocating::moves(run)?);
-    let (epic, review) = (run.epic(), progress::review(run)?);
-    if review == 1 {
-        return Ok(all);
-    }
-    for row in run.moved()? {
-        if let Some(project) = project_of(&row.issue) {
-            let text = by_now(&whole(forge, &row.issue).await?.body, &moves);
-            let marked = marked_ever(&text, &epic, project).into_iter();
-            all.extend(marked.filter(|(of, _)| *of < review));
+/// The record can't be read.
+pub(super) fn moved_out_before(run: &Run) -> Result<BTreeSet<(u32, Reference)>, String> {
+    let (moved, mut all) = (run.moved()?, BTreeSet::new());
+    for review in 1..progress::review(run)? {
+        for row in &moved {
+            let before = repaired_before(&step_moved(row), review);
+            all.extend(before.into_iter().map(|it| (review, it)));
         }
     }
     Ok(all)
@@ -217,6 +208,7 @@ pub(super) async fn moved_out_before(
 pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
     // The directory of all steps, in each earlier run.
     let mut roots = earlier_dirs(run, ".")?;
+    roots.extend(lasting::steps(run));
     roots.push(run.dir.join("steps"));
     let mut all = BTreeSet::new();
     for root in roots {
@@ -237,6 +229,121 @@ pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
     Ok(all)
 }
 
+/// Keep the private file `name` with its `text` for the owner of `step`, and for those of
+/// later runs: where it is, by a path that outlasts the run if there is one, and whether
+/// this run's owner had none.
+///
+/// # Errors
+/// It can't be written.
+pub(super) fn keep_text(
+    run: &Run,
+    step: &str,
+    (name, text): &(String, String),
+) -> Result<(PathBuf, bool), String> {
+    let kept = lasting::kept(run, step)?;
+    let lasting = match kept.into_iter().find(|it| it.ends_with(name)) {
+        None => lasting::keep(run, step, (name, text))?,
+        there => there,
+    };
+    let own = run.step_dir(step)?.join(name);
+    let is_new = !own.exists();
+    if is_new {
+        write_atomic(&own, text)?;
+    }
+    Ok((lasting.unwrap_or(own), is_new))
+}
+
+/// Name the private texts of `review`, whose records are lost, for it: the next review
+/// uses the names of its findings again.
+///
+/// # Errors
+/// What can't be read or renamed.
+pub(super) fn of_lost_review(run: &Run, review: u32) -> Result<(), String> {
+    for root in lasting::steps(run)
+        .into_iter()
+        .chain([run.dir.join("steps")])
+    {
+        for step in names_in(&root)? {
+            let dir = root.join(step);
+            if !dir.is_dir() {
+                continue;
+            }
+            for name in names_in(&dir)? {
+                let what = (name.strip_prefix(PRIVATE_FILE)).and_then(|it| it.strip_suffix(".md"));
+                // One of an earlier lost review has its name already.
+                let Some(what) = what.filter(|it| is_entry(&format!("repairs {it}"))) else {
+                    continue;
+                };
+                let to = dir.join(private_file(&format!("review-{review}-{what}")));
+                fs::rename(dir.join(&name), &to)
+                    .map_err(|error| format!("{}: {error}", to.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give this run's owner of `step` the private texts that an earlier run kept for it. The
+/// findings that it repairs and whose text is gone for good: only the machine had it, by
+/// their issue.
+///
+/// # Errors
+/// What can't be read or written, so nobody knows.
+pub(super) async fn lost_texts(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+) -> Result<Vec<Reference>, String> {
+    let dir = run.step_dir(&step.name)?;
+    let table = run.table()?;
+    let others = beside(&table, step);
+    for one in others.iter().map(|it| &it.name).chain([&step.name]) {
+        let mut files = lasting::kept(run, one)?;
+        if *one != step.name {
+            let dir = run.step_dir(one)?;
+            files.extend(names_in(&dir)?.iter().map(|name| dir.join(name)));
+        }
+        for file in files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with(PRIVATE_FILE) && !dir.join(&*name).exists() {
+                write_atomic(&dir.join(&*name), &read_file(&file)?)?;
+            }
+        }
+    }
+    let here = names_in(&dir)?;
+    let mut lost = repaired_at(&table, step);
+    lost.retain(|one| {
+        let of_one = format!("-{}.md", one.name());
+        !(here.iter()).any(|it| it.starts_with(PRIVATE_FILE) && it.ends_with(&of_one))
+    });
+    let Some(issue) = step.issue.as_ref().filter(|_| !lost.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let text = whole(forge, issue).await?.body;
+    lost.retain(|it| withholds(&text, it));
+    Ok(lost)
+}
+
+/// Why no owner can repair what `step` is for: nobody has the text any more.
+///
+/// # Errors
+/// As [`lost_texts`].
+pub(super) fn nothing_told(run: &Run, step: &Step) -> Result<Option<String>, String> {
+    if repaired_at(&run.table()?, step).is_empty() {
+        return Ok(None);
+    }
+    let lost = with_forge(&run.epic(), async |forge, _| {
+        lost_texts(forge, run, step).await
+    })?;
+    let names: Vec<String> = lost.iter().map(Reference::name).collect();
+    Ok((!names.is_empty()).then(|| {
+        format!(
+            "{} stays open: its text was kept on the machine alone and is lost, so nobody can say what to repair",
+            names.join(", ")
+        )
+    }))
+}
+
 /// Whether `step`, or another step for the same issue, is one of [`private_steps`].
 ///
 /// # Errors
@@ -252,6 +359,17 @@ pub(super) fn has_private(run: &Run, step: &str) -> Result<bool, String> {
 /// can have a step of its own.
 fn beside<'t>(table: &'t StateTable, step: &Step) -> Vec<&'t Step> {
     (step.issue.as_deref()).map_or_default(|issue| table.sharing(issue))
+}
+
+/// The findings that the issue of `step` is for: only its first step may name them.
+fn repaired_at(table: &StateTable, step: &Step) -> Vec<Reference> {
+    let mut all = ever_repaired_by(step);
+    for one in beside(table, step).into_iter().flat_map(ever_repaired_by) {
+        if !all.contains(&one) {
+            all.push(one);
+        }
+    }
+    all
 }
 
 /// Whether `step` of `epic` in `table` repairs a finding that is kept private, by the
@@ -340,7 +458,7 @@ pub async fn asked_anew(
 ) -> Result<Option<PathBuf>, String> {
     let mut work = Work::open(forge, run, reviewed)?;
     let _held = held_in_turn(&work.dir)?;
-    work.moved = moved_out(forge, run).await?;
+    work.moved = moved_out(run)?;
     work.request().await
 }
 
@@ -491,7 +609,7 @@ impl<'a> Work<'a> {
     }
 
     async fn go_on(&mut self) -> Result<(Next, Vec<String>), String> {
-        self.moved = moved_out(self.forge, self.run).await?;
+        self.moved = moved_out(self.run)?;
         let file = self.dir.join(GROUPS);
         let grouping = kept::<Grouping>(&file, self.reviewed.place, &self.moves)?;
         let grouping = grouping.map(|it| renamed(&it, &self.moves)).transpose()?;
@@ -605,7 +723,6 @@ impl<'a> Work<'a> {
         for one in self.left(&table) {
             match one {
                 Left::Moved(reference) => (self.lines).push(format!("moved\t{reference}")),
-                Left::Open(reference) => (self.lines).push(format!("open\t{reference}")),
                 Left::Untold(reference) => (self.lines).push(format!("untold\t{reference}")),
                 Left::Group(..) | Left::Again(..) => {}
             }
@@ -724,11 +841,22 @@ impl<'a> Work<'a> {
 
     /// File each group that has no step yet. `false` when nobody knows whether an
     /// issue was made.
+    ///
+    /// # Errors
+    /// The first one that was met, once each group that doesn't wait for its own is filed.
     async fn file(&mut self, grouping: &Grouping) -> Result<bool, String> {
         let mut names = BTreeMap::new();
+        // What isn't filed yet holds those that wait for it, and no other.
+        let mut held: BTreeSet<u32> = BTreeSet::new();
+        let (mut broken, mut waits, mut regroups) = (None, false, false);
         let ordered = self.ordered(grouping).await?;
         for (at, one) in ordered.iter().enumerate() {
             let group = one.group;
+            let mut needed = one.blocked_by.iter().chain(&one.merge_after);
+            if needed.any(|it| matches!(it, On::Group(number) if held.contains(number))) {
+                held.insert(group.number);
+                continue;
+            }
             if group.findings.iter().any(|it| self.moved.contains(it)) {
                 continue;
             }
@@ -742,25 +870,55 @@ impl<'a> Work<'a> {
                 table.steps.iter().any(held)
             };
             // What was begun is finished first, and one that may have been made is found.
-            if !grouping.full && !has_step(group) && self.is_full()? && !self.is_pending()? {
+            let begun = self.begun(&table)?;
+            let is_begun = |it: &Group| {
+                let mut of_begun = begun.iter().flat_map(|one| &one.findings);
+                of_begun.any(|one| it.findings.contains(one))
+            };
+            let is_new = |it: &Group| !has_step(it) && !is_begun(it);
+            if !grouping.full && is_new(group) && self.is_full()? {
                 let rest = ordered[at..].iter().map(|it| it.group);
-                let left: Vec<&Group> = rest.filter(|it| !has_step(it)).collect();
+                let left: Vec<&Group> = rest.filter(|it| is_new(it)).collect();
                 let critical = |it: &Group| it.findings.iter().any(|one| self.is_critical(one));
-                if !combinable(&left, critical).is_empty() {
-                    // The driver puts the rest together, now that the epic is full.
-                    fs::remove_file(self.dir.join(GROUPS)).map_err(|error| error.to_string())?;
-                    return Ok(true);
+                let pairs = combinable(&left, critical);
+                if begun.is_empty() && !pairs.is_empty() {
+                    regroups = true;
+                    break;
+                }
+                // The groups stay as they are while an issue of theirs may still come.
+                if pairs
+                    .iter()
+                    .any(|(one, other)| [*one, *other].contains(&group.number))
+                {
+                    regroups = true;
+                    held.insert(group.number);
+                    continue;
                 }
             }
-            if self.stays_out(group).await? {
-                continue;
-            }
-            let Some(name) = self.file_one(one, &names).await? else {
-                return Ok(false);
+            let filed = match self.stays_out(group).await {
+                Ok(true) => continue,
+                Ok(false) => self.file_one(one, &names).await,
+                Err(why) => Err(why),
             };
-            names.insert(group.number, name);
+            match filed {
+                Ok(Some(name)) => {
+                    names.insert(group.number, name);
+                    continue;
+                }
+                Ok(None) => waits = true,
+                Err(why) => broken = broken.or(Some(why)),
+            }
+            held.insert(group.number);
         }
-        Ok(true)
+        if let Some(why) = broken {
+            return Err(why);
+        }
+        if regroups && !self.is_pending()? {
+            // The driver puts the rest together, now that the epic is full.
+            fs::remove_file(self.dir.join(GROUPS)).map_err(|error| error.to_string())?;
+            return Ok(true);
+        }
+        Ok(!waits && !regroups)
     }
 
     /// Whether the driver names for `group` an issue that a lost review made for the same
@@ -771,17 +929,25 @@ impl<'a> Work<'a> {
             return Ok(false);
         };
         let issue = format!("{}#{}", group.project, same.number);
-        if !self.run.moved()?.iter().any(|it| it.issue == issue) {
+        let of_repair = |it: &MovedRow| it.issue == issue && it.repairs.is_some();
+        if !self.run.moved()?.iter().any(of_repair) {
             return Ok(false);
         }
-        let text = self.now(&whole(self.forge, &issue).await?.body);
-        if marked_ever(&text, &self.run.epic(), &group.project).is_empty() {
-            return Ok(false);
+        let repaired = self.repaired(&self.epic, group, Waits::default())?;
+        let marker = self.as_written(&issue, &repaired.marker()).await?;
+        let there = marked_by_run(self.forge, &issue, &marker).await;
+        if !there.map_err(|why| why.to_string())? {
+            self.may_file()?;
+            let posted = self.forge.post_comment(&issue, &repaired.comment()?).await;
+            posted.map_err(|why| format!("{issue}: {why}"))?;
         }
-        let comment = (self.repaired(&self.epic, group, Waits::default())?).comment()?;
-        self.may_file()?;
-        let posted = self.forge.post_comment(&issue, &comment).await;
-        posted.map_err(|why| format!("{issue}: {why}"))?;
+        let _lock = StateLock::take(self.run, "repairs")?;
+        let mut moved = self.run.moved()?;
+        if let Some(row) = moved.iter_mut().find(|it| of_repair(it)) {
+            let note = row.repairs.take().unwrap_or_default();
+            row.repairs = Some(noted(&note, &group.findings));
+        }
+        self.run.save_moved(&moved)?;
         self.moved.extend(group.findings.iter().cloned());
         Ok(true)
     }
@@ -1019,8 +1185,8 @@ impl<'a> Work<'a> {
         let name = (table.sharing(&issue).first())
             .map(|it| it.name.clone())
             .ok_or_else(|| format!("{issue} has no step"))?;
-        for (file, _) in repaired.kept_back() {
-            let file = self.run.step_dir(&name)?.join(file);
+        for file in repaired.kept_back() {
+            let (file, _) = keep_text(self.run, &name, &file)?;
             (self.lines).push(format!("private\t{name}\t{}", file.display()));
         }
         Ok(name)
@@ -1028,10 +1194,9 @@ impl<'a> Work<'a> {
 
     /// Write the private `files` for the owner of `step`, those that aren't there.
     fn keep_back(&mut self, step: &str, files: &[(String, String)]) -> Result<(), String> {
-        for (name, text) in files {
-            let file = self.run.step_dir(step)?.join(name);
-            if !file.exists() {
-                write_atomic(&file, text)?;
+        for one in files {
+            let (file, is_new) = keep_text(self.run, step, one)?;
+            if is_new {
                 (self.lines).push(format!("private\t{step}\t{}", file.display()));
             }
         }
@@ -1069,7 +1234,9 @@ impl<'a> Work<'a> {
             }
         }
         let marker = repaired.marker();
-        let there = self.now(&read.body).lines().any(|line| line == marker);
+        // With what larch wrote in a comment, where the issue is another account's.
+        let known = whole(self.forge, &issue).await?.body;
+        let there = self.now(&known).lines().any(|line| line == marker);
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))
@@ -1112,13 +1279,28 @@ impl<'a> Work<'a> {
             waits: waits(&taken, &table),
             ..repaired.clone()
         };
-        let Some(text) = repaired.added_to(&read.body, all.len())? else {
-            return Ok(false);
+        let account = self.forge.current_user().await;
+        let account = account.map_err(|why| format!("{issue}: {why}"))?.login;
+        // `whole` takes larch's lines for its own only in what the run's account wrote.
+        let is_own = (read.author.as_ref()).is_some_and(|by| by.login == account);
+        let text = if there {
+            None
+        } else if is_own {
+            let Some(text) = repaired.added_to(&read.body, all.len())? else {
+                return Ok(false);
+            };
+            Some(text)
+        } else {
+            Some(repaired.added_comment(all.len())?)
         };
         room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
-        if !there {
+        if let Some(text) = text {
             self.may_file()?;
-            let written = self.forge.write_issue_body(&issue, &read.body, &text).await;
+            let written = if is_own {
+                self.forge.write_issue_body(&issue, &read.body, &text).await
+            } else {
+                self.forge.post_comment(&issue, &text).await.map(drop)
+            };
             written.map_err(|why| format!("{issue}: {why}"))?;
         }
         self.keep_back(step, &repaired.kept_back())?;
@@ -1148,18 +1330,7 @@ impl<'a> Work<'a> {
             {
                 continue;
             }
-            // A finished step's issue is told too: it shows each finding that its step
-            // notes, or else nobody could tell that none of them is private.
-            let table = self.run.table()?;
-            if let Some(issue) = table.get(&step).and_then(|it| it.issue.as_deref()) {
-                let marker = self.as_written(issue, &repaired.marker()).await?;
-                let there = marked_by_run(self.forge, issue, &marker).await;
-                if !there.map_err(|why| why.to_string())? {
-                    self.may_file()?;
-                    let posted = self.forge.post_comment(issue, &repaired.comment()?).await;
-                    posted.map_err(|why| format!("{issue}: {why}"))?;
-                }
-            }
+            // The room is there before the forge is told, as in `join`.
             let _lock = StateLock::take(self.run, "repairs")?;
             let mut table = self.run.table()?;
             let changed = table.get_mut(&step)?;
@@ -1169,6 +1340,17 @@ impl<'a> Work<'a> {
             }
             changed.note = noted(&changed.note, &group.findings);
             room::check(self.forge, self.run, &table, &BTreeMap::new()).await?;
+            // A finished step's issue is told too: it shows each finding that its step
+            // notes, or else nobody could tell that none of them is private.
+            if let Some(issue) = table.get(&step).and_then(|it| it.issue.as_deref()) {
+                let marker = self.as_written(issue, &repaired.marker()).await?;
+                let there = marked_by_run(self.forge, issue, &marker).await;
+                if !there.map_err(|why| why.to_string())? {
+                    self.may_file()?;
+                    let posted = self.forge.post_comment(issue, &repaired.comment()?).await;
+                    posted.map_err(|why| format!("{issue}: {why}"))?;
+                }
+            }
             self.keep_back(&step, &repaired.kept_back())?;
             self.run.save_table(&table)?;
             self.lines
@@ -1200,7 +1382,7 @@ impl<'a> Work<'a> {
             let (Some(first), Some(issue)) = (first, &step.issue) else {
                 continue;
             };
-            let text = self.issue(issue).await?.body;
+            let text = whole(self.forge, issue).await?.body;
             for names in markers(&self.now(&text), &epic, &first.project) {
                 if names.iter().any(|it| unheld.contains(it)) && names.iter().all(known) {
                     added.push((step.name.clone(), issue.clone(), Waits::read(&text), names));

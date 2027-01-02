@@ -369,19 +369,6 @@ mod red_round_tests {
         assert_eq!(all_before(&new), [Some(Before::FirstResult(1))]);
     }
 
-    /// A wait prints a job's id as one word.
-    #[test]
-    fn a_failed_job_is_known_as_a_wait_prints_it() {
-        let own = [fault(FaultKind::Test, "", "t", "boom")];
-        let id = "status-integration tests";
-        let red = round((1, HEAD), &[check(id, FAILED)], &logs(&[(id, &own)]), &[]);
-        let has = |id: &str, url: &str| red.has(&[(id.to_owned(), url.to_owned())]);
-        let url = "https://ci/status-integration tests";
-        assert!(has(id, url) && has("status-integration_tests", url));
-        assert!(!has("status-integration_tests", "https://ci/other"));
-        assert!(!has("status-build", url));
-    }
-
     #[test]
     fn a_wait_that_reached_its_limit_closes_the_round_at_once() {
         let checks = [check("1", FAILED), check("2", CheckState::Running)];
@@ -624,6 +611,142 @@ mod red_round_tests {
     }
 
     #[test]
+    fn a_step_that_never_ran_has_a_first_result_for_a_test_of_a_known_name() {
+        use StepEnd::{Failed, NotRun, Passed};
+        let checks = [check("1", FAILED)];
+        let read = |step: &str, list: &[(&str, StepEnd)]| {
+            let own = [fault(FaultKind::Test, step, "login", "boom")];
+            let mut logs = logs(&[("1", &own)]);
+            logs.get_mut("1").expect("job").steps = steps(list);
+            logs
+        };
+        let old = read("linux", &[("linux", Failed), ("windows", NotRun)]);
+        let old = round((1, HEAD), &checks, &old, &[]);
+        for (step, list, before) in [
+            (
+                "windows",
+                [("linux", Passed), ("windows", Failed)],
+                Before::FirstResult(1),
+            ),
+            (
+                "linux",
+                [("linux", Failed), ("windows", NotRun)],
+                Before::RepairFailed(1),
+            ),
+            (
+                "linux",
+                [("linux", Failed), ("windows", Failed)],
+                Before::RepairFailed(1),
+            ),
+        ] {
+            let mut old = old.clone();
+            old.repair_at(NEXT);
+            let now = round((2, NEXT), &checks, &read(step, &list), &[old]);
+            assert_eq!(all_before(&now), [Some(before)], "{step} {list:?}");
+        }
+    }
+
+    /// One of two steps whose logs larch can't read is repaired, and the other is left.
+    #[test]
+    fn a_part_that_is_not_read_is_left_by_its_number_too() {
+        let part = |step: &str| ci_faults::UnreadStep {
+            step: step.to_owned(),
+            why: format!("larch doesn't know the form of {step}"),
+            end: Vec::new(),
+            whole: String::new(),
+            cut: false,
+        };
+        let checks = [check("1", FAILED), check("2", FAILED)];
+        let mut logs = logs(&[("1", &[]), ("2", &[])]);
+        for (job, parts) in [("1", &["cook", "bake"][..]), ("2", &["boil"])] {
+            let Log::Read(found) = &mut logs.get_mut(job).expect("job").log else {
+                panic!("a log");
+            };
+            found.unread = parts.iter().map(|step| part(step)).collect();
+        }
+        let mut red = round((1, HEAD), &checks, &logs, &[]);
+        for text in [red.full(), red.short("red-1.md")] {
+            assert_eq!(text.matches("- f1 https://ci/1").count(), 2, "{text}");
+        }
+        for strange in ["r1-g2 f2: later", "r1-g3 f1: later"] {
+            let refused = answer(&mut red.clone(), "job-1", &fixed(Some(strange)));
+            assert!(refused.is_err(), "{strange}");
+        }
+        let left = fixed(Some("r1-g2 f1: it needs #12"));
+        answer(&mut red, "job-1", &left).expect("answered");
+        let kept = &red.repair.as_ref().expect("a repair").left;
+        let only = BTreeMap::from([("r1-g2".to_owned(), BTreeSet::from([1]))]);
+        assert_eq!(*kept, only);
+        let next = round((2, NEXT), &checks, &logs, &[red]);
+        let left: Vec<Option<u32>> = next.jobs[0].unread.iter().map(|it| it.left).collect();
+        assert_eq!(left, [None, Some(1)]);
+        for text in [next.full(), next.short("red-2.md")] {
+            let said = text.matches("- f1 https://ci/1 (left in round 1)").count();
+            assert_eq!(said, 1, "{text}");
+        }
+    }
+
+    /// Nobody can tell which of two parts without a name was left.
+    #[test]
+    fn a_part_without_a_name_of_its_own_is_not_told_as_left() {
+        let part = ci_faults::UnreadStep {
+            step: String::new(),
+            why: "an unknown form".to_owned(),
+            end: Vec::new(),
+            whole: String::new(),
+            cut: false,
+        };
+        let checks = [check("1", FAILED)];
+        let read = |parts: usize| {
+            let mut logs = logs(&[("1", &[])]);
+            let Log::Read(found) = &mut logs.get_mut("1").expect("job").log else {
+                panic!("a log");
+            };
+            found.unread = vec![part.clone(); parts];
+            logs
+        };
+        let left = |old: usize, new: usize| {
+            let mut first = round((1, HEAD), &checks, &read(old), &[]);
+            let answered = fixed(Some("r1-g1 f1: it needs #12"));
+            answer(&mut first, "job-1", &answered).expect("answered");
+            let next = round((2, NEXT), &checks, &read(new), &[first]);
+            let all = next.jobs[0].unread.iter().map(|it| it.left);
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(left(1, 1), [Some(1)]);
+        assert_eq!(left(2, 2), [None, None]);
+        assert_eq!(left(2, 1), [None]);
+        assert_eq!(left(1, 2), [None, None]);
+    }
+
+    /// What looks like a secret in two names makes them one in no comparison.
+    #[test]
+    fn two_failed_jobs_stay_two_where_their_names_are_redacted() {
+        let named = |name: &str| Check {
+            job: format!("status-task-integration-tests-{name}"),
+            ..check("1", FAILED)
+        };
+        let both = [named("linux"), named("windows")];
+        let red = round((1, HEAD), &both[..1], &BTreeMap::new(), &[]);
+        assert!(red.is_of_run(&both[..1]) && !red.is_of_run(&both));
+        let kept = format!("{:?}", red.failed);
+        assert!(!kept.contains("integration-tests"), "{kept}");
+    }
+
+    /// Another run at the same head shows nothing of a repair.
+    #[test]
+    fn a_rerun_at_the_same_head_is_no_failed_repair() {
+        let checks = [check("1", FAILED)];
+        let logs = logs(&[("1", &[fault(FaultKind::Test, "", "t", "same")])]);
+        let mut first = round((1, HEAD), &checks, &logs, &[]);
+        first.repair_at(NEXT);
+        let rerun = round((2, HEAD), &checks, &logs, &[first.clone()]);
+        assert_eq!(all_before(&rerun), [None]);
+        let next = round((3, NEXT), &checks, &logs, &[first, rerun]);
+        assert_eq!(all_before(&next), [Some(Before::Left(2))]);
+    }
+
+    #[test]
     fn records_are_read_whole_or_refused() {
         let checks = [check("1", FAILED)];
         let red = round((1, HEAD), &checks, &BTreeMap::new(), &[]);
@@ -635,6 +758,50 @@ mod red_round_tests {
             let why = RedRound::parse("red-1.json", bad).expect_err("refused");
             assert!(why.starts_with("red-1.json "), "{why}");
         }
+    }
+
+    /// B228: wherever the reason of a stopped job is cut, a file name that stays whole is
+    /// one that the caller can open.
+    #[test]
+    fn a_stopped_jobs_file_is_named_by_its_whole_path_or_not_at_all() {
+        let found = Found {
+            log: Log::Read(JobFaults {
+                faults: Vec::new(),
+                unread: vec![ci_faults::UnreadStep {
+                    step: String::new(),
+                    why: "odd".to_owned(),
+                    end: Vec::new(),
+                    whole: "odd\n".to_owned(),
+                    cut: false,
+                }],
+            }),
+            whole: vec![Whole::File {
+                name: "red-1-2-1.log".to_owned(),
+                kept: KeptOutput {
+                    lines: 1,
+                    left_out: 0,
+                    cut: false,
+                },
+            }],
+            steps: Vec::new(),
+        };
+        let logs = [("2".to_owned(), found)].into();
+        let named: BTreeSet<bool> = (1..SHOWN_CHARS)
+            .map(|long| {
+                let lost = Check {
+                    infra: Some("x".repeat(long)),
+                    ..check("2", FAILED)
+                };
+                let red = round((1, HEAD), &[check("1", FAILED), lost], &logs, &[]);
+                let short = red.short("/run/red-1.md");
+                let names = short.matches("red-1-2-1.log").count();
+                let paths = short.matches(" /run/red-1-2-1.log").count();
+                assert_eq!(names, paths, "{short}");
+                assert!(!red.full().contains("/run/"));
+                names > 0
+            })
+            .collect();
+        assert_eq!(named.len(), 2, "one is cut, and one is not");
     }
 
     #[test]

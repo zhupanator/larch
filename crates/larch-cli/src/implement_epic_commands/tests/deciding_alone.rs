@@ -327,11 +327,38 @@ pub(super) mod deciding_alone_tests {
             // What may still act is told anew where that has changed.
             at(80);
             assert_eq!(at(85)[0], "action wait -");
+            // Its clones can't be listed yet, so they can't be taken from it.
+            let clones = host.step_dir("a").join("clones");
+            fs::write(&clones, "no folder").expect("clones");
+            assert_ne!(at(100)[0], "action end host");
+            fs::remove_file(&clones).expect("clones");
             let lines = at(100);
             assert_eq!(lines[0], "action end host", "{lines:?}");
             assert_eq!(questions(&host), 0);
             let settled = fs::read_to_string(host.looped.dir().join("recovered.tsv"));
             assert!(settled.expect("its end").contains("agent-id-a"));
+        }
+    }
+
+    /// So does one that the host never showed, though it said it had started it.
+    #[test]
+    fn an_owner_that_the_host_does_not_show_ends_with_its_session() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            assert_eq!(host.next(), "start a.1");
+            assert_eq!(
+                host.after(&["--started", "a.1", "--agent", "id-a"]),
+                "wait -"
+            );
+            let at = |minutes: i64| {
+                let pace = Pace::fake(Host::now() + minutes * 60);
+                host.call_at(&pace, &[]).expect("session").lines
+            };
+            assert_eq!(at(31)[0], "action stop a.1");
+            assert_eq!(at(60)[0], "action judge a");
+            at(80);
+            let lines = at(100);
+            assert_eq!(lines[0], "action end host", "{lines:?}");
         }
     }
 
@@ -682,6 +709,24 @@ pub(super) mod deciding_alone_tests {
         }
     }
 
+    /// A local path in a question of larch's own keeps nobody from deciding it, and stays out
+    /// of what the epic shows.
+    #[test]
+    fn a_question_with_a_path_is_decided() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            let why = "Cannot read /Users/somebody/private/x.json: go on?";
+            let question = asks(&host, "a", why);
+            let said = ["--decision", "go on without it", "--why", "it is derived"];
+            settled(&host, &question, &said).expect("decided");
+            let note = host.run.table().expect("table").steps[0].note.clone();
+            assert!(note.contains("go on without it"), "{note}");
+            assert!(!note.contains("somebody"), "{note}");
+            let before = deciding_alone::earlier(&host.run, &["a".to_owned()], why);
+            assert_eq!(before.expect("read").len(), 1);
+        }
+    }
+
     /// A question of a broken session about an agent of no step held the epic for good,
     /// once the epic's review had added a child. Nothing is asked, and after an hour of
     /// silence the agent counts as ended.
@@ -693,7 +738,14 @@ pub(super) mod deciding_alone_tests {
         let clone = host.step_dir("a").join("clones/app");
         let step = host.step_dir("a");
         fs::create_dir_all(clone.join(".git")).expect("clone");
-        fs::write(clone.join(".git/config"), "[core]\n").expect("config");
+        let remote = "[remote \"origin\"]\n\tpushurl = /its/own/place\n";
+        fs::write(clone.join(".git/config"), remote).expect("config");
+        // A run that can't be read may have a clone of the step too.
+        let slug = host.run.epic().replace(['/', '#', '&'], "-");
+        let runs = host.run.dir.parent().expect("the runs").to_path_buf();
+        let unread = runs.join(format!("{slug}-earlier/epic"));
+        // Nobody's run of the epic says nothing of it.
+        fs::create_dir_all(runs.join("another/epic")).expect("another");
         let registry = host.looped.scratch().join("registry");
         let _job = leave(&step, &registry, "ci-1");
         host.started("b.1", "id-b", "b own");
@@ -702,29 +754,39 @@ pub(super) mod deciding_alone_tests {
         host.agent("id-r", &format!("red-main {app}"), Says::Quiet);
         host.broken_off_quietly(2);
         host.read_on();
-        assert_eq!(host.next(), "wait -");
+        // The agent of the repair holds no step.
+        assert_eq!(host.next(), "wake b.2");
+        host.agent("id-b", "b own", Says::Working);
+        let waits = host.after(&["--started", "b.2", "--agent", "id-b"]);
+        assert_eq!(waits, "wait -");
         assert_eq!(questions(&host), 0);
         assert!(clone.is_dir());
         // An hour later.
+        fs::create_dir_all(&unread).expect("an unread run");
         assert!(an_hour_later(&host).contains("\tagent-id-r\t"));
+        let done = verb(&["recover", "--run", &host.dir()]).expect("recovered");
+        assert!(done.lines.iter().any(|it| it.starts_with("stopped a ci-1")));
+        let kept = "kept the clones of a agent-id-a: ";
+        let is_told = |line: &String| line.starts_with(kept) && line.contains("-earlier ");
+        assert!(done.lines.iter().any(is_told), "{:?}", done.lines);
+        assert!(clone.join(".git/config").is_file());
+        assert!(!host.next().starts_with("start a."));
+        fs::remove_dir_all(unread.parent().expect("the run")).expect("gone");
         let done = verb(&["recover", "--run", &host.dir()])
             .expect("recovered")
             .lines;
-        let mut next = host.next();
-        if next == "wake b.2" {
-            host.agent("id-b", "b own", Says::Working);
-            next = host.after(&["--started", "b.2", "--agent", "id-b"]);
-        }
+        let next = host.next();
         assert!(next.starts_with("start a."), "{next}");
         // Its job was stopped before.
         let at = |part: &str| done.iter().position(|line| line.starts_with(part));
-        let (stopped, ended) = (at("stopped a ci-1"), at("ended agent-id-a: "));
-        assert!(stopped.is_some() && stopped < ended, "{done:?}");
+        assert!(at("ended agent-id-a: ").is_some(), "{done:?}");
         // Its successor has a clone of its own, and the old one can push nothing.
         assert!(!clone.exists());
-        let left = step.join("clones-left/app-1/.git/config");
-        let config = fs::read_to_string(left).expect("the clone left");
-        assert!(config.contains("pushurl = /dev/null/"), "{config}");
+        let left = step.join("clones-left/app-1");
+        let git = fs::read_to_string(left.join(".git")).expect("the clone left");
+        assert!(git.starts_with("gitdir: /dev/null/"), "{git}");
+        let config = fs::read_to_string(left.join("git-left/config"));
+        assert_eq!(config.expect("its own"), remote);
         assert_eq!(questions(&host), 0);
     }
 

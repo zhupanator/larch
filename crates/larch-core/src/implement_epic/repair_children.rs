@@ -7,19 +7,18 @@
 
 use super::{
     already_done,
-    fell_short::FellShort,
     forge::Issue,
     going_on::Verified,
-    grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
+    grand_review::{Finding, Findings, Reference, named, repaired_in},
     landed::merged_prs,
     lift::{note_parts, note_without, with_note},
     phases::mark_of,
     resolution::{Event, Outcome, Resolution, State},
     sorting::record::{fit_in, is_private},
-    table::{StateTable, Step, StepState, project_of},
+    table::{MovedRow, StateTable, Step, StepKind, StepState, epic_for, project_of},
 };
 use crate::{
-    redact_issue_text_outbound,
+    redact_issue_text_outbound, redact_sensitive_paths,
     review_engine::{
         asking::{cited, severity, shown},
         grouping::{Child, Group, Lines},
@@ -27,9 +26,11 @@ use crate::{
         subject::{Digest, ItemId, Place, Unit},
     },
 };
+use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    sync::LazyLock,
 };
 
 const ENTRY: &str = "repairs ";
@@ -97,6 +98,23 @@ pub fn retired(note: &str, review: u32) -> String {
         let names = &it[ENTRY.len()..];
         with_note(&note, &format!("{RETIRED}{review} {names}"))
     })
+}
+
+/// The entries of `note` that name what its step repairs, and nothing else of it. `None`
+/// where there are none.
+#[must_use]
+pub fn entries(note: &str) -> Option<String> {
+    let all: Vec<&str> = note_parts(note).filter(|it| is_entry(it)).collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// The step that the child of `row` had when it was moved out of the epic, as far as it
+/// says what it repaired.
+#[must_use]
+pub fn step_moved(row: &MovedRow) -> Step {
+    let mut step = Step::new("-", StepKind::Issue, Some(&row.issue));
+    step.note = row.repairs.clone().unwrap_or_default();
+    step
 }
 
 /// How the name of a file begins that keeps something of a private finding on this
@@ -207,6 +225,13 @@ pub fn marked_ever(body: &str, epic: &str, project: &str) -> Vec<(u32, Reference
     all.flatten().collect()
 }
 
+/// `body` without its marker lines.
+#[must_use]
+pub fn unmarked(body: &str) -> String {
+    let is_own = |line: &&str| !line.starts_with(MARK) && !line.starts_with(WAITS);
+    body.lines().filter(is_own).collect::<Vec<_>>().join("\n")
+}
+
 /// The findings of each marker line of `body` by itself.
 #[must_use]
 pub fn markers(body: &str, epic: &str, project: &str) -> Vec<Vec<Reference>> {
@@ -314,8 +339,6 @@ pub enum Left<'a> {
     /// The same defect was found before, and this step of the same cycle repairs it: the
     /// code that was read lacks that repair.
     Again(Reference, &'a Finding, String),
-    /// No repair is possible: it stays open.
-    Open(Reference),
     /// Its text is private and on another machine.
     Untold(Reference),
     /// The operator moved the child that repairs it out of the epic.
@@ -382,16 +405,12 @@ pub fn left<'a>(
         for finding in &record.findings {
             let reference = record.reference(finding.number);
             let first = finding.first.as_ref().unwrap_or(&finding.defect);
-            let open = (finding.told.as_ref())
-                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
             if held.contains_key(&reference) {
                 continue;
             }
             found.push(
                 if moved.contains(&reference) || gone.contains(&(record.project.as_str(), first)) {
                     Left::Moved(reference)
-                } else if open {
-                    Left::Open(reference)
                 } else if let Some(step) = before.get(&(&record.project, first)) {
                     Left::Again(reference, finding, (*step).to_owned())
                 } else if finding.told.is_none() {
@@ -560,11 +579,12 @@ impl Repaired<'_> {
         let title = if private {
             format!("Repair {}", names(&self.group.findings))
         } else {
-            self.group.title.chars().take(TITLE).collect()
+            // Whole first: a part of a secret isn't known as one.
+            redacted(&self.group.title)?.chars().take(TITLE).collect()
         };
         let mut text = format!(
-            "This is a child of epic {}. It repairs what the epic's final review found.\n\n{COUNT}{}\n",
-            self.epic,
+            "This is a child of {}. It repairs what the epic's final review found.\n\n{COUNT}{}\n",
+            epic_for(self.epic, &self.group.project),
             self.findings.len()
         );
         if !private {
@@ -623,10 +643,19 @@ impl Repaired<'_> {
     /// A text whose secrets can't be taken out.
     pub fn comment(&self) -> Result<String, String> {
         redacted(&format!(
-            "This issue repairs what the final review of epic {} found.\n\n## Findings\n\n{}",
-            self.epic,
+            "This issue repairs what the final review of {} found.\n\n## Findings\n\n{}",
+            epic_for(self.epic, &self.group.project),
             self.told(ROOM)?
         ))
+    }
+
+    /// As [`Self::comment`], on the issue of an unstarted child, which then has `count`
+    /// findings.
+    ///
+    /// # Errors
+    /// A text whose secrets can't be taken out.
+    pub fn added_comment(&self, count: usize) -> Result<String, String> {
+        Ok(format!("{COUNT}{count}\n\n{}", self.comment()?))
     }
 
     /// The findings in at most `room` bytes, where they lie, what shows their
@@ -674,8 +703,22 @@ impl Repaired<'_> {
     }
 }
 
+/// A path of this machine to a folder of a loop or a run, whatever lies above it.
+static RUN_PATHS: LazyLock<Regex> = LazyLock::new(|| {
+    let (start, part) = (r"(^|[^A-Za-z0-9_./-])", r#"[^/\s"\\]+/"#);
+    let of_temp = r"(?:private/)?(?:tmp|var/folders/[^/\s]+/[^/\s]+/T)/";
+    let name = r"[A-Za-z0-9_.-]";
+    let of_run = format!(r"(?:loop-{name}+|{name}*\d{{8}}T\d{{6}}Z{name}*)");
+    Regex::new(&format!(
+        r"(?m){start}/(?:{of_temp}(?:{part})*?implement-epic/{name}+|(?:{part})*?implement-epic/{of_run})"
+    ))
+    .expect("static path regex must compile")
+});
+
+/// `text` for an issue: without secrets and the paths of this machine.
 fn redacted(text: &str) -> Result<String, String> {
-    redact_issue_text_outbound(text).map_err(|error| error.to_string())
+    let text = RUN_PATHS.replace_all(text, "$1<TMPDIR>");
+    redact_issue_text_outbound(&redact_sensitive_paths(&text)).map_err(|error| error.to_string())
 }
 
 /// Whether the issue with the text `body` keeps back what it is about. One that doesn't
@@ -688,6 +731,19 @@ pub fn keeps_back(body: &str, epic: &str, project: &str, findings: &[Reference])
         .collect();
     (body.lines()).any(|line| [PLACES_KEPT, TEXT_KEPT].contains(&line.trim_end()))
         || !findings.iter().all(|it| shown.contains(it))
+}
+
+/// Whether the issue with the text `body` withholds what `finding` says.
+#[must_use]
+pub fn withholds(body: &str, finding: &Reference) -> bool {
+    let heading = format!("### {}, ", finding.name());
+    let mut lines = body.lines().filter(|line| !line.trim().is_empty());
+    while let Some(line) = lines.next() {
+        if line.starts_with(&heading) {
+            return lines.next().is_some_and(|it| it.trim_end() == TEXT_KEPT);
+        }
+    }
+    false
 }
 
 /// One finding, without its text when it is `withheld`.
@@ -709,10 +765,17 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
             "\nAn earlier repair didn't hold, {one}. The defect was found again after it. Find out why before you repair it anew.\n"
         );
     }
-    for FellShort { cycle, why } in &told.fell_short {
+    for one in &told.fell_short {
+        // What is private is in a file of this machine alone.
+        let why = if finding.private {
+            &one.why
+        } else {
+            one.told()
+        };
         let _ = write!(
             text,
-            "\nWhy it isn't met yet, by the check of the repairs of cycle {cycle}. What had landed before that check isn't enough:\n\n{}",
+            "\nWhy it isn't met yet, by the {}. What had landed before that check isn't enough:\n\n{}",
+            one.check(),
             cited(why)
         );
     }
@@ -722,12 +785,11 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
     for one in &due.evidence {
         let _ = write!(text, "\nEvidence:\n\n{}", cited(&shown(one)));
     }
-    let settled = if told.repair.needs_check() {
-        "The repair, chosen by the driver, so that its result is checked once more:"
-    } else {
-        "The repair that was agreed:"
-    };
-    let _ = write!(text, "\n{settled}\n\n{}", cited(told.repair.text()));
+    let _ = write!(
+        text,
+        "\nA way to repair it. Another one that meets the condition will do:\n\n{}",
+        cited(&told.repair)
+    );
     text
 }
 

@@ -37,10 +37,10 @@ use larch_core::{
             Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
             Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
             Gate, Issue, IssueClosure, IssueText, JobStep, LastEditor, LiftReport, LiftRequest,
-            MergeResult, Mergeability, Moved, OpenChanges, Parent, Pipeline, RebaseResult,
-            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, StepEnd, UpdateResult, base64_content,
-            cached_account, is_github_login,
+            MergeResult, Mergeability, Moved, OpenChanges, Parent, Pipeline, QueueRed,
+            RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, StepEnd, UpdateResult,
+            base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -3827,6 +3827,7 @@ impl GitHubRunForge<'_> {
             squash,
             public_files: value.get("private").and_then(Value::as_bool) == Some(false),
             public_items: value.get("private").and_then(Value::as_bool) == Some(false),
+            open_issues: true,
         })
     }
 
@@ -4035,6 +4036,42 @@ impl GitHubRunForge<'_> {
                 "the PR's answer says nothing of a queue entry",
             )),
         }
+    }
+
+    /// The commit that the queue checked is no head of the PR: its checks are read there.
+    async fn queue_red(&self, change: &str) -> Result<Option<QueueRed>, Failure> {
+        let (repository, number) = parts(change)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason beforeCommit{oid url}}}}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let data = self.graphql(query, variables).await?;
+        let last = data.pointer("/repository/pullRequest/timelineItems/nodes/0");
+        let Some(last) = last.filter(|last| text(last, "reason") == "failed_checks") else {
+            return Ok(None);
+        };
+        let of = |key: &str| last.pointer(&format!("/beforeCommit/{key}"));
+        let word = |key: &str| {
+            of(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (sha, mut url) = (word("oid"), word("url"));
+        let mut checks = Vec::new();
+        if !sha.is_empty() {
+            // That they failed is known also to a login that may not list them.
+            checks = match self.observed(&repository, &sha, None).await {
+                Ok(read) => read.checks,
+                Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => {
+                    Vec::new()
+                }
+                Err(error) => return Err(error),
+            };
+            checks.retain(Check::failed);
+        }
+        if let Some(failed) = checks.iter().find(|check| !check.url.is_empty()) {
+            url.clone_from(&failed.url);
+        }
+        Ok(Some(QueueRed { url, checks }))
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

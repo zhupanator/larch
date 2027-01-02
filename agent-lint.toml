@@ -949,12 +949,12 @@ roots = [
   "skills/implement-epic/references/v3/session.md",
 ]
 conditional-sources = ["skills/implement-epic/references/v3/debugged.md"]
-root-max-lines = 204
-root-max-tokens = 5060
-root-max-content-tokens = 5044
-closure-max-lines = 204
-closure-max-tokens = 5060
-closure-max-content-tokens = 5044
+root-max-lines = 205
+root-max-tokens = 5171
+root-max-content-tokens = 5155
+closure-max-lines = 205
+closure-max-tokens = 5171
+closure-max-content-tokens = 5155
 conditional-max-lines = 16
 conditional-max-tokens = 500
 conditional-max-content-tokens = 498
@@ -965,22 +965,22 @@ roots = [
   "agents/epic-child-owner.md",
   "skills/implement-epic/references/v3/owner.md",
 ]
-root-max-lines = 183
-root-max-tokens = 4229
-root-max-content-tokens = 4217
-closure-max-lines = 183
-closure-max-tokens = 4229
-closure-max-content-tokens = 4217
+root-max-lines = 189
+root-max-tokens = 4509
+root-max-content-tokens = 4496
+closure-max-lines = 189
+closure-max-tokens = 4509
+closure-max-content-tokens = 4496
 
 [[lint.prompt-source-budgets]]
 name = "epic-skill-step-3"
 roots = ["skills/implement-epic/references/v3/skill-step.md"]
 root-max-lines = 71
-root-max-tokens = 993
-root-max-content-tokens = 987
+root-max-tokens = 1007
+root-max-content-tokens = 1001
 closure-max-lines = 71
-closure-max-tokens = 993
-closure-max-content-tokens = 987
+closure-max-tokens = 1007
+closure-max-content-tokens = 1001
 
 [[lint.prompt-source-budgets]]
 name = "epic-review"

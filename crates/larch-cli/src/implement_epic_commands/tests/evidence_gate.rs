@@ -12,13 +12,18 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     };
     use crate::{
         implement_epic_commands::{
-            Outcome, ReviewedArgs, StepOnlyArgs,
+            Outcome, ReviewedArgs, Run, StepOnlyArgs,
+            binding::Pace,
             evidence_gate::{
                 Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
             },
             land_check::land_check,
-            landing::{land, land_given, proven_landed, record_landing},
+            landing::{MERGE_SENT, land, land_given, proven_landed, record_landing},
             landing_left::reconciled,
+            lasting,
+            ledger::{RUN_TSV, read_pairs},
+            outcomes::OUTCOME,
+            own_merge,
             programs::{programs, set_test_programs},
             remainders::publish,
             review_cli::ReviewClone,
@@ -38,10 +43,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             advance::HEADINGS,
             ci::{Check, CheckState, Conclusion},
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
-            handback::short,
+            handback::{remainder::LEFT_TSV, short},
             identity::{ObjectSource, Target},
+            landing::{SentAs, SentMerge},
             requests::{Cause as HandedFor, Request},
-            table::{StateTable, Step, StepKind, StepState},
+            table::{Review, StateTable, Step, StepKind, StepState},
+            unreviewed,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -204,7 +211,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
 
     /// Protocol 3's first round of `step` read each of `prs` at its head and
     /// found nothing.
-    fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
+    pub fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
         phases_tests::larch_runs(3);
         fs::write(world.run.path("protocol"), "3\n").expect("protocol");
         let claims = clean(&place(&world.run.epic(), step, 1), prs);
@@ -232,6 +239,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             changes: claims.revisions.iter().map(change).collect(),
             texts: Vec::new(),
             rules: Vec::new(),
+            division: larch_core::review_engine::division::Division::default(),
         };
         let dir = world.run.step_dir(step).expect("dir");
         save(&folder(&dir, 1), "inputs.json", &fixed).expect("inputs");
@@ -257,8 +265,6 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }
@@ -282,6 +288,21 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         reviewed_clean(world, step, &[(pr, head)]);
         published(world, step, pr);
         stands_on(world, pr, '0');
+    }
+
+    /// The loop of `run` keeps in larch's own folder what outlasts it.
+    pub fn outlasts(run: &Run) {
+        let file = run.dir.join(RUN_TSV);
+        let named = read_pairs(&file).get("loop").map(PathBuf::from);
+        let dir = named.filter(|it| it.is_dir()).unwrap_or_else(|| {
+            let dir = run.dir.with_file_name("its-loop");
+            fs::create_dir_all(&dir).expect("a loop");
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            fs::write(&file, format!("{text}loop\t{}\n", dir.display())).expect("the run");
+            dir
+        });
+        lasting::begin(&dir, &run.dir.display().to_string()).expect("a place");
+        assert!(lasting::of(run).is_some_and(|it| it.is_dir()));
     }
 
     /// The PR left its target at `base`, as the forge has it.
@@ -1013,6 +1034,83 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
+    /// #10719: a last repair lands in a run that has the review and not what larch saw
+    /// fail, since the loop's folder was lost.
+    #[test]
+    fn what_failed_outlasts_the_folder() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            step.red(3, 'c');
+            step.repair(1, 'd', Cause::Job(JOB.to_owned()));
+            step.publish();
+            fs::rename(step.dir().join("red-3.json"), step.dir().join("away.json")).expect("away");
+            step.blocks('d', &["no record of job test"]);
+            fs::rename(step.dir().join("away.json"), step.dir().join("red-3.json")).expect("back");
+            step.passes('d');
+            fs::remove_file(step.dir().join("red-3.json")).expect("removed");
+            step.passes('d');
+
+            // A failed check of the step's own counts as long as no list leaves it out.
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.third();
+            step.commit('d', "src/d.rs");
+            step.moved('d');
+            lint_fails(&step.dir(), &[("", &sha('c'))]);
+            step.repair(1, 'd', Cause::job("make lint"));
+            step.publish();
+            step.passes('d');
+            let list = step.dir().join("demanded.json");
+            let had = fs::read(&list).expect("the list");
+            fs::remove_file(&list).expect("removed");
+            step.passes('d');
+            let none = serde_json::json!({"read": ["AGENTS.md"], "checks": []});
+            fs::write(&list, none.to_string()).expect("another list");
+            step.blocks('d', &["make lint"]);
+            fs::write(&list, had).expect("the list");
+            step.passes('d');
+        }
+    }
+
+    /// #10719: that the demands were met counts later as the reviewer confirmed it, and only
+    /// where no list is.
+    #[test]
+    fn met_demands_count_as_they_were_confirmed() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            outlasts(&step.world.run);
+            step.publish();
+            left_to_ci(&step, step.at('a'), &step.pr);
+            let green = CheckState::Done(Conclusion::Success);
+            ci_shows(&step, 'a', &[("tests", green)]);
+            step.passes('a');
+            TEST_DEMANDS.set(Some(Arc::new(|_| Err("no list is here".to_owned()))));
+            step.passes('a');
+            let list = step.dir().join("demanded.json");
+            fs::write(&list, "{}").expect("a list");
+            step.blocks('a', &["no list is here"]);
+            fs::remove_file(&list).expect("removed");
+            // The reviewer has read other lists since.
+            let other = Confirmed {
+                call: call(step.place(1), Duty::Confirm, "child-generic"),
+                demands: Digest::of("others"),
+                revisions: step.at('a'),
+                lists: Opinion {
+                    holds: false,
+                    why: "AGENTS.md:3 demands one more".to_owned(),
+                },
+                words: Vec::new(),
+            };
+            keep_confirmed(&step.dir(), &other).expect("kept");
+            step.blocks('a', &["due again"]);
+            TEST_DEMANDS.set(None);
+        }
+    }
+
     /// Acceptance 10: the reviewer gets the very runs of a listed check that a repair
     /// after the last round rests on, and none where a red CI accounts for it.
     #[test]
@@ -1291,6 +1389,52 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let unproven = block_on(proven_landed(forge, run, row)).expect("asked");
             let why = unproven.expect("not proven");
             assert!(why.contains("what landed isn't proven: ") && why.contains("isn't green at"));
+            TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// #10719: a merge that no record tells of is settled as agreed only where such a check
+    /// is green. It takes along what its owner left, and no landing checks what was sent.
+    #[test]
+    fn an_unrecorded_merge_asks_what_was_left_to_ci() {
+        for (kind, end) in KINDS
+            .into_iter()
+            .flat_map(|it| [(it, Conclusion::Success), (it, Conclusion::Failure)])
+        {
+            let step = Reviewed::new(kind);
+            step.publish();
+            left_to_ci(&step, step.at('a'), &step.pr);
+            ci_shows(&step, 'a', &[("tests", CheckState::Done(end))]);
+            let mut state = step.world.forge.state();
+            (state.issues)
+                .entry(format!("{}#2", step.project))
+                .or_default();
+            let change = state.changes.get_mut(&step.pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some(sha('b'));
+            drop(state);
+            let sent = SentMerge {
+                pr: step.pr.clone(),
+                head: sha('a'),
+                agreed: sha('a'),
+                how: SentAs::Merge,
+                at: 0,
+            };
+            fs::write(step.dir().join(MERGE_SENT), sent.line()).expect("sent");
+            fs::write(step.dir().join("rest.md"), "the docs\n").expect("rest");
+            let run = &step.world.run;
+            assert_eq!(own_merge::settled(run, "s1", &Pace::fake(0)), Ok(true));
+            let table = run.table().expect("table");
+            let row = table.get("s1").expect("s1");
+            let agreed = end == Conclusion::Success;
+            assert_eq!(row.review == Review::Agreed, agreed, "{row:?}");
+            assert_eq!(unreviewed::of(row).count(), usize::from(!agreed), "{row:?}");
+            assert!(row.state.is_landed(), "{row:?}");
+            let left = fs::read_to_string(step.dir().join(LEFT_TSV)).expect("the rest");
+            assert!(left.contains("the docs"), "{left}");
+            // No step holds that work yet, and the session is asked for one.
+            let asked = fs::read_to_string(step.dir().join(OUTCOME)).expect("what is asked");
+            assert!(asked.contains("remainder add"), "{asked}");
             TEST_DEMANDS.set(None);
         }
     }

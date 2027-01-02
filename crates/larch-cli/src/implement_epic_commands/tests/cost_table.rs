@@ -461,7 +461,7 @@ per 1,000 lines, the shared in                                         283.50";
     fn an_unknown_count_is_a_dash_under_protocol_three_alone() {
         for kind in KINDS {
             for (protocol, at, want) in
-                [(2, 11, ["1", "0", "0", "0"]), (3, 13, ["1", "-", "0", "-"])]
+                [(2, 11, ["1", "0", "0", "0"]), (3, 12, ["1", "-", "0", "-"])]
             {
                 let world = fixture(kind, true, false, false);
                 let mut table = world.run.table().expect("table");
@@ -474,6 +474,21 @@ per 1,000 lines, the shared in                                         283.50";
                 let printed = table_lines(&world.run, true).expect("table");
                 assert_eq!(cells(&printed, "s4")[at..at + 4], want, "{protocol}");
             }
+        }
+    }
+
+    /// The run's own session can't be priced now: what its comment has is no whole sum.
+    #[test]
+    fn a_session_that_cannot_be_priced_now_costs_at_least_its_last_comment() {
+        for kind in KINDS {
+            let world = fixture(kind, true, false, false);
+            set_test_var(TEST_NEWEST_PROTOCOL, "3");
+            world.run.write("protocol", "3\n").expect("protocol");
+            let printed = table_lines(&world.run, true).expect("table");
+            let lacks = "what it spent after its last published costs";
+            assert!(printed[0].contains(lacks), "{}", printed[0]);
+            let s4 = cells(&printed, "s4");
+            assert!(s4.iter().any(|cell| cell == "≥ 4.00"), "{s4:?}");
         }
     }
 

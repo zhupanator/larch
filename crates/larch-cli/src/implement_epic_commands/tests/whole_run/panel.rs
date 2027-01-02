@@ -15,6 +15,7 @@ use larch_adapters::{
 use larch_core::{
     CheckReviewersConfig,
     implement_epic::{
+        panel_answer,
         panel_pins::{Cli, PanelPins, ReviewerProbe},
         settings::probe_limits,
     },
@@ -335,6 +336,23 @@ fn stage_of(called: &Called) -> String {
         .to_owned()
 }
 
+/// Whoever is called, for whatever duty of protocol 3: a prompt speaks of
+/// markers only where the brief names them, or the request that it sends to
+/// (#10722).
+fn markers_agree(called: &Called, stage: &str) {
+    let engine = Path::new(stage).file_name();
+    if !engine.is_some_and(|name| name.to_string_lossy().starts_with("call-")) {
+        return;
+    }
+    let named = ["brief.md", "request.md"].iter().any(|name| {
+        let text = fs::read_to_string(Path::new(stage).join(name)).unwrap_or_default();
+        text.lines().any(|line| line == panel_answer::OPEN)
+    });
+    let mut told = std::iter::once(&called.stdin).chain(&called.arguments);
+    let told = told.any(|text| text.contains("between the markers the brief gives"));
+    assert_eq!(told, named, "{stage}");
+}
+
 /// A review call of `program`, as its script says.
 fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     let arguments = &called.arguments;
@@ -342,6 +360,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     let sonnet = after(arguments, "--model").is_some_and(|m| m.starts_with("claude-sonnet-"));
     let program = if sonnet { "sonnet" } else { program };
     let stage = stage_of(called);
+    markers_agree(called, &stage);
     let scripted = told
         .scripts
         .get(program)
@@ -434,14 +453,8 @@ fn role_of(stage: &str) -> &str {
 
 /// `body` as the staged role gives it back: the judge's as it is, any other's
 /// between the markers, under the staged heads if it names none.
-pub fn marked(stage: &str, mut body: String) -> String {
-    // Protocol 3's negotiator repeats the first line of its request.
-    if let Some(items) = body.strip_prefix("## R") {
-        let asks = fs::read_to_string(Path::new(stage).join("request.md")).unwrap_or_default();
-        body = format!("{}\n## R{items}", asks.lines().next().unwrap_or_default());
-    }
-    // Protocol 3's stages don't name their role, and its judge's lines do.
-    if role_of(stage) == "sort" || body.starts_with("B0") {
+pub fn marked(stage: &str, body: String) -> String {
+    if role_of(stage) == "sort" {
         return body;
     }
     let heads = fs::read_to_string(Path::new(stage).join("heads"))

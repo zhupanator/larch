@@ -13,6 +13,7 @@ use super::cost::{
     cli::KEY_PREFIX,
     driver::ROLE as LOOP_ROLE,
     once::{Seen, count_once},
+    without_directories,
 };
 use super::phases::Phase;
 use super::records::CostRow;
@@ -35,8 +36,8 @@ const BY_ROLE: [&str; 6] = [
 ];
 /// The same where reviewers have names (#10705): in all, the owner, the fixer, the
 /// reviewers by what they are called for, any other.
-const BY_DUTY: [&str; 8] = [
-    "Dollars", "Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other",
+const BY_DUTY: [&str; 7] = [
+    "Dollars", "Own", "Fix", "Search", "Settle", "Check", "Other",
 ];
 /// The columns after the dollars.
 const COUNTS: [&str; 9] = [
@@ -63,10 +64,14 @@ pub(super) const DOLLAR: u128 = 10_000;
 /// What the shared rows have and the epic's summary can't (#10705).
 const SHARED_HAS: &str = "The shared rows have all that the sessions and the loop cost up to this table, the closing of the epic too. The epic's summary is written before that is over, so its figure is lower.";
 
-/// The line a table that can't be made prints instead (`loop-end` at done).
+/// The line a table that can't be made prints instead (`loop-end` at done). It may be
+/// posted, as the table.
 #[must_use]
 pub fn none_line(why: &str) -> String {
-    format!("Each step's cost: none, {}", super::table::one_line(why))
+    format!(
+        "Each step's cost: none, {}",
+        without_directories(&super::table::one_line(why))
+    )
 }
 
 /// A step of the state, as the table shows it.
@@ -153,9 +158,8 @@ impl Layout {
         let duty = costs::right(row).filter(|_| self.by_duty);
         match (row.role.as_str(), duty) {
             (_, Some(Right::Propose)) => 3,
-            (_, Some(Right::Sort)) => 4,
-            (_, Some(Right::Negotiate)) => 5,
-            (_, Some(Right::Check)) => 6,
+            (_, Some(Right::Negotiate)) => 4,
+            (_, Some(Right::Check)) => 5,
             ("own", None) => 1,
             ("fix", None) => 2,
             ("review-opus", None) if !self.by_duty => 3,
@@ -460,10 +464,12 @@ fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
     let mut clauses = Vec::new();
     for session in &inputs.sessions {
         if !session.missing.is_empty() {
+            // The table may be posted, and an older comment can name a whole path.
+            let missing = session.missing.iter().map(|it| without_directories(it));
             clauses.push(format!(
                 "session {} lacks {}",
                 session.key,
-                session.missing.join(", ")
+                missing.collect::<Vec<_>>().join(", ")
             ));
         }
         for row in session.rows.iter().filter(|row| !row.cost.is_known()) {
@@ -623,7 +629,8 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
         .sessions
         .iter()
         .filter(lacks)
-        .map(|one| one.key.clone());
+        .map(|one| one.key.clone())
+        .chain(inputs.own_unpriced.then(|| inputs.own.clone()));
     let mut spent = Spent {
         since: since.min(),
         ..Spent::default()
@@ -635,7 +642,8 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
     for step in shown(inputs, &charged(inputs, &names)) {
         let (figures, state) = step_figures(inputs, layout, &names, step);
         let amount = match state {
-            Dollars::Unknown => Amount::Unknown,
+            // What other sessions charged it is known.
+            Dollars::Unknown => figures.dollars[0].lacking(),
             Dollars::Known | Dollars::Floor => figures.dollars[0],
         };
         let phase = &mut spent.phases[phase_of(&step.name) as usize];
@@ -764,7 +772,7 @@ fn reviewer_lines(inputs: &Inputs) -> Vec<String> {
         return Vec::new();
     }
     let mut lines = vec![
-        "The reviewers' calls, each launch once (a retry: a second attempt, whose reason is in the log of its step or of the epic's review; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
+        "The reviewers' calls, each launch once (a retry: a second attempt, whose reason is in the log of its step or of the epic's review; for the form: one of them, since the answer before it was refused for its form; what a subscription pays has no dollars; ≥ and ?: some usage is not known):"
             .to_owned(),
     ];
     lines.extend(fenced(&table));

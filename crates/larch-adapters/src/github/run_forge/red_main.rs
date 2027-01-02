@@ -18,7 +18,10 @@ use larch_core::{
     red_main::{
         checks,
         claim::{ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, Checked, FailedJob, KnownIssue, PushRun, Reach, RepairForge, Retry},
+        enter::{
+            ChangeNow, Checked, FailedJob, FailedJobs, KnownIssue, PushRun, Reach, RepairForge,
+            Retry,
+        },
         issue::{MARKER, MAX_BODY},
     },
     render_failed_job_log,
@@ -90,7 +93,7 @@ impl<'a> GitHubRepair<'a> {
         })
     }
 
-    async fn failed(&self, seen: Seen) -> Result<Vec<FailedJob>, Failure> {
+    async fn failed(&self, seen: Seen) -> Result<FailedJobs, Failure> {
         let repository = repository(self.project)?;
         let Seen { run, attempt } = seen;
         let jobs = format!("actions/runs/{run}/attempts/{attempt}/jobs");
@@ -108,18 +111,21 @@ impl<'a> GitHubRepair<'a> {
                     CheckState::Done(Conclusion::Failure | Conclusion::TimedOut)
                 )
         });
-        let failed: Vec<FailedJob> = failed
+        let jobs: Vec<FailedJob> = failed
             .map(|check| FailedJob {
                 name: check.name,
                 is_infra: check.infra.is_some(),
             })
             .collect();
-        // Beside a failure of the code's own it changes nothing.
         match contradicted {
-            Some(why) if failed.iter().all(|job| job.is_infra) => {
+            Some(why) if jobs.iter().all(|job| job.is_infra) => {
                 Err(failure(FailureKind::Contradicted, why))
             }
-            _ => Ok(failed),
+            // A failure of the code's own is one without it.
+            contradicted => Ok(FailedJobs {
+                jobs,
+                is_partial: contradicted.is_some(),
+            }),
         }
     }
 
@@ -346,7 +352,7 @@ impl RepairForge for GitHubRepair<'_> {
         Box::pin(checks::log_of(self.forge, self.project, check))
     }
 
-    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
+    fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, FailedJobs> {
         Box::pin(self.failed(seen))
     }
 
@@ -1076,6 +1082,44 @@ mod tests {
         }
     }
 
+    /// A run that follows another workflow than the one which a merge started at
+    /// about that time is of a schedule.
+    #[tokio::test]
+    async fn a_follower_is_of_the_workflows_that_its_file_names() {
+        let ship = (".github/workflows/ship.yml", "Ship it");
+        let after = (".github/workflows/after.yml", "After");
+        let titled = [("display_title", "Ship it")];
+        let of_night = "on:\n  workflow_run:\n    workflows: [Night]\n";
+        for (file, cause, all) in [
+            (AFTER, run(9, ship, "push", "success"), vec![3, 9]),
+            (of_night, run(9, ship, "push", "success"), vec![9]),
+            // Its name isn't known, or not what the file follows.
+            (
+                of_night,
+                with(run(9, ship, "push", "success"), &titled),
+                vec![3, 9],
+            ),
+            ("on: &odd\n", run(9, ship, "push", "success"), vec![3, 9]),
+        ] {
+            let followed = with(
+                run(3, after, "workflow_run", "failure"),
+                &[("created_at", "2026-12-01T10:10:04Z")],
+            );
+            let active = json!({"state": "active"});
+            let answers = vec![
+                repo(),
+                branch(&[("ship.yml", ON_PUSH), ("after.yml", file)], &[]),
+                ("GET", RUNS, 200, runs(&[cause], 1)),
+                ("GET", RUNS, 200, runs(&[], 0)),
+                ("GET", RUNS, 200, runs(&[followed], 1)),
+                ("GET", "/repos/o/r/actions/workflows/40", 200, active),
+            ];
+            let (own, log) = ask!(answers, |own| own.runs());
+            let own = found(own.expect("runs")).into_iter().map(|own| own.1);
+            assert_eq!(own.collect::<Vec<_>>(), all, "{file} {log:#?}");
+        }
+    }
+
     /// One that failed after a run that isn't listed is told, also where the list
     /// of all followers is whole and an older run of another kind is listed.
     #[tokio::test]
@@ -1168,7 +1212,7 @@ mod tests {
             is_infra: false,
         };
         assert_eq!(
-            failed.expect("jobs"),
+            failed.expect("jobs").jobs,
             [failed_job("bad"), failed_job("late")]
         );
     }
@@ -1191,7 +1235,8 @@ mod tests {
             let asked = log.iter().filter(|line| line.contains(JOBS)).count();
             assert_eq!(asked, 4, "{log:?}");
             if is_known {
-                assert_eq!(failed.expect("jobs").len(), 1);
+                let failed = failed.expect("jobs");
+                assert_eq!((failed.jobs.len(), failed.is_partial), (1, true));
             } else {
                 let failure = failed.expect_err("unread");
                 assert_eq!(failure.kind, FailureKind::Contradicted);
@@ -1217,6 +1262,25 @@ mod tests {
                 "{failed:?}"
             );
         }
+    }
+
+    /// #10724: what larch can't judge is told, and is neither green nor red.
+    #[tokio::test]
+    async fn an_unknown_result_of_another_provider_is_told() {
+        let own = commit(&[], &[suite("a", "kite", "COMPLETED", &Value::Null)]);
+        let read = checks("a", (77, "kite"), &[("unit", "ODD")]);
+        let answers = vec![branch(&[], &[own]), read_suites(&[read])];
+        let (checked, _) = ask!(answers, |own| own.checks(Reach::Newest));
+        let unread = checked.expect("an answer").unread.expect("told");
+        assert!(
+            unread.contains("`unit` has the conclusion `odd`"),
+            "{unread}"
+        );
+
+        let own = commit(&[json!({"context": "lint", "state": "ODD"})], &[]);
+        let (checked, _) = ask!(vec![branch(&[], &[own])], |own| own.checks(Reach::Newest));
+        let unread = checked.expect("an answer").unread.expect("told");
+        assert!(unread.contains("`lint` has the state `ODD`"), "{unread}");
     }
 
     #[tokio::test]

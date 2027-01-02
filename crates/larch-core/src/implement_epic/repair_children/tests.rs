@@ -3,14 +3,15 @@ mod repair_children_tests {
     use super::super::{
         Beside, Left, Repaired, Searched, Waits, ever_repaired_by, is_entry, keeps_back, kept,
         left, marked, marker, markers, noted, outlived, plan_titles, repaired_before, repaired_by,
-        retired, traced, unmerged, waited,
+        retired, traced, unmerged, waited, withholds,
     };
     use crate::{
         implement_epic::{
-            epic_snapshot::shown_before,
+            epic_snapshot::{is_shown_before, shown_before},
+            fell_short::FellShort,
             forge::Issue,
             going_on::{Condition, Verified},
-            grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
+            grand_review::{Finding, Findings, New, Reference, Told, operation},
             resolution::Resolution,
             table::{StateTable, Step, StepKind, StepState},
         },
@@ -18,7 +19,7 @@ mod repair_children_tests {
             grouping::{Group, Lines},
             left::Cause,
             repairs::Due,
-            subject::{ItemId, Place, Severity, Unit},
+            subject::{Evidence, EvidenceKind, ItemId, Place, Severity, Unit},
         },
     };
     use std::collections::BTreeMap;
@@ -56,9 +57,7 @@ mod repair_children_tests {
                     proof: "count them".to_owned(),
                     evidence: Vec::new(),
                 },
-                repair: Repair::Agreed {
-                    text: "read on".to_owned(),
-                },
+                repair: "read on".to_owned(),
                 fell_short: Vec::new(),
             })),
             defect,
@@ -206,6 +205,32 @@ mod repair_children_tests {
             ids[..2],
             ["review-1.acme-app-C1-R1-F2", "review-1.acme-app-C2-R1-F1"]
         );
+        // It became private later, in another project, where nobody has its text.
+        let mut secret = finding(&later, 1);
+        (secret.private, secret.told) = (true, None);
+        secret.first = Some(finding(&at, 2).defect);
+        let mut elsewhere = findings(&later, vec![secret]);
+        elsewhere.project = "acme/web".to_owned();
+        let mut by_code = finding(&at, 2);
+        let told = by_code.told.as_mut().expect("told");
+        told.due.evidence = vec![Evidence {
+            kind: EvidenceKind::Code,
+            reference: "src/a.rs:1".to_owned(),
+            shows: "it stops".to_owned(),
+        }];
+        let first = findings(&at, vec![by_code, finding(&at, 3)]);
+        let found = shown(&[first, elsewhere], &[]);
+        let ids: Vec<&str> = found.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "kept-private.review-1.acme-app-C1-R1-F2",
+                "review-1.acme-app-C1-R1-F3"
+            ]
+        );
+        let facts = found[0].what.facts().join("\n");
+        assert!(facts.ends_with("\ncode src/a.rs:1: it stops"), "{facts}");
+        assert!(found.iter().all(is_shown_before));
     }
 
     #[test]
@@ -271,6 +296,42 @@ mod repair_children_tests {
         assert_eq!(unmerged(EPIC, &table, &[])[0].changes, None);
     }
 
+    /// The reason of a check can quote a file by its path on this machine.
+    #[test]
+    fn an_issue_names_no_path_of_this_machine() {
+        let at = place(1, 1);
+        let all = names(&["C1-R1-F1"]);
+        let own = group(all.clone());
+        for path in [
+            "/tmp/implement-epic/acme-app-5-20270101T105424Z-7074",
+            "/private/tmp/work/implement-epic/loop-acme-app-5",
+            "/var/folders/5_/abc/T/implement-epic/trees",
+            "/data/scratch/implement-epic/acme-app-5-20270101T105424Z-7074",
+            "/home/someone/app",
+        ] {
+            let mut one = finding(&at, 1);
+            let why = format!("It fails in `{path}/steps/b2/a.rs`, line 4, see /tmp/app.sock.");
+            (one.told.as_mut().expect("told").fell_short).push(FellShort {
+                cycle: 1,
+                operation: None,
+                why,
+                untold: false,
+            });
+            let repaired = Repaired {
+                epic: EPIC,
+                waits: Waits::default(),
+                outlived: BTreeMap::new(),
+                group: &own,
+                findings: vec![(all[0].clone(), &one)],
+            };
+            let (_, body) = repaired.issue(&Beside::default()).expect("issue");
+            assert!(!body.contains(path), "{body}");
+            for kept in ["steps/b2/a.rs`, line 4", "/tmp/app.sock"] {
+                assert!(body.contains(kept), "{kept}: {body}");
+            }
+        }
+    }
+
     #[test]
     fn a_private_finding_keeps_the_whole_group_silent() {
         let at = place(1, 1);
@@ -334,6 +395,9 @@ mod repair_children_tests {
         }
         assert!(keeps_back(&open, EPIC, "acme/app", &names(&["C1-R1-F2"])));
         assert!(keeps_back(&open, "acme/app#9", "acme/app", &all));
+        assert!(withholds(&body, &all[0]));
+        assert!(!withholds(&open, &all[0]));
+        assert!(!withholds(&body, &names(&["C1-R1-F2"])[0]));
     }
 
     #[test]
@@ -368,17 +432,11 @@ mod repair_children_tests {
             it.first = Some(finding(&place(1, 1), 1).defect);
             it
         };
-        let mut open = finding(&two, 2);
-        if let Some(told) = &mut open.told {
-            told.repair = Repair::Open {
-                why: "nothing helps".to_owned(),
-            };
-        }
         let mut untold = finding(&two, 3);
         (untold.private, untold.told) = (true, None);
         let all = [
             findings(&one, vec![finding(&one, 1)]),
-            findings(&two, vec![back(&two), open, untold, finding(&two, 4)]),
+            findings(&two, vec![back(&two), untold, finding(&two, 4)]),
             findings(&other, vec![back(&other)]),
         ];
         let none = std::collections::BTreeSet::new();
@@ -394,9 +452,8 @@ mod repair_children_tests {
             second,
             [
                 Left::Again(name("C1-R2-F1"), &all[1].findings[0], "b3".to_owned()),
-                Left::Open(name("C1-R2-F2")),
                 Left::Untold(name("C1-R2-F3")),
-                Left::Group(name("C1-R2-F4"), &all[1].findings[3]),
+                Left::Group(name("C1-R2-F4"), &all[1].findings[2]),
             ]
         );
         let check = |step: &str, done| Verified {

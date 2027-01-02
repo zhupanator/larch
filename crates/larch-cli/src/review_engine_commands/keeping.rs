@@ -8,13 +8,12 @@
 
 use super::{
     child_rounds::{GAPS, folder, keep_checked, names},
-    confirming::keep_confirmed,
-    discussing::{SETTLEMENT, positions_file},
+    confirming::{IN_PRIVATE, keep_confirmed},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
         restored_file, save, text,
     },
-    sorting::{CLAIMS, PLAN, SORTED},
+    settling::{CLAIMS, CONTESTED, PLAN, SETTLED_ANEW, SETTLEMENT, SORTED},
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
@@ -23,7 +22,7 @@ use crate::{
 use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
-        rounds::IdComment,
+        rounds::{IdComment, order_key},
         table::project_of,
     },
     review_engine::{
@@ -33,25 +32,26 @@ use larch_core::{
         confirmed::Confirmed,
         conversation::{Conversation, ConversationId, review_of},
         evidence::{AnswerFile, Findings, unit_name},
-        position::Positions,
         posted::{
-            Answer, ConversationFile, Posted, Restored, answer_file, bundle_comments, for_everyone,
-            named_alone, public, read_answer, record_comments, restore, shown, units,
+            Answer, ConversationFile, Posted, Restored, bundle_comments, for_everyone, named_alone,
+            public, read_answer, record_comments, restore, shown, units,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
         subject::{Assignment, Digest, Party, Place, Unit},
+        verdict::Verdicts,
     },
 };
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
 /// What no comment holds of a review.
 const ONLY_LOCAL: &str = "only on the machine that ran it: the programs' replies, output and own \
-    sessions, the files staged for each call, the discussion's requests and why a negotiator was out";
+    sessions, the files staged for each call and the driver's requests";
 
 /// The directory of a run's reviews, below the run's own. The costs read the
 /// conversations there.
@@ -63,11 +63,31 @@ pub const INPUTS: &str = "inputs.json";
 pub const DESCRIBED: &str = "descriptions.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
-const POSTED: &str = "posted.json";
+pub const POSTED: &str = "posted.json";
+/// Which comments are from before a repository of the run moved: a [`Cut`].
+pub const CUT: &str = "moved.json";
+
+/// The last comment from before, empty where there was none. `None` until the first post
+/// since the move looks for it.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Cut {
+    last: Option<String>,
+}
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 7] = [INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
+const OF_ROUND: [&str; 10] = [
+    INPUTS,
+    DESCRIBED,
+    GAPS,
+    CLAIMS,
+    PLAN,
+    SORTED,
+    SETTLEMENT,
+    CONTESTED,
+    SETTLED_ANEW,
+    IN_PRIVATE,
+];
 
 /// Which files of a review go to its pull request with their words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,32 +155,8 @@ impl Keeper<'_> {
         )
     }
 
-    /// The directory of the discussion of `round`, for
-    /// [`Held::open`](super::discussing::Held::open).
-    #[must_use]
-    pub fn discussion(&self, round: u8) -> PathBuf {
-        self.answers().join(format!("discussion-{round}"))
-    }
-
     fn answers(&self) -> PathBuf {
         self.root.join(unit_name(self.unit))
-    }
-
-    /// The directory and the name of an answer's file.
-    fn at(&self, file: &AnswerFile) -> (PathBuf, String) {
-        match file.duty {
-            Duty::Position => (
-                self.discussion(file.round),
-                positions_file(1, &file.reviewer),
-            ),
-            Duty::Discuss => (
-                self.discussion(file.round),
-                positions_file(2, &file.reviewer),
-            ),
-            Duty::Search | Duty::Sort | Duty::Join | Duty::Check | Duty::Confirm => {
-                (self.answers(), file.to_string())
-            }
-        }
     }
 
     /// The answer that `file` holds here, `None` when there is none.
@@ -168,8 +164,7 @@ impl Keeper<'_> {
     /// # Errors
     /// A file that can't be read, or holds another record.
     pub fn kept<T: Answer>(&self, file: &AnswerFile) -> Result<Option<T>, String> {
-        let (dir, name) = self.at(file);
-        (text(&dir.join(name))?)
+        (text(&self.answers().join(file.to_string()))?)
             .map(|text| read_answer(&self.place(file.round), file, &text))
             .transpose()
     }
@@ -200,13 +195,7 @@ impl Keeper<'_> {
         let call = work.call;
         self.owns(call.as_ref())?;
         is_bound(work)?;
-        // Whoever answered for the role, the conversation says.
-        let conversation = self.conversed(&ConversationId::of(call))?;
-        if let Some(by) = conversation.as_ref().and_then(|it| it.answered_by(call))
-            && let Some(file) = answer_file(by)
-            && let Some(answer) = self.standing::<T>(&file)?
-            && answer.calls().contains(by)
-        {
+        if let Some(answer) = self.given::<T>(call)? {
             fits(&answer)?;
             return Ok(Ended::Answered(answer));
         }
@@ -216,6 +205,20 @@ impl Keeper<'_> {
             self.keep(answer)?;
         }
         Ok(ended)
+    }
+
+    /// The answer that is kept to the work of `call`, whoever gave it: the conversation
+    /// says who.
+    ///
+    /// # Errors
+    /// A record that can't be read.
+    pub fn given<T: Answer>(&self, call: &CallId) -> Result<Option<T>, String> {
+        let conversation = self.conversed(&ConversationId::of(call))?;
+        let Some(by) = conversation.as_ref().and_then(|it| it.answered_by(call)) else {
+            return Ok(None);
+        };
+        let answer = self.standing::<T>(&AnswerFile::of(by))?;
+        Ok(answer.filter(|it| it.calls().contains(by)))
     }
 
     /// Have the answers to the work of `calls`, one role's first and its
@@ -234,9 +237,8 @@ impl Keeper<'_> {
             return Ok(());
         }
         let _held = held(&dir)?;
-        for file in calls.iter().filter_map(answer_file) {
-            let (answers, name) = self.at(&file);
-            let path = answers.join(name);
+        for file in calls.iter().map(AnswerFile::of) {
+            let path = self.answers().join(file.to_string());
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(format!("{}: {error}", path.display()));
@@ -282,16 +284,16 @@ impl Keeper<'_> {
         if public(answer).map_err(|fault| fault.to_string())? != *answer {
             return Err(format!("{file} is not in its public form"));
         }
-        let (dir, name) = self.at(&file);
+        let dir = self.answers();
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let _held = held_in_turn(&dir)?;
-        // One that doesn't stand, or has fewer parts, gives way.
+        // One that doesn't stand gives way.
         match self.standing::<T>(&file)? {
             Some(before) if before == *answer => Ok(()),
             Some(before) if !answer.extends(&before) => {
                 Err(format!("{file} holds another answer already"))
             }
-            _ => keep(&dir, &name, write(answer)?.as_bytes()),
+            _ => keep(&dir, &file.to_string(), write(answer)?.as_bytes()),
         }
     }
 
@@ -333,7 +335,9 @@ impl Keeper<'_> {
         forge: &dyn RunForge,
         target: &str,
     ) -> Result<Vec<(T, RecordRef)>, String> {
-        records_of(&self.read(forge, target).await?)
+        let restored = self.read(forge, target).await?;
+        tell(target, skipped_records(&restored));
+        records_of(&restored)
     }
 
     fn records(&self) -> Result<PathBuf, String> {
@@ -344,8 +348,7 @@ impl Keeper<'_> {
 
     /// What of the review is to be on its pull request, in the order in which it came
     /// about: the conversations, the answers, and the records of each round in
-    /// `step_dir`. A judge's conversation counts only with the claims that it sorted, so
-    /// it waits for them. What follows from these isn't among them.
+    /// `step_dir`. What follows from these isn't among them.
     pub(super) fn files(&self, step_dir: &Path) -> Result<Vec<Posted>, String> {
         let mut files = Vec::new();
         for path in self.conversations()? {
@@ -353,13 +356,6 @@ impl Keeper<'_> {
             let text = text(&path.join(CONVERSATION))?.unwrap_or_default();
             let conversation: Conversation =
                 take(&name, &text).map_err(|fault| fault.to_string())?;
-            let is_sorted = |call: &CallId| {
-                !matches!(call.duty, Duty::Sort | Duty::Join)
-                    || folder(step_dir, call.place.round).join(SORTED).exists()
-            };
-            if !conversation.calls.iter().all(|call| is_sorted(&call.id)) {
-                continue;
-            }
             let whose = ConversationFile {
                 role: conversation.id.reviewer.clone(),
                 assignment: conversation.id.assignment.clone(),
@@ -370,20 +366,6 @@ impl Keeper<'_> {
             });
         }
         for name in names(&self.answers())? {
-            if let Some(round) = name.strip_prefix("discussion-") {
-                let round = round
-                    .parse()
-                    .map_err(|_| format!("{name}: it is no round's"))?;
-                let dir = self.discussion(round);
-                for name in names(&dir)? {
-                    if name.starts_with("positions-") && name.strip_suffix(".json").is_some() {
-                        let text = text(&dir.join(&name))?.unwrap_or_default();
-                        let one: Positions = take(&name, &text).map_err(|why| why.to_string())?;
-                        files.extend(self.to_post::<Positions>(&one.file())?);
-                    }
-                }
-                continue;
-            }
             let Some(file) = AnswerFile::parse(&name) else {
                 continue;
             };
@@ -391,7 +373,7 @@ impl Keeper<'_> {
                 Duty::Search => self.to_post::<Findings>(&file)?,
                 Duty::Check => self.to_post::<Checked>(&file)?,
                 Duty::Confirm => self.to_post::<Confirmed>(&file)?,
-                Duty::Position | Duty::Discuss | Duty::Sort | Duty::Join => None,
+                Duty::Position | Duty::Discuss => self.to_post::<Verdicts>(&file)?,
             });
         }
         for round in 1..=ROUNDS {
@@ -400,7 +382,7 @@ impl Keeper<'_> {
             let pushes = there.iter().filter(|it| it.starts_with("repairs-"));
             for name in OF_ROUND.iter().copied().chain(pushes.map(String::as_str)) {
                 if let Some(text) = text(&dir.join(name))? {
-                    // Claims to be sorted follow from the answers.
+                    // Claims to be settled follow from the answers.
                     if name == CLAIMS {
                         let claims: Inventory = take(name, &text).map_err(|why| why.to_string())?;
                         if claims.sorting == Sorting::Pending {
@@ -434,10 +416,11 @@ impl Keeper<'_> {
 
     /// Have on `target`, the review's pull request, everything of the review that is
     /// here, with the records of its rounds in `step_dir`: what isn't there goes there
-    /// in one piece, and is read back. What of it goes there by name alone, `shown` says.
+    /// in one piece, and is read back. What of it goes there by name alone, `shown` says:
+    /// `keep` is given all of it before that, for [`Self::bring_back`] on this machine.
     ///
     /// # Errors
-    /// The post isn't confirmed, and the same again is safe: it repeats nothing. Or
+    /// What `keep` can't do. The post isn't confirmed, and the same again is safe: it repeats nothing. Or
     /// another machine went on with the review otherwise.
     pub async fn post_all(
         &self,
@@ -445,8 +428,9 @@ impl Keeper<'_> {
         target: &str,
         step_dir: &Path,
         shown: Shown,
+        keep_whole: &(dyn Fn(&str) -> Result<(), String> + Sync),
     ) -> Result<(), String> {
-        let mut files = self.files(step_dir)?;
+        let whole = self.files(step_dir)?;
         let known = self.answers().join(POSTED);
         let before: BTreeMap<String, String> = (text(&known)?)
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -455,7 +439,7 @@ impl Keeper<'_> {
             let of = Digest::of(&file.text).as_str().to_owned();
             (format!("{target} {}", file.name), of)
         };
-        let now: BTreeMap<String, String> = files.iter().map(named).collect();
+        let now: BTreeMap<String, String> = whole.iter().map(named).collect();
         if now
             .iter()
             .all(|(name, digest)| before.get(name) == Some(digest))
@@ -468,15 +452,22 @@ impl Keeper<'_> {
             settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
         let silent = |file: &Posted| {
             let of_calls = file.name.starts_with("conversation-");
+            // A child's plan names its claims and has no word of them.
             of_calls
                 || [INPUTS, DESCRIBED, PLAN]
                     .iter()
                     .any(|name| file.name.ends_with(name))
         };
-        if shown == Shown::NamesAlone {
-            files = named_alone(files, &silent);
+        let files = if shown == Shown::NamesAlone {
+            named_alone(whole.clone(), &silent)
         } else if settings.public_files {
-            files = for_everyone(files, &silent)?;
+            for_everyone(whole.clone(), &silent)?
+        } else {
+            whole.clone()
+        };
+        if files != whole {
+            let all: Vec<_> = whole.iter().map(|it| (&it.name, &it.text)).collect();
+            keep_whole(&serde_json::to_string(&all).map_err(|error| error.to_string())?)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
             let mut left = Vec::new();
@@ -491,7 +482,9 @@ impl Keeper<'_> {
             Ok(left)
         };
         let (comments, account) = posts(forge, target).await?;
-        let there = restore(self.subject, self.unit, &comments, &[&account]);
+        self.moved(&comments)?;
+        let comments = self.counted(comments)?;
+        let there = self.restored(self.unit, &comments, &account)?;
         let due = left(&there)?;
         if !due.is_empty() {
             let mut bodies = bundle_comments(self.unit, &due)?;
@@ -514,34 +507,58 @@ impl Keeper<'_> {
     }
 
     /// Bring the review that `target` holds back to this machine, which has nothing of
-    /// it, with the records of its rounds in `step_dir`. `false` where there is none.
+    /// it, with the records of its rounds in `step_dir`. `false` where there is none. What
+    /// of it is private, `whole` has: the text that [`Self::post_all`] had kept. The inner
+    /// error is something private that isn't in `whole`: then only the machine that ran it
+    /// goes on.
     ///
     /// # Errors
-    /// Something of it is kept private: then only the machine that ran it goes on. Or as
-    /// [`Self::fetch`].
+    /// The comments can't be read, or a file can't be read or written.
     pub async fn bring_back(
         &self,
         forge: &dyn RunForge,
         target: &str,
         step_dir: &Path,
-    ) -> Result<bool, String> {
-        let restored = self.read(forge, target).await?;
+        whole: Option<&str>,
+    ) -> Result<Result<bool, String>, String> {
+        let (mut comments, account) = posts(forge, target).await?;
+        let kept: Vec<(String, String)> = (whole.map(serde_json::from_str).transpose())
+            .map_err(|why| format!("what this machine kept of the review: {why}"))?
+            .unwrap_or_default();
+        let kept: Vec<Posted> = (kept.into_iter())
+            .map(|(name, text)| Posted { name, text })
+            .collect();
+        if !kept.is_empty() {
+            // Read as if it had been posted there.
+            let bodies = bundle_comments(self.unit, &kept)?.into_iter();
+            comments.extend(bodies.map(|body| IdComment {
+                id: HERE.to_owned(),
+                author: account.clone(),
+                body,
+            }));
+        }
+        let restored = self.restored(self.unit, &comments, &account)?;
+        tell(
+            target,
+            restored.skipped.iter().filter(|it| !it.contains(HERE)),
+        );
         let inputs = format!("review-1/{INPUTS}");
         if !restored.files.contains_key(&inputs) {
-            return Ok(false);
+            return Ok(Ok(false));
         }
-        if let Some((name, claims)) = restored.withheld.first_key_value() {
+        let is_kept = |name: &str| kept.iter().any(|it| it.name == name);
+        if let Some((name, claims)) = (restored.withheld.iter()).find(|(name, _)| !is_kept(name)) {
             let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
-            return Err(format!(
+            return Ok(Err(format!(
                 "{target} has the review without {name}, which {}: it is kept private, so only the machine that ran the review can go on with it",
                 if claims.is_empty() {
                     "may tell of something private".to_owned()
                 } else {
                     format!("tells of {}", claims.join(", "))
                 }
-            ));
+            )));
         }
-        self.fetch(forge, target).await?;
+        self.take_over(&comments, &account)?;
         for checked in restored.checks.values() {
             keep_checked(step_dir, checked)?;
         }
@@ -560,28 +577,68 @@ impl Keeper<'_> {
                 of_round(path).ok_or_else(|| format!("{path} is no record of a round"))?;
             let dir = folder(step_dir, round);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-            if name == SETTLEMENT {
-                for file in restored
-                    .positions
-                    .values()
-                    .filter(|it| it.place.round == round)
-                {
-                    let name = positions_file(file.exchange, &file.by);
-                    save(&dir, &name, file)?;
-                }
-            }
             keep(&dir, name, restored.files[path].as_bytes())?;
         }
-        Ok(true)
+        Ok(Ok(true))
+    }
+
+    /// What `comments` of `account` have of the review `unit`.
+    fn restored(
+        &self,
+        unit: &Unit,
+        comments: &[IdComment],
+        account: &str,
+    ) -> Result<Restored, String> {
+        let counted = self.counted(comments.to_vec())?;
+        Ok(restore(self.subject, unit, &counted, &[account]))
+    }
+
+    /// Those of `comments` that count: all but what [`Self::moved`] noted.
+    fn counted(&self, mut comments: Vec<IdComment>) -> Result<Vec<IdComment>, String> {
+        if let Some(last) = self.cut()?.and_then(|cut| cut.last)
+            && !last.is_empty()
+        {
+            comments.retain(|it| order_key(0, &it.id) > order_key(0, &last));
+        }
+        Ok(comments)
+    }
+
+    fn cut(&self) -> Result<Option<Cut>, String> {
+        let file = self.answers().join(CUT);
+        let read = |text: String| {
+            serde_json::from_str(&text).map_err(|why| format!("{}: {why}", file.display()))
+        };
+        text(&file)?.map(read).transpose()
+    }
+
+    /// Note the last of `comments` as one from before a repository of the run moved, when
+    /// this is the first post since. The records here have the new name, and go there whole:
+    /// what they don't go on from is no other machine's.
+    fn moved(&self, comments: &[IdComment]) -> Result<(), String> {
+        if self.cut()?.is_none_or(|cut| cut.last.is_some()) {
+            return Ok(());
+        }
+        let last = comments.iter().max_by_key(|it| order_key(0, &it.id));
+        let cut = Cut {
+            last: Some(last.map_or_else(String::new, |it| it.id.clone())),
+        };
+        let text = serde_json::to_string(&cut).map_err(|error| error.to_string())?;
+        keep(&self.answers(), CUT, text.as_bytes())
     }
 
     async fn read(&self, forge: &dyn RunForge, target: &str) -> Result<Restored, String> {
         let (comments, account) = posts(forge, target).await?;
-        Ok(restore(self.subject, self.unit, &comments, &[&account]))
+        self.restored(self.unit, &comments, &account)
     }
 
-    /// Bring back from `target` every answer, record and conversation that is
-    /// not here, and say what was brought, what was here, which comments don't
+    #[cfg(test)]
+    pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
+        let (comments, account) = posts(forge, target).await?;
+        self.take_over(&comments, &account)
+    }
+
+    /// Bring back from the `comments` of `account` every answer, record and conversation
+    /// that is not here, and say what was brought, what was here, which comments don't
     /// count, and at the end what no comment holds.
     ///
     /// The work of a call whose answer was never posted is due again, and what
@@ -589,11 +646,9 @@ impl Keeper<'_> {
     /// on from the one here takes its place.
     ///
     /// # Errors
-    /// The comments can't be read, or a file can't be read or written.
-    pub async fn fetch(&self, forge: &dyn RunForge, target: &str) -> Result<Vec<String>, String> {
-        let (comments, account) = posts(forge, target).await?;
-        let of = |unit: &Unit| restore(self.subject, unit, &comments, &[&account]);
-        let restored = of(self.unit);
+    /// A file can't be read or written.
+    fn take_over(&self, comments: &[IdComment], account: &str) -> Result<Vec<String>, String> {
+        let restored = self.restored(self.unit, comments, account)?;
         let mut lines = restored.skipped.clone();
         let records = self.records()?;
         for (name, record) in &restored.records {
@@ -618,10 +673,10 @@ impl Keeper<'_> {
             let mut conversation = conversation.clone();
             let mut there = BTreeMap::new();
             for call in conversation.calls.iter().filter(|call| call.answered()) {
-                let answer = of(&call.id.place.unit).text(&call.id);
-                // A judge's decisions are in the round's claims.
+                let posted = self.restored(&call.id.place.unit, comments, account)?;
+                let answer = posted.text(&call.id);
                 let is_here = answer.is_some() || replied(&dir, &call.launched())?;
-                if is_here || answer_file(&call.id).is_none() {
+                if is_here {
                     there.insert(call.id.clone(), answer);
                 }
             }
@@ -637,7 +692,7 @@ impl Keeper<'_> {
         self.bring(&restored.findings, &mut lines)?;
         self.bring(&restored.checks, &mut lines)?;
         self.bring(&restored.confirmed, &mut lines)?;
-        self.bring(&restored.positions, &mut lines)?;
+        self.bring(&restored.verdicts, &mut lines)?;
         lines.push(ONLY_LOCAL.to_owned());
         Ok(lines)
     }
@@ -683,15 +738,35 @@ pub async fn records_of_all<T: Record>(
 ) -> Result<Vec<(T, RecordRef)>, String> {
     let (comments, account) = posts(forge, target).await?;
     let mut all: Vec<(T, RecordRef)> = Vec::new();
+    let mut skipped = BTreeSet::new();
     for unit in units(&comments, &[&account]) {
-        for one in records_of(&restore(subject, &unit, &comments, &[&account]))? {
+        let restored = restore(subject, &unit, &comments, &[&account]);
+        skipped.extend(skipped_records(&restored).cloned());
+        for one in records_of(&restored)? {
             // The check of a cycle's repairs reads the records of the cycle too.
             if !all.iter().any(|(_, name)| *name == one.1) {
                 all.push(one);
             }
         }
     }
+    tell(target, &skipped);
     Ok(all)
+}
+
+/// What stands for the id of a comment where the text is from this machine.
+const HERE: &str = "kept here";
+
+/// What was `restored` without a comment that should hold a record, and why.
+fn skipped_records(restored: &Restored) -> impl Iterator<Item = &String> {
+    let skipped = restored.skipped.iter();
+    skipped.filter(|it| it.starts_with("skipped review-"))
+}
+
+/// Say which comments of `target` were `skipped`.
+fn tell<'a>(target: &str, skipped: impl IntoIterator<Item = &'a String>) {
+    for line in skipped {
+        eprintln!("{target}: {}", line.escape_debug());
+    }
 }
 
 /// Every record of kind `T` that was `restored`, with its name.
@@ -762,8 +837,8 @@ pub fn untaken(root: &Path, calls: &[CallId]) -> Result<Option<String>, String> 
 /// # Errors
 /// It can't be read, or is another one.
 pub fn restored<T: Answer>(dir: &Path, call: &CallId) -> Result<Option<T>, String> {
-    let (Some(file), Some(text)) = (answer_file(call), text(&dir.join(restored_file(call)))?)
-    else {
+    let file = AnswerFile::of(call);
+    let Some(text) = text(&dir.join(restored_file(call)))? else {
         return Ok(None);
     };
     let answer: T = read_answer(&call.place, &file, &text)?;

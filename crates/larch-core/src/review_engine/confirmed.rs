@@ -19,6 +19,7 @@ use crate::{
         panel_answer::{CLOSE, Fault, OPEN, between_markers, quoted},
     },
     redact_secrets,
+    text::balanced_fence_line_indices,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -35,7 +36,7 @@ const CONFIRM: &str = include_str!("../../../../skills/shared/review/confirm.md"
 const NOT_ITS_WORD: &str = "it isn't the word of a reviewer that may check";
 
 /// What the owner says of one check.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct OwnersWord {
     /// The check and the head it ran at.
     pub check: String,
@@ -66,7 +67,7 @@ pub struct Tail {
 
 /// One demanded check that didn't run, since the machine had no room and the repository
 /// leaves it to CI then.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LeftToCi {
     /// The PR.
     pub of: String,
@@ -78,12 +79,12 @@ pub struct LeftToCi {
 }
 
 /// The demanded checks of a step at its heads, when none of them is missing.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Demands {
     /// The lists by name, as the owner wrote them; `None` for one that isn't there.
     pub lists: Vec<(String, Option<String>)>,
     pub words: Vec<OwnersWord>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<LeftToCi>,
     /// For each repair that no round checks and that a listed check accounts for, the
     /// failed runs of it.
@@ -114,6 +115,14 @@ pub struct Opinion {
     pub why: String,
 }
 
+/// What `answer` says without the part that [`Demands::join`] asked for, if it did: who
+/// wasn't asked for more can't have added it.
+#[must_use]
+pub fn own(demands: Option<&Demands>, answer: &str) -> String {
+    let parted = demands.and_then(|_| split(answer));
+    parted.map_or_else(|| answer.to_owned(), |(own, _)| own)
+}
+
 /// Part the `answer` of a call that was asked for more by [`Demands::join`]: its own, and
 /// the one about the demanded checks, which has the same heads. `None` where it has none.
 #[must_use]
@@ -124,7 +133,9 @@ pub fn split(answer: &str) -> Option<(String, String)> {
     let close = lines.iter().rposition(|line| line.trim_end() == CLOSE)?;
     let open = (lines[..close].iter()).rposition(|line| line.trim_end() == OPEN)?;
     let within = &lines[open..close];
-    let at = open + within.iter().position(|line| line.starts_with(LISTS))?;
+    let fenced = balanced_fence_line_indices(within);
+    let is_lists = |at: &usize| within[*at].starts_with(LISTS) && !fenced.contains(at);
+    let at = open + (0..within.len()).find(is_lists)?;
     Some((
         format!(
             "{}\n{}\n",
@@ -221,8 +232,15 @@ impl Demands {
     /// # Errors
     /// It can't be written.
     pub fn digest(&self) -> Result<Digest, String> {
-        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
-        Ok(Digest::of(&text))
+        Ok(Digest::of(&self.text()?))
+    }
+
+    /// The text that [`Self::digest`] is of.
+    ///
+    /// # Errors
+    /// They can't be written.
+    pub fn text(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|error| error.to_string())
     }
 
     /// The files of a call launched as `launch`, without secrets. `refused` says why
@@ -390,13 +408,15 @@ impl Demands {
         let lines = about(answer, &self.revisions)?;
         let mut opinions: Vec<Option<Opinion>> = vec![None; self.words.len() + 1];
         let mut last = None;
-        for line in lines.iter().skip(1) {
+        let fenced = balanced_fence_line_indices(&lines);
+        for (at, line) in lines.iter().enumerate().skip(1) {
             if line.starts_with("unread:") && last.is_none() {
                 return Err(Fault::new(
                     "you could not read what you need to judge".to_owned(),
                 ));
             }
-            let Some(heading) = line.strip_prefix("## ") else {
+            let heading = line.strip_prefix("## ").filter(|_| !fenced.contains(&at));
+            let Some(heading) = heading else {
                 match last.and_then(|at: usize| opinions[at].as_mut()) {
                     Some(opinion) => push(&mut opinion.why, line),
                     None => before_headings(line)?,

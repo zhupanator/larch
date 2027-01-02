@@ -11,7 +11,7 @@ mod groups_tests {
         subject::{Evidence, EvidenceKind, ItemId, Place, Severity, Unit},
     };
     use crate::implement_epic::{
-        grand_review::{Finding, Reference, Repair, Told},
+        grand_review::{Finding, Reference, Told},
         panel_answer::{CLOSE, OPEN},
     };
 
@@ -48,9 +48,7 @@ mod groups_tests {
                         shows: "it stops".to_owned(),
                     }],
                 },
-                repair: Repair::Agreed {
-                    text: format!("repair {number}"),
-                },
+                repair: format!("repair {number}"),
                 fell_short: Vec::new(),
             })),
             defect,

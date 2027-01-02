@@ -31,6 +31,7 @@ use larch_core::implement_epic::{
     timeline::{self, Form as _},
     unreviewed, utc_now, withheld_words,
 };
+use larch_core::redact_issue_description_outbound;
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The run's file of what it decided or gave up without a step's note: its hand-back
@@ -164,6 +165,40 @@ pub(super) fn tell(run: &Run, line: &str) -> Result<(), String> {
     run.write(ALONE, &told)
 }
 
+/// Keep `told` for the hand-back as the one line that begins with `about`, in place of
+/// what was said of that before. `None` takes it back.
+pub(super) fn tell_of(run: &Run, about: &str, told: Option<&str>) -> Result<(), String> {
+    let before = run.read_kept(ALONE)?;
+    let others = before.lines().filter(|had| !had.starts_with(about));
+    let line = told.map(|told| one_line(&format!("{about}{told}")));
+    let now: String = (others.map(str::to_owned).chain(line))
+        .map(|line| line + "\n")
+        .collect();
+    if now == before {
+        return Ok(());
+    }
+    run.write(ALONE, &now)
+}
+
+/// Whether the hand-back has a line that `says`. One that can't be read has none.
+pub(super) fn is_told(run: &Run, says: impl Fn(&str) -> bool) -> bool {
+    run.read_kept(ALONE)
+        .is_ok_and(|told| told.lines().any(says))
+}
+
+/// Take back what was said that begins with `about` and has `saying` in it.
+pub(super) fn take_back(run: &Run, about: &str, saying: &str) -> Result<(), String> {
+    let before = run.read_kept(ALONE)?;
+    let stands = |line: &&str| !(line.starts_with(about) && line.contains(saying));
+    let now: String = (before.lines().filter(stands))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    if now == before {
+        return Ok(());
+    }
+    run.write(ALONE, &now)
+}
+
 /// What was decided or given up of no step, by this loop's sessions.
 fn of_no_step(run: &Run) -> Result<String, String> {
     loop_of(run).map_or_else(
@@ -173,7 +208,7 @@ fn of_no_step(run: &Run) -> Result<String, String> {
 }
 
 /// [`tell`] `line`, which is of no step, and keep it for the loop's later sessions.
-fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
+pub(super) fn tell_of_none(run: &Run, line: &str) -> Result<(), String> {
     let line = one_line(line);
     if let Some(dir) = loop_of(run) {
         let mut text = of_no_step(run)?;
@@ -201,11 +236,15 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
     });
     lines.extend(before.chain(own.lines()).map(str::to_owned));
     let failed = run.read_kept(UNSETTLED)?;
-    lines.extend(untold(run, &run.waiting()?)?.iter().map(|step| {
+    let waiting = run.waiting()?;
+    // An approval that no step waits for, so nothing else tells of it.
+    let asked = waiting.iter().filter(|row| !row.is_open_work());
+    lines.extend(asked.map(|row| format!("waits for a person {}: {}", row.reference, row.why)));
+    lines.extend(untold(run, &waiting)?.iter().map(|step| {
         let why = unsettled(&failed, step).map_or("it wasn't tried yet", |fails| fails.why);
         format!("{step}: nobody read its merge, and its issue doesn't say so yet: {why}")
     }));
-    let red = run.read_kept("red-main-left")?;
+    let red = super::red_main::left(run)?;
     let red = red.lines().filter(|project| !project.trim().is_empty());
     lines.extend(red.map(|project| format!("given up the red default branch of {project}")));
     Ok(lines)
@@ -355,7 +394,7 @@ pub(super) fn settle_rows(run: &Run, pace: &Pace) -> Result<Vec<String>, String>
 
 /// End `step`, whose merge nobody read, and keep for the session what that leaves to it.
 /// The run's file names the step until both are done.
-fn settle_later(run: &Run, step: &str, pace: &Pace) -> Result<(), String> {
+pub(super) fn settle_later(run: &Run, step: &str, pace: &Pace) -> Result<(), String> {
     let others = |text: &str| {
         let others = text.lines().filter(|own| *own != step);
         others.fold(String::new(), |all, own| format!("{all}{own}\n"))
@@ -535,8 +574,16 @@ pub(super) fn earlier(run: &Run, holds: &[String], asked: &str) -> Result<Vec<St
     let steps = holds.iter().filter_map(|step| table.get(step));
     let notes = steps.flat_map(|step| deciding::entries(&step.note));
     let own = told.lines().filter(|_| holds.is_empty());
-    let all = deciding::earlier(notes.chain(own), asked);
+    let asked = shown(asked);
+    let all = deciding::earlier(notes.chain(own), &asked);
     Ok(all.map(str::to_owned).collect())
+}
+
+/// What was `asked`, as a note can quote it: a question of larch's own can have a local path
+/// in it, which keeps nobody from deciding it.
+fn shown(asked: &str) -> String {
+    redact_issue_description_outbound(asked)
+        .unwrap_or_else(|_| "a question whose words aren't shown".to_owned())
 }
 
 /// Try the steps that were given up once more: each once at the start of a run that a
@@ -639,9 +686,11 @@ fn ask_login(run: &Run, step: &str, why: &str) -> Result<(), String> {
 /// The question can't be written.
 pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
     if landing::is_too_late(line) {
-        return tell(run, line).map(|()| true);
+        // The newest of each PR stands.
+        let (pr, what) = line.split_once(": ").unwrap_or((line, ""));
+        return tell_of(run, &format!("{pr}: "), Some(what)).map(|()| true);
     }
-    if let Some(said) = line.strip_prefix("escalate declined ") {
+    if let Some(said) = line.strip_prefix(declined::SAID) {
         return declined::of_owner(run, step, said).map(|()| true);
     }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {
@@ -763,7 +812,7 @@ pub fn settle_alone(args: &SettleAloneArgs) -> Verb {
         }
     };
     let (holds, asked) = match (&row, &args.step, &args.asked) {
-        (Some(row), None, None) => (row.holds.clone(), row.why.clone()),
+        (Some(row), None, None) => (row.holds.clone(), shown(&row.why)),
         (None, Some(step), Some(asked)) if step == "-" => (Vec::new(), asked.clone()),
         (None, Some(step), Some(asked)) => {
             super::named_step(&run.table()?, step)?;

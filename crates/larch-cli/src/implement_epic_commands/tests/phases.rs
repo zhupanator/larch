@@ -274,15 +274,16 @@ pub(super) mod phases_tests {
             let looped = looped(kind);
             larch_runs(3);
             let root = looped.root();
-            fs::remove_file(root.join("skills/shared/review/sort.md")).expect("the judge's brief");
+            fs::remove_file(root.join("skills/shared/review/settle.md"))
+                .expect("the voices' brief");
             let table = root.join("skills/implement-epic/panel.tsv");
             let rows = fs::read_to_string(&table).expect("table");
-            let other = |row: &&str| !row.starts_with("child-judge\t");
+            let other = |row: &&str| !row.starts_with("child-peer\t");
             let rows: Vec<_> = rows.lines().filter(other).collect();
             fs::write(&table, rows.join("\n")).expect("table");
             let all = [
-                "sort.md is missing",
-                "no row assigns child-judge",
+                "settle.md is missing",
+                "no row assigns child-peer",
                 "no independent reviewer can be called: child-generic",
             ];
             refused(&looped, &all, || {
@@ -587,7 +588,7 @@ pub(super) mod phases_tests {
     }
 
     /// #9577: the packaged plugin begins a new epic on protocol 3 and leaves a
-    /// running one on 2. Without the judge's brief or an assignment it begins
+    /// running one on 2. Without a brief of the review or an assignment it begins
     /// none.
     #[test]
     fn the_packaged_plugin_begins_on_protocol_three_or_not_at_all() {
@@ -606,18 +607,18 @@ pub(super) mod phases_tests {
             assert_eq!(value(&packaged().start(), "protocol"), "3");
 
             let no_brief = packaged();
-            let brief = no_brief.root().join("skills/shared/review/sort.md");
-            fs::remove_file(brief).expect("the judge's brief");
-            refused(&no_brief, &["sort.md is missing"], || {
+            let brief = no_brief.root().join("skills/shared/review/settle.md");
+            fs::remove_file(brief).expect("the voices' brief");
+            refused(&no_brief, &["settle.md is missing"], || {
                 no_brief.start_in_scratch()
             });
             let no_row = packaged();
             let table = no_row.root().join("skills/implement-epic/panel.tsv");
             let rows = fs::read_to_string(&table).expect("table");
-            let rows = rows.lines().filter(|row| !row.starts_with("child-judge\t"));
+            let rows = rows.lines().filter(|row| !row.starts_with("child-peer\t"));
             let rows = rows.collect::<Vec<_>>().join("\n");
             fs::write(&table, rows).expect("table");
-            refused(&no_row, &["no row assigns child-judge"], || {
+            refused(&no_row, &["no row assigns child-peer"], || {
                 no_row.start_in_scratch()
             });
             assert!(!no_brief.dir().exists() && !no_row.dir().exists());

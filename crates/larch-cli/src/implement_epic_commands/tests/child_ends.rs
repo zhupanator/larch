@@ -8,7 +8,9 @@ mod child_ends_tests {
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, verb},
     };
-    use crate::implement_epic_commands::{binding::Pace, looping::record_answer};
+    use crate::implement_epic_commands::{
+        binding::Pace, closing::kept_private, looping::record_answer,
+    };
     use larch_core::implement_epic::{
         brief::lint_filled,
         epic_snapshot::said,
@@ -87,6 +89,36 @@ mod child_ends_tests {
             answers(&host, "a", "more", &line);
             assert_eq!(host.next(), "wake a.3");
             assert_eq!(filed().len(), 1);
+        }
+    }
+
+    /// A rule's change that is, or may be, about security stays on this machine, as does
+    /// any of a step that repairs a private finding. The step goes on, and the run says
+    /// that there is one.
+    #[test]
+    fn a_private_change_of_a_rule_stays_here() {
+        for (kind, by_words) in KINDS.into_iter().zip([true, false]) {
+            let app = names(kind).app;
+            let host = at_work(kind, &["a"]);
+            let file = rule(&host);
+            if by_words {
+                let text = RULE.replace("It cost a table here", "An attacker gets in by it");
+                fs::write(&file, text).expect("the rule");
+            } else {
+                fs::write(host.step_dir("a").join("private-C1-R1-F1.md"), "x").expect("private");
+            }
+            let before = host.looped.world.forge.state().issues.len();
+            for (turn, next) in [("a", "wake a.2"), ("a.2", "wake a.3")] {
+                if turn != "a" {
+                    host.started(turn, "id-a", "a own");
+                }
+                answers(&host, "a", "more", &format!("found: rule {app} {file}"));
+                assert_eq!(host.next(), next);
+            }
+            assert_eq!(host.looped.world.forge.state().issues.len(), before);
+            let told = fs::read_to_string(host.run.dir.join("anomalies.md")).expect("told");
+            assert_eq!(told.matches("stays on this machine").count(), 1, "{told}");
+            assert!(told.contains("step a") && !told.contains("login"), "{told}");
         }
     }
 
@@ -178,6 +210,68 @@ mod child_ends_tests {
         }
     }
 
+    /// Everyone who reads the epic reads a question. One whose reason is, or may be,
+    /// about security says where that is, and holds its step all the same.
+    #[test]
+    fn a_question_on_a_rule_tells_nothing_private() {
+        let host = at_work(ForgeKind::GitHub, &["a"]);
+        let file = rule(&host);
+        let text = RULE.replace("It cost a table here", "An attacker gets in by it");
+        fs::write(&file, text).expect("the rule");
+        answers(&host, "a", "escalate", &format!("escalate: rule {file}"));
+        host.next();
+        let rows = host.run.waiting().expect("rows");
+        let [row] = &rows[..] else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(row.holds, ["a"]);
+        assert!(
+            row.why.contains(".md of the step's directory"),
+            "{}",
+            row.why
+        );
+        assert!(!row.why.contains("attacker") && !row.why.contains("login"));
+    }
+
+    /// So does one of a step that repairs a private finding, in any words, and one whose
+    /// file has a telling name. What is quoted is redacted before it is cut.
+    #[test]
+    fn a_question_on_a_rule_quotes_what_everyone_may_read() {
+        let host = at_work(ForgeKind::GitHub, &["a", "b"]);
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        let text = format!("Allow it\n\n{} {secret} more\n", "x".repeat(570));
+        fs::write(host.step_dir("b").join("rule.md"), text).expect("the rule");
+        answers(&host, "b", "escalate", "escalate: rule rule.md");
+        let file = host.step_dir("a").join("how-to-get-in.md");
+        fs::write(&file, RULE).expect("the rule");
+        fs::write(host.step_dir("a").join("private-C1-R1-F1.md"), "x").expect("private");
+        let line = format!("escalate: rule {}", file.display());
+        answers(&host, "a", "escalate", &line);
+        host.next();
+        let rows = host.run.waiting().expect("rows");
+        let why = |step: &str| {
+            let row = rows.iter().find(|it| it.holds == [step]);
+            row.expect("a question").why.clone()
+        };
+        assert!(!why("b").contains("ghp_"), "{}", why("b"));
+        let kept = why("a");
+        assert!(
+            !kept.contains("login") && !kept.contains("get-in"),
+            "{kept}"
+        );
+        let name = kept
+            .split("machine: ")
+            .nth(1)
+            .and_then(|it| it.split(' ').next());
+        let whole = fs::read_to_string(host.step_dir("a").join(name.expect("a file")));
+        assert_eq!(whole.expect("the change"), RULE);
+        let report = kept_private(&host.run).expect("files");
+        assert!(
+            report.iter().any(|it| it.contains("/a/rule-kept-")),
+            "{report:?}"
+        );
+    }
+
     /// What the command can't file stays the session's, with why.
     #[test]
     fn a_rule_without_its_file_is_the_sessions() {
@@ -242,7 +336,7 @@ mod child_ends_tests {
         assert!(session.len() > 10_000 && session.len() <= 29_000);
         assert_eq!(lint_filled(&session), [""; 0]);
         println!("owner {} session {}", owner.len(), shipped("session").len());
-        assert!(owner.len() <= 16_000, "{}", owner.len());
+        assert!(owner.len() <= 17_000, "{}", owner.len());
         assert!(shipped("session").len() <= 29_000);
         for name in ["owner", "session", "skill-step"] {
             if name == "session" {
@@ -250,7 +344,20 @@ mod child_ends_tests {
                 let done = "Mark each `word`, `report`, `late` and `failure` done";
                 assert!(shipped(name).contains(done));
             }
+            if name == "skill-step" {
+                // What each report has to say (#9558, behavior 10).
+                for fact in [
+                    "each failed attempt",
+                    "each workaround",
+                    "what its checks covered and what not",
+                    "what triggers a failure",
+                ] {
+                    assert!(shipped(name).contains(fact), "{fact}");
+                }
+            }
             let text = shipped(name).to_lowercase();
+            // The mark that a step's note has for what the session decided.
+            let text = text.replace("`decided alone`", "");
             for gone in [
                 " vote",
                 "ballot",

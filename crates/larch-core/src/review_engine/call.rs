@@ -6,7 +6,7 @@ use super::{
     subject::{Assignment, Digest, FindingRef, Party, Place},
 };
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 /// What a call is asked for. A reviewer may be asked for several in one round,
 /// in the one conversation of its assignment.
@@ -14,13 +14,9 @@ use std::fmt;
 #[serde(rename_all = "kebab-case")]
 pub enum Duty {
     Search,
-    /// Decide the round's new claims.
-    Sort,
-    /// Name the duplicates across the parts of a split inventory.
-    Join,
-    /// The first exchange: positions unseen by the others.
+    /// A separate verdict on the round's claims, unseen by the other voice.
     Position,
-    /// The second exchange, over what differs.
+    /// An exchange over what differs, or over what is contested.
     Discuss,
     /// Check repairs.
     Check,
@@ -34,7 +30,6 @@ impl Duty {
     pub const fn right(self) -> Right {
         match self {
             Self::Search => Right::Propose,
-            Self::Sort | Self::Join => Right::Sort,
             Self::Position | Self::Discuss => Right::Negotiate,
             Self::Check | Self::Confirm => Right::Check,
         }
@@ -90,6 +85,18 @@ impl CallId {
             record: Digest::of(&write(record)?),
         })
     }
+}
+
+/// How many `calls` there are, in all and of each reviewer.
+#[must_use]
+pub fn tally(calls: &[CallId]) -> String {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for call in calls {
+        *by.entry(call.reviewer.as_str()).or_default() += 1;
+    }
+    let by: Vec<String> = by.iter().map(|(who, it)| format!("{who} {it}")).collect();
+    let noun = if calls.len() == 1 { "call" } else { "calls" };
+    format!("{} {noun} ({})", calls.len(), by.join(", "))
 }
 
 impl fmt::Display for CallId {

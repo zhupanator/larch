@@ -13,7 +13,7 @@ use super::{
     fell_short, finding,
     handles::Holder,
     named_step, posting, read_file, read_optional_file, read_unchanged,
-    recording::{StateLock, keep_line},
+    recording::{RECORDED, StateLock, keep_line},
     recovering::refuse_hiding,
     round_names,
     session_command::phases,
@@ -23,25 +23,28 @@ use super::{
 use larch_core::implement_epic::{
     already_done, answers, blockers, blocks, brief, capped, caps, chore, deciding, draft,
     elsewhere, ended_by_word,
-    forge::{ChangeState, Parent, RunForge},
+    forge::{ChangeRequest, ChangeState, Parent, RunForge},
     found::{FoundKind, anomaly_entry, next_anomaly},
     handback::{
         Verdict, WorkerClaim, check_worker as check_counts,
         compiled::{self, Compiled},
-        recording::{RecordLine, digest},
+        recording::{self, RecordLine, digest},
     },
     limit,
     operator_answers::{answerable, says_accept_unread, says_end_step},
-    ops::{self, ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    protocol, reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
+    ops::{self, ChildStatus, Effect, Op, RunLists, add_step, apply, give_up, set_field},
+    owed_check, protocol,
+    repair_children::entries,
+    reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
     split::{self, marked, split_issue_marker},
     step_panel,
-    sync::NotChild,
+    sync::{NotChild, SIGNATURE},
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
         project_of, reference_parts, reference_step, render_list,
     },
-    timeline, unreviewed, utc_now, waiting, watch, withheld_words,
+    timeline::{self, is_full_sha},
+    unreviewed, utc_now, waiting, watch, withheld_words,
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
@@ -364,9 +367,11 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         _ => op,
     };
     let agreed = table.get(name).map(|step| step.state) == Some(StepState::Agreed);
-    if *op == Op::Merged || *op == Op::Close && agreed {
-        merged_now(forge, table.get(name)).await?;
-    }
+    let merged = if *op == Op::Merged || *op == Op::Close && agreed {
+        merged_now(forge, table.get(name)).await?
+    } else {
+        Vec::new()
+    };
     let issue = table.get(name).and_then(|step| step.issue.clone());
     let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
@@ -382,13 +387,13 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         }
         let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
         Some(format!(
-            "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it."
+            "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it. {SIGNATURE}"
         ))
     } else {
         None
     };
     let lock = StateLock::take(run, name)?;
-    let (line, effect) = step_local(run, &lock, name, op)?;
+    let (line, effect) = step_merged(run, &lock, name, op, &merged)?;
     drop(lock);
     let mut lines = vec![line];
     if let (Some(text), Some(issue)) = (comment, issue) {
@@ -398,11 +403,27 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     Ok(Outcome::ok(lines))
 }
 
+/// The project of the merged `change`, and its merge commit, which owes a check (#9792).
+///
+/// # Errors
+/// Refuses a merge whose full commit the forge doesn't name yet.
+pub(super) fn merged_as(change: &ChangeRequest) -> Result<(String, String), String> {
+    let pr = change.reference.as_str();
+    let commit = change.merge_commit.clone().filter(|sha| is_full_sha(sha));
+    let commit =
+        commit.ok_or_else(|| format!("the forge names no full merge commit of {pr} yet"))?;
+    Ok((project_of(pr).unwrap_or(pr).to_owned(), commit))
+}
+
 /// Refuse `step merged`, and `step close` of an agreed step, unless the forge
 /// shows each PR of the step merged at its agreed head, or at one the operator
-/// settled (#9788).
-async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), String> {
-    let Some(step) = step else { return Ok(()) };
+/// settled (#9788). The project and merge commit of each.
+async fn merged_now(
+    forge: &dyn RunForge,
+    step: Option<&Step>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut merged = Vec::new();
+    let Some(step) = step else { return Ok(merged) };
     if step.mr.len() != step.head.len() {
         return Err(format!(
             "step {} has {} PRs and {} agreed heads: record a hand-back that names both",
@@ -425,8 +446,9 @@ async fn merged_now(forge: &dyn RunForge, step: Option<&Step>) -> Result<(), Str
                 elsewhere::merged_at(pr, &change.head, agreed)
             ));
         }
+        merged.push(merged_as(&change)?);
     }
-    Ok(())
+    Ok(merged)
 }
 
 /// The forge's part of a transition: the child's wanted status, and the
@@ -448,9 +470,21 @@ pub(super) async fn step_status(forge: &dyn RunForge, effect: Effect) -> Vec<Str
 /// a file that can't be read or written.
 pub(super) fn step_local(
     run: &Run,
+    lock: &StateLock,
+    name: &str,
+    op: &Op,
+) -> Result<(String, Effect), String> {
+    step_merged(run, lock, name, op, &[])
+}
+
+/// [`step_local`] of a step whose PRs are `merged`, each in its project as its commit: it
+/// owes the check of each (#9792) from the same write on.
+fn step_merged(
+    run: &Run,
     _lock: &StateLock,
     name: &str,
     op: &Op,
+    merged: &[(String, String)],
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     if *op == Op::Start {
@@ -489,6 +523,10 @@ pub(super) fn step_local(
     } else {
         apply(&mut table, &mut lists, name, op)?
     };
+    for (project, commit) in merged {
+        let step = table.get_mut(name)?;
+        step.note = owed_check::owe(&step.note, project, commit);
+    }
     if *op == Op::Start {
         run.step_dir(name)?;
     }
@@ -598,7 +636,7 @@ pub(super) async fn publish_done(
     if !status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
     }
-    let text = format!("{text} (/implement-epic)");
+    let text = format!("{text} {SIGNATURE}");
     post_comment_once(forge, &issue, &text).await?;
     if status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
@@ -797,7 +835,7 @@ pub fn next(run: &Run) -> Verb {
     }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut unstartable = super::session_requests::unstartable(run, &table)?;
-    let repaired = super::session_requests::repaired(run, &table);
+    let repaired = super::session_requests::repaired(run, &table)?;
     let looks_outside = protocol::drives_session(table.protocol);
     let (mut looked, mut outside) = (BTreeSet::new(), Vec::new());
     let (mut lines, held_back) = loop {
@@ -944,11 +982,15 @@ pub(super) fn at_current_heads(
     if !matches!(step.state, StepState::Doing | StepState::Review) {
         return Ok(step);
     }
-    if step.mr.is_empty() {
+    let is_listed = !step.mr.is_empty();
+    if !is_listed {
         step.mr = super::round_inputs::last_read(dir, &step.name)?;
     }
-    let unready =
-        step.state == StepState::Doing && step.head.is_empty() && round_under_way(&names).is_none();
+    let unready = is_listed
+        && step.state == StepState::Doing
+        && step.head.is_empty()
+        && round_under_way(&names).is_none()
+        && super::round_inputs::reviewed(dir)?.is_empty();
     if step.mr.is_empty() || unready {
         return Ok(step);
     }
@@ -999,7 +1041,7 @@ fn repair_line(step: &Step, now: &Step, fix: u32) -> String {
 }
 
 /// What an owner with no PR to name is told, after `with `.
-const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
+pub(super) const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
 
 /// The start line of the owner of `step`, which [`at_current_heads`] gives as
 /// `now`.
@@ -2283,6 +2325,78 @@ fn skill_hand_back(
         )
 }
 
+/// The run's state with a skill's hand-back in it, before it is saved.
+struct SkillTaken {
+    table: StateTable,
+    lists: RunLists,
+    waiting: Vec<WaitingRow>,
+    /// The `next` line.
+    next: String,
+    /// It has steps that the state lacks.
+    adds: bool,
+}
+
+/// Take `handback` into the run's state, with the forge's `states` of its PRs.
+///
+/// # Errors
+/// Names a file that can't be read, or why the state can't take it.
+fn take_skill(
+    run: &Run,
+    handback: &skill_step::SkillHandback,
+    states: &[String],
+) -> Result<SkillTaken, String> {
+    let (mut table, mut lists, mut waiting) = (run.table()?, run.lists()?, run.waiting()?);
+    let (moved, now, had) = (run.moved()?, utc_now(), table.steps.len());
+    let next = if handback.finished {
+        skill_step::record_read(
+            &mut table,
+            &mut lists,
+            &mut waiting,
+            &moved,
+            handback,
+            states,
+            &now,
+        )
+    } else {
+        skill_step::record(&mut table, &mut lists, &mut waiting, &moved, handback, &now)
+    }?;
+    Ok(SkillTaken {
+        adds: table.steps.len() > had,
+        table,
+        lists,
+        waiting,
+        next,
+    })
+}
+
+/// The line that says why the skill's hand-back `text` in `file` has nothing to record:
+/// its request has its result, and the step's work is another one's by now. `None` for
+/// one to record.
+///
+/// # Errors
+/// Refuses another result of a recorded request, and a late one.
+fn skill_replay(run: &Run, step: &str, file: &Path, text: &str) -> Result<Option<String>, String> {
+    let dir = run.step_dir(step)?;
+    match answers(run, &dir, text)? {
+        Answers::Changed(why) | Answers::Late(why) => Err(format!("{}: {why}", file.display())),
+        Answers::Open => Ok(None),
+        Answers::Again => Ok(super::answering::followed_by(&dir, text)?.map(|newer| {
+            let file = file.display();
+            format!("replay {step}: {file} was recorded, and request {newer} came after it: nothing changed")
+        })),
+    }
+}
+
+/// Whether `ledger` has the `row` of the hand-back of `digest`, whose text names its
+/// request. Its receipt is written after its row, and a recovery leaves it out when no
+/// checkpoint followed: then the last of more rows than `receipts` is its own.
+fn has_handback_row(receipts: &[RecordLine], digest: &str, ledger: &str, row: &[String]) -> bool {
+    let known: BTreeSet<&str> = receipts.iter().map(|line| &*line.digest).collect();
+    let rows = ledger.lines().skip(1);
+    known.contains(digest)
+        || rows.clone().count() > known.len() && rows.last() == Some(&*row.join("\t"))
+}
+
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
@@ -2293,69 +2407,52 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let text = read_file(&file)?;
     let written = written?;
     let handback = skill_hand_back(&file, &text, &args.step, protocol)?;
-    if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
-        return Err(format!("{}: {why}", file.display()));
+    if let Some(replay) = skill_replay(&run, &args.step, &file, &text)? {
+        return Ok(Outcome::ok(vec![replay]));
     }
     run.waiting()?;
-    let mut lines = Vec::new();
-    let whole = handback.finished;
-    let read_states = if whole {
-        let prs: Vec<String> = handback
-            .merged
-            .iter()
-            .chain(&handback.waiting)
-            .cloned()
-            .collect();
-        let (states, read) = if prs.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            with_forge(&run.epic(), async |forge, _| {
-                Ok(read_pr_states(forge, &prs).await)
-            })?
-        };
-        lines.extend(read);
-        states
+    let prs: Vec<String> = (handback.merged.iter())
+        .chain(&handback.waiting)
+        .filter(|_| handback.finished)
+        .cloned()
+        .collect();
+    let (states, mut lines) = if prs.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
-        Vec::new()
+        with_forge(&run.epic(), async |forge, _| {
+            Ok(read_pr_states(forge, &prs).await)
+        })?
     };
+    let taken = take_skill(&run, &handback, &states)?;
+    if taken.adds {
+        with_forge(&run.epic(), async |forge, _| {
+            super::room::check(forge, &run, &taken.table, &BTreeMap::new()).await
+        })?;
+    }
     let lock = StateLock::take(&run, &args.step)?;
-    let mut table = run.table()?;
-    let mut lists = run.lists()?;
-    let mut rows = run.waiting()?;
-    let moved = run.moved()?;
+    // Another call may have recorded it meanwhile.
+    if let Some(replay) = skill_replay(&run, &args.step, &file, &text)? {
+        return Ok(Outcome::ok(vec![replay]));
+    }
+    let taken = take_skill(&run, &handback, &states)?;
     // Read before anything is saved, as every refusal is.
     let ledger_path = dir.join(reports::HANDBACK_LEDGER);
     let ledger = read_optional_file(&ledger_path)?;
-    let next = if whole {
-        skill_step::record_read(
-            &mut table,
-            &mut lists,
-            &mut rows,
-            &moved,
-            &handback,
-            &read_states,
-            &utc_now(),
-        )?
-    } else {
-        skill_step::record(
-            &mut table,
-            &mut lists,
-            &mut rows,
-            &moved,
-            &handback,
-            &utc_now(),
-        )?
-    };
-    let past = table
-        .get(&args.step)
-        .is_some_and(|step| is_past(step.state));
+    let digest = digest(text.as_bytes());
+    let row = handback.row(&skill_agent(&dir, &args.step));
+    let receipts = recording::records(&read_optional_file(&dir.join(RECORDED))?);
+    let has_row = protocol::names_requests(protocol)
+        && has_handback_row(&receipts, &digest, &ledger, &row[1..]);
+    let past = (taken.table.get(&args.step)).is_some_and(|step| is_past(step.state));
     if past {
         refuse_hiding(&run, &args.step, text.as_bytes())?;
     }
-    run.save_table(&table)?;
-    run.save_lists(&lists)?;
-    run.save_waiting(&rows)?;
-    if whole && let Some((begins, question)) = handback.stop() {
+    run.save_table(&taken.table)?;
+    run.save_lists(&taken.lists)?;
+    run.save_waiting(&taken.waiting)?;
+    if handback.finished
+        && let Some((begins, question)) = handback.stop()
+    {
         let holds = std::slice::from_ref(&args.step);
         lines.push(super::waitlist::ask_stop(
             &run,
@@ -2365,13 +2462,14 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             super::waitlist::resolved,
         )?);
     }
-    let row = handback.row(&skill_agent(&dir, &args.step));
-    super::write_atomic(
-        &ledger_path,
-        &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
-    )?;
+    if !has_row {
+        super::write_atomic(
+            &ledger_path,
+            &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
+        )?;
+    }
     let line = RecordLine {
-        digest: digest(text.as_bytes()),
+        digest,
         path: file.display().to_string(),
         verdict: handback.verdict().to_owned(),
         when: jiff::Timestamp::now(),
@@ -2380,7 +2478,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     keep_line(&dir, &line)?;
     super::answering::settle(&run, &dir, &text)?;
     mark_handed_back(&run, &dir)?;
-    lines.push(next);
+    lines.push(taken.next);
     Ok(Outcome::ok(lines))
 }
 
@@ -2431,6 +2529,9 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
         .unwrap_or(1)
 }
 
+/// What a skill step's agent writes just before its skill starts.
+pub(super) const CALLED: &str = "called";
+
 /// Whether the step's directory shows that a skill agent of the step was
 /// given its Agent call (#9208): `called`, which the skill-step brief has
 /// every agent write first, before it runs or resumes its skill; a
@@ -2442,7 +2543,7 @@ pub(super) fn skill_brief_number(dir: &Path) -> u32 {
 /// never had its skill started and may go back to `todo`.
 fn skill_agent_called(dir: &Path) -> bool {
     [
-        "called",
+        CALLED,
         "handback.md",
         "skill-run",
         "targets",
@@ -2622,6 +2723,7 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         moved.push(MovedRow {
             issue: issue.clone(),
             to: args.to.clone(),
+            repairs: (table.get(&args.step)).and_then(|it| entries(&it.note)),
         });
         run.save_moved(&moved)?;
         table.steps.retain(|step| step.name != args.step);

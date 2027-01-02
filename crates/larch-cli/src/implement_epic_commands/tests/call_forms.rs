@@ -49,7 +49,8 @@ mod call_forms_tests {
                 continue;
             }
             words.extend(item.flag);
-            words.extend(item.value.as_deref().map(filled));
+            let values = item.value.iter().flat_map(|value| value.split(' '));
+            words.extend(values.map(|value| filled(value.trim_matches('\''))));
         }
         words
     }
@@ -149,7 +150,9 @@ mod call_forms_tests {
     /// never gives.
     #[test]
     fn no_argument_of_a_covered_verb_is_forgotten() {
-        const OTHERS: [&str; 9] = [
+        const OTHERS: [&str; 10] = [
+            // `grand-review` gives it.
+            "epic-snapshot --left",
             // Where the host's transcripts are, which the run has on record.
             "agent-id --transcripts",
             // Protocol 2's.
@@ -518,6 +521,12 @@ mod call_forms_tests {
             "session --handle <handle> --done <result>",
             // Its handle names no step.
             "split-start --handle <handle> --step <step>",
+            // What a held review's action prints.
+            "epic-snapshot --handle <handle> --cycle <n> --without <issue> '<why>'",
+            "grand-check --handle <handle> [--lost <launch>]...",
+            "grand-resolve --handle <handle> [--lost <launch>]...",
+            // A question has a wall or a PR whose approval it lifts.
+            "waiting-add --handle <handle> --kind question --lift <PR> --why <why> [--holds <steps>] [--reference <question>]",
         ] {
             assert!(session.contains(&form.to_owned()), "{form}: {session:?}");
         }

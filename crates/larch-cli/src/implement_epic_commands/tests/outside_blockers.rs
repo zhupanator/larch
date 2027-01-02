@@ -5,10 +5,14 @@ mod outside_blockers_tests {
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
         phases::phases_tests::{larch_runs, looped},
+        session_command::session_command_tests::{Host, verb},
         whole_epic::whole_epic_tests::{Plot, Whole},
     };
     use crate::implement_epic_commands::{MoveArgs, steps};
-    use larch_core::implement_epic::forge::{FailureKind, ForgeKind};
+    use larch_core::implement_epic::{
+        forge::{FailureKind, ForgeKind},
+        table::StepKind,
+    };
     use std::{fs, path::Path};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -152,6 +156,28 @@ mod outside_blockers_tests {
     #[test]
     fn a_step_waits_for_what_blocks_it_outside_the_epic_on_gitlab() {
         a_step_waits_outside(ForgeKind::GitLab);
+    }
+
+    /// A person isn't asked for work that something outside the epic blocks.
+    #[test]
+    fn a_persons_step_waits_outside_too() {
+        for kind in KINDS {
+            let n = names(kind);
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.row("a", |step| step.kind = StepKind::Person);
+            let issue = host.run.table().expect("table").steps[0].issue.clone();
+            let near = format!("{}#90", n.app);
+            let forge = &host.looped.world.forge;
+            forge.add_issue(&near, "The near one", "");
+            block(&host.looped, &issue.expect("an issue"), &[&near]);
+            let lines = || verb(&["next", "--run", &host.dir()]).expect("next").lines;
+            let told = lines();
+            let outside = format!("outside a {near} blocked by {near} \"The near one\"");
+            assert!(told.contains(&outside), "{told:?}");
+            assert!(!told.contains(&"person a".to_owned()), "{told:?}");
+            close(&host.looped, &near);
+            assert!(lines().contains(&"person a".to_owned()));
+        }
     }
 
     /// A session doesn't end over links that can't be read: it waits, and reads them again.

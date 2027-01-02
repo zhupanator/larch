@@ -12,13 +12,13 @@ use super::{
     confirmed::Confirmed,
     conversation::{Conversation, ConversationId, review_of},
     evidence::{AnswerFile, Findings, parse_unit, unit_name, worker},
-    panel::{ROLES, Role},
-    position::Positions,
     record::{Record, RecordRef, read, take, write},
-    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
+    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
+    verdict::Verdicts,
 };
 use crate::{
     implement_epic::{
+        epic_snapshot::is_kept_private,
         panel_answer::{Fault, no_key_mark},
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
@@ -93,12 +93,12 @@ fn scrub(value: &mut Value) -> Result<(), Fault> {
     }
 }
 
-/// A record that is the answer of a reviewer or negotiator.
+/// A record that is the answer of a reviewer.
 pub trait Answer: Record + Clone + PartialEq + Send + Sync {
     /// The one file that holds it.
     fn file(&self) -> AnswerFile;
 
-    /// The attempts that gave it. None gave the lead's own positions.
+    /// The attempts that gave it.
     fn calls(&self) -> &[CallId];
 
     /// What it was given about, where the record tells.
@@ -109,7 +109,7 @@ pub trait Answer: Record + Clone + PartialEq + Send + Sync {
         Vec::new()
     }
 
-    /// Whether it is `earlier` with more parts answered. It counts in its place.
+    /// Whether it counts in the place of `earlier`.
     fn extends(&self, _earlier: &Self) -> bool {
         false
     }
@@ -186,25 +186,13 @@ impl Answer for Confirmed {
     }
 }
 
-impl Answer for Positions {
+impl Answer for Verdicts {
     fn file(&self) -> AnswerFile {
-        AnswerFile {
-            duty: if self.exchange == 1 {
-                Duty::Position
-            } else {
-                Duty::Discuss
-            },
-            round: self.place.round,
-            part: 1,
-            reviewer: self.by.clone(),
-            assignment: (self.calls.first())
-                .map_or_else(Assignment::whole, |call| call.assignment.clone()),
-            stands_for: self.stands_for.as_ref().map(|it| it.role.clone()),
-        }
+        AnswerFile::of(&self.call)
     }
 
     fn calls(&self) -> &[CallId] {
-        &self.calls
+        std::slice::from_ref(&self.call)
     }
 
     fn needs(&self) -> Vec<&RecordRef> {
@@ -215,17 +203,8 @@ impl Answer for Positions {
         &[]
     }
 
-    fn extends(&self, earlier: &Self) -> bool {
-        self.items.len() > earlier.items.len()
-            && (self.file(), self.needs(), &self.stands_for)
-                == (earlier.file(), earlier.needs(), &earlier.stands_for)
-            && earlier.items.iter().all(|it| self.items.contains(it))
-            && self.calls.len() > earlier.calls.len()
-            && earlier.calls.iter().all(|it| self.calls.contains(it))
-    }
-
     fn among(restored: &Restored) -> &BTreeMap<AnswerFile, Self> {
-        &restored.positions
+        &restored.verdicts
     }
 }
 
@@ -455,8 +434,7 @@ pub fn answer_comments<T: Answer>(answer: &T) -> Result<Vec<String>, String> {
     }
     let what = match file.duty {
         Duty::Search => "Findings",
-        Duty::Sort | Duty::Join => "Decisions",
-        Duty::Position | Duty::Discuss => "Positions",
+        Duty::Position | Duty::Discuss => "Verdicts",
         Duty::Check => "Check of the repairs by",
         Duty::Confirm => "Confirmation of the demanded checks by",
     };
@@ -627,7 +605,7 @@ fn said_in(value: &Value, said: &mut Vec<String>) {
 }
 
 /// Whether what `record` says is about security, or may be.
-pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
+pub(crate) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     // One that can't be read is told to nobody.
     serde_json::to_value(record).map_or(true, |value| {
         let mut said = Vec::new();
@@ -636,9 +614,10 @@ pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     })
 }
 
-/// Whether what `record` says of a claim, an item or a finding is about security, or
-/// may be.
-pub(super) fn tells_private(record: &impl serde::Serialize) -> bool {
+/// Whether what `record` says of a claim, an item or a finding, or in a reviewer's
+/// judgment without one, is about security, or may be.
+#[must_use]
+pub fn tells_private(record: &impl serde::Serialize) -> bool {
     let mut claims = BTreeSet::new();
     serde_json::to_value(record).map_or(true, |value| {
         private_in(&value, &mut claims);
@@ -664,15 +643,42 @@ fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
     ))
 }
 
-/// The claims, items and findings in `value` that are about security.
+/// Whether `value` is a claim that came of what is kept on this machine.
+fn is_kept(value: &serde_json::Map<String, Value>) -> bool {
+    let carried = value.get("carried").and_then(Value::as_array);
+    let mut carried = carried.into_iter().flatten().filter_map(Value::as_str);
+    value.get("kept") == Some(&Value::Bool(true))
+        || carried.any(|it| ItemId::new(it).is_ok_and(|it| is_kept_private(&it)))
+}
+
+/// Whether `value` is a reviewer's judgment on what has no name among the claims, and
+/// about security: on a failed job, a conflict, a demanded check or an obligation. What
+/// was judged is named by others, so only the reviewer's own words count.
+fn judged_in_private(value: &serde_json::Map<String, Value>) -> bool {
+    let unseen = value.get("result").and_then(|it| it.get("no"));
+    let own = ["done", "holds"].iter().any(|it| value.contains_key(*it));
+    (own.then(|| value.get("why")).flatten())
+        .or(unseen)
+        .is_some_and(is_sensitive)
+}
+
+/// The claims, items and findings in `value` that are about security, and `a check` for
+/// a judgment that names none.
 fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
     match value {
         Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
         Value::Object(all) => {
-            if let Some(name) = told_of(all)
-                && is_sensitive(value)
-            {
-                claims.insert(name);
+            if let Some(name) = told_of(all) {
+                if is_sensitive(value) || is_kept(all) {
+                    claims.insert(name);
+                }
+            } else if is_kept(all) {
+                // What said a known claim again has that claim's reference alone.
+                let of = all.get("claim").and_then(|it| it.get("claim"));
+                let name = of.and_then(Value::as_str).unwrap_or("a claim");
+                claims.insert(name.to_owned());
+            } else if judged_in_private(all) {
+                claims.insert("a check".to_owned());
             }
             // The judge's word on a group, and the owner's on what was due, name nothing
             // themselves.
@@ -754,19 +760,6 @@ fn unbundled<'a>(one: Held<'a>, held: &mut Vec<Held<'a>>) {
     held.extend(files);
 }
 
-/// The file that holds what `call` answered. `None` for a judge's, which is in
-/// the round's claims.
-#[must_use]
-pub fn answer_file(call: &CallId) -> Option<AnswerFile> {
-    let file = AnswerFile::of(call);
-    match call.duty {
-        Duty::Search | Duty::Check | Duty::Confirm => Some(file),
-        // Those of all parts are one record.
-        Duty::Position | Duty::Discuss => Some(AnswerFile { part: 1, ..file }),
-        Duty::Sort | Duty::Join => None,
-    }
-}
-
 /// What a review's comments hold.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Restored {
@@ -774,7 +767,7 @@ pub struct Restored {
     pub findings: BTreeMap<AnswerFile, Findings>,
     pub checks: BTreeMap<AnswerFile, Checked>,
     pub confirmed: BTreeMap<AnswerFile, Confirmed>,
-    pub positions: BTreeMap<AnswerFile, Positions>,
+    pub verdicts: BTreeMap<AnswerFile, Verdicts>,
     /// Of each conversation, the record that goes on from every other one.
     pub conversations: BTreeMap<ConversationFile, Conversation>,
     /// Why each other comment of the review doesn't count.
@@ -997,10 +990,8 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
             }),
             Duty::Position | Duty::Discuss => text.and_then(|text| {
                 let answer = restored.answer(&place, &file, &text)?;
-                first(&mut restored.positions, file, answer)
+                first(&mut restored.verdicts, file, answer)
             }),
-            // The judge's decisions are in the round's claims.
-            Duty::Sort | Duty::Join => continue,
         };
         if let Err(why) = taken {
             restored.skip(one, &why);
@@ -1048,7 +1039,7 @@ impl Restored {
         of(&self.findings, call)
             .or_else(|| of(&self.checks, call))
             .or_else(|| of(&self.confirmed, call))
-            .or_else(|| of(&self.positions, call))
+            .or_else(|| of(&self.verdicts, call))
     }
 
     /// Whether `file` is there, or what goes on from it, with nothing left to post.
@@ -1092,8 +1083,7 @@ impl Restored {
                 Duty::Search => of(&self.findings, &answer, text)?,
                 Duty::Check => of(&self.checks, &answer, text)?,
                 Duty::Confirm => of(&self.confirmed, &answer, text)?,
-                Duty::Position | Duty::Discuss => of(&self.positions, &answer, text)?,
-                Duty::Sort | Duty::Join => None,
+                Duty::Position | Duty::Discuss => of(&self.verdicts, &answer, text)?,
             }
         };
         found.ok_or_else(|| format!("another {name} is there, and this one doesn't go on from it"))
@@ -1103,12 +1093,18 @@ impl Restored {
     #[must_use]
     pub fn holds(&self, name: &RecordRef) -> bool {
         let digest = |text: &String| Digest::of(text) == name.digest;
-        let mut positions = self.positions.values().filter_map(|it| write(it).ok());
-        self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
+        let mut verdicts = self.verdicts.values().filter_map(|it| write(it).ok());
+        self.records.get(&name.file()).is_some_and(digest) || verdicts.any(|text| digest(&text))
     }
 
-    /// Take one that is no answer. Its name has its digest.
+    /// Take one that is no answer. Its name is one that [`RecordRef::file`] can give, and
+    /// has its digest.
     fn record(&mut self, one: &Held<'_>) -> Result<(), String> {
+        let is_own = |it: u8| it.is_ascii_lowercase() || it.is_ascii_digit() || it == b'-';
+        let stem = one.name.strip_suffix(".md").unwrap_or_default();
+        if stem.is_empty() || !stem.bytes().all(is_own) {
+            return Err("larch writes no such name".to_owned());
+        }
         let text = one.text.clone()?;
         if !one.name.ends_with(&format!("-{}.md", short(&text))) {
             return Err("its text is not the one that its name tells".to_owned());
@@ -1125,21 +1121,16 @@ impl Restored {
     /// The answer that `text` holds: that of `file` at `place` alone.
     fn answer<T: Answer>(&self, place: &Place, file: &AnswerFile, text: &str) -> Result<T, String> {
         let answer: T = read_answer(place, file, text)?;
-        self.counts(file, &answer)?;
+        self.counts(&answer)?;
         Ok(answer)
     }
 
-    /// Whether `answer`, that of `file`, counts here: its conversation is there
+    /// Whether `answer` counts here: its conversation is there
     /// and took it.
     ///
     /// # Errors
     /// Why it doesn't.
-    fn counts<T: Answer>(&self, file: &AnswerFile, answer: &T) -> Result<(), String> {
-        // The lead alone answers without a call.
-        let is_called = |role: &Role| role.id == file.reviewer.as_str();
-        if answer.calls().is_empty() && ROLES.iter().any(is_called) {
-            return Err("it names no call that gave it".to_owned());
-        }
+    fn counts<T: Answer>(&self, answer: &T) -> Result<(), String> {
         for call in answer.calls() {
             let id = ConversationId::of(call);
             let whose = ConversationFile {

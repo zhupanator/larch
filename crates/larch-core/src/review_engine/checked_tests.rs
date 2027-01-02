@@ -17,13 +17,13 @@ mod review_engine_checked_tests {
             Assignment, ClaimId, Commit, Digest, FindingRef, ItemId, Party, Place, Revision,
             Severity, Unit,
         },
+        verdict::Side,
     };
     use crate::{
         VendorProgram,
         implement_epic::{
             cost::prices::{Billing, Rate},
             rounds::IdComment,
-            sorting::Decision,
         },
     };
     use std::slice::from_ref;
@@ -188,7 +188,9 @@ mod review_engine_checked_tests {
         let of = |line: &str| check_with(true, &raising(line)).expect("read");
         let claims = |all: &[Checked]| {
             let place = &all[0].call.place;
-            let all = together(place, (all, false), &[]).expect("claims").claims;
+            let all = together(place, (all, |_| false), &[])
+                .expect("claims")
+                .claims;
             let all = all.into_iter().map(|it| (it.beside, it.kept));
             all.collect::<Vec<_>>()
         };
@@ -441,6 +443,7 @@ new: 1";
         let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
         let material = Material {
             note: "the note",
+            directions: "",
             repairs: &repairs,
             changes: &[change],
             review: &review,
@@ -494,7 +497,6 @@ new: 1";
                 older: None,
                 beside: None,
                 carried: std::collections::BTreeSet::new(),
-                unseen: None,
                 kept: false,
             }],
             known: Vec::new(),
@@ -502,13 +504,8 @@ new: 1";
                 calls: Vec::new(),
                 groups: vec![Group {
                     claims: vec![id],
-                    outcome: Outcome::Decided {
-                        decision: Decision::DiscardMinor,
-                        fact: "a wrapped name harms nothing".to_owned(),
-                    },
+                    outcome: Outcome::tested(Side::Leave),
                 }],
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }
@@ -540,7 +537,7 @@ new: 1";
             assert!(file(&files, "answers.md").contains("## 7b-2. fixed in"));
             assert_eq!(
                 file(&files, "raised.md"),
-                "# Round 1\n\n## B007. the name is long\n\nat: src/a.rs:9\ndecision: DISCARD minor: a wrapped name harms nothing\ntext: it wraps\n  # twice\n\n"
+                "# Round 1\n\n## B007. the name is long\n\nat: src/a.rs:9\ndecision: leave: leave, moderate. src/a.rs:1 shows it / leave, moderate. src/a.rs:1 shows it\ntext: it wraps\n  # twice\n\n"
             );
             assert_eq!(file(&files, "review/diff-1.patch"), "the whole");
             assert_eq!(file(&files, "target-1.patch"), "theirs");
@@ -582,29 +579,20 @@ new: 1";
         let titles: Vec<&str> = judged.claims.iter().map(|it| it.title.as_str()).collect();
         assert_eq!(titles, ["defect 1", "defect 2", "defect 3"]);
         assert_eq!(judged.sorting, Sorting::Pending);
-        let decisions = [
-            Decision::KeepHarm,
-            Decision::FileOlder,
-            Decision::DiscardMinor,
-        ];
-        let groups = (judged.claims.iter().zip(decisions))
-            .map(|(claim, decision)| Group {
+        let sides = [Side::Repair, Side::File, Side::Leave];
+        let groups = (judged.claims.iter().zip(sides))
+            .map(|(claim, side)| Group {
                 claims: vec![claim.id.clone()],
-                outcome: Outcome::Decided {
-                    decision,
-                    fact: "it does".to_owned(),
-                },
+                outcome: Outcome::tested(side),
             })
             .collect();
         judged.sorting = Sorting::Ended {
             calls: vec![CallId {
-                reviewer: Party::new("child-judge").expect("party"),
-                duty: Duty::Sort,
+                reviewer: Party::new("child-generic").expect("party"),
+                duty: Duty::Position,
                 ..call()
             }],
             groups,
-            maybe_same: Vec::new(),
-            same: Vec::new(),
         };
         write(&judged).expect("an inventory its reader takes");
         let role = Party::new("child-generic").expect("party");
@@ -631,16 +619,11 @@ new: 1";
             let mut judged = check.inventory(&[]).expect("inventory");
             let groups = judged.claims.iter().map(|claim| Group {
                 claims: vec![claim.id.clone()],
-                outcome: Outcome::Decided {
-                    decision: Decision::KeepHarm,
-                    fact: "it does".to_owned(),
-                },
+                outcome: Outcome::tested(Side::Repair),
             });
             judged.sorting = Sorting::Ended {
                 calls: Vec::new(),
                 groups: groups.collect(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             };
             judged
         });

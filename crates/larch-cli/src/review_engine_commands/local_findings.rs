@@ -5,8 +5,9 @@
 //! machine, what is about security included.
 
 use super::{
-    discussing::{Held, Step, unchanged},
-    driving::{load, save},
+    driving::{keep, load, save, text},
+    keeping::Keeper,
+    settling::{Held, again},
 };
 use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
@@ -23,17 +24,18 @@ use larch_core::{
     review_engine::{
         asking::Request,
         claims::Inventory,
-        discussion::{Earlier, Given, Sources},
         left::Carried,
-        localizing::{Locals, as_name, request, take},
-        position::Positions,
-        record::{Fault, RecordRef},
+        localizing::{Audience, Locals, as_name, request, take},
         rounds::disagreements,
-        settled::{Settlement, smaller_beside},
-        subject::ItemId,
+        settled::Settlement,
+        settling::{Earlier, smaller_beside},
+        subject::{ItemId, Place},
     },
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 const LOCALS: &str = "locals.json";
 const LOCALS_REQUEST: &str = "request-locals-lead.md";
@@ -47,60 +49,61 @@ pub enum Told {
     Findings(Vec<Findings>),
 }
 
-fn named_in(given: &[Given], named: &RecordRef) -> Result<Positions, Fault> {
-    let own = given.iter().find(|it| it.record == *named);
-    own.map(|it| it.positions.clone())
-        .ok_or_else(|| Fault::Unreadable {
-            name: named.to_string(),
-            why: "it isn't there".to_owned(),
-        })
+/// Write `request` to the driver as `file`, unless it is there.
+fn requested(dir: &Path, name: &str, request: &Request) -> Result<PathBuf, String> {
+    let file = dir.join(name);
+    // The driver may have read a changed one, so it isn't put right here.
+    if text(&file)?.is_some() {
+        unchanged(&file, request)?;
+    } else {
+        keep(dir, name, request.text.as_bytes())?;
+    }
+    Ok(file)
 }
 
-/// Ask `then` something that needs the texts of the positions `given`.
-fn with<T>(held: &Held<'_>, given: &[Given], then: impl FnOnce(&Sources<'_>) -> T) -> T {
-    let positions = |named: &RecordRef| named_in(given, named);
-    then(&Sources {
-        inventory: held.inventory,
-        positions: &positions,
-    })
+/// Refuse the file of a request that no longer holds it: its answer would be about
+/// something else than the records have.
+fn unchanged(file: &Path, request: &Request) -> Result<(), String> {
+    if text(file)?.is_some_and(|text| text == request.text) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: it is not the request that was made. Remove it, and have the new one read before it is answered",
+            file.display()
+        ))
+    }
 }
 
-impl Held<'_> {
-    /// The settlement.
-    ///
-    /// # Errors
-    /// The round isn't settled.
-    pub(super) fn is_settled(&self) -> Result<Settlement, String> {
-        match self.next()? {
-            Step::Settled(settlement) => Ok(*settlement),
-            Step::Ask { .. } | Step::Choose(_) => Err("the round isn't settled".to_owned()),
-        }
+impl Held {
+    fn words(&self) -> Result<Option<Request>, String> {
+        let projects = projects(&self.claims.revisions)?;
+        request(&self.settlement, &self.claims, self.audience(&projects))
     }
 
-    fn words(&self, settlement: &Settlement) -> Result<Option<Request>, String> {
-        let projects = projects(&self.inventory.revisions)?;
-        with(self, &self.given()?, |it| {
-            request(settlement, it, &projects)
-        })
+    fn audience<'a>(&'a self, projects: &'a [String]) -> Audience<'a> {
+        Audience {
+            projects,
+            closed: &self.closed,
+        }
     }
 
     /// The findings of the settled round for each project, or what the driver has
-    /// to word first. A record is written once, and a changed one is refused.
+    /// to word first. They are kept in `dir`, the round's. A record is written once,
+    /// and a changed one is refused.
     ///
     /// # Errors
-    /// The round isn't settled, or a record can't be read or doesn't fit.
-    pub fn told(&self) -> Result<Told, String> {
-        let settlement = self.is_settled()?;
-        let _held = held_in_turn(self.dir)?;
-        let locals = load::<Locals>(self.dir, LOCALS, &settlement.place)?;
+    /// A record that can't be read or doesn't fit.
+    pub fn told(&self, dir: &Path) -> Result<Told, String> {
+        let settlement = &self.settlement;
+        let _held = held_in_turn(dir)?;
+        let locals = load::<Locals>(dir, LOCALS, &settlement.place)?;
         if locals.is_none()
-            && let Some(request) = self.words(&settlement)?
+            && let Some(request) = self.words()?
         {
-            return self.requested(LOCALS_REQUEST, &request).map(Told::Word);
+            return requested(dir, LOCALS_REQUEST, &request).map(Told::Word);
         }
-        let all = with(self, &self.given()?, |it| {
-            findings(&settlement, it, locals.as_ref(), &self.discussion.earlier)
-        })?;
+        let told = (locals.as_ref(), &self.closed[..]);
+        let all = findings(settlement, &self.claims, told, &self.earlier)?;
         for one in &all {
             let name = format!("findings-{}.json", as_name(&one.project));
             let id = FindingsId {
@@ -108,8 +111,8 @@ impl Held<'_> {
                 review: None,
                 project: one.project.clone(),
             };
-            match load::<Findings>(self.dir, &name, &id)? {
-                None => save(self.dir, &name, one)?,
+            match load::<Findings>(dir, &name, &id)? {
+                None => save(dir, &name, one)?,
                 Some(before) if before == *one => {}
                 Some(_) => return Err(format!("{id} aren't what the settlement makes")),
             }
@@ -120,40 +123,38 @@ impl Held<'_> {
     /// The defects of the settled round, in the words of the settlement.
     ///
     /// # Errors
-    /// It isn't settled.
+    /// A name that none of its projects can have.
     pub fn confirmed(&self) -> Result<Vec<Confirmed>, String> {
-        let settlement = self.is_settled()?;
-        with(self, &self.given()?, |it| {
-            confirmed(&settlement, it, &self.discussion.earlier)
-        })
+        confirmed(&self.settlement, &self.claims, &self.earlier)
     }
 
     /// The defects beside the repairs of a check that turned out to be real and not
-    /// ultra-serious, a line each.
+    /// severe, a line each.
     ///
     /// # Errors
-    /// It isn't settled.
+    /// Claims that aren't settled.
     pub fn smaller(&self) -> Result<Vec<String>, String> {
-        smaller_beside(&self.is_settled()?, self.inventory)
+        smaller_beside(&self.claims)
     }
 
     /// Take the driver's `answer` to [`Told::Word`]. The same answer again changes
     /// nothing.
     ///
     /// # Errors
-    /// As [`Self::lead_answers`].
-    pub fn lead_words(&self, answer: &str) -> Result<Locals, String> {
-        let settlement = self.is_settled()?;
-        let request = (self.words(&settlement)?).ok_or("no finding is to be worded")?;
-        unchanged(&self.dir.join(LOCALS_REQUEST), &request)?;
-        let projects = projects(&self.inventory.revisions)?;
-        let locals = take(&request, &settlement, &projects, answer);
+    /// Its fault, in words for the driver, nothing that is asked, and another answer
+    /// than was taken.
+    pub fn lead_words(&self, dir: &Path, answer: &str) -> Result<Locals, String> {
+        let settlement = &self.settlement;
+        let request = self.words()?.ok_or("no finding is to be worded")?;
+        unchanged(&dir.join(LOCALS_REQUEST), &request)?;
+        let projects = projects(&self.claims.revisions)?;
+        let locals = take(&request, settlement, self.audience(&projects), answer);
         let locals = locals.map_err(|fault| fault.to_string())?;
-        let _held = held_in_turn(self.dir)?;
-        match load::<Locals>(self.dir, LOCALS, &settlement.place)? {
+        let _held = held_in_turn(dir)?;
+        match load::<Locals>(dir, LOCALS, &settlement.place)? {
             Some(before) if before == locals => {}
             Some(_) => return Err("the findings are worded otherwise already".to_owned()),
-            None => save(self.dir, LOCALS, &locals)?,
+            None => save(dir, LOCALS, &locals)?,
         }
         Ok(locals)
     }
@@ -161,10 +162,12 @@ impl Held<'_> {
 
 /// One settled round or check of an epic's review.
 pub struct Before<'a> {
-    /// The folder of its discussion.
+    /// The folder of its records.
     pub dir: PathBuf,
-    /// Its claims, as they were written.
-    pub claims: Inventory,
+    /// As in [`Keeper::root`].
+    pub root: &'a Path,
+    /// Its place, as it was written.
+    pub place: Place,
     /// What the check of a cycle's repairs came to, as it was written.
     pub verified: Option<Verified>,
     /// What gives its projects the names that the review has now.
@@ -172,20 +175,18 @@ pub struct Before<'a> {
 }
 
 impl Before<'_> {
-    /// Ask `then` something that needs its settlement, with the texts of its positions
-    /// and the earlier defects that its discussion was shown, all as written.
+    /// Its claims, its settlement and the earlier defects that the voices were shown,
+    /// all as written.
     ///
     /// # Errors
-    /// It isn't settled, a record can't be read, or what `then` refuses.
-    pub fn settled<T>(
-        &self,
-        then: impl FnOnce(&Settlement, &Sources<'_>, &[Earlier]) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let held = Held::again(&self.dir, &self.claims)?;
-        let settlement = held.is_settled()?;
-        with(&held, &held.given()?, |sources| {
-            then(&settlement, sources, &held.discussion.earlier)
-        })
+    /// It isn't settled, or a record can't be read.
+    pub fn held(&self) -> Result<Held, String> {
+        let keeper = Keeper {
+            root: self.root,
+            subject: &self.place.subject,
+            unit: &self.place.unit,
+        };
+        again(&keeper, &self.dir, &self.place)
     }
 }
 
@@ -193,8 +194,9 @@ impl Before<'_> {
 pub struct Past {
     pub settlement: Settlement,
     pub claims: Inventory,
-    given: Vec<Given>,
-    /// The earlier defects that its discussion was shown.
+    /// Whether it was given something that not everyone can read.
+    is_closed: bool,
+    /// The earlier defects that its voices were shown.
     pub shown: Vec<Earlier>,
     pub verified: Option<Verified>,
     /// The earlier defects that it raised again.
@@ -209,14 +211,9 @@ impl Past {
     /// says so.
     ///
     /// # Errors
-    /// A text that is gone.
+    /// A name that can't say so.
     pub fn disagreements(&self) -> Result<Vec<Carried>, String> {
-        let positions = |named: &RecordRef| named_in(&self.given, named);
-        let sources = Sources {
-            inventory: &self.claims,
-            positions: &positions,
-        };
-        let mut all = disagreements(&self.settlement, &sources)?;
+        let mut all: Vec<Carried> = disagreements(&self.settlement, &self.claims).collect();
         for one in &mut all {
             let mut items = self.settlement.items.iter();
             let Some(item) = items.find(|it| it.id == one.item) else {
@@ -227,7 +224,7 @@ impl Past {
             let first = item.known.as_ref().unwrap_or(&item.id);
             let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
             if found.any(|it| it.private)
-                || private_item(item, (&self.settlement, &sources), &self.shown)?
+                || private_item(item, (&self.settlement, &self.claims), &self.shown)?
             {
                 one.item = kept_private(&one.item)?;
             }
@@ -243,19 +240,13 @@ impl Past {
 pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
     let mut all: Vec<Past> = Vec::new();
     for before in rounds {
-        let Before {
-            dir, claims, moves, ..
-        } = before;
-        let held = Held::again(dir, claims)?;
-        let Told::Findings(own) = held.told()? else {
-            return Err(format!("{}: not every finding is worded", claims.place));
+        let moves = before.moves;
+        let held = before.held()?;
+        let Told::Findings(own) = held.told(&before.dir)? else {
+            return Err(format!("{}: not every finding is worded", before.place));
         };
-        let mut given = held.given()?;
-        for one in &mut given {
-            one.record = renamed(&one.record, moves)?;
-        }
-        let settlement = renamed(&held.is_settled()?, moves)?;
-        let claims = renamed(claims, moves)?;
+        let settlement = renamed(&held.settlement, moves)?;
+        let claims = renamed(&held.claims, moves)?;
         let verified = renamed(&before.verified, moves)?;
         let earlier: Vec<&Settlement> = all.iter().map(|it| &it.settlement).collect();
         let back = back(&claims, Some(&settlement), &earlier);
@@ -283,14 +274,23 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
                 one.go_on_as(&was);
             }
         }
-        let checks = all.iter().filter_map(|it| it.verified.as_ref());
-        let checks: Vec<&Verified> = checks.chain(&verified).collect();
+        let is_closed = !held.closed.is_empty();
+        // A check reads what an earlier one said too.
+        let mut untold = false;
+        let mut checks: Vec<(&Verified, bool)> = Vec::new();
+        let now = (verified.as_ref(), is_closed);
+        for (check, is_closed) in
+            (all.iter().map(|it| (it.verified.as_ref(), it.is_closed))).chain([now])
+        {
+            untold |= is_closed;
+            checks.extend(check.map(|it| (it, untold)));
+        }
         fell_short::tell(&mut own, (&settlement, &claims), &known, &checks);
         all.push(Past {
             settlement,
             claims,
-            given,
-            shown: renamed(&held.discussion.earlier, moves)?,
+            is_closed,
+            shown: renamed(&held.earlier, moves)?,
             verified,
             back,
             findings: own,
@@ -316,12 +316,7 @@ pub fn repeated(
     again.retain(|id, _| confirmed_now.iter().all(|it| it.defect != *id));
     let mut all = Vec::new();
     for one in earlier {
-        let positions = |named: &RecordRef| named_in(&one.given, named);
-        let sources = Sources {
-            inventory: &one.claims,
-            positions: &positions,
-        };
-        for mut defect in confirmed(&one.settlement, &sources, &shown)? {
+        for mut defect in confirmed(&one.settlement, &one.claims, &shown)? {
             if defect.known {
                 continue;
             }
@@ -337,23 +332,14 @@ pub fn repeated(
     Ok(all)
 }
 
-/// What the `rounds` confirmed, for the next discussion.
+/// What the `rounds` confirmed, for the next one's voices.
 ///
 /// # Errors
 /// As [`earlier`].
 pub fn known(rounds: &[Past]) -> Result<Vec<Earlier>, String> {
     let told: Vec<Findings> = rounds.iter().flat_map(|it| it.findings.clone()).collect();
-    let positions: Vec<_> = (rounds.iter())
-        .map(|it| |named: &RecordRef| named_in(&it.given, named))
-        .collect();
-    let rounds: Vec<_> = (rounds.iter().zip(&positions))
-        .map(|(it, positions)| {
-            let sources = Sources {
-                inventory: &it.claims,
-                positions,
-            };
-            (&it.settlement, sources)
-        })
+    let rounds: Vec<_> = (rounds.iter())
+        .map(|it| (&it.settlement, &it.claims))
         .collect();
     earlier(&rounds, &told)
 }

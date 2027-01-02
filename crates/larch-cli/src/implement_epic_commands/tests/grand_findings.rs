@@ -10,7 +10,7 @@ pub mod grand_findings_tests {
     use larch_core::{
         implement_epic::{
             forge::{Comment, FailureKind, ForgeKind},
-            grand_review::{Finding, Findings, FindingsId, Reference, Repair, Told, named},
+            grand_review::{Finding, Findings, FindingsId, Reference, Told, named},
             table::{StateTable, Step, StepKind},
         },
         review_engine::{
@@ -51,9 +51,7 @@ pub mod grand_findings_tests {
                     proof: "count them".to_owned(),
                     evidence: Vec::new(),
                 },
-                repair: Repair::Agreed {
-                    text: "read on".to_owned(),
-                },
+                repair: "read on".to_owned(),
                 fell_short: Vec::new(),
             })),
             defect,

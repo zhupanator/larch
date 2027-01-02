@@ -2,28 +2,24 @@
 mod review_engine_tests {
     use super::super::{
         call::{CallId, Duty},
-        checked::Verdict,
+        checked::Verdict as Checks,
         claims::{Claim, Coverage, Examined, Group, Inventory, Outcome, Sorting},
         landing::{Accounted, Landing, LandingPr, Since},
         left::{Carried, Cause, Change, Gap, LastRepair, Left, Open, Touched},
-        position::{
-            Adequate, Condition, Position, Positions, PositionsId, Required, StandsFor, View,
-            Wording,
-        },
-        posted::{Answer as _, public},
+        posted::public,
         record::{Fault, Record, RecordRef, read, write},
         repairs::{Due, Fix, Shown},
-        settled::{Candidate, Choice, Chosen, Disagreement, Item, Settled, Settlement, Stand},
+        settled::{Condition, Counts, Item, Said, Settled, Settlement},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
             ItemId, Obligation, Party, Place, Revision, Severity, Unit,
         },
+        verdict::{EXCHANGES, Grade, Side, Verdict, Verdicts},
     };
     use crate::implement_epic::{
         epic_check::Subject,
         epic_snapshot::carried_from,
         going_on::{Repaired, check_place},
-        sorting::Decision,
     };
     use std::{collections::BTreeSet, fmt::Debug};
 
@@ -92,7 +88,6 @@ mod review_engine_tests {
             older: None,
             beside: None,
             carried: std::collections::BTreeSet::new(),
-            unseen: None,
             kept: false,
         }
     }
@@ -145,22 +140,17 @@ mod review_engine_tests {
             ],
             known: Vec::new(),
             sorting: Sorting::Ended {
-                calls: vec![call("child-judge", Duty::Sort)],
+                calls: vec![call("child-peer", Duty::Position)],
                 groups: vec![
                     Group {
                         claims: vec![claim_id("B001"), claim_id("B003")],
-                        outcome: Outcome::Decided {
-                            decision: Decision::KeepHarm,
-                            fact: "src/a.rs:3 drops the tail".to_owned(),
-                        },
+                        outcome: Outcome::tested(Side::Repair),
                     },
                     Group {
                         claims: vec![claim_id("B002")],
-                        outcome: Outcome::Unfiltered,
+                        outcome: Outcome::tested(Side::Leave),
                     },
                 ],
-                maybe_same: vec![(claim_id("B001"), claim_id("B002"))],
-                same: Vec::new(),
             },
         }
     }
@@ -173,8 +163,6 @@ mod review_engine_tests {
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
             ..inventory()
         }
@@ -199,121 +187,75 @@ mod review_engine_tests {
         }]
     }
 
-    fn condition_text(required: &str) -> Condition {
-        Condition {
-            failure: "a cut file is taken as empty".to_owned(),
-            required: Required::Text(required.to_owned()),
-            cases: vec!["cut in the last line".to_owned()],
-            proof: "a test that cuts at every byte".to_owned(),
-            contract: None,
+    fn verdict(side: Side) -> Verdict {
+        Verdict {
+            claim: claim_id("B001"),
+            side,
+            grade: Grade::Severe,
+            why: "the test shows the loss at src/a.rs:3".to_owned(),
+            changed: None,
         }
     }
 
-    fn repair_view() -> View {
-        View::Repair {
-            severity: Severity::Blocking,
-            condition: Wording::Text(Box::new(condition_text("a cut file is refused by name"))),
-        }
-    }
-
-    fn positions() -> Positions {
-        Positions {
-            place: place(1),
-            exchange: 1,
-            by: party("child-generic"),
-            calls: Vec::new(),
-            stands_for: None,
+    fn verdicts() -> Verdicts {
+        Verdicts {
+            call: call("child-generic", Duty::Position),
             claims: reference(&inventory()),
             shown: Vec::new(),
-            items: vec![Position {
-                item: item_id("1"),
-                claims: first_claim(),
-                regrouped: None,
-                view: repair_view(),
-                repairs: vec![adequate("refuse it", true), adequate("ask again", false)],
-                evidence: evidence(),
-                refutations: Vec::new(),
-                against: Vec::new(),
-                changed: None,
-                same: Vec::new(),
-                known: None,
-            }],
-        }
-    }
-
-    fn adequate(repair: &str, supported: bool) -> Adequate {
-        Adequate {
-            repair: repair.to_owned(),
-            supported,
-        }
-    }
-
-    fn candidate(repair: &str, supported_by: &[&str], adequate_to: &[&str]) -> Candidate {
-        let parties = |ids: &[&str]| ids.iter().copied().map(party).collect();
-        Candidate {
-            repair: repair.to_owned(),
-            supported_by: parties(supported_by),
-            adequate_to: parties(adequate_to),
-        }
-    }
-
-    fn chosen_by_two() -> Choice {
-        Choice {
-            candidates: vec![
-                candidate("refuse it", &["driver", "epic-generic"], &["epic-opus"]),
-                candidate("ask again", &["epic-opus"], &[]),
-            ],
-            chosen: Chosen::Supported { candidate: 0 },
-        }
-    }
-
-    fn stand(by: &str, view: View) -> Stand {
-        Stand {
-            by: party(by),
-            view,
-            evidence: evidence(),
-            refutations: Vec::new(),
-            against: Vec::new(),
-            changed: None,
+            items: vec![verdict(Side::Repair)],
             same: Vec::new(),
+            back: Vec::new(),
         }
     }
 
-    fn apart() -> Disagreement {
-        Disagreement {
-            views: vec![
-                stand("owner", View::NoDefect),
-                stand("child-generic", repair_view()),
-            ],
-            decided_by: "the test shows the loss".to_owned(),
-            refuted_by: Vec::new(),
-        }
+    /// Both voices' last words, which are apart.
+    fn apart() -> Vec<Said> {
+        let sides = [("child-generic", Side::Repair), ("child-peer", Side::Leave)];
+        let said = |(by, side)| Said {
+            by: party(by),
+            exchange: EXCHANGES,
+            verdict: verdict(side),
+        };
+        sides.map(said).into()
     }
 
     fn settlement() -> Settlement {
         Settlement {
+            calls: Vec::new(),
             place: place(1),
             claims: reference(&inventory()),
-            positions: vec![reference(&positions())],
-            choices: None,
+            verdicts: vec![reference(&verdicts())],
+            contest: None,
+            counts: Counts {
+                claims: 3,
+                defects: 2,
+                discussed: 1,
+                apart: 1,
+                ..Counts::default()
+            },
             items: vec![Item {
                 id: item_id("1"),
                 claims: first_claim(),
                 finders: vec![finding("child-generic", 1), finding("child-generic", 2)],
-                outcome: Settled::Repair {
-                    severity: Severity::Critical,
-                    condition: Wording::Position {
-                        record: reference(&positions()),
-                        item: item_id("1"),
-                    },
-                    choice: Some(Box::new(chosen_by_two())),
-                },
+                outcome: repaired(),
                 evidence: evidence(),
-                unfiltered: false,
-                beside: Vec::new(),
-                disagreement: Some(apart()),
+                said: apart(),
+                apart: Some("one voice maintains that it is severe".to_owned()),
                 known: None,
             }],
+        }
+    }
+
+    fn repaired() -> Settled {
+        Settled::Repair {
+            severity: Severity::Critical,
+            condition: Condition {
+                failure: "a cut file is taken as empty".to_owned(),
+                required: "a cut file is refused by name".to_owned(),
+                cases: vec!["cut in the last line".to_owned()],
+                proof: "a test that cuts at every byte".to_owned(),
+                ways: vec!["refuse it".to_owned(), "ask again".to_owned()],
+            },
         }
     }
 
@@ -344,6 +286,7 @@ mod review_engine_tests {
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            paths: std::collections::BTreeMap::new(),
             kept: false,
             only_repairs: false,
             described: std::collections::BTreeMap::new(),
@@ -364,12 +307,12 @@ mod review_engine_tests {
         assert_eq!(repairs.check(), Ok(()));
         assert_eq!(repairs.due.len(), 4);
         assert_eq!(repairs.due[0].required, "it is refused by name");
-        let verdict = |due: &Due| Verdict {
+        let verdict = |due: &Due| Checks {
             cause: due.cause.clone(),
             done: true,
             why: "the reader takes half".to_owned(),
         };
-        let mut verdicts: Vec<Verdict> = repairs.due.iter().map(verdict).collect();
+        let mut verdicts: Vec<Checks> = repairs.due.iter().map(verdict).collect();
         assert_eq!(subject.harms(&verdicts), Ok(Vec::new()));
         verdicts[0].done = false;
         let harms = subject.harms(&verdicts).expect("harms");
@@ -379,27 +322,24 @@ mod review_engine_tests {
         verdicts.pop();
         assert!(subject.harms(&verdicts).is_err(), "one that nobody judged");
 
-        // A disagreement keeps the grade that it was settled with.
-        let mut apart = left().disagreements.remove(0);
-        for severity in [Severity::Critical, Severity::Blocking] {
-            apart.outcome = Settled::File {
-                severity: Some(severity),
-            };
-            let mut rest = nothing_left(place(1));
-            rest.disagreements.push(apart.clone());
-            let subject = Subject {
-                left: carried_from(&rest).expect("items"),
-                ..subject.clone()
-            };
-            let repairs = subject.repairs(&[]).expect("repairs");
-            let not_done = |due: &Due| Verdict {
-                done: false,
-                ..verdict(due)
-            };
-            let verdicts: Vec<Verdict> = repairs.due.iter().map(not_done).collect();
-            let harms = subject.harms(&verdicts).expect("harms");
-            assert_eq!(harms[0].severity, severity);
-        }
+        // Both last words of a split are told to whoever checks its repair, under its grade.
+        let mut rest = nothing_left(place(1));
+        rest.disagreements = left().disagreements;
+        let subject = Subject {
+            left: carried_from(&rest).expect("items"),
+            ..subject
+        };
+        let repairs = subject.repairs(&[]).expect("repairs");
+        let not_done = |due: &Due| Checks {
+            done: false,
+            ..verdict(due)
+        };
+        let verdicts: Vec<Checks> = repairs.due.iter().map(not_done).collect();
+        let harms = subject.harms(&verdicts).expect("harms");
+        assert_eq!(harms[0].severity, Severity::Critical);
+        // What was left after the discussion is settled, and nobody judges it once more.
+        rest.disagreements[0].outcome = Settled::Left;
+        assert_eq!(carried_from(&rest).expect("items"), []);
     }
 
     fn left() -> Left {
@@ -441,8 +381,9 @@ mod review_engine_tests {
             disagreements: vec![Carried {
                 item: item_id("1"),
                 about: vec!["src/a.rs:3: a cut file".to_owned()],
-                outcome: Settled::Refuted,
-                disagreement: apart(),
+                outcome: repaired(),
+                said: apart(),
+                decided_by: "one voice maintains that it is severe".to_owned(),
             }],
             open: vec![Open {
                 item: item_id("2"),
@@ -591,14 +532,16 @@ mod review_engine_tests {
         }));
         holds(&own, &calls);
 
-        let id = |place, exchange, by| PositionsId {
+        let own = verdicts().call;
+        let mut others = vec![
+            call("child-peer", Duty::Position),
+            call("child-generic", Duty::Discuss),
+        ];
+        others.extend(elsewhere().into_iter().map(|place| CallId {
             place,
-            exchange,
-            by: party(by),
-        };
-        let mut sets = vec![id(place(1), 2, "child-generic"), id(place(1), 1, "owner")];
-        sets.extend(elsewhere().into_iter().map(|at| id(at, 1, "child-generic")));
-        holds(&positions(), &sets);
+            ..own.clone()
+        }));
+        holds(&verdicts(), &others);
 
         holds(&inventory(), &elsewhere());
         holds(&clean(), &elsewhere());
@@ -648,26 +591,6 @@ mod review_engine_tests {
     }
 
     #[test]
-    fn a_severity_outlives_a_defect_that_is_not_repaired_here() {
-        let grades = [None, Some(Severity::Blocking), Some(Severity::Critical)];
-        for severity in grades {
-            for outcome in [Settled::NotNeeded { severity }, Settled::File { severity }] {
-                let mut record = settlement();
-                record.items[0].outcome = outcome;
-                let text = write(&record).expect("text");
-                assert_eq!(read("s", Some(&text), &place(1)), Ok(Some(record)));
-            }
-            let mut record = positions();
-            record.items[0].view = View::NotNeeded {
-                severity,
-                why: "nothing reaches it here".to_owned(),
-            };
-            let text = write(&record).expect("text");
-            assert_eq!(read("p", Some(&text), &record.id()), Ok(Some(record)));
-        }
-    }
-
-    #[test]
     fn a_clean_round_says_who_examined_what() {
         let text = write(&clean()).expect("text");
         let mut other = clean();
@@ -693,65 +616,6 @@ mod review_engine_tests {
         let silent =
             |it: &mut Inventory| it.coverage[0].result = Examined::No { why: String::new() };
         refused(clean(), silent, "reason is blank");
-    }
-
-    #[test]
-    fn a_repair_is_chosen_in_one_of_four_ways() {
-        let with = |candidates: &[Candidate], chosen: Chosen| {
-            let mut record = settlement();
-            if let Settled::Repair { choice, .. } = &mut record.items[0].outcome {
-                *choice = Some(Box::new(Choice {
-                    candidates: candidates.to_vec(),
-                    chosen,
-                }));
-            }
-            record
-        };
-        let two = chosen_by_two().candidates;
-        let split = [
-            candidate("a", &["driver"], &[]),
-            candidate("b", &["epic-generic"], &["driver"]),
-        ];
-        let infeasible = |why: &str| Chosen::Infeasible {
-            why: why.to_owned(),
-            breaks: Vec::new(),
-        };
-        let written = || Chosen::Written {
-            repair: "d".to_owned(),
-            breaks: Vec::new(),
-        };
-        let good = [
-            with(&two, Chosen::Supported { candidate: 0 }),
-            with(&split, Chosen::ByDriver { candidate: 1 }),
-            with(&[], written()),
-            with(&[], infeasible("the format is fixed")),
-        ];
-        for record in good {
-            let text = write(&record).expect("text");
-            assert_eq!(read("s", Some(&text), &place(1)), Ok(Some(record)));
-        }
-        let bad = [
-            with(&two, Chosen::Supported { candidate: 1 }),
-            with(&two, Chosen::Supported { candidate: 2 }),
-            with(&two, Chosen::ByDriver { candidate: 0 }),
-            with(&split, Chosen::ByDriver { candidate: 2 }),
-            with(&split, written()),
-            with(&split, infeasible("the format is fixed")),
-        ];
-        for record in bad {
-            refused(record, |_| {}, "chosen as it says");
-        }
-        let both = [
-            candidate("a", &["driver"], &[]),
-            candidate("b", &["driver"], &[]),
-        ];
-        let chosen = Chosen::ByDriver { candidate: 0 };
-        refused(with(&both, chosen), |_| {}, "named twice");
-        let nobodys = [candidate("c", &[], &[])];
-        refused(with(&nobodys, written()), |_| {}, "adequate to nobody");
-        refused(with(&[], infeasible(" ")), |_| {}, "is blank");
-        let supports = |it: &mut Positions| it.items[0].repairs[1].supported = true;
-        refused(positions(), supports, "two repairs are supported");
     }
 
     #[test]
@@ -809,23 +673,6 @@ mod review_engine_tests {
         assert!(Severity::Critical > Severity::Blocking);
     }
 
-    #[test]
-    fn every_decision_of_a_judge_keeps_its_words() {
-        for decision in Decision::ALL {
-            let mut record = inventory();
-            if let Sorting::Ended { groups, .. } = &mut record.sorting {
-                groups[1].outcome = Outcome::Decided {
-                    decision,
-                    fact: "a fact".to_owned(),
-                };
-            }
-            let text = write(&record).expect("text");
-            assert_eq!(read("claims", Some(&text), &place(1)), Ok(Some(record)));
-            let bad = text.replace("KEEP harm", "KEEP false");
-            assert!(read::<Inventory>("claims", Some(&bad), &place(1)).is_err());
-        }
-    }
-
     /// `record` changed by `change` is not written, for a reason naming `why`.
     fn refused<T: Record>(mut record: T, change: impl FnOnce(&mut T), why: &str) {
         change(&mut record);
@@ -868,7 +715,7 @@ mod review_engine_tests {
         refused(inventory(), |it| it.revisions.clear(), "no revision");
         refused(inventory(), |it| it.answered.clear(), "no call");
         refused(clean(), |it| it.answered.clear(), "no call");
-        let sorts = |it: &mut Inventory| it.answered[0].duty = Duty::Sort;
+        let sorts = |it: &mut Inventory| it.answered[0].duty = Duty::Position;
         refused(inventory(), sorts, "is none of");
         let unsorted = |it: &mut Inventory| {
             if let Sorting::Ended { calls, .. } = &mut it.sorting {
@@ -894,72 +741,68 @@ mod review_engine_tests {
             with_groups(it, |groups| {
                 groups.push(Group {
                     claims: Vec::new(),
-                    outcome: Outcome::Unfiltered,
+                    outcome: Outcome::tested(Side::Leave),
                 });
             });
         };
         refused(inventory(), hollow, "holds no claim");
-        let pair = |it: &mut Inventory| {
-            if let Sorting::Ended { maybe_same, .. } = &mut it.sorting {
-                maybe_same[0].1 = claim_id("B003");
-            }
+        let silent = |it: &mut Inventory| {
+            with_groups(it, |groups| groups[1].outcome.said.clear());
         };
-        refused(inventory(), pair, "no two groups");
+        refused(inventory(), silent, "no voice judged it");
     }
 
     #[test]
-    fn a_position_names_its_claims_and_evidence() {
-        refused(positions(), |it| it.exchange = 3, "no exchange 3");
-        refused(
-            positions(),
-            |it| it.items[0].evidence.clear(),
-            "no evidence",
-        );
-        refused(positions(), |it| it.items[0].claims.clear(), "no claim");
-        let blank = |it: &mut Positions| it.items[0].evidence[0].shows.clear();
-        refused(positions(), blank, "blank");
-        let twice = |it: &mut Positions| it.items.push(it.items[0].clone());
-        refused(positions(), twice, "an item is named twice");
-        let other = |it: &mut Positions| it.claims = reference(&nothing_left(place(1)));
-        refused(positions(), other, "no inventory");
-        let itself = |it: &mut Positions| {
-            it.stands_for = Some(StandsFor {
-                role: it.by.clone(),
-                why: "it was out".to_owned(),
-            });
-        };
-        refused(positions(), itself, "stands for itself");
+    fn a_verdict_is_of_a_call_and_of_its_rounds_claims() {
+        let searches = |it: &mut Verdicts| it.call.duty = Duty::Search;
+        refused(verdicts(), searches, "gives no verdict");
+        let other = |it: &mut Verdicts| it.claims = reference(&nothing_left(place(1)));
+        refused(verdicts(), other, "no inventory");
+        let shown = |it: &mut Verdicts| it.shown = vec![reference(&verdicts())];
+        refused(verdicts(), shown, "was shown another one");
+        let unshown = |it: &mut Verdicts| it.call.duty = Duty::Discuss;
+        refused(verdicts(), unshown, "an exchange none");
+        let twice = |it: &mut Verdicts| it.items.push(it.items[0].clone());
+        refused(verdicts(), twice, "a verdict is named twice");
+        refused(verdicts(), |it| it.items[0].why.clear(), "is blank");
+        let hollow = |it: &mut Verdicts| it.items[0].changed = Some(" ".to_owned());
+        refused(verdicts(), hollow, "changed its side is blank");
     }
 
     #[test]
     fn a_settled_item_holds_what_its_readers_need() {
         refused(settlement(), |it| it.items[0].finders.clear(), "no finder");
+        refused(settlement(), |it| it.items[0].said.clear(), "no verdict");
         refused(
             settlement(),
-            |it| it.items[0].evidence.clear(),
-            "no evidence",
+            |it| it.verdicts.clear(),
+            "doesn't name its verdicts",
         );
-        refused(
-            settlement(),
-            |it| it.positions.clear(),
-            "without a position",
-        );
-        let round = |it: &mut Settlement| it.positions[0].place.round = 2;
-        refused(settlement(), round, "another round");
-        let alone = |it: &mut Settlement| {
-            it.items[0].disagreement = Some(Disagreement {
-                views: vec![stand("owner", View::NoDefect)],
-                decided_by: "x".to_owned(),
-                refuted_by: Vec::new(),
-            });
-        };
-        refused(settlement(), alone, "no disagreement");
+        let others = |it: &mut Settlement| it.verdicts = vec![it.claims.clone()];
+        refused(settlement(), others, "doesn't name its verdicts");
+        let round = |it: &mut Settlement| it.claims.place.round = 2;
+        refused(settlement(), round, "no inventory of its round");
         let vague = |it: &mut Settlement| {
             if let Settled::Repair { condition, .. } = &mut it.items[0].outcome {
-                *condition = Wording::Text(Box::new(condition_text(" ")));
+                condition.required = " ".to_owned();
             }
         };
         refused(settlement(), vague, "required result is blank");
+        refused(
+            settlement(),
+            |it| it.items[0].apart = Some(String::new()),
+            "reason that decided is blank",
+        );
+    }
+
+    /// Records of the earlier rule are refused by their number, and never read as these.
+    #[test]
+    fn a_settlement_of_the_earlier_rule_is_refused() {
+        let text = write(&settlement()).expect("text");
+        let older = text.replacen("\"version\": 3", "\"version\": 2", 1);
+        let fault = read::<Settlement>("settlement.json", Some(&older), &place(1));
+        let fault = fault.expect_err("older").to_string();
+        assert!(fault.contains("version 2"), "{fault}");
     }
 
     #[test]
@@ -1001,29 +844,11 @@ mod review_engine_tests {
         holds(&unchanged, &elsewhere());
     }
 
-    /// B007 of #10523: positions grow by a call's part, never by items alone.
-    #[test]
-    fn more_items_need_another_call() {
-        let mut one = positions();
-        one.calls = vec![call("child-generic", Duty::Position)];
-        let mut more = one.clone();
-        more.items.push(Position {
-            item: item_id("2"),
-            ..one.items[0].clone()
-        });
-        assert!(!more.extends(&one));
-        more.calls.push(CallId {
-            part: 2,
-            ..call("child-generic", Duty::Position)
-        });
-        assert!(more.extends(&one) && !one.extends(&more));
-    }
-
     /// B017 of #10523: an item is named by its step or check.
     #[test]
     fn an_items_name_is_no_secret() {
-        let mut one = positions();
-        one.items[0].item = item_id("flask-admin-dashboard-service-1");
+        let mut one = settlement();
+        one.items[0].id = item_id("flask-admin-dashboard-service-1");
         assert_eq!(public(&one), Ok(one));
     }
 }

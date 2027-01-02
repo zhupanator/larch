@@ -6,7 +6,7 @@ const PAGE: &str = include_str!("../../../docs/implement-epic-rationale.md");
 
 /// The reasons, one section each: those of both protocols or of protocol 3,
 /// then those of protocol 2 alone.
-const REASONS: [&str; 18] = [
+const REASONS: [&str; 19] = [
     "Why the owner writes its own code",
     "Why a panel of other vendors",
     "Why the review runs beside CI",
@@ -17,6 +17,7 @@ const REASONS: [&str; 18] = [
     "Why round files are trusted from the run's account alone",
     "Why a lift needs the operator's recorded word",
     "Why a protocol is pinned to the epic",
+    "Protocol 2: why a judge filters new findings",
     "Protocol 2: why only contested items are discussed",
     "Protocol 2: why the caps of 2 and 3",
     "Protocol 2: why one check after agreement",

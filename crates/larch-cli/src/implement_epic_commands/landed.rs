@@ -12,7 +12,7 @@ use super::{
     attempts::newest_landing,
     binding::with_forge,
     epic_snapshot,
-    lift_carry::{Bare, BareGit},
+    lift_carry::{Bare, BareGit, lacks_commit},
     merge_target::logged_heads,
     programs, progress,
     recording::StateLock,
@@ -27,9 +27,14 @@ use larch_core::implement_epic::{
     lift_carry::CarryGit as _,
     protocol,
     table::{StateTable, Step, StepKind, project_of},
+    timeline::is_full_sha,
     withheld_words,
 };
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 
 /// The run's copy of the record, in the state block's own tables.
 const LANDED: &str = "landed";
@@ -324,6 +329,8 @@ pub(super) async fn record_owed(forge: &dyn RunForge, run: &Run) -> Result<Vec<S
     }
     let recorded = in_git(|| {
         let mut places = Places::default();
+        settle(&mut places, &mut works);
+        at_last(&mut places, &landed, &mut works);
         for work in &works {
             // One that fails is told where its landing is recorded.
             if work.unknown.is_none() {
@@ -424,6 +431,10 @@ fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<Reviewed> {
         .or_else(|| logged().map(Reviewed::Logged))
 }
 
+/// Why no commit of a landing can be told where its branch was deleted, and the forge
+/// hasn't got its commit either.
+pub(super) const GONE: &str = "its target branch is gone";
+
 /// One PR to record, and where its commits are.
 struct Work {
     merged: Merged,
@@ -437,8 +448,20 @@ struct Work {
     /// The commit that the forge shows this ref at.
     at: String,
     head_ref: String,
+    /// The epic's own merged PRs from its target branch: one of them may have brought it
+    /// on. [`settle`] finds out which.
+    outers: Vec<Outer>,
     /// Why none of its commits can be told, where the forge says so already.
     unknown: Option<String>,
+    /// Why nobody can tell now what it came in with.
+    unread: Option<String>,
+}
+
+/// A merged PR from the branch that another one goes into.
+struct Outer {
+    pr: String,
+    head: String,
+    head_ref: String,
 }
 
 /// What the forge says of `pr`, of `step` in the epic and table `of`.
@@ -473,7 +496,9 @@ async fn work(
         on: String::new(),
         at: String::new(),
         head_ref: head_ref(forge.kind(), pr)?,
+        outers: Vec::new(),
         unknown: None,
+        unread: None,
     };
     let said = |error: Failure| error.to_string();
     let mut change = match forge.read_change(pr).await {
@@ -496,22 +521,16 @@ async fn work(
     let settings = forge.settings(project).await.map_err(said)?;
     work.url = settings.clone_url;
     work.on = format!("refs/heads/{}", change.base);
-    let outer = if change.base == settings.default_branch {
-        None
-    } else {
-        outer_of(forge, table, pr, &change.base).await?
-    };
-    if !merged(&change) {
-        work.unknown = Some("the forge doesn't show it merged".to_owned());
-    } else if let Some(outer) = outer {
-        work.on = head_ref(forge.kind(), &outer.reference)?;
-        work.at.clone_from(&outer.head);
-        work.merged.outer = Some((outer.reference, outer.head));
-    } else {
+    if merged(&change) {
+        if change.base != settings.default_branch {
+            work.outers = outers_of(forge, table, pr, &change.base).await?;
+        }
         match forge.branch(project, &change.base).await.map_err(said)? {
             Some(branch) => work.at = branch.head,
-            None => work.unknown = Some("its target branch is gone".to_owned()),
+            None => work.unknown = Some(GONE.to_owned()),
         }
+    } else {
+        work.unknown = Some("the forge doesn't show it merged".to_owned());
     }
     work.merged.commit = commit_of(&change).cloned();
     // A stack's PR is never from the default branch.
@@ -531,31 +550,104 @@ pub(super) fn commit_of(change: &ChangeRequest) -> Option<&String> {
         .or(change.squash_commit.as_ref())
 }
 
-/// The epic's own PR, in the project of `pr`, from the branch `base`.
+/// The epic's own merged PRs, in the project of `pr`, from the branch `base`. Only git
+/// tells whether one of them has the commits of `pr`.
 ///
 /// # Errors
 /// A PR that can't be read now.
-async fn outer_of(
+async fn outers_of(
     forge: &dyn RunForge,
     table: &StateTable,
     pr: &str,
     base: &str,
-) -> Result<Option<ChangeRequest>, String> {
+) -> Result<Vec<Outer>, String> {
     let project = project_of(pr);
+    let mut all = Vec::new();
     for other in table.steps.iter().flat_map(|step| &step.mr) {
         if other == pr || project_of(other) != project {
             continue;
         }
         match forge.read_change(other).await {
-            Ok(change) if change.branch == base && change.source_project.as_deref() == project => {
-                return Ok(Some(change));
+            Ok(change)
+                if change.branch == base
+                    && change.source_project.as_deref() == project
+                    && change.state == ChangeState::Merged =>
+            {
+                all.push(Outer {
+                    head_ref: head_ref(forge.kind(), other)?,
+                    pr: other.clone(),
+                    head: change.head,
+                });
             }
             Ok(_) => {}
             Err(error) if error.kind == FailureKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
     }
-    Ok(None)
+    Ok(all)
+}
+
+/// Put each of `works` into the PR that brought it on: the first of its
+/// [`Work::outers`] whose head has its commit. One that is in none of them landed on its
+/// own target.
+fn settle(places: &mut Places, works: &mut [Work]) {
+    for work in works {
+        let Some(commit) = work.merged.commit.clone() else {
+            continue;
+        };
+        for outer in std::mem::take(&mut work.outers) {
+            match places.has(&work.url, &outer, &commit) {
+                Ok(true) => {
+                    work.on = outer.head_ref;
+                    work.at.clone_from(&outer.head);
+                    work.merged.outer = Some((outer.pr, outer.head));
+                    work.unknown = None;
+                    work.unread = None;
+                    break;
+                }
+                Ok(false) => {}
+                Err(why) => work.unread = Some(why),
+            }
+        }
+    }
+}
+
+/// Read the target branch of each of `works` that is gone at the last commit known of it:
+/// what `landed` saw there, or what landed there since. It holds all the others. One whose
+/// commits are on record isn't read again.
+fn at_last(places: &mut Places, landed: &Landed, works: &mut [Work]) {
+    let is_known = |pr: &str| landed.get(pr).and_then(Landing::range).is_some();
+    let is_gone = |it: &Work| {
+        it.unknown.as_deref() == Some(GONE) && it.unread.is_none() && !is_known(&it.merged.pr)
+    };
+    let gone = works.iter().filter(|it| is_gone(it));
+    let gone: BTreeSet<(String, String, String)> = gone
+        .filter_map(|it| {
+            let project = project_of(&it.merged.pr)?.to_owned();
+            Some((it.url.clone(), project, it.merged.branch.clone()))
+        })
+        .collect();
+    for (url, project, branch) in gone {
+        let mut own: Vec<&mut Work> = (works.iter_mut())
+            .filter(|it| is_gone(it) && it.url == url && it.merged.branch == branch)
+            .collect();
+        let seen = landed.target(&project, &branch).map(|it| it.seen.clone());
+        let all = own.iter().filter_map(|it| it.merged.commit.clone());
+        let last = places.last(&url, &all.chain(seen).collect());
+        for work in &mut own {
+            match &last {
+                Ok(Some((last, known))) => {
+                    if (work.merged.commit.as_ref()).is_some_and(|it| known.contains(it)) {
+                        work.on.clone_from(last);
+                        work.at.clone_from(last);
+                        work.unknown = None;
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => work.unread = Some(why.clone()),
+            }
+        }
+    }
 }
 
 /// Run Git work, which has runtimes of its own, on a thread apart from the
@@ -580,11 +672,71 @@ impl Places {
     /// # Errors
     /// The ref can't be fetched.
     fn of(&mut self, work: &Work) -> Result<&mut Bare, String> {
-        let key = (work.url.clone(), work.on.clone());
+        self.at(&work.url, &work.on)
+    }
+
+    /// Whether the head of `outer`, in the repository at `url`, has `commit`.
+    ///
+    /// # Errors
+    /// The head can't be fetched.
+    fn has(&mut self, url: &str, outer: &Outer, commit: &str) -> Result<bool, String> {
+        let bare = self.at(url, &outer.head_ref)?;
+        if bare.read(&outer.head).is_none() {
+            return Err(format!("git doesn't show the head {} yet", outer.head));
+        }
+        // A commit that the clone doesn't hold is not in it.
+        let git = BareGit::open(bare)?;
+        Ok(git.is_ancestor(commit, &outer.head).unwrap_or(false))
+    }
+
+    /// The one of `all` that holds each other one of them that the repository at `url`
+    /// has, with those that it has.
+    ///
+    /// # Errors
+    /// The repository can't be read now.
+    fn last(
+        &mut self,
+        url: &str,
+        all: &BTreeSet<String>,
+    ) -> Result<Option<(String, BTreeSet<String>)>, String> {
+        let mut on = None;
+        for commit in all {
+            match self.at(url, commit) {
+                Ok(_) => {
+                    on = Some(commit);
+                    break;
+                }
+                Err(why) if lacks_commit(&why) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        let Some(on) = on else {
+            return Ok(None);
+        };
+        let bare = self.at(url, on)?;
+        let mut known = BTreeSet::new();
+        for commit in all {
+            known.extend(bare.find(commit)?);
+        }
+        let git = BareGit::open(bare)?;
+        for last in &known {
+            let mut holds_all = true;
+            for other in &known {
+                holds_all = holds_all && git.is_ancestor(other, last)?;
+            }
+            if holds_all {
+                return Ok(Some((last.clone(), known.clone())));
+            }
+        }
+        Ok(None)
+    }
+
+    fn at(&mut self, url: &str, on: &str) -> Result<&mut Bare, String> {
+        let key = (url.to_owned(), on.to_owned());
         if !self.0.contains_key(&key) {
             let bare = Bare::fetch(&ObjectSource {
-                url: work.url.clone(),
-                head_ref: work.on.clone(),
+                url: url.to_owned(),
+                head_ref: on.to_owned(),
                 target: Target::Commit(String::new()),
             })?;
             self.0.insert(key.clone(), bare);
@@ -652,11 +804,17 @@ impl Places {
     }
 }
 
-/// The `works` whose commits can be told, those of one ref together.
+/// The `works` whose commits can be told now, those of one ref together. Two branches
+/// that are gone can have ended at one commit.
 fn by_ref<'a>(works: &[&'a Work]) -> Vec<Vec<&'a Work>> {
-    let mut groups: BTreeMap<(&str, &str), Vec<&Work>> = BTreeMap::new();
-    for work in works.iter().filter(|work| work.unknown.is_none()) {
-        let group = groups.entry((&work.url, &work.on)).or_default();
+    let mut groups: BTreeMap<(&str, &str, &str), Vec<&Work>> = BTreeMap::new();
+    for work in works
+        .iter()
+        .filter(|work| work.unknown.is_none() && work.unread.is_none())
+    {
+        let gone = is_full_sha(&work.on).then_some(&*work.merged.branch);
+        let group = groups.entry((&work.url, &work.on, gone.unwrap_or_default()));
+        let group = group.or_default();
         group.push(work);
     }
     groups.into_values().collect()
@@ -675,7 +833,14 @@ fn add<'a>(
     let mut changed = Vec::new();
     let mut failed = Vec::new();
     for work in works {
-        if let Some(why) = &work.unknown {
+        if let Some(why) = &work.unread {
+            failed.push((work.merged.pr.as_str(), why.clone()));
+        } else if let Some(why) = &work.unknown {
+            // What was read while the branch was there stands.
+            let known = landed.get(&work.merged.pr).and_then(Landing::range);
+            if why == GONE && known.is_some() {
+                continue;
+            }
             changed.extend(landed.unknown(&work.merged, why));
         }
     }
@@ -756,6 +921,8 @@ pub(super) async fn look(
     landed: &Landed,
 ) -> Result<Look, String> {
     let mut works: Vec<Work> = Vec::new();
+    // Nobody waits for these: one without a landing is no fault.
+    let mut unowed: BTreeSet<String> = BTreeSet::new();
     let mut unread: Vec<(String, String)> = Vec::new();
     for step in &table.steps {
         for pr in &step.mr {
@@ -763,6 +930,11 @@ pub(super) async fn look(
             // What a step carries on is settled when it ends.
             let merged = landed::merged_prs(step).any(|merged| merged == pr);
             let ended = merged || step.state.is_finished();
+            let owed = known || merged;
+            if owed && unowed.remove(pr) {
+                // The step that landed it has it, and no other that names it.
+                works.retain(|work| work.merged.pr != *pr);
+            }
             let seen = works.iter().any(|work| work.merged.pr == *pr)
                 || unread.iter().any(|(other, _)| other == pr);
             if seen || !(known || ended) {
@@ -776,9 +948,10 @@ pub(super) async fn look(
                     continue;
                 }
             };
-            if known || merged || found.unknown.is_none() {
-                works.push(found);
+            if !owed {
+                unowed.insert(pr.clone());
             }
+            works.push(found);
         }
     }
     let gone = |landing: &&Landing| {
@@ -792,9 +965,12 @@ pub(super) async fn look(
         .map(|landing| format!("changed {}: no step has it", landing.pr))
         .collect();
     let (again, changed, failed) = in_git(|| {
-        let mut again = landed.clone();
+        let (mut again, mut places) = (landed.clone(), Places::default());
+        settle(&mut places, &mut works);
+        at_last(&mut places, landed, &mut works);
+        works.retain(|it| it.unknown.is_none() || !unowed.contains(&it.merged.pr));
         let works: Vec<&Work> = works.iter().collect();
-        let (changed, failed) = add(&mut again, &mut Places::default(), &works);
+        let (changed, failed) = add(&mut again, &mut places, &works);
         let failed: Vec<_> = failed
             .into_iter()
             .map(|(pr, why)| (pr.to_owned(), why))

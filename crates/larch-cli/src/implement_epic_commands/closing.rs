@@ -12,12 +12,17 @@ use super::{
     bindings::runs,
     checkpoint::{affected, open_work, timelines, write_comments},
     cost_table, epic_check, epic_resolution,
-    finding::judged::{in_dir, of_epic},
-    issuing, landed,
+    finding::{
+        OUTSIDE,
+        judged::{in_dir, of_epic},
+    },
+    issuing, landed, lasting,
     lifting::loop_dir,
     progress,
     readers::{self, Readers},
-    recovering, repair_children, revision, session_requests,
+    recovering, repair_children, revision,
+    rule_change::RULE,
+    session_requests,
 };
 use crate::implement_commands::write_atomic;
 use larch_core::{
@@ -41,7 +46,7 @@ use larch_core::{
         timeline::Entry,
         unreviewed, utc_now, withheld_words,
     },
-    read_optional_text,
+    read_optional_text, redact_issue_text_outbound,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,6 +56,14 @@ use std::{
 
 /// The loop's copy of the decision, the summary with all that the operator is told.
 const FILE: &str = "closing.md";
+
+/// The folder of a run's notes for the operator alone, which the session's text names. No
+/// step has such a name.
+const NOTES: &str = "@session";
+
+/// The run's copy of the summary that the epic has, for all who can read the epic. The
+/// operator's own is its `summary.md`.
+const FOR_ALL: &str = "summary-for-all.md";
 
 /// Where the decision of `run` lies: beside every session of its loop.
 fn place(run: &Run) -> PathBuf {
@@ -63,7 +76,7 @@ fn place(run: &Run) -> PathBuf {
 fn end_of(table: &StateTable, waiting: &[WaitingRow], progress: &Progress) -> Option<String> {
     let over = progress.position.phase == Phase::Closing
         && progress.outstanding.is_empty()
-        && waiting.is_empty()
+        && !waiting.iter().any(WaitingRow::is_open_work)
         && table.steps.iter().all(|step| step.state.is_finished());
     over.then(|| {
         let mut text = progress.position.to_string();
@@ -89,8 +102,16 @@ async fn end_on(forge: &dyn RunForge, epic: &str, body: &str) -> Result<Option<S
     Ok(progress.and_then(|progress| end_of(&state.table, &state.waiting, progress)))
 }
 
-/// The summary of the epic at `view`, which is closed, as it was decided: from the
-/// loop's directory `dir`, else from the epic, whose copy lacks what is not for all.
+/// The summary of a closed epic, as it was decided.
+struct Decided {
+    /// With all that the operator is told, where this machine still has it.
+    own: Option<String>,
+    /// As the epic has it, for all who can read it.
+    for_all: Option<String>,
+}
+
+/// The summary of the epic at `view`, which is closed: the operator's from the loop's
+/// directory `dir`, and the other from the epic. `None` without either.
 ///
 /// # Errors
 /// Fails on a forge error.
@@ -99,7 +120,7 @@ async fn decided(
     epic: &str,
     view: &EpicView,
     dir: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Decided>, String> {
     let Some(end) = end_on(forge, epic, &view.body).await? else {
         return Ok(None);
     };
@@ -109,14 +130,15 @@ async fn decided(
     };
     // One that can't be read is as good as gone: the epic has the other.
     let local = read_optional_text(&dir.join(FILE)).ok().flatten();
-    if let Some(summary) = local.and_then(own) {
-        return Ok(Some(summary));
-    }
     let mut gathered = gather(&session_comments(forge, epic).await?);
     let newest_first = std::iter::from_fn(|| gathered.sessions.pop_last());
-    Ok(newest_first
-        .filter_map(|(_, mut blocks)| blocks.remove(DECISION))
-        .find_map(|kept| own(kept.text)))
+    let decided = Decided {
+        for_all: newest_first
+            .filter_map(|(_, mut blocks)| blocks.remove(DECISION))
+            .find_map(|kept| own(kept.text)),
+        own: local.and_then(own),
+    };
+    Ok((decided.own.is_some() || decided.for_all.is_some()).then_some(decided))
 }
 
 /// What `loop-start` prints for an epic of protocol 3 that is closed and whose
@@ -135,11 +157,26 @@ pub(super) fn ended(
     }
     let summary = with_forge(epic, async |forge, _| decided(forge, epic, view, dir).await)?;
     Ok(summary.map(|summary| {
+        let own = summary.own.map(|_| dir.join(FILE));
         let mut lines = vec!["done".to_owned()];
-        lines.extend(summary.lines().map(str::to_owned));
+        lines.extend(told(summary.for_all.as_deref(), own.as_deref()));
         lines.push(Terminal::Done.line());
         lines
     }))
+}
+
+/// The summary `for_all`, which the operator may post, and a line that names the file with
+/// their `own`, which says more and is for them alone.
+fn told(for_all: Option<&str>, own: Option<&Path>) -> Vec<String> {
+    let summary = for_all.unwrap_or_default().lines().map(str::to_owned);
+    let own = own.map(|file| format!("own\t{}", file.display()));
+    summary.chain(own).collect()
+}
+
+/// [`told`] for the epic that the session of `run` closed, whose hand-back names `summary`.
+pub(super) fn told_of(run: Option<&Run>, summary: &Path) -> Vec<String> {
+    let for_all = run.map(|run| run.read(FOR_ALL));
+    told(for_all.as_deref(), Some(summary))
 }
 
 /// What the records of the final review of `run`'s epic say. `gone` are the findings
@@ -167,20 +204,28 @@ pub(super) fn reviewed(run: &Run, gone: BTreeSet<Reference>) -> Result<Review, S
     })
 }
 
-/// The files that keep the private findings: those of the repairs, in every run of the
-/// loop, and of what stays. A step's file that a later run has too is told once.
+/// The files that keep what is private: the findings of the repairs, and the work and the
+/// rules' changes that were not told, in every run of the loop, and of what stays. A step's file that a later run has too is told once.
 pub(super) fn kept_private(run: &Run) -> Result<Vec<String>, String> {
     let mut runs = loop_dir(run).map_or_else(|| Ok(Vec::new()), |dir| issuing::runs(&dir))?;
     runs.push(run.dir.clone());
     let mut own = BTreeMap::new();
-    for run in runs {
-        let steps = in_dir(&run.join("steps"))?;
+    // The last one counts: that which outlasts the runs.
+    let all = runs.iter().map(|run| run.join("steps"));
+    for steps in all.chain(lasting::steps(run)) {
+        let steps = in_dir(&steps)?;
         for step in steps.into_iter().filter(|it| it.is_dir()) {
             for file in in_dir(&step)? {
                 let name = file.file_name().unwrap_or_default().to_owned();
-                if name.to_string_lossy().starts_with(PRIVATE_FILE) {
+                let begins = [PRIVATE_FILE, OUTSIDE, RULE];
+                if begins
+                    .iter()
+                    .any(|it| name.to_string_lossy().starts_with(it))
+                {
                     let step = step.file_name().unwrap_or_default().to_owned();
-                    own.insert((step, name), file);
+                    // Each session has notes of its own.
+                    let of = (step == NOTES).then(|| file.clone());
+                    own.insert((step, name, of), file);
                 }
             }
         }
@@ -215,7 +260,13 @@ pub(super) async fn finish(
     if !view.open
         && let Some(text) = decided(forge, &epic, &view, &dir).await?
     {
-        return wrote(run, &text, format!("already-closed {epic}"));
+        let own = text.own.or_else(|| text.for_all.clone());
+        let all = text.for_all.unwrap_or_default();
+        return wrote(
+            run,
+            (&own.unwrap_or_default(), &all),
+            format!("already-closed {epic}"),
+        );
     }
     view.body = parts::unfold(forge, &epic, &view.body).await?;
     revision::check(run, &view.body)?;
@@ -225,11 +276,7 @@ pub(super) async fn finish(
     let progress = progress::of_run(run)?.ok_or("the run keeps no phase")?;
     // Work that nobody checked may be found here.
     let unrecorded = landed::record_owed(forge, run).await?;
-    // Here a forge is at hand, and a second one can't be opened beside it.
-    let review = match repair_children::moved_out(forge, run).await {
-        Ok(gone) => review(gone),
-        Err(why) => Err(why),
-    };
+    let review = repair_children::moved_out(run).and_then(review);
     let mut open = open(forge, run, (&view, &children), (&table, &progress), &review).await?;
     open.extend(unrecorded);
     let end = end_of(&table, &run.waiting()?, &progress);
@@ -266,21 +313,32 @@ pub(super) async fn finish(
     let text = of(Some(said))?;
     // Both copies are there before the close is asked for, the loop's last: with it
     // alone nobody would make the other again.
-    let public = format!("{end}\n{}", of(None)?);
+    // As the comment has it, and a resumed loop reads it there.
+    let for_all = redact_issue_text_outbound(&of(None)?)
+        .map_err(|error| format!("the summary can't be made public: {error}"))?;
+    let public = format!("{end}\n{for_all}");
     write_comments(forge, &epic, DECISION, &run.session().1, &public).await?;
     write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;
     if !view.open {
-        return wrote(run, &text, format!("already-closed {epic}"));
+        return wrote(run, (&text, &for_all), format!("already-closed {epic}"));
     }
-    // Another session may have gone on meanwhile.
+    // Another session may have gone on meanwhile, or somebody gave the epic more work.
     let now = read().await?;
     revision::check(run, &parts::unfold(forge, &epic, &now.body).await?)?;
+    let children = forge.epic_children(&epic).await;
+    let children = children.map_err(|error| error.to_string())?;
+    let came = still_open(forge, run, (&now, &children), &table).await?;
+    if !came.is_empty() {
+        return Ok(Outcome::with_code(came, 1));
+    }
     close(forge, &epic).await?;
-    wrote(run, &text, format!("closed {epic}"))
+    wrote(run, (&text, &for_all), format!("closed {epic}"))
 }
 
-fn wrote(run: &Run, summary: &str, line: String) -> Verb {
-    run.write("summary.md", summary)?;
+/// Keep the operator's own summary and the one `for_all` in `run`.
+fn wrote(run: &Run, (own, for_all): (&str, &str), line: String) -> Verb {
+    run.write(FOR_ALL, for_all)?;
+    run.write("summary.md", own)?;
     let path = run.dir.join("summary.md");
     Ok(Outcome::ok(vec![
         line,
@@ -311,17 +369,7 @@ async fn open(
     (table, progress): (&StateTable, &Progress),
     review: &Result<Review, String>,
 ) -> Result<Vec<String>, String> {
-    let epic = run.epic();
-    let mut lines = open_work(run, table, children)?;
-    if view.open {
-        let (_, nested) = forge
-            .every_child(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        lines.extend(nested.iter().map(|it| {
-            format!("open epic {it}: larch closes no epic that holds another: move {it} out of {epic}, or close {epic} by hand and run `finish` again")
-        }));
-    }
+    let mut lines = still_open(forge, run, (view, children), table).await?;
     if let Some(landed) = landed::of_run(run)? {
         let owed = owed(table, &landed).into_iter();
         lines.extend(owed.map(|(step, pr)| format!("missing landing record of {pr} ({step})")));
@@ -336,6 +384,28 @@ async fn open(
     }) = review
     {
         lines.extend(unread(forge, resolved).await?);
+    }
+    Ok(lines)
+}
+
+/// What of the epic's own work is open, by its `children` as they are now, and each epic
+/// that it holds.
+async fn still_open(
+    forge: &dyn RunForge,
+    run: &Run,
+    (view, children): (&EpicView, &[Issue]),
+    table: &StateTable,
+) -> Result<Vec<String>, String> {
+    let epic = run.epic();
+    let mut lines = open_work(run, table, children)?;
+    if view.open {
+        let (_, nested) = forge
+            .every_child(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        lines.extend(nested.iter().map(|it| {
+            format!("open epic {it}: larch closes no epic that holds another: move {it} out of {epic}, or close {epic} by hand and run `finish` again")
+        }));
     }
     Ok(lines)
 }

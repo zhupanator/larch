@@ -21,13 +21,15 @@ pub(super) mod grand_driver_tests {
             one_owner::keep_mode,
             progress,
             session_requests::{requests_of, save},
+            waitlist::add_row,
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
-            a_round, frozen, judged, kept, positions, wants,
+            a_round, frozen, judged, kept, to_request,
         },
     };
     use larch_core::{
         implement_epic::{
+            deciding::at_wall,
             epic_snapshot::{Snapshot, map::Judged, place, renamed, tree_name},
             forge::ForgeKind,
             grand_driver::{Asked, Standing},
@@ -35,7 +37,7 @@ pub(super) mod grand_driver_tests {
             phases::{Phase, Position},
             relocation::{RELOCATIONS, Relocation},
             requests::{Channel, How},
-            table::FoundRow,
+            table::{FoundRow, WaitingKind},
             watch::Deadline,
         },
         review_engine::{
@@ -168,9 +170,9 @@ pub(super) mod grand_driver_tests {
         };
         let done = review_at(
             &args,
-            &|review, begin, lost, tell| {
+            &|review, begin, lost| {
                 let judge = finds_one.then_some(kept as fn() -> _);
-                a_round(review, (begin, lost), tell, (&launched, judge))
+                a_round(review, (begin, lost), (&launched, judge))
             },
             &Pace::fake(Host::now()),
             &host.settings,
@@ -288,8 +290,13 @@ pub(super) mod grand_driver_tests {
 
         same_hand_back_again(&host);
         let logs = step_logs(&host.run);
-        assert!(logs.contains("### @cycle-1\n- 20"), "{logs}");
-        assert!(logs.contains(" note: answered round-1/map"), "{logs}");
+        for part in [
+            "### @cycle-1\n- 20",
+            " note: answered round-1/map",
+            " note: begin 1 call (epic-generic 1): the Search call of epic-generic",
+        ] {
+            assert!(logs.contains(part), "{part} in {logs}");
+        }
     }
 
     /// The same again launches nothing, and other counts are refused.
@@ -467,6 +474,73 @@ pub(super) mod grand_driver_tests {
         assert_eq!(reviews(&host), ["done"]);
     }
 
+    const RULE: &str = "Merge nothing before Monday.";
+
+    /// The loop's record of the operator's words whose call was declined.
+    fn binds(host: &Host) {
+        let asks = at_wall("approval", "the host declined `rule`").expect("a question");
+        let asks = add_row(&host.run, WaitingKind::Question, "", &[], &asks).expect("asked");
+        let line = format!(
+            "{}\tjudge inbox\tinbox\tjudge inbox x\tw1\trule\tno\t{RULE}\n",
+            asks.reference
+        );
+        fs::write(host.looped.dir().join("declined.tsv"), line).expect("declined");
+    }
+
+    /// The driver has the operator's words that the epic lacks in its brief, and those
+    /// that come later with each question.
+    #[test]
+    fn the_driver_has_the_operators_words() {
+        for (kind, before) in [(ForgeKind::GitHub, true), (ForgeKind::GitLab, false)] {
+            let host = at(kind, Phase::Repairs, 1);
+            ask(&host, 1, "one");
+            if before {
+                binds(&host);
+            }
+            assert_eq!(host.next(), "start @cycle-1.1");
+            let launch = requests_of(&dir(&host.run, 1)).expect("read").remove(0);
+            let brief = fs::read_to_string(launch.launch.expect("a launch").brief);
+            assert_eq!(brief.expect("a brief").contains(RULE), before);
+            host.started("@cycle-1.1", "id-d", "grand 1");
+            let noted = |lines: &[String]| {
+                let mut notes = lines.iter().filter(|line| line.starts_with("note "));
+                notes.any(|line| line.ends_with(RULE))
+            };
+            assert_eq!(noted(&told(&host, None)), before);
+            if !before {
+                binds(&host);
+            }
+            let lines = told(&host, None);
+            assert!(noted(&lines) && has(&lines, "ask extra/one "), "{lines:?}");
+        }
+    }
+
+    /// Once the session ends, the driver's answer is taken and nothing more is asked. The
+    /// next session's job goes on with the round, and asks again what it needs.
+    #[test]
+    fn a_tripped_session_asks_its_driver_nothing_more() {
+        let (mut host, _, _) = reviewed();
+        ask(&host, 1, "one");
+        ask(&host, 1, "two");
+        assert_eq!(host.next(), "start @cycle-1.1");
+        assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
+        assert!(has(&told(&host, None), "ask extra/one "));
+        host.run.write("tripped", "spent\n").expect("tripped");
+        let lines = told(&host, Some(("extra/one", "yes")));
+        assert_eq!(lines, ["end: the session ends. End your turn"]);
+        host.agent("id-d", "grand 1", Says::Ended);
+        assert!(host.next().starts_with("end"));
+
+        let table = host.run.table().expect("table");
+        assert!(host.looped.end()[0].contains("\ttripwire\t"));
+        host.run = Host::session(&host.looped, 2, None);
+        host.run.save_table(&table).expect("table");
+        moved(&host, Phase::GrandReview, 1);
+        host.read_on();
+        let lines = host.call(&[]);
+        assert!(lines.iter().any(|it| it.contains(FIRST)), "{lines:?}");
+    }
+
     const GROUP: &str = "## 1 in a/app\ntitle: refuse the cut\nwhy: one cause\nlines: 20\nfinds: C1-R1-F1\nchanges: src/a.rs\n";
 
     /// What the round asks next, with the text of its request.
@@ -492,15 +566,6 @@ pub(super) mod grand_driver_tests {
         assert_eq!(host.next(), "start @cycle-1.1");
         assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
         told(host, Some(("round-1/map", map)));
-        for (question, answer) in [
-            ("round-1/positions-1", wants("driver")),
-            ("round-1/positions-2", wants("driver")),
-            ("round-1/choice", "## C1-R1-B001. as 2\n".to_owned()),
-        ] {
-            let (name, request) = asks(host);
-            assert_eq!(name, question);
-            told(host, Some((&name, &positions(&request, &answer))));
-        }
     }
 
     /// The same, and the driver has said it.
@@ -508,7 +573,7 @@ pub(super) mod grand_driver_tests {
         until_asked(host, map);
         let (name, request) = asks(host);
         assert_eq!(name, "round-1/repairs");
-        told(host, Some((&name, &positions(&request, GROUP))));
+        told(host, Some((&name, &to_request(&request, GROUP))));
     }
 
     /// Acceptance 1: a defect goes through the driver's judgments alone to the step
@@ -593,7 +658,7 @@ pub(super) mod grand_driver_tests {
             child_limit: true,
         }];
         host.run.save_found(&rows).expect("rows");
-        let old = positions(&request, GROUP);
+        let old = to_request(&request, GROUP);
         let why = turn(&host, Some(("round-1/repairs", &old))).expect_err("old");
         assert!(why.contains("has changed since"), "{why}");
         // The same turn goes on.
@@ -609,7 +674,7 @@ pub(super) mod grand_driver_tests {
         assert_ne!(shown(&host).1, fresh);
         fs::write(place.join("stand-round-1.json"), before).expect("the older one");
         let fresh = shown(&host).1;
-        told(&host, Some(("round-1/repairs", &positions(&fresh, GROUP))));
+        told(&host, Some(("round-1/repairs", &to_request(&fresh, GROUP))));
         let done = review_of(&host, &[], true).0.expect("a round").lines;
         assert!(done.contains(&"done".to_owned()), "{done:?}");
     }

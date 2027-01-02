@@ -2,14 +2,14 @@
 # Written 2026-12-30. A run keeps the rows of the installation it started with.
 # reviewer, specialty, rights and covers are fixed by larch, and a row that says otherwise is refused. cli, model and effort are the assignment, and changing it changes no right.
 # covers names the role a substitute stands in for, and only while that one is out.
-# A judge (`sort`) is no panel member: it takes no position and proposes nothing. The last four rows are no reviewers: the host runs them. The loop driver, which runs before larch does, is only compared with its row.
+# A role with `negotiate` is one of the two voices that settle a review's claims. The last four rows are no reviewers: the host runs them. The loop driver, which runs before larch does, is only compared with its row.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 reviewer	specialty	rights	covers	cli	model	effort
 child-generic	generic	propose,negotiate,check	-	codex	gpt-6.3-astra	high
 child-proposer	generic	propose	-	claude	claude-sonnet-5-6	high
 child-generic-substitute	generic	propose,negotiate,check	child-generic	claude	claude-opus-5-6	medium
-child-judge	-	sort	-	claude	claude-opus-5-6	medium
-child-judge-substitute	-	sort	child-judge	claude	claude-sonnet-5-6	high
+child-peer	generic	negotiate	-	claude	claude-opus-5-6	medium
+child-peer-substitute	generic	negotiate	child-peer	claude	claude-sonnet-5-6	high
 epic-generic	generic	propose,negotiate,check	-	codex	gpt-6.3-astra	high
 epic-requirements	requirements	propose	-	claude	claude-sonnet-5-6	high
 epic-data	data	propose	-	claude	claude-sonnet-5-6	high
@@ -18,8 +18,7 @@ epic-security	security	propose	-	claude	claude-sonnet-5-6	high
 epic-tests	tests	propose	-	claude	claude-sonnet-5-6	high
 epic-peer	generic	negotiate,check	-	claude	claude-opus-5-6	medium
 epic-generic-substitute	generic	propose,negotiate,check	epic-generic	claude	claude-opus-5-6	medium
-epic-judge	-	sort	-	claude	claude-opus-5-6	medium
-epic-judge-substitute	-	sort	epic-judge	claude	claude-sonnet-5-6	high
+epic-peer-substitute	generic	negotiate	epic-peer	claude	claude-sonnet-5-6	high
 loop-driver	-	-	-	claude	claude-opus-5-6	-
 session-agent	-	-	-	claude	claude-opus-5-6	medium
 step-owner	-	-	-	claude	claude-opus-5-6	medium

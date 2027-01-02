@@ -12,7 +12,7 @@ The owner isn't replaced when its conversation grows long. Early figures from pr
 
 Each change is reviewed by two command-line reviewers, Codex and Claude Sonnet, each in a context of its own and never by an agent that shares the owner's. A model reviewing its own work tends to read past the faults its habits wrote. Codex comes from another vendor, so its blind spots differ from the owner's. Sonnet is a different model from the owner's, though of the same vendor. It replaced Cursor on a measurement: on six PRs, Codex with its earlier search and Sonnet with the new one found 27 defects that passed an independent filter and were confirmed, for $29.64 with the filtering. With the new search for both it was 29.5 for $53.44, and with the earlier one for both 24 for $22.30.
 
-An independent judge filters new findings before anyone discusses them. The search asks for every suspected bug, because a missed one costs more than a mistaken report. Without a filter each mistaken or minor report would cost triage, discussion and perhaps a round. The judge neither wrote the change nor raised a finding, and is not told who did, so no name decides. When no judge answers, every finding goes on unfiltered, because a missing answer is no decision.
+The reviewers report every suspected bug, because a missed one costs more than a mistaken report. So most of what they say has to be weighed before anything is repaired. A mistaken repair costs more than the report: it is new code that somebody has to check, and that can break something.
 
 ## Why the review runs beside CI
 
@@ -20,17 +20,19 @@ The review starts at the push and doesn't wait for CI. One after the other, the 
 
 ## Why one session a member a step
 
-Each reviewer keeps one session for a step, resumed at every call. A reviewer that starts fresh each round reads the whole change again, raises findings it already raised and the owner already answered, and forgets why it agreed. One session holds the step's history, so a later round reviews what changed and settles what is still open, at a fraction of the tokens.
+A reviewer keeps one session for a step, from its search through its checks of the repairs. A reviewer that starts fresh each round reads the whole change again, raises findings it already raised and the owner already answered, and forgets why it agreed. One session holds the step's history, so a later round reviews what changed and settles what is still open, at a fraction of the tokens. Under protocol 3 there are two exceptions. The two voices answer claims in sessions of their own, so that none weighs what it found there itself. And where a large change was searched in parts, the checks begin a new session on the whole change, since no session of the search saw all of it.
 
 ## Why nobody votes
 
-The owner and the independent reviewer each take a position on every kept claim before either knows the other's. A vote counts heads, and heads of one model tend to agree with each other. A test, a line of code or the text of a contract shows whether a failure is real, whoever brings it. So the graver view stands unless evidence refutes the failure, and what stays disputed is settled by that rule and written down. That a person isn't asked keeps the step moving, and the record lets anyone look later.
+Two voices, of different vendors while both can be called, answer each claim before either knows what the other says. Neither searched in that conversation, and neither is told who raised the claim, so no name decides and nobody defends a finding of its own. Where both say the same, that holds. A vote counts heads, and a third head would only side with one of them. A test, a line of code or the text of a contract shows whether a failure is real, whoever brings it. So they discuss only what they see differently, and a voice changes its side only for a fact.
+
+What stays apart after two exchanges is repaired where one of them still names the steps to a severe effect, since there a missed defect costs most. Anything smaller is left, with both last answers on record. The owner has no voice, because an author tends to defend its own code. It may contest an item once, with a fact that the two didn't have. That a person isn't asked keeps the step moving, and the record lets anyone look later.
 
 ## Why two rounds and one last resort
 
 A frontier reviewer goes on proposing improvements for as many rounds as it gets. In 29 recent steps about half needed a third round, and nothing was gained by letting a child wait for more. The first round finds the defects and the second shows whether the repairs hold. A third is worth its price only where something serious was repaired after the second, so only such a repair opens it.
 
-The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and where the negotiators stayed apart. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
+The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and what was repaired against one voice's last word. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
 
 ## Why the epic is reviewed as a whole
 
@@ -53,6 +55,10 @@ A required approval is lifted only on the operator's own recorded answer or stan
 An epic keeps the protocol it was begun with. Its records, briefs and commands belong to one protocol. A session that read them by another's rules would misjudge a child that is half reviewed, and could land or close it on evidence that the other protocol never asked for.
 
 A pin of the loop alone isn't enough: loops end and start again, on whatever larch is installed then, while the children under review stay. So the state on the epic names the protocol. The loop's pin holds it only from the loop's first start to the first checkpoint, when the epic can't yet. Two records that disagree stop the run, since either could be the wrong one.
+
+## Protocol 2: why a judge filters new findings
+
+An independent judge filters new findings before the owner sees them. The search asks for every suspected bug, because a missed one costs more than a mistaken report. Without a filter each mistaken or minor report would cost triage, discussion and perhaps a round. The judge neither wrote the change nor raised a finding, and is not told who did, so no name decides. When no judge answers, every finding goes on unfiltered, because a missing answer is no decision.
 
 ## Protocol 2: why only contested items are discussed
 

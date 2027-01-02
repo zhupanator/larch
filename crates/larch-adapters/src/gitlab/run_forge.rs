@@ -49,9 +49,10 @@ use larch_core::{
             Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
             Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
             Gate, Issue, IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport,
-            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult,
-            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, QueueRed,
+            RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content,
+            cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -66,7 +67,7 @@ use larch_core::{
         timeline::is_full_sha,
         utc_seconds,
     },
-    redact_issue_text_outbound,
+    redact_issue_text_outbound, unknown_result,
 };
 use serde_json::Value;
 use std::{
@@ -209,6 +210,7 @@ pub fn work_item_resolution(
         match lifecycle.lifecycle_of(item) {
             Ok(GitLabLifecycle::Done) => Some(Resolution::Completed),
             Ok(GitLabLifecycle::Open) => None,
+            // Labels not read in full show no issue as done.
             Ok(GitLabLifecycle::Implementing) | Err(_) => Some(Resolution::Other),
         }
     };
@@ -623,10 +625,48 @@ const fn ci_state(status: &GitLabCiStatus, allow_failure: bool) -> CheckState {
     }
 }
 
+/// [`ci_state`] of a job or status that has ended or not. An end in a status that larch
+/// doesn't know is no result, which nobody waits for (#10724); one that may fail decides
+/// nothing. With what to say of it.
+pub fn end_state(
+    name: &str,
+    status: &GitLabCiStatus,
+    has_ended: bool,
+    allow_failure: bool,
+) -> (CheckState, Option<String>) {
+    match status {
+        GitLabCiStatus::Other(_) if has_ended && allow_failure => {
+            (CheckState::Done(Conclusion::Neutral), None)
+        }
+        GitLabCiStatus::Other(word) if has_ended => {
+            let why = unknown_result("job", name, "status", word);
+            (CheckState::Missing, Some(why))
+        }
+        status => (ci_state(status, allow_failure), None),
+    }
+}
+
+/// Refuse a read in which a job ended in a status that larch doesn't know, unless a
+/// failure of the code's own decides without it.
+fn known_ends(checks: &[Check]) -> Result<(), Failure> {
+    let decides = |check: &Check| check.required && check.failed() && check.infra.is_none();
+    let unknown = |check: &Check| {
+        let why = check.cause.as_ref()?;
+        (check.state == CheckState::Missing).then(|| why.clone())
+    };
+    match checks.iter().find_map(unknown) {
+        Some(why) if !checks.iter().any(decides) => {
+            Err(Failure::new(FailureKind::Contradicted, why))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Map one CI job to a check.
 #[must_use]
 pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
-    let state = ci_state(&job.status, job.allow_failure);
+    let has_ended = job.finished_at.is_some();
+    let (state, cause) = end_state(&job.name, &job.status, has_ended, job.allow_failure);
     let failed = matches!(state, CheckState::Done(Conclusion::Failure));
     let infra = if !failed {
         None
@@ -654,7 +694,7 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", job.id)),
         infra,
-        cause: None,
+        cause,
         producer: Producer::Unknown,
         optional: Optional::No,
     }
@@ -955,6 +995,7 @@ impl<'a> GitLabRunForge<'a> {
                 .and_then(|item| work_item_resolution(&item, &self.lifecycle, open))
         };
         Ok(Issue {
+            members_only: item.members_only(),
             reference: reference.to_owned(),
             title: item.title,
             body: item.description.unwrap_or_default(),
@@ -964,7 +1005,6 @@ impl<'a> GitLabRunForge<'a> {
             url: item.web_url,
             author: item.author.as_ref().map(account),
             resolution,
-            members_only: item.confidential != Some(false),
         })
     }
 
@@ -1351,6 +1391,7 @@ impl<'a> GitLabRunForge<'a> {
                 .iter()
                 .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
         );
+        known_ends(&checks)?;
         Ok((checks, retries))
     }
 
@@ -1634,6 +1675,7 @@ impl<'a> GitLabRunForge<'a> {
             }
             checks.push(check);
         }
+        known_ends(&checks)?;
         for check in &mut checks {
             check.state = gating_state(check.state, check.required);
         }
@@ -2227,6 +2269,13 @@ fn public_items(project: &larch_core::gitlab::GitLabProject) -> bool {
         && levels
             .into_iter()
             .all(|level| level.as_deref() == Some("enabled"))
+}
+
+/// Whether GitLab says that whoever can read the project's merge requests can read its
+/// issues: in a private project both are for its members.
+fn open_issues(project: &larch_core::gitlab::GitLabProject) -> bool {
+    project.visibility.as_deref() == Some("private")
+        || project.issues_access_level.as_deref() == Some("enabled")
 }
 
 /// The merge methods a project's merge method allows.
@@ -2851,6 +2900,7 @@ impl GitLabRunForge<'_> {
             .map(|issue| {
                 let reference = format!("{project_path}#{}", issue.iid);
                 Ok(Issue {
+                    members_only: issue.members_only(),
                     open: is_open_issue(&issue.state, &reference)?,
                     reference,
                     title: issue.title,
@@ -2860,7 +2910,6 @@ impl GitLabRunForge<'_> {
                     url: issue.web_url,
                     author: issue.author.as_ref().map(account),
                     resolution: None,
-                    members_only: issue.confidential != Some(false),
                 })
             })
             .collect()
@@ -3149,10 +3198,12 @@ impl GitLabRunForge<'_> {
         let (checks, retries) = self
             .default_branch_checks(&project, pipeline.id, traces)
             .await?;
+        let url = self.pipeline_url(&project, &pipeline);
         Ok(Some(DefaultCi {
             pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
-            url: self.pipeline_url(&project, &pipeline),
+            own: Some(pipeline_check(&pipeline, &url)),
+            url,
             ended: pipeline.finished_at.as_deref().and_then(parse_utc),
             checks,
             retries,
@@ -3409,6 +3460,7 @@ impl GitLabRunForge<'_> {
             squash: squash_policy(settings.squash_option.as_ref()),
             public_files: public_files(&settings),
             public_items: public_items(&settings),
+            open_issues: open_issues(&settings),
         })
     }
 
@@ -3610,6 +3662,13 @@ impl GitLabRunForge<'_> {
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
         let (path, iid) = issue_parts(change)?;
         Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)
+    }
+
+    /// GitLab has no queue with checks of its own here: an auto-merge waits for the merge
+    /// request's own pipeline.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn queue_red(&self, _change: &str) -> std::future::Ready<Result<Option<QueueRed>, Failure>> {
+        std::future::ready(Ok(None))
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

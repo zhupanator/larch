@@ -15,14 +15,15 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, deciding_alone, declined, dispatch, handles,
+    cleaning, debugging, deciding_alone, declined, dispatch, handles, landing_left,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, progress,
+    outcomes, outside, owed_checks, own_merge, progress, read_optional_file,
     recording::{RecordLock, StateLock},
-    recovering::{self, loop_of, may_act},
-    red_main::{MOST_TRIES, forget_try, note_try, tries_of},
+    recovering::{self, KEPT_CLONES, KEPT_REPAIR, loop_of, may_act},
+    red_main::{forget_try, loop_file, next_waits, note_try},
+    repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
         dispatch::{job_files, start_step_job},
@@ -34,8 +35,10 @@ use super::{
         dir_of, of_any, operation_of, red_project, repaired, requests_of, save, save_operation,
         unused_briefs,
     },
-    steps, telling,
+    steps::{self, CALLED},
+    telling,
     watching::{self, AgentEnd, mtime, price_now},
+    write_atomic,
 };
 use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
 use clap::Parser;
@@ -43,7 +46,6 @@ use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
         brief::{NextPhase, Phase, Role},
-        deciding,
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -766,6 +768,8 @@ impl Driver<'_> {
         if let Some(ending) = Ending::begun(self.run)?
             && !self.run.exists(SUPERSEDED)
         {
+            let note = |(step, why): (String, String)| format!("note {step}: {}", one_line(&why));
+            notes.extend(self.leave_queues().into_iter().map(note));
             return self.give(&self.conclude(ending)?, &notes);
         }
         // The forge may have settled what a step waits for. A record that can't
@@ -786,7 +790,8 @@ impl Driver<'_> {
             if !recovering::held(self.run)?.1.is_empty() || self.run.waiting()?.iter().any(asks) {
                 let done = self.verb(&["recover", "--run", &self.run_dir()])?;
                 let told = |line: &String| {
-                    line.starts_with("unanswered ") || line.starts_with("uncarried ")
+                    let told = ["unanswered ", "uncarried ", KEPT_REPAIR, KEPT_CLONES];
+                    told.iter().any(|word| line.starts_with(word))
                 };
                 notes.extend(done.lines.into_iter().filter(told));
             }
@@ -1150,7 +1155,12 @@ impl Driver<'_> {
     /// Hand `request` to the host, whose agent alone has the repair from now on.
     fn begin_repair(&self, request: &Request) -> Act {
         let project = red_project(request);
-        match give_to_agent(&project, self.is_gitlab(), &repair_id(request)) {
+        match give_to_agent(
+            &project,
+            self.is_gitlab(),
+            &repair_id(request),
+            &self.run.dir,
+        ) {
             Ok(()) => self.begin_act(request),
             Err(why) => Act::judge("red-main", &why),
         }
@@ -1181,7 +1191,7 @@ impl Driver<'_> {
             return Ok(false);
         }
         let project = red_project(request);
-        if !replace_agent_for_epic(&project, self.is_gitlab(), &repair_id(request))? {
+        if !replace_agent_for_epic(&project, self.is_gitlab())? {
             return Err("the merge that it asked for hasn't ended".to_owned());
         }
         recovering::count_ended(self.run, &who)?;
@@ -1347,7 +1357,11 @@ impl Driver<'_> {
                 .launch
                 .as_ref()
                 .map_or_else(|| request.name(), |launch| launch.description.clone());
-            let why = "its end is on record, and no hand-back that was taken";
+            let why = if back == Back::Refused {
+                "returned, and its hand-back was refused"
+            } else {
+                "returned with no hand-back: its end is on record"
+            };
             lines.lines = jobs_stopped(self.run, &step, dir, &owner, why, lines.lines)?;
         }
         if let Some(line) = lines
@@ -1550,7 +1564,11 @@ impl Driver<'_> {
         if self.pace.now() - asked < recovering::SILENT_SECONDS {
             return Ok(false);
         }
-        recovering::retire(self.run, &format!("agent-{agent}"), step)?;
+        if let Err(why) = recovering::retire(self.run, &format!("agent-{agent}"), step) {
+            let why = format!("its silent agent keeps its clones: {}", one_line(&why));
+            steps::note_once(self.run, step, &why)?;
+            return Ok(false);
+        }
         self.off_the_list(step)?;
         self.run.write(RETIRED, &format!("{retired}{step}\n"))?;
         Ok(true)
@@ -1848,6 +1866,14 @@ impl Driver<'_> {
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
         self.asked.take();
+        // What fails there is told after the barrier, which it is no part of.
+        let unknown = self.leave_queues();
+        let tell = |view: &mut View| {
+            for (step, why) in &unknown {
+                let why = format!("what the merge queue has of it isn't known: {why}");
+                view.fail(step, &why);
+            }
+        };
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             let looked = |act| Act {
@@ -1855,9 +1881,11 @@ impl Driver<'_> {
                 ..act
             };
             view.acts.extend(acts.into_iter().map(looked));
+            tell(view);
             pass.barred = true;
             return Ok(pass);
         }
+        tell(view);
         for (step, why) in self.keep_holds()? {
             view.fail(&step, &why);
         }
@@ -1883,16 +1911,21 @@ impl Driver<'_> {
             match words[..] {
                 ["start" | "review" | "land" | "chore" | "reformat", step, ..] if waits(step) => {}
                 // It stays ready until the machine has a place for it.
-                _ if self.lacks_place(&table, line, &places)? => {}
+                _ if self.lacks_place(&table, line, &places) => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
                 ["red-main", _, "mine", _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
                 // Its last agent ended with work left: another one finishes it.
-                ["close", step] if unfinished_skill(&table, &self.dir(step), step)? => {
-                    pass.began |= self.prepare(step, false, view)?;
-                }
+                ["close", step] => match unfinished_skill(&table, &self.dir(step), step) {
+                    Ok(true) => pass.began |= self.prepare(step, false, view)?,
+                    Ok(false) => view.acts.push(Act::judge(step, line)),
+                    // Nobody can tell whether the skill is done, so nobody closes it. The
+                    // other steps go on.
+                    Err(why) if !view.holds.contains_key(step) => view.fail(step, &why),
+                    Err(_) => {}
+                },
                 ["record", step] => {
                     let row = super::named_step(&table, step)?;
                     if let Err(why) = self.record_named(row, view) {
@@ -2028,6 +2061,22 @@ impl Driver<'_> {
         Ok(failed)
     }
 
+    /// Take out of the merge queue what is there of each held step, also while something
+    /// keeps the scheduler back: an operator's word that isn't read yet holds too. The
+    /// steps of which that isn't known, each with why.
+    fn leave_queues(&self) -> Vec<(String, String)> {
+        // Without a state the pass asks for it.
+        let Ok(table) = self.run.table() else {
+            return Vec::new();
+        };
+        let open = table.steps.iter().filter(|it| !it.state.is_finished());
+        open.filter_map(|step| {
+            let left = landing_left::leave_held(self.run, &table, step);
+            left.err().map(|why| (step.name.clone(), why))
+        })
+        .collect()
+    }
+
     /// What must be settled before the scheduler may start anything: its acts,
     /// none of them when they are in `view` already, and `None` for nothing.
     fn barrier(&self, view: &View) -> Result<Option<Vec<Act>>, String> {
@@ -2111,7 +2160,7 @@ impl Driver<'_> {
     fn unissued(&self, view: &mut View) -> Result<bool, String> {
         let (table, waiting) = (self.run.table()?, self.run.waiting()?);
         let held = scheduler::held(&table, &waiting);
-        let repaired = repaired(self.run, &table);
+        let repaired = repaired(self.run, &table)?;
         let mut changed = false;
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -2181,30 +2230,24 @@ impl Driver<'_> {
                 held.push(key);
                 continue;
             }
-            let failed = tries_of(self.run, &key)?;
-            held.push(key);
             if self.stopping() {
+                held.push(key);
                 continue;
             }
             let whom = red_agent(project);
             if declined.iter().any(|one| one.is_agent_of(&whom)) {
+                held.push(key);
                 continue;
             }
             // What failed twice is tried again all the same, after longer and longer.
-            let last = requests
-                .iter()
-                .rfind(|of| red_project(of).eq_ignore_ascii_case(project));
-            let last = last
-                .and_then(|request| request.ended.as_ref())
-                .map_or(0, |ended| ended.at);
-            if let Some(more) = failed.checked_sub(MOST_TRIES)
-                && self.pace.now() < last + deciding::pause(more)
-            {
-                let why = format!("red after {failed} repairs: the next one begins later");
+            if let Some(why) = next_waits(self.run, &key, issues, self.pace.now())? {
+                let why = format!("{why}: the next one begins later");
                 let name = format!("red-main {project}");
+                // No step of the project waits for it any longer.
                 view.pause(&name, &name, &why);
                 continue;
             }
+            held.push(key);
             let of = (RED, "red-main agent");
             let mut request = self.next_request(of, &requests, Cause::Red);
             request.due = vec![Due {
@@ -2219,9 +2262,11 @@ impl Driver<'_> {
             }
             earlier.retain(|of| of.eq_ignore_ascii_case(project));
             let earlier = earlier.len();
-            let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
+            let logs = dir.join(request.number.to_string());
+            let id = repair_id(&request);
+            let launch = red_launch(self.ports.root, project, (&id, &logs), earlier);
             request.launch = Some(launch);
-            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_repair(&request));
             requests.push(request);
@@ -2235,15 +2280,17 @@ impl Driver<'_> {
         self.since_start(held)
     }
 
-    /// Those of the projects `red` that have been red since the run's first look.
+    /// Those of the projects `red` that have been red since the first look of the session
+    /// that a person started. A later session of the loop goes on with them.
     fn since_start(&self, mut red: Vec<String>) -> Result<Vec<String>, String> {
-        if self.run.exists(RED_AT_START) {
-            let first = self.run.read(RED_AT_START);
+        let file = loop_file(self.run, RED_AT_START);
+        if file.exists() {
+            let first = read_optional_file(&file)?;
             red.retain(|project| first.lines().any(|own| own == project));
         } else if !self.is_first()? {
             red.clear();
         }
-        self.run.write(RED_AT_START, &red.join("\n"))?;
+        write_atomic(&file, &red.join("\n"))?;
         Ok(red)
     }
 
@@ -2336,6 +2383,10 @@ impl Driver<'_> {
         if view.holds.contains_key(step) || view.broken.contains_key(step) || self.stopping() {
             return Ok(false);
         }
+        if own_merge::settled(self.run, step, self.pace)? {
+            view.taken = true;
+            return Ok(false);
+        }
         let table = self.run.table()?;
         let row = super::named_step(&table, step)?;
         let dir = self.run.step_dir(step)?;
@@ -2386,6 +2437,10 @@ impl Driver<'_> {
                 made
             }
         };
+        if let Some(why) = repair_children::nothing_told(self.run, row)? {
+            deciding_alone::give_up_steps(self.run, std::slice::from_ref(&row.name), "", &why)?;
+            return Ok(true);
+        }
         save(&dir, &request)?;
         for name in unused_briefs(&dir, &request)? {
             larch_adapters::remove_file_if_present(&dir.join(name))?;
@@ -2593,6 +2648,11 @@ impl Driver<'_> {
         if held || halted(self.run) || super::ledger::is_cancelled(self.run)? {
             return Ok(false);
         }
+        // What can't be read here, the landing finds out for itself.
+        if line == "land" && own_merge::settled(self.run, step, self.pace).unwrap_or(false) {
+            view.taken = true;
+            return Ok(false);
+        }
         let left = if line == "advance" {
             left_by(&dir, step)?
         } else {
@@ -2733,7 +2793,13 @@ impl Driver<'_> {
             failures += usize::from(fails);
         }
         if state == "red" || fails {
-            let mut act = Act::judge(step, &format!("{line} {state}: see {last}"));
+            let see = if state == "red" {
+                let file = owed_checks::diagnosis(self.run, &dir, (project, commit))?;
+                file.display().to_string()
+            } else {
+                last
+            };
+            let mut act = Act::judge(step, &format!("{line} {state}: see {see}"));
             if state == "red"
                 && let Some(issues) = known
             {
@@ -3095,15 +3161,18 @@ fn launched(request: &Request) -> Vec<String> {
     lines
 }
 
-/// What tells the agent of the repair `request` from every other one of its session, also
-/// of another run.
-fn repair_id(request: &Request) -> String {
-    format!("{}-{}", request.number, request.made)
+/// What tells the agent of the repair `request` from every other one, also of another run
+/// that made one in the same second: the run's name is its own.
+pub(super) fn repair_id(request: &Request) -> String {
+    let run = recovering::run_name(Path::new(&request.run)).replace(char::is_whitespace, "_");
+    format!("{}-{}-{run}", request.number, request.made)
 }
 
 /// The call that repairs the red default branch of `project` as `id`, after `made`
-/// others, whose descriptions are never its own.
-fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
+/// others, whose descriptions are never its own. What is read of the failed jobs goes
+/// into `logs`.
+fn red_launch(root: &str, project: &str, (id, logs): (&str, &Path), made: usize) -> Launch {
+    let logs = logs.display();
     let again = if made == 0 {
         String::new()
     } else {
@@ -3113,7 +3182,7 @@ fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, --may-merge on enter and land, and --why \"<the reason>\" on give-up, which only the person sees. For the logs of step 2, run \"{root}/scripts/larch.sh\" implement-epic checks red --dir \"{logs}\" --project {project} --branch <the default branch> --head <a red commit>, with a `timeout` of 600000 and again where it begins with `open:`, and read the file that it names: it lists each failure of each failed job. Read a log yourself where it says that it isn't read in full. Return what it says to tell the person."
         ),
         ..Launch::default()
     }
@@ -3137,7 +3206,9 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
         .iter()
         .filter_map(|line| line.strip_prefix("red-main "));
     let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
-        [own, "mine" | "claimed" | "retrying", issues] if own.eq_ignore_ascii_case(project) => {
+        [own, "mine" | "waiting" | "claimed" | "retrying", issues]
+            if own.eq_ignore_ascii_case(project) =>
+        {
             Some(issues)
         }
         _ => None,
@@ -3259,7 +3330,7 @@ fn more(next: &NextPhase) -> String {
 }
 
 /// Whether `step` is a skill's, under way, whose last agent handed back that
-/// the skill isn't done.
+/// the skill isn't done, or had begun it and ended with no hand-back that counts.
 fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, String> {
     let row = super::named_step(table, step)?;
     if row.kind != StepKind::Skill || row.state != StepState::Doing {
@@ -3270,7 +3341,13 @@ fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, 
         let pair = line.split_once(':');
         pair.map(|(key, value)| (key.trim(), value.trim())) == Some(("finished", "no"))
     };
-    Ok(text.lines().any(says))
+    // A start that the host never made tells nothing of the skill.
+    let mut ends = (requests_of(dir)?.into_iter().rev()).filter_map(|request| request.ended);
+    let last = ends.find(|end| matches!(end.how, How::Result | How::NoResult));
+    let is_cut = last.is_some_and(|end| end.how == How::NoResult);
+    let called = dir.join(CALLED);
+    let has_begun = (called.try_exists()).map_err(|why| format!("{}: {why}", called.display()))?;
+    Ok(text.lines().any(says) || is_cut && has_begun)
 }
 
 /// The number of the next job of `verb` in the step directory `dir`.

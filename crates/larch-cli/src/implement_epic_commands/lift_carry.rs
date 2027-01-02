@@ -72,6 +72,8 @@ pub struct LiftCarryArgs {
 
 /// Most commits of one PR the own-commit walk reads.
 const OWN_LIMIT: usize = 10_000;
+/// What git says of a commit that the other side hasn't got, or gives to nobody.
+const NO_COMMIT: [&str; 2] = ["not our ref", "unadvertised object"];
 
 /// How many commits of a history are read at once: each read opens the
 /// repository anew.
@@ -303,21 +305,30 @@ impl Bare {
         GixRepository::open_ignoring_environment(&self.dir).map_err(text)
     }
 
-    /// A commit the clone holds, as a full id; else one more fetch of it
-    /// by its id, which a forge may serve for a head no ref names now.
+    /// [`Self::find`], where it makes no difference why a commit can't be read.
     pub(super) fn read(&self, commit: &str) -> Option<String> {
-        let resolve = || {
-            self.repository()
-                .ok()?
-                .resolve_revision(&Revision::new(format!("{commit}^{{commit}}")))
-                .ok()
-                .map(|id| id.to_hex())
-        };
-        resolve().or_else(|| {
-            self.fetch_ref(commit, &format!("refs/larch/{commit}"))
-                .ok()?;
-            resolve()
-        })
+        self.find(commit).ok().flatten()
+    }
+
+    /// A commit the clone holds, as a full id; else one more fetch of it
+    /// by its id, which a forge may serve for a head no ref names now. `None`
+    /// where the forge says that it hasn't got it.
+    ///
+    /// # Errors
+    /// A clone or a forge that can't be read: nobody knows whether it is there.
+    pub(super) fn find(&self, commit: &str) -> Result<Option<String>, String> {
+        let repository = self.repository()?;
+        let revision = Revision::new(format!("{commit}^{{commit}}"));
+        if let Ok(id) = repository.resolve_revision(&revision) {
+            return Ok(Some(id.to_hex()));
+        }
+        match self.fetch_ref(commit, &format!("refs/larch/{commit}")) {
+            Ok(()) => {}
+            Err(why) if NO_COMMIT.iter().any(|it| why.contains(it)) => return Ok(None),
+            Err(why) => return Err(why),
+        }
+        let id = self.repository()?.resolve_revision(&revision);
+        id.map(|id| Some(id.to_hex())).map_err(text)
     }
 }
 

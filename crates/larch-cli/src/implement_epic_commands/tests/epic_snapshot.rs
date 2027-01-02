@@ -700,6 +700,25 @@ pub(super) mod epic_snapshot_tests {
         assert!(patch.contains("\n+theirs"), "{patch}");
     }
 
+    /// A branch that was deleted after its landings were recorded is read at the last
+    /// commit that the epic saw there, and the landings stay known.
+    #[test]
+    fn a_branch_that_is_gone_is_frozen_where_it_was_seen() {
+        let review = Review::landed(ForgeKind::GitHub);
+        let app = review.projects().0;
+        let seen = review.epic.git(app, &["rev-parse", "main"]);
+        let known = review.epic.landed();
+        let mut state = review.epic.looped.world.forge.state();
+        state.branches.remove(&format!("{app}:main"));
+        drop(state);
+        review.freeze(1, "");
+        let snapshot = review.snapshot(1);
+        assert_eq!(snapshot.missing, []);
+        let main = snapshot.revision(app, "main").expect("main");
+        assert_eq!(main.head.as_str(), seen);
+        assert_eq!(review.epic.landed().landings, known.landings);
+    }
+
     /// The map that a cycle's reviewers read stays that cycle's map (#9563).
     #[test]
     fn a_map_that_was_not_read_starts_no_cycle() {

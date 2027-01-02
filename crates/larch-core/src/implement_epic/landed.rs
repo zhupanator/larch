@@ -378,6 +378,17 @@ impl Landing {
         self.before.as_deref().zip(self.last.as_deref())
     }
 
+    /// Whether [`Self::range`] has all that it landed: commits of a rebase that were not
+    /// found can lie before it.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        match self.sure {
+            Sure::Attributed => true,
+            Sure::Partly(_) => self.how != How::Rebase,
+            Sure::Unknown(_) => false,
+        }
+    }
+
     fn on(&self, target: (&str, &str)) -> bool {
         (self.project(), self.branch.as_str()) == target
     }

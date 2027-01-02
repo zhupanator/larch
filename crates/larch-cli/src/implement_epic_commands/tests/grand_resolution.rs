@@ -1437,6 +1437,31 @@ mod grand_resolution_tests {
         play.steps().remove(0).1
     }
 
+    /// What a child left of its issue is a part of the remedy: nobody checks it, or goes on
+    /// to the next choice, before all of it landed.
+    #[test]
+    fn a_remedy_waits_for_what_its_child_left() {
+        let play = Play::new(ForgeKind::GitHub, Script::new());
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        let mut rest = Step::new("rest", StepKind::Issue, step.issue.as_deref());
+        rest.state = StepState::Todo;
+        table.steps.push(rest);
+        run.save_table(&table).expect("table");
+        assert!(!play.has_work());
+        play.job().expect("grand-resolve");
+        assert!(!play.answer(), "nobody is asked");
+        let rest = play.pr(n.app, 102);
+        play.set("rest", StepState::Done, std::slice::from_ref(&rest));
+        play.play();
+        assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        assert!(play.series("h1").operations[0].prs.contains(&rest));
+    }
+
     /// Whoever dropped the child: no PR of it lands later, and what landed is checked.
     #[test]
     fn what_a_dropped_child_landed_is_checked_and_the_rest_is_closed() {

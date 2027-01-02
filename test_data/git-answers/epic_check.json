@@ -7,11 +7,50 @@
         "--numstat",
         "-z",
         "-M50%",
+        "14bc4f329a9c97e8f9e157dfd4255656a2c2675f",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c"
+      ],
+      "code": 0,
+      "stdout": "1\t0\te.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "14bc4f329a9c97e8f9e157dfd4255656a2c2675f"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tc.txt\u00001\t0\td.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "1e032b0ffc13448e143902aa573d2ac557aad506"
       ],
       "code": 0,
       "stdout": "1\t1\ta.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "4712e956ba3235c1d13c96241e510d9bd80d54d5"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tc.txt\u00001\t0\td.txt\u00001\t0\te.txt\u00001\t0\to.txt\u00001\t0\ttheirs.txt\u00001\t0\tx.txt\u0000"
     },
     {
       "arguments": [
@@ -34,10 +73,49 @@
         "-z",
         "-M50%",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "5e3d10a8e4cf7e5ef11de82143eb93edb1b207a4"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tc.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "a759011c18a312d171156a0b4270a8dc93de74b5"
       ],
       "code": 0,
       "stdout": "1\t0\tb.txt\u00001\t0\tboth.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tc.txt\u00001\t0\td.txt\u00001\t0\te.txt\u00001\t0\tx.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tc.txt\u00001\t0\td.txt\u00001\t0\te.txt\u0000"
     },
     {
       "arguments": [
@@ -254,6 +332,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "5e3d10a8e4cf7e5ef11de82143eb93edb1b207a4",
+        "14bc4f329a9c97e8f9e157dfd4255656a2c2675f"
+      ],
+      "code": 0,
+      "stdout": "1\t0\td.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "89158655aedc12e4182abf5a38c79fd73e5401af",
         "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745"
       ],
@@ -306,11 +397,60 @@
         "--numstat",
         "-z",
         "-M50%",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c",
+        "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tx.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c",
+        "dfc021f106b1ab05b3424e7ed612e09ea08f5565"
+      ],
+      "code": 0,
+      "stdout": "1\t0\to.txt\u00001\t0\ttheirs.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "b4661029acea701dddc6d81e5744302107015cc2",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc"
       ],
       "code": 0,
       "stdout": "1\t0\ta.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "dfc021f106b1ab05b3424e7ed612e09ea08f5565",
+        "4712e956ba3235c1d13c96241e510d9bd80d54d5"
+      ],
+      "code": 0,
+      "stdout": "1\t0\tx.txt\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "07af810e439800aa7e6ab16fafdc09c572ca84ce",
+        "4712e956ba3235c1d13c96241e510d9bd80d54d5"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/x.txt b/x.txt\nindex 587be6b..e7eed3f 100644\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-x\n+x by hand\n"
     },
     {
       "arguments": [
@@ -329,12 +469,95 @@
         "diff",
         "--no-ext-diff",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "4712e956ba3235c1d13c96241e510d9bd80d54d5",
+        "--",
+        ":(top,exclude,literal)c.txt",
+        ":(top,exclude,literal)e.txt",
+        ":(top,exclude,literal)x.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\ndiff --git a/o.txt b/o.txt\nnew file mode 100644\nindex 0000000..228068d\n--- /dev/null\n+++ b/o.txt\n@@ -0,0 +1 @@\n+theirs\n\\ No newline at end of file\ndiff --git a/theirs.txt b/theirs.txt\nnew file mode 100644\nindex 0000000..304919f\n--- /dev/null\n+++ b/theirs.txt\n@@ -0,0 +1 @@\n+by hand\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "4712e956ba3235c1d13c96241e510d9bd80d54d5",
+        "--",
+        ":(top,literal)c.txt",
+        ":(top,literal)e.txt",
+        ":(top,literal)x.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\ndiff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 0000000..e7eed3f\n--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1 @@\n+x by hand\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "56f8e7c863fafd1da01eefefa1934b93a03d9206",
         "--",
         ":(top,literal)a.txt"
       ],
       "code": 0,
       "stdout": "diff --git a/a.txt b/a.txt\nindex c1d277b..e974158 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1 @@\n-a\n-b\n-c\n-e2\n+later\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b",
+        "--",
+        ":(top,literal)c.txt",
+        ":(top,literal)d.txt",
+        ":(top,literal)e.txt",
+        ":(top,literal)x.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\ndiff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1 @@\n+x\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c",
+        "--",
+        ":(top,exclude,literal)c.txt",
+        ":(top,exclude,literal)e.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c",
+        "--",
+        ":(top,literal)c.txt",
+        ":(top,literal)d.txt",
+        ":(top,literal)e.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/d.txt b/d.txt\nnew file mode 100644\nindex 0000000..4bcfe98\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+d\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c",
+        "--",
+        ":(top,literal)c.txt",
+        ":(top,literal)e.txt"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..f2ad6c7\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+c\ndiff --git a/e.txt b/e.txt\nnew file mode 100644\nindex 0000000..d905d9d\n--- /dev/null\n+++ b/e.txt\n@@ -0,0 +1 @@\n+e\n"
     },
     {
       "arguments": [
@@ -486,9 +709,36 @@
       ],
       "code": 0,
       "stdout": "diff --git a/a.txt b/a.txt\nindex de98044..c1d277b 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n a\n b\n c\n+e2\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "dfc021f106b1ab05b3424e7ed612e09ea08f5565",
+        "8aee537024d4669a8ba35a39f62d7a1e3458bb9d"
+      ],
+      "code": 0,
+      "stdout": "07af810e439800aa7e6ab16fafdc09c572ca84ce\u0000"
     }
   ],
   "commits": {
+    "14bc4f329a9c97e8f9e157dfd4255656a2c2675f": {
+      "parents": [
+        "5e3d10a8e4cf7e5ef11de82143eb93edb1b207a4"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
     "1520fd3c884eb1679ed843c181cd6389ce81dccc": {
       "parents": [
         "b4661029acea701dddc6d81e5744302107015cc2"
@@ -537,6 +787,38 @@
         "src/a.rs": "100644 814f4a422927b82f5f8a43f8fab6d3839e3983f2"
       }
     },
+    "2c1766e08caab5f5a379d9568ed85b873e383cf4": {
+      "parents": [
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "one side\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "theirs.txt": "100644 5626abf0f72e58d7a153368ba57db4c673c0e171"
+      }
+    },
+    "3d4ff4298dc1e292620fccacf4acfdcda9c57ecd": {
+      "parents": [
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "other side\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "o.txt": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
     "4680a8330ff794af1230fbc8a7172e4409fe761e": {
       "parents": [
         "a759011c18a312d171156a0b4270a8dc93de74b5"
@@ -550,6 +832,25 @@
         "both.txt": "100644 1191247b6d9a206f6ba3d8ac79e26d041dd86941",
         "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
         "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "4712e956ba3235c1d13c96241e510d9bd80d54d5": {
+      "parents": [
+        "dfc021f106b1ab05b3424e7ed612e09ea08f5565",
+        "8aee537024d4669a8ba35a39f62d7a1e3458bb9d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "land 17\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "o.txt": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "theirs.txt": "100644 304919f768ce7888a297d82098c4ab7c8dfbd434",
+        "x.txt": "100644 e7eed3fbbf0d601fc346759c7f3ee8c49d1d91d0"
       }
     },
     "56f8e7c863fafd1da01eefefa1934b93a03d9206": {
@@ -571,6 +872,19 @@
       "message": "base\n",
       "files": {
         "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e"
+      }
+    },
+    "5e3d10a8e4cf7e5ef11de82143eb93edb1b207a4": {
+      "parents": [
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 15\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
       }
     },
     "7ccaad0c7f131becbc9b6cebe26414ced7a3344b": {
@@ -595,6 +909,24 @@
       "files": {
         "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
         "src/a.rs": "100644 4c7442bcf5acd0f1e2a95fe4f12b12c6b779b585"
+      }
+    },
+    "8aee537024d4669a8ba35a39f62d7a1e3458bb9d": {
+      "parents": [
+        "dfc021f106b1ab05b3424e7ed612e09ea08f5565"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "17: part 0\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "o.txt": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "theirs.txt": "100644 304919f768ce7888a297d82098c4ab7c8dfbd434",
+        "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
       }
     },
     "9b70ca4334b1bae67bd8abbe6b4f1cef72f55e61": {
@@ -627,6 +959,22 @@
         "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
       }
     },
+    "a7b4ac08cf4efc7c4ddc922f7fc5bf06beb4d32b": {
+      "parents": [
+        "af9f54eb4ff292d6c364641653c3c21f5094b56c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 17\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+      }
+    },
     "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745": {
       "parents": [
         "89158655aedc12e4182abf5a38c79fd73e5401af"
@@ -639,6 +987,21 @@
         "src/a.rs": "100644 a9c769858df1ba8d0b5306859ee203fe61b7e5ec"
       }
     },
+    "af9f54eb4ff292d6c364641653c3c21f5094b56c": {
+      "parents": [
+        "14bc4f329a9c97e8f9e157dfd4255656a2c2675f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "squash 16\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
     "b4661029acea701dddc6d81e5744302107015cc2": {
       "parents": [
         "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c"
@@ -649,6 +1012,24 @@
       "files": {
         "a.txt": "100644 de980441c3ab03a8c07dda1ad27b8a11f39deb1e",
         "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab"
+      }
+    },
+    "dfc021f106b1ab05b3424e7ed612e09ea08f5565": {
+      "parents": [
+        "3d4ff4298dc1e292620fccacf4acfdcda9c57ecd",
+        "2c1766e08caab5f5a379d9568ed85b873e383cf4"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "by hand\n",
+      "files": {
+        "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+        "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+        "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+        "o.txt": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+        "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+        "theirs.txt": "100644 304919f768ce7888a297d82098c4ab7c8dfbd434"
       }
     },
     "dfc3f9027f2bc1f03b60cc39c5432b7867c199d7": {
@@ -681,11 +1062,27 @@
       }
     }
   },
+  "trees": {
+    "07af810e439800aa7e6ab16fafdc09c572ca84ce": {
+      "a.txt": "100644 c1d277b502a7b08af23547f1c72b8658a1892679",
+      "c.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+      "d.txt": "100644 4bcfe98e640c8284511312660fb8709b0afa888e",
+      "e.txt": "100644 d905d9da82c97264ab6f4920e20242e088850ce9",
+      "o.txt": "100644 228068dbe790983c15535164cd483eb77ade97e4",
+      "src/one.txt": "100644 5ff91639494693b1f238b5dc9baf8be95142c3ab",
+      "theirs.txt": "100644 304919f768ce7888a297d82098c4ab7c8dfbd434",
+      "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+    }
+  },
   "blobs": {
     "1191247b6d9a206f6ba3d8ac79e26d041dd86941": "1\n2\n",
     "1f25f40627bf553f1a29d49c498ddb66075eaefa": "l1\n",
+    "228068dbe790983c15535164cd483eb77ade97e4": "theirs",
+    "304919f768ce7888a297d82098c4ab7c8dfbd434": "by hand\n",
     "4bcfe98e640c8284511312660fb8709b0afa888e": "d\n",
     "4c7442bcf5acd0f1e2a95fe4f12b12c6b779b585": "one\nthree\n",
+    "5626abf0f72e58d7a153368ba57db4c673c0e171": "one\n",
+    "587be6b4c3f93f93c489c0111bba5596147a26cb": "x\n",
     "5ff91639494693b1f238b5dc9baf8be95142c3ab": "e1\n",
     "61780798228d17af2d34fce4cfbdf35556832472": "b\n",
     "7dfd8eaf0d4f4928ab9cd186969ea409c2109d58": "a\nb\nc\ne5\n",
@@ -697,6 +1094,7 @@
     "d905d9da82c97264ab6f4920e20242e088850ce9": "e\n",
     "dcfb2c64c34ddb0a1b9a9b79a8662ca1f5962b45": "one\nlate\n",
     "de980441c3ab03a8c07dda1ad27b8a11f39deb1e": "a\nb\nc\n",
+    "e7eed3fbbf0d601fc346759c7f3ee8c49d1d91d0": "x by hand\n",
     "e974158c2b867531a738941c09dbb50427e7dc6d": "later\n",
     "f2ad6c76f0115a6ba5b00456a849810e7ec0af20": "c\n"
   }

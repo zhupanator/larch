@@ -424,6 +424,9 @@ fn reviewed_head(run: &Run, step: &Step, pr: &str) -> Option<Reviewed> {
         .or_else(|| logged().map(Reviewed::Logged))
 }
 
+/// Why no commit of a landing can be told where its branch was deleted.
+pub(super) const GONE: &str = "its target branch is gone";
+
 /// One PR to record, and where its commits are.
 struct Work {
     merged: Merged,
@@ -510,7 +513,7 @@ async fn work(
     } else {
         match forge.branch(project, &change.base).await.map_err(said)? {
             Some(branch) => work.at = branch.head,
-            None => work.unknown = Some("its target branch is gone".to_owned()),
+            None => work.unknown = Some(GONE.to_owned()),
         }
     }
     work.merged.commit = commit_of(&change).cloned();
@@ -676,6 +679,11 @@ fn add<'a>(
     let mut failed = Vec::new();
     for work in works {
         if let Some(why) = &work.unknown {
+            // What was read while the branch was there stands.
+            let known = landed.get(&work.merged.pr).and_then(Landing::range);
+            if why == GONE && known.is_some() {
+                continue;
+            }
             changed.extend(landed.unknown(&work.merged, why));
         }
     }

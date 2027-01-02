@@ -49,9 +49,10 @@ use larch_core::{
             Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
             Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
             Gate, Issue, IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport,
-            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult,
-            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, QueueRed,
+            RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content,
+            cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -3661,6 +3662,13 @@ impl GitLabRunForge<'_> {
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
         let (path, iid) = issue_parts(change)?;
         Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)
+    }
+
+    /// GitLab has no queue with checks of its own here: an auto-merge waits for the merge
+    /// request's own pipeline.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn queue_red(&self, _change: &str) -> std::future::Ready<Result<Option<QueueRed>, Failure>> {
+        std::future::ready(Ok(None))
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

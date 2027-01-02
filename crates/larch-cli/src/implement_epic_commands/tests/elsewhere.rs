@@ -24,7 +24,7 @@ mod elsewhere_tests {
         ci::Conclusion,
         forge::{ChangeState, ForgeKind, MergeResult},
         inputs::{self, Inputs, PrInput},
-        landing::SentMerge,
+        landing::{SentAs, SentMerge},
         rounds,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -967,7 +967,7 @@ mod elsewhere_tests {
                 pr: second.clone(),
                 head: sha('b'),
                 agreed: sha('b'),
-                queue: false,
+                how: SentAs::Merge,
                 at: fixture.looped.world.pace.now(),
             };
             let file = fixture.dir("s1").join("merge-sent.tsv");

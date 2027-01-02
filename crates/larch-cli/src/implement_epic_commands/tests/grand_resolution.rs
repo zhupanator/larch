@@ -30,7 +30,7 @@ mod grand_resolution_tests {
         implement_epic::{
             advance::{HEADINGS, TRANSFER_FILE, Transfer},
             already_done,
-            epic_snapshot::{Pinned, Snapshot},
+            epic_snapshot::{Pinned, Snapshot, map::Judged},
             forge::{ChangeState, Failure, FailureKind, ForgeKind},
             going_on::{Condition, Harm, LateChecked, Verified, late_place},
             grand_review::{Finding, Findings, New, operation},
@@ -476,7 +476,9 @@ mod grand_resolution_tests {
                 }
             }
             if options.iter().any(|it| it == "document") {
-                let criterion = after("# The exit criteria\n").split('`').nth(1);
+                let criteria = after("# The exit criteria\n");
+                assert!(criteria.contains(DECIDED), "{criteria}");
+                let criterion = criteria.split('`').nth(1);
                 let _ = writeln!(
                     text,
                     "## document\nremains: it stops\nunmet: {}",
@@ -766,6 +768,12 @@ mod grand_resolution_tests {
         fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
         fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
         let judged = own(&judged(&snapshot, &id, Status::Satisfied));
+        // The driver put into the map what a later comment on the epic decided.
+        let mut judged: Judged = serde_json::from_str(&judged).expect("answers");
+        let mut all = judged.ledger.obligations.iter_mut();
+        let exit = all.find(|it| it.id.ends_with("exit-1")).expect("the exit");
+        exit.requirement.push_str(DECIDED);
+        let judged = serde_json::to_string(&judged).expect("answers");
         let map = judged_map(&judged, &snapshot, &id, &trees).expect("a map");
         fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
         let again: Snapshot = {
@@ -777,6 +785,8 @@ mod grand_resolution_tests {
     }
 
     const LOST: &str = "a page is lost";
+    /// What stands in the map of a criterion, and not in the epic's text.
+    const DECIDED: &str = " It was decided since: at once.";
 
     /// Acceptance 1 of #9568, with the inventory frozen once.
     #[test]
@@ -1372,6 +1382,8 @@ mod grand_resolution_tests {
             let file = epic_snapshot::folder(run).join(own).join(OWING);
             let text = fs::read_to_string(file).expect("what it reads");
             let owing: Owing = read("it", &text).expect("a record");
+            let due = owing.repairs().expect("what is due").due;
+            assert!(due.iter().any(|it| it.required.ends_with(DECIDED)));
             let note = owing.note();
             assert!(note.contains("\n> it is still lost\n"), "{note}");
             assert!(note.contains("\n> The page comes.\n"), "{note}");

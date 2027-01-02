@@ -17,7 +17,7 @@ mod tests;
 
 use super::{
     deciding,
-    forge::ForgeKind,
+    forge::{Comment, ForgeKind},
     going_on::Harm,
     grand_review::{Findings, Reference},
     landed::{
@@ -26,10 +26,12 @@ use super::{
     },
     relocation::rename_project,
     repair_children::repaired_before,
-    staging::issues_named,
+    staging::{comments_text, issues_named},
+    sync::{PLAN_CHANGED, SIGNATURE},
     table::{StateTable, Step},
 };
 use crate::{
+    design::events_from_comment_bodies,
     gitlab::GitLabHost,
     review_engine::{
         examined::NONE,
@@ -167,7 +169,15 @@ pub struct Source {
     /// Its text as written, without the blocks that larch keeps in an epic's.
     /// The lines that a criterion names are counted in it from 1.
     pub body: String,
-    /// Of the title and the body.
+    /// Its comments of accounts that can write to its project, the oldest first, without
+    /// those that larch wrote: an operator can decide there what the text doesn't say. None
+    /// in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+    /// Whether an earlier cycle's map accounts for this text. A child's role says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_settled: bool,
+    /// Of the title and the body, and of the comments where there are any.
     pub digest: Digest,
 }
 
@@ -184,15 +194,52 @@ impl Source {
             role,
             reference: reference.to_owned(),
             url: url.to_owned(),
-            digest: Self::digest_of(title, &body),
+            digest: Self::digest_of(title, &body, ""),
             title: title.to_owned(),
             body,
+            comments: Vec::new(),
+            is_settled: false,
         }
     }
 
-    fn digest_of(title: &str, body: &str) -> Digest {
-        Digest::of(&format!("{title}\n{body}"))
+    /// The same with those of its `comments` that count.
+    #[must_use]
+    pub fn commented(mut self, comments: Vec<Comment>) -> Self {
+        let counts = |it: &Comment| it.trusted && !is_larchs(it);
+        self.comments = comments.into_iter().filter(counts).collect();
+        self.digest = Self::digest_of(&self.title, &self.body, &self.said());
+        self
     }
+
+    /// Its comments as a reader has them below its text.
+    #[must_use]
+    pub fn said(&self) -> String {
+        comments_text(self.comments.iter())
+    }
+
+    fn digest_of(title: &str, body: &str, comments: &str) -> Digest {
+        Digest::of(&format!("{title}\n{body}{comments}"))
+    }
+}
+
+/// Whether larch wrote `comment`.
+///
+/// Its records of a run, of a round and of its findings have a mark as their first or last
+/// line, and its notes on the plan and on a step say whose they are. None of them is a
+/// requirement, and a reviewer may not see them. The questions and answers of a
+/// clarification are kept: an operator decided there.
+#[must_use]
+pub fn is_larchs(comment: &Comment) -> bool {
+    if !events_from_comment_bodies([&comment.body]).is_empty() {
+        return false;
+    }
+    let body = comment.body.trim_start_matches('\u{feff}').trim();
+    let ends = [body.lines().next(), body.lines().next_back()];
+    let mut ends = ends.into_iter().flatten();
+    body.starts_with("<!-- larch:")
+        || ends.any(|line| line.starts_with("<!-- implement-epic:"))
+        || body.starts_with(PLAN_CHANGED.trim_end())
+        || body.ends_with(SIGNATURE)
 }
 
 /// How many sources each listing gave: a source that is lost later shows.
@@ -1486,6 +1533,7 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
                     key,
                     "title"
                         | "body"
+                        | "comments"
                         | "url"
                         | "why"
                         | "text"
@@ -1556,8 +1604,8 @@ pub struct Snapshot {
     pub host: String,
     pub revisions: Vec<Pinned>,
     pub gathered: Gathered,
-    /// The other children that earlier cycles read. Nothing of theirs is read
-    /// anew, and they can still answer a criterion.
+    /// The other children that earlier cycles read, which changed no code. They can still
+    /// answer a criterion.
     pub earlier: Vec<Child>,
     pub collected: Collected,
     pub left_out: Vec<LeftOut>,
@@ -1568,8 +1616,8 @@ pub struct Snapshot {
     /// have been edited since. None in a snapshot of an older build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<Told>,
-    /// In a later cycle, the interfaces that the last one's map has and that
-    /// the changes since touch.
+    /// In a later cycle, the interfaces that the earlier maps have and that a change of the
+    /// epic touches.
     pub touches: Vec<Interface>,
     /// The sources that not everyone can read in each project that the epic lands in, by
     /// their references: one whose readers nobody knows is among them.
@@ -1675,7 +1723,7 @@ impl Record for Snapshot {
             if !is_source(&source.reference) && source.role != Role::Epic {
                 return Err(format!("`{}` is no issue", source.reference));
             }
-            if source.digest != Source::digest_of(&source.title, &source.body) {
+            if source.digest != Source::digest_of(&source.title, &source.body, &source.said()) {
                 return Err(format!(
                     "{}: its text is not the one read",
                     source.reference

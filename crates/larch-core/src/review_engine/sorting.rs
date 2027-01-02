@@ -112,12 +112,14 @@ impl<'a> Material<'a> {
             .collect()
     }
 
-    fn digest(&self) -> Digest {
+    /// The text whose digest a [`Plan`] has of it.
+    #[must_use]
+    pub fn text(&self) -> String {
         let mut all = format!("{}\n{:?}\n", self.scope, self.spec);
         for (name, text) in self.files {
             let _ = writeln!(all, "{name} {}", Digest::of(text));
         }
-        Digest::of(&all)
+        all
     }
 }
 
@@ -173,7 +175,7 @@ pub fn plan(
         place: inventory.place.clone(),
         claims,
         brief: Digest::of(&[SORT, SAME, RULES, JOIN].map(shared_text).join("\n")),
-        material: material.digest(),
+        material: Digest::of(&material.text()),
         judge: judge.clone(),
         substitute: substitute.clone(),
         parts: parts(inventory.claims.iter().filter(|it| it.is_new()), limit),

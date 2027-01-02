@@ -4,7 +4,9 @@
 use super::{
     checks::{list_in, vouched_on},
     child_rounds::{begin, folder, kept},
-    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, ended_as, save, text, wrote},
+    driving::{
+        Ended, Launcher, Ledger, Out, Work, begun_for, drive, ended_as, keep, save, text, wrote,
+    },
     keeping::restored,
 };
 use crate::{
@@ -31,6 +33,8 @@ pub const DEMANDED: &str = "demanded.json";
 /// That of what is due only before the merge. A step may have none.
 pub const DEMANDED_MERGE: &str = "demanded-merge.json";
 const CONFIRMED: &str = "confirmed.json";
+/// The demands that it is of.
+const CONFIRMED_DEMANDS: &str = "confirmed-demands.json";
 /// The newest one of the round that tells of security.
 pub const IN_PRIVATE: &str = "confirmed-private.json";
 
@@ -223,6 +227,16 @@ pub fn joined(dir: &Path, call: &CallId, demands: &Demands) -> Result<Option<Con
         call.part += 1;
     }
     Ok(found)
+}
+
+/// Keep the `demands` that the confirmation of `place`'s round is of, as the text whose
+/// digest it has: where a repository moves, its present name goes into both.
+///
+/// # Errors
+/// It can't be written.
+pub fn keep_demands(step_dir: &Path, place: &Place, demands: &Demands) -> Result<(), String> {
+    let dir = begin(&folder(step_dir, place.round))?;
+    keep(&dir, CONFIRMED_DEMANDS, demands.text()?.as_bytes())
 }
 
 /// Keep the newest confirmation of the round it is of.

@@ -9,13 +9,18 @@ use super::{Change, names_in, unfinished::RECORDING};
 use crate::{
     implement_epic_commands::{lasting, red_round::PASSED},
     review_engine_commands::{
+        child_rounds::folders,
         confirming::{DEMANDED, DEMANDED_MERGE},
-        keeping::{POSTED, REVIEWS},
+        driving::{ASKED, STAGE},
+        keeping::{CUT, POSTED, REVIEWS},
+        sorting::MATERIAL,
     },
 };
 use larch_core::{
     implement_epic::{
-        advance::ADVANCE_FILE, handback::recording::digest, relocation::rename_values,
+        advance::ADVANCE_FILE,
+        handback::recording::digest,
+        relocation::{rename_project, rename_values},
     },
     review_engine::{
         record::{take, write},
@@ -29,9 +34,6 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-
-/// What was staged for a call: no record refers to it.
-const STAGE: &str = "stage";
 
 /// One record.
 struct File {
@@ -83,9 +85,13 @@ impl Change {
         if let Some(steps) = lasting::all_steps(place) {
             below(&steps, &mut files)?;
         }
-        let (from, to) = (self.one.from.clone(), self.one.to.clone());
         for file in &mut files {
-            file.now = rename_values(&file.was, &from, &to);
+            // The one text among them names the epic within its words.
+            file.now = if file.path.ends_with(MATERIAL) {
+                rename_project(&file.was, &self.one.from, &self.one.to)
+            } else {
+                rename_values(&file.was, &self.one.from, &self.one.to)
+            };
         }
         settle(&mut files);
         // One that names another is written before it. So after a break the other still
@@ -101,12 +107,13 @@ impl Change {
 /// The records of a step in its directory `dir`. Its recording is changed by itself, and
 /// its lists of demanded checks are the owner's words.
 fn in_step(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
+    for round in folders(dir)? {
+        for file in names_in(&round)? {
+            record(&round.join(file), files)?;
+        }
+    }
     for name in names_in(dir)? {
-        if name.starts_with("review-") && dir.join(&name).is_dir() {
-            for file in names_in(&dir.join(&name))? {
-                record(&dir.join(&name).join(file), files)?;
-            }
-        } else if ![RECORDING, DEMANDED, DEMANDED_MERGE].contains(&name.as_str()) {
+        if ![RECORDING, DEMANDED, DEMANDED_MERGE].contains(&name.as_str()) {
             record(&dir.join(name), files)?;
         }
     }
@@ -120,14 +127,15 @@ fn below(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
         let path = dir.join(&name);
         if path.is_dir() && !path.is_symlink() && name != STAGE {
             below(&path, files)?;
-        } else if name != POSTED {
+        } else if ![POSTED, CUT, STAGE].contains(&name.as_str()) {
             record(&path, files)?;
         }
     }
     Ok(())
 }
 
-/// Take the file at `path` if it is a record: all of them are JSON, whatever the name.
+/// Take the file at `path` if it is a record: all of them are JSON, whatever the name, but
+/// for what a call is bound to and the text of a judge's material.
 fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
@@ -138,7 +146,7 @@ fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
         Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(()),
         Err(error) => return Err(failed(error)),
     };
-    if was.starts_with(['{', '[']) {
+    if was.starts_with(['{', '[']) || path.ends_with(ASKED) || path.ends_with(MATERIAL) {
         files.push(File {
             path: path.to_owned(),
             now: was.clone(),
@@ -188,11 +196,11 @@ fn with_digests(text: &str, became: &HashMap<Digest, Digest>) -> String {
     let now: HashMap<&str, &str> = (became.iter())
         .map(|(was, now)| (was.as_str(), now.as_str()))
         .collect();
-    (text.split_inclusive('"'))
+    (text.split_inclusive(|it: char| !it.is_ascii_hexdigit()))
         .map(|part| {
-            let value = part.strip_suffix('"').unwrap_or(part);
+            let value = part.trim_end_matches(|it: char| !it.is_ascii_hexdigit());
             now.get(value)
-                .map_or_else(|| part.to_owned(), |now| format!("{now}\""))
+                .map_or_else(|| part.to_owned(), |now| part.replacen(value, now, 1))
         })
         .collect()
 }

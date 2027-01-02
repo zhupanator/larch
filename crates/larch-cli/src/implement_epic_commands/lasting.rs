@@ -265,8 +265,15 @@ pub(super) fn relocate(dir: &Path, (from, to): (&Path, &Path)) -> Result<(), Str
     if from.exists() {
         own_folder(to.parent().unwrap_or(to))?;
         fs::rename(from, to).map_err(|error| failed(from, &error))?;
+        super::relocating::wrote()?;
     }
     write_atomic(&dir.join(LASTING), &format!("{}\n", to.display()))
+}
+
+/// Whether an earlier [`relocate`] broke off once the records were at `to`, and before the
+/// loop named that.
+pub(super) fn broke_off((from, to): (&Path, &Path)) -> bool {
+    !from.exists() && to.exists()
 }
 
 /// As [`keep_moves`], for the place that the loop `dir` names.

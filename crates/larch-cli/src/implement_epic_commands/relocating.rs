@@ -73,7 +73,7 @@ pub fn set_test_break(writes: Option<u32>) {
         reason = "only a test breaks off here"
     )
 )]
-fn wrote() -> Result<(), String> {
+pub(super) fn wrote() -> Result<(), String> {
     #[cfg(test)]
     if let Some(left) = WRITES_LEFT.get() {
         if left <= 1 {
@@ -762,6 +762,12 @@ impl Change {
         self.lines.push(format!("loop\t{}", self.dir.display()));
         let mut place = dir.to_path_buf();
         if self.write {
+            // Before anything is written where they were.
+            if let Some((from, to)) = &records
+                && lasting::broke_off((from, to))
+            {
+                lasting::relocate(dir, (from, to))?;
+            }
             lasting::note_moves(dir, true)?;
             self.record(dir)?;
             if *dir != self.dir {

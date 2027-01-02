@@ -36,6 +36,8 @@ use std::{
 /// The undecided claims.
 pub(super) const CLAIMS: &str = "claims.json";
 pub(super) const PLAN: &str = "sorting.json";
+/// What the judge was given, as the plan has it: the scope, and each file by its digest.
+pub const MATERIAL: &str = "sorting-material.txt";
 /// The sorted claims.
 pub const SORTED: &str = "sorted.json";
 
@@ -368,7 +370,7 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
         let same = *before == now && there.is_none_or(|there| *there == now);
         if !same && there.is_none() && begun.is_none() && before.claims == now.claims {
             // Nobody was asked by it here, so another larch or text takes its place.
-            save(dir, PLAN, &now)?;
+            keep_plan(asked, &now)?;
             return Ok(now);
         }
         if !same {
@@ -385,8 +387,15 @@ fn freeze(asked: &Asked<'_>, judge: &Reviewer) -> Result<Plan, String> {
             "a judge was asked about {of}, and nothing here says about which claims"
         ));
     }
-    save(dir, PLAN, &now)?;
+    keep_plan(asked, &now)?;
     Ok(now)
+}
+
+/// Keep the plan `now`, and beside it the text whose digest it has of the material: where
+/// a repository moves, its present name goes into both.
+fn keep_plan(asked: &Asked<'_>, now: &Plan) -> Result<(), String> {
+    keep(asked.dir, MATERIAL, asked.material.text().as_bytes())?;
+    save(asked.dir, PLAN, now)
 }
 
 /// The judges' own words in their public form, since the record is posted.

@@ -767,6 +767,7 @@ impl Round<'_> {
     ) -> Result<Stand, String> {
         let root = self.root();
         self.keeper(&root).keep(confirmed)?;
+        confirming::keep_demands(&self.dir, &self.at(round), demands)?;
         keep_confirmed(&self.dir, confirmed)?;
         let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
         Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))

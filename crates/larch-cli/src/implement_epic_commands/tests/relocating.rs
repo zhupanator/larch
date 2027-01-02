@@ -43,7 +43,7 @@ mod relocating_tests {
         last_line,
         ledger::{ledger_running, loop_key, state_name},
         lift::disk,
-        relocation::rename_project,
+        relocation::{RELOCATIONS, Relocation, rename_project},
         rounds::compose_protocol_two_comment,
         shared_notes,
         table::{StateTable, Step, StepKind, StepState},
@@ -693,6 +693,15 @@ mod relocating_tests {
                 file.modified().expect("time")
             };
             let before = written();
+            // Its repository had moved once before: both places tell.
+            let earlier = Relocation {
+                dir: stopped.old.display().to_string(),
+                from: "z/app".to_owned(),
+                to: "a/app".to_owned(),
+                id: 7,
+                done: true,
+            };
+            fs::write(stopped.old.join(RELOCATIONS), earlier.line()).expect("an earlier move");
             lasting::begin(&stopped.old, &key(old)).expect("a lasting place");
             let words = lasting::all_words(&stopped.old).expect("the words' place");
             fs::create_dir_all(words.join("a-run")).expect("words");

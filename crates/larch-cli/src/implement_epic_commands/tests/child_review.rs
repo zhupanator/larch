@@ -26,7 +26,10 @@ pub mod child_review_tests {
         },
         round_files, round_inputs,
     };
-    use crate::review_engine_commands::confirming::told_in_private;
+    use crate::review_engine_commands::{
+        confirming::told_in_private,
+        settling::{SETTLEMENT, SORTED},
+    };
     use larch_core::{
         implement_epic::{
             blocks::DurableState,
@@ -40,7 +43,13 @@ pub mod child_review_tests {
             table::StateTable,
             withheld_words::{Marks, published},
         },
-        review_engine::confirmed::{Demands, LeftToCi},
+        review_engine::{
+            claims::{Inventory, Sorting},
+            confirmed::{Demands, LeftToCi},
+            record::{self, RecordRef, take},
+            settled::Settlement,
+            verdict::Side,
+        },
     };
     use larch_test_support::{FakePipeline, git};
     use std::{
@@ -415,6 +424,46 @@ pub mod child_review_tests {
             child.checked(&head, ITEM);
             agreed(&child.first(), 2);
         }
+    }
+
+    /// B494 and B495 of the final review: a well-formed record that settles otherwise than
+    /// the voices did reaches no agreement, and so no landing.
+    #[test]
+    fn an_altered_settlement_reaches_no_agreement() {
+        let (child, _) = Child::begun();
+        child.asked();
+        let dir = child.step_dir().join("review-1");
+        let files = [SORTED, SETTLEMENT].map(|name| dir.join(name));
+        let [sorted, settled] = files
+            .each_ref()
+            .map(|it| fs::read_to_string(it).expect("kept"));
+        let claims: Inventory = take("the claims", &sorted).expect("claims");
+        let settlement: Settlement = take("the settlement", &settled).expect("settled");
+        let empty = |of: &Inventory| Settlement {
+            claims: RecordRef::of(of, &record::write(of).expect("claims")),
+            items: Vec::new(),
+            ..settlement.clone()
+        };
+        let mut left = claims.clone();
+        let Sorting::Ended { groups, .. } = &mut left.sorting else {
+            panic!("not settled");
+        };
+        groups[0].outcome.side = Side::Leave;
+        for claims in [claims, left] {
+            fs::write(&files[0], record::write(&claims).expect("claims")).expect("altered");
+            fs::write(&files[1], record::write(&empty(&claims)).expect("settled"))
+                .expect("altered");
+            let why = child
+                .first_by(&child.args(), &[])
+                .expect_err("no agreement");
+            assert!(
+                why.contains("isn't what the reviewers' answers give"),
+                "{why}"
+            );
+        }
+        fs::write(&files[0], sorted).expect("as it was");
+        fs::write(&files[1], settled).expect("as it was");
+        request(&child.first());
     }
 
     const INVARIANTS: &str = "ARCHITECTURAL_INVARIANTS.md";

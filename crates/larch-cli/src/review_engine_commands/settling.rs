@@ -43,7 +43,7 @@ use std::{
 /// The undecided claims.
 pub(super) const CLAIMS: &str = "claims.json";
 /// The [`Plan`].
-pub(super) const PLAN: &str = "settling.json";
+pub const PLAN: &str = "settling.json";
 /// What the claims are settled by: [`Material::text`].
 pub const MATERIAL: &str = "settling-material.txt";
 /// The claims with what became of each.

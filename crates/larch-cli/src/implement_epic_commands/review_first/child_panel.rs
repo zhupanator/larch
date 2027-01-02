@@ -545,6 +545,7 @@ impl<'a> Round<'a> {
     /// again after more of them adds a line.
     fn counted(&self) -> Result<(), String> {
         let child = Child::load(&self.dir, &self.place)?;
+        self.log_settled(&child)?;
         let rounds = child.rounds();
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();

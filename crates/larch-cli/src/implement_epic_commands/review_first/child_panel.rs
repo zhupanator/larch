@@ -355,12 +355,20 @@ pub async fn brought_into(
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let mut round = Round::of(run, step)?;
     let _held = round.held()?;
-    if dir.exists() {
-        fs::remove_dir_all(dir).map_err(failed)?;
+    // Only the whole of it gets the name: a stop leaves nothing that is read.
+    let new = dir.with_extension("new");
+    for old in [&new, dir] {
+        if old.exists() {
+            fs::remove_dir_all(old).map_err(failed)?;
+        }
     }
-    fs::create_dir_all(dir).map_err(failed)?;
-    dir.clone_into(&mut round.dir);
-    round.from(forge, prs, &dir.join(REVIEWS)).await
+    fs::create_dir_all(&new).map_err(failed)?;
+    new.clone_into(&mut round.dir);
+    let there = round.from(forge, prs, &new.join(REVIEWS)).await?;
+    if there == Ok(true) {
+        fs::rename(&new, dir).map_err(failed)?;
+    }
+    Ok(there)
 }
 
 /// The log's line on why the third check came.

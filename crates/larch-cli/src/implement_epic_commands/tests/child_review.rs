@@ -36,7 +36,7 @@ pub mod child_review_tests {
             blocks::DurableState,
             ci::{Check, CheckState, Conclusion},
             epic_snapshot::is_kept_private,
-            forge::{ChangeState, ForgeKind, RunForge},
+            forge::{ChangeState, FailureKind, ForgeKind, RunForge},
             grand_review::Reference,
             landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
@@ -2383,6 +2383,13 @@ pub mod child_review_tests {
         let (child, _) = done_and_unfiled(ForgeKind::GitHub);
         fs::remove_dir_all(child.step_dir()).expect("the folder");
         let forge = &child.looped.world.forge;
+        // The project can't be read at all, which may pass.
+        let all = std::mem::take(&mut forge.state().settings);
+        forge.script_refusal("read_change", FailureKind::NotFound, "404 Not Found");
+        let told = file_older(&child, &[]);
+        assert!(told[0].starts_with("s1 failed "), "{told:?}");
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        forge.state().settings = all;
         forge.state().failing.insert("comments".to_owned());
         let told = file_older(&child, &[]);
         assert!(told[0].starts_with("s1 failed "), "{told:?}");
@@ -2409,7 +2416,7 @@ pub mod child_review_tests {
             assert_eq!(file_older(&child, &[]), [""; 0]);
             assert_eq!(unfiled(&child), [""; 0]);
             let why = if is_gone {
-                "its PR was deleted or moved"
+                "its PR was deleted"
             } else {
                 "it is whole neither here nor on its PR"
             };

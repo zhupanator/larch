@@ -33,6 +33,7 @@ use larch_core::{
         relocation::rename_project,
         remainder_record::{self, Named},
         sorting::record::is_private,
+        table::project_of,
     },
     read_optional_text,
     review_engine::{
@@ -133,13 +134,17 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
     for pr in &row.mr {
         match forge.read_change(pr).await {
             Ok(_) => there.push(pr),
-            Err(why) if matches!(why.kind, FailureKind::NotFound | FailureKind::Elsewhere) => {}
+            // A project that can't be read now says the same of a PR that is there.
+            Err(why)
+                if why.kind == FailureKind::NotFound
+                    && let Some(project) = project_of(pr)
+                    && forge.settings(project).await.is_ok() => {}
             Err(why) => return Err(format!("{pr}: {why}")),
         }
     }
     let dir = run.step_dir(step)?.join(BROUGHT);
     let why = if there.is_empty() {
-        "its PR was deleted or moved"
+        "its PR was deleted"
     } else {
         match child_panel::brought_into(&dir, forge, (run, step), &there).await? {
             Err(_) => "it is only on the machine that ran the review",
@@ -179,7 +184,8 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
             Err(_) if named.is_some() => continue,
             Err(why) => return Err(why),
         };
-        let given = child_inputs::given(dir)?;
+        // Where that can't be read, nobody knows it.
+        let given = child_inputs::given(dir).unwrap_or_default();
         let rounds = child.rounds().iter();
         let judged = rounds.filter_map(|of| {
             let contest = of.contest.as_ref();

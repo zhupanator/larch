@@ -190,7 +190,7 @@ impl<'a> Inventory<'a> {
     pub fn new(
         snapshot: &str,
         read_at: impl IntoIterator<Item = At>,
-        sources: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+        sources: impl IntoIterator<Item = (impl fmt::Display, &'a str, &'a str)>,
     ) -> Self {
         let mut items = Vec::new();
         for (name, title, body) in sources {

@@ -1008,6 +1008,11 @@ impl Landed {
         {
             self.rename_branch(now.project(), &withheld, &now.branch);
         }
+        // The ranges on one target tell that a PR is in another there. Only the forge tells
+        // it of a PR into another's branch, and it can have said less before.
+        let stacked = self.get(&now.pr).and_then(|kept| kept.within.as_deref());
+        let stacked = stacked.and_then(|outer| self.get(outer));
+        let stacked = stacked.is_some_and(|outer| outer.on((now.project(), &now.branch)));
         let Some(kept) = self.landings.iter_mut().find(|kept| kept.pr == now.pr) else {
             self.landings.push(now);
             return None;
@@ -1035,12 +1040,18 @@ impl Landed {
                 kept.text.is_some() && now.text.is_some() && kept.text != now.text,
             ),
             ("certainty", kept.sure != sure),
+            (
+                "outer PR",
+                !stacked && kept.within.is_some() && kept.within != now.within,
+            ),
         ];
         let differs: Vec<&str> = differs
             .into_iter()
             .filter_map(|(name, differs)| differs.then_some(name))
             .collect();
-        kept.within = kept.within.take().or(now.within);
+        if !stacked {
+            kept.within = now.within;
+        }
         kept.reviewed = kept.reviewed.take().or(now.reviewed);
         kept.head = kept.head.take().or(now.head);
         kept.last = kept.last.take().or(now.last);
@@ -1486,6 +1497,13 @@ pub fn check_start(
     }
 }
 
+/// How each name in [`Landing::left`] begins.
+pub const LEFT_UNREAD: &str = "unread:";
+pub const LEFT_DISPUTED: &str = "disputed:";
+pub const LEFT_CAPPED: &str = "capped:";
+pub const LEFT_ALONE: &str = "alone:";
+pub const LEFT_REMAINDER: &str = "remainder:";
+
 /// What `step` carries on to the review of the whole epic, by its row.
 ///
 /// It is a merge that nobody read, which the operator accepted or this review still
@@ -1498,26 +1516,26 @@ pub fn check_start(
 #[must_use]
 pub fn left(step: &Step) -> Vec<String> {
     let mut left: Vec<String> = unreviewed::of(step)
-        .map(|entry| format!("unread:{}", entry.question))
-        .chain(elsewhere::unread(&step.note).map(|question| format!("unread:{question}")))
+        .map(|entry| format!("{LEFT_UNREAD}{}", entry.question))
+        .chain(elsewhere::unread(&step.note).map(|question| format!("{LEFT_UNREAD}{question}")))
         .collect();
     if step.review == Review::Disputed {
-        left.push("disputed:review".to_owned());
+        left.push(format!("{LEFT_DISPUTED}review"));
     }
     let alone = deciding::alone(step);
     for (kind, name, count) in [
-        ("capped", "capped", step.capped),
-        ("alone", "decided_alone", alone),
+        (LEFT_CAPPED, "capped", step.capped),
+        (LEFT_ALONE, "decided_alone", alone),
     ] {
         if count > 0 {
-            left.push(format!("{kind}:{count}"));
+            left.push(format!("{kind}{count}"));
         }
         if is_count_unknown(step, name) {
-            left.push(format!("{kind}:unknown"));
+            left.push(format!("{kind}unknown"));
         }
     }
     if let Some(named) = remainder_record::of(step) {
-        left.push(format!("remainder:{}", named.reference()));
+        left.push(format!("{LEFT_REMAINDER}{}", named.reference()));
     }
     left
 }
@@ -2111,6 +2129,34 @@ mod tests {
         kept[0].seen.clone_from(&landed.targets[0].seen);
         new.adopt(landed.clone());
         assert_eq!((&new.targets, &new.landings), (&kept, &landed.landings));
+    }
+
+    /// A record of an earlier look can have the landing within a PR that lacks its commit,
+    /// or that has it and never merged.
+    #[test]
+    fn what_a_pr_came_in_with_is_taken_back() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("o", "0")]);
+        let own = repo.on(&base, "own", EPIC, &[("b", "2")]);
+        let inner = repo.on(&base, "inner", ["owner", "forge"], &[("b", "2")]);
+        let work = Merged {
+            branch: "top".to_owned(),
+            ..merged(2, &own, &inner, &inner)
+        };
+        for head in [&base, &inner] {
+            let mut landed = Landed::default();
+            let wrong = Merged {
+                outer: Some(("a/app#1".to_owned(), head.clone())),
+                ..work.clone()
+            };
+            landed.add(&repo, &[&wrong]).expect("recorded");
+            assert_eq!(landed.counted().count(), 0);
+            let lines = landed.add(&repo, &[&work]).expect("read again");
+            assert!(lines[0].contains("outer PR"), "{lines:?}");
+            let counted: Vec<&str> = landed.counted().map(|it| it.pr.as_str()).collect();
+            assert_eq!(counted, ["a/app#2"]);
+            assert_eq!(landed.add(&repo, &[&work]), Ok(Vec::new()));
+        }
     }
 
     /// A PR into another's branch is recorded before that one is known.

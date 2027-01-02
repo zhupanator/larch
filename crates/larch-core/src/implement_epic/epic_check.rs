@@ -8,7 +8,7 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{Carried, Handed, is_kept_private},
+    epic_snapshot::{Carried, Handed, is_kept_private, shown},
     fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
@@ -260,7 +260,14 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             continue;
         }
         let (due, _) = left_due(one, number)?;
-        let why = format!("{}\nRequired: {}\n{}", due.failure, due.required, told.why);
+        let mut why = format!("{}\nRequired: {}\n", due.failure, due.required);
+        // What it was shown on tells later what has to be shown of it, and where it lies.
+        if let Handed::Repair(repair) = &one.what {
+            for one in due.evidence.iter().chain(&repair.fix.evidence()) {
+                let _ = writeln!(why, "{}", shown(one));
+            }
+        }
+        why.push_str(&told.why);
         all.push(Harm {
             defect: one.id.clone(),
             severity: due.severity,

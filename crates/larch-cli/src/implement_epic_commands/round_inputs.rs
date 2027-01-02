@@ -10,6 +10,8 @@ use super::{
     posting,
     publishing::{Destination, establish, reserved},
     read_optional_file,
+    recovering::earlier_dirs,
+    review_first::child_inputs,
     round_files::{self, check_pr},
     write_atomic,
 };
@@ -301,8 +303,19 @@ pub(super) fn is_anothers(run: &Run, step: &str, pr: &String) -> Result<bool, St
 
 /// Whether a record of `step`'s rounds names `pr`.
 fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
-    let files = trusted(&run.dir.join("steps").join(step))?;
-    Ok(inputs::records(step, &files).any(|record| record.references().contains(pr)))
+    let dir = run.dir.join("steps").join(step);
+    let files = trusted(&dir)?;
+    if inputs::records(step, &files).any(|record| record.references().contains(pr)) {
+        return Ok(true);
+    }
+    // A run before this one may have begun the review, and no call took it over yet.
+    for dir in std::iter::once(dir).chain(earlier_dirs(run, step)?) {
+        let rounds = child_inputs::rounds(&dir)?;
+        if rounds.iter().any(|(_, fixed)| fixed.prs().contains(pr)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Refuse `pr` while a record carried into `step`'s directory names it: until
@@ -334,6 +347,18 @@ pub(super) fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
 }
 
+/// Why `pr` is another step's than `step`'s, by the rows and the records.
+///
+/// # Errors
+/// As [`owner`].
+pub(super) fn taken(run: &Run, step: &str, pr: &String) -> Result<Option<String>, String> {
+    Ok(match owner(run, step, pr)? {
+        Owner::Own => None,
+        Owner::Other(other) => Some(owned_by(step, pr, &other)),
+        Owner::Both(other) => Some(claimed_by_both(step, pr, &other)),
+    })
+}
+
 /// Why `change` may not complete `step` or free its clones (#9788). A PR
 /// another step's row or records name is that step's, whatever its branch and
 /// description say: the parts of a split share an issue. So is one that a
@@ -350,10 +375,8 @@ pub(super) async fn foreign(
     change: &ChangeRequest,
 ) -> Result<Option<String>, String> {
     let pr = &change.reference;
-    match owner(run, step, pr)? {
-        Owner::Own => {}
-        Owner::Other(other) => return Ok(Some(owned_by(step, pr, &other))),
-        Owner::Both(other) => return Ok(Some(claimed_by_both(step, pr, &other))),
+    if let Some(why) = taken(run, step, pr)? {
+        return Ok(Some(why));
     }
     let own = shown(forge, run, step, dir, files, change).await?;
     Ok((!own).then(|| unshown(step, pr)))

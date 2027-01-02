@@ -20,6 +20,7 @@ use super::{
 use crate::implement_epic::{
     brief::section,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
+    table::project_of,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -211,7 +212,7 @@ impl Local {
 
 /// Refuse `texts` and `evidence` that are of another of the `projects` than
 /// `own`, whose people are told `what`. In an epic of one project a place that
-/// names no tree is that one's.
+/// names no tree is that one's. With several, each piece has to name its own.
 pub(crate) fn stays_in(
     what: &str,
     own: &str,
@@ -226,9 +227,21 @@ pub(crate) fn stays_in(
         }
     }
     let several = projects.iter().any(|it| it != own);
+    // A contract can be an issue, which has no tree.
+    let is_named = |it: &Evidence| {
+        let reference = it.reference.to_lowercase();
+        let own = own.to_lowercase();
+        let name = as_name(&own);
+        // A tree has the project's name with an `@` behind it, and a file with its
+        // issue's or PR's text one with a `+`.
+        it.kind != EvidenceKind::Code && reference.contains(&own)
+            || ["@", "+"]
+                .iter()
+                .any(|mark| reference.contains(&format!("{name}{mark}")))
+    };
     for one in evidence {
         let of = projects_in(&one.reference);
-        let nowhere = of.is_empty() && several && one.kind == EvidenceKind::Code;
+        let nowhere = of.is_empty() && several && !is_named(one);
         if nowhere || of.iter().any(|it| it != own) {
             return Err(format!(
                 "{what}: evidence {} is not in this project's tree",
@@ -288,13 +301,43 @@ impl Record for Locals {
     }
 }
 
+/// Whom the findings of an epic are for.
+#[derive(Clone, Copy, Debug)]
+pub struct Audience<'a> {
+    /// The projects that the epic lands in.
+    pub projects: &'a [String],
+    /// What the reviewers read and not everyone in these projects can, by its
+    /// references.
+    pub closed: &'a [String],
+}
+
+impl Audience<'_> {
+    /// Whether the settlement's own words can hold what somebody in a project can't
+    /// read. Then the driver has to word each finding.
+    #[must_use]
+    pub const fn has_others(&self) -> bool {
+        self.projects.len() > 1 || !self.closed.is_empty()
+    }
+
+    /// Every project whose words the settlement can hold.
+    fn sources(&self) -> Vec<String> {
+        let mut all = self.projects.to_vec();
+        for project in self.closed.iter().filter_map(|it| project_of(it)) {
+            if !all.iter().any(|it| it == project) {
+                all.push(project.to_owned());
+            }
+        }
+        all
+    }
+}
+
 impl Locals {
-    /// Refuse words that don't fit `settlement`, whose epic lands in `projects`.
+    /// Refuse words that don't fit `settlement`, or that are not for `audience`.
     ///
     /// # Errors
     /// Another settlement, a defect that no project has to change for, an item
     /// that is none, and words of one project in another's.
-    pub fn fit(&self, settlement: &Settlement, projects: &[String]) -> Result<(), String> {
+    pub fn fit(&self, settlement: &Settlement, audience: Audience<'_>) -> Result<(), String> {
         if self.settlement != RecordRef::of(settlement, &write(settlement)?) {
             return Err("the findings were worded for another settlement".to_owned());
         }
@@ -308,28 +351,29 @@ impl Locals {
         if let Some(other) = worded.difference(&defects).next() {
             return Err(format!("{other} is no defect to repair"));
         }
+        let sources = audience.sources();
         for one in &self.items {
-            if !projects.contains(&one.project) {
+            if !audience.projects.contains(&one.project) {
                 return Err(format!("{} lands nothing in {}", self.place, one.project));
             }
-            one.stays_in(projects)?;
+            one.stays_in(&sources)?;
         }
         Ok(())
     }
 }
 
-/// What the driver is asked, `None` when the epic lands in one project or
-/// nothing is to be repaired.
+/// What the driver is asked, `None` when one project is told of what all there can
+/// read, or nothing is to be repaired.
 ///
 /// # Errors
 /// A condition whose text isn't there.
 pub fn request(
     settlement: &Settlement,
     sources: &Sources<'_>,
-    projects: &[String],
+    audience: Audience<'_>,
 ) -> Result<Option<Request>, String> {
     let defects = defects(settlement)?;
-    if projects.len() < 2 || defects.is_empty() {
+    if !audience.has_others() || defects.is_empty() {
         return Ok(None);
     }
     let lead = Party::new("driver")?;
@@ -338,8 +382,14 @@ pub fn request(
         "# Findings to word\n\nYou speak as `{lead}`.\n\n{}\n\n# The projects\n\n",
         text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE)
     );
-    for project in projects {
+    for project in audience.projects {
         let _ = writeln!(body, "- `{project}`");
+    }
+    if !audience.closed.is_empty() {
+        body.push_str("\n# What not everyone there can read\n\n");
+        for reference in audience.closed {
+            let _ = writeln!(body, "- `{reference}`");
+        }
     }
     body.push_str("\n# The defects\n\n");
     for defect in &defects {
@@ -387,7 +437,7 @@ pub fn title(item: &Item, sources: &Sources<'_>) -> Option<String> {
 pub fn take(
     request: &Request,
     settlement: &Settlement,
-    projects: &[String],
+    audience: Audience<'_>,
     answer: &str,
 ) -> Result<Locals, Fault> {
     no_key_mark(answer)?;
@@ -412,7 +462,7 @@ pub fn take(
         items,
     };
     let locals = public(&locals)?;
-    locals.fit(settlement, projects).map_err(Fault::new)?;
+    locals.fit(settlement, audience).map_err(Fault::new)?;
     Ok(locals)
 }
 

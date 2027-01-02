@@ -15,13 +15,14 @@ use super::{
         recovering::earlier_dirs,
         review_cli::{ReviewClone, context},
         round_files::write_durable,
+        round_inputs,
     },
     child_requests::Commits,
     dispatch::{Effects, LOCK, START_LOCK, under_way},
 };
 use crate::review_engine_commands::{
     child_rounds::folder,
-    driving::{load, save, text},
+    driving::{load, save, text, written},
     keeping::{INPUTS, REVIEWS},
     searching::rule_files,
 };
@@ -55,6 +56,42 @@ const RULES: &str = "rules";
 /// clones: its cleaning removes it, and no later run copies it as a record.
 fn commits(step_dir: &Path, place: &Place) -> Result<PathBuf, String> {
     Ok(clones_dir(step_dir)?.join(format!("review-commits-{}", place.round)))
+}
+
+/// The inputs of each round of the review in `step_dir`, and the round's folder.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn rounds(step_dir: &Path) -> Result<Vec<(PathBuf, Fixed)>, String> {
+    let mut all = Vec::new();
+    for dir in (1..=ROUNDS).map(|round| folder(step_dir, round)) {
+        if let Some(fixed) = written::<Fixed>(&dir.join(INPUTS))? {
+            all.push((dir, fixed));
+        }
+    }
+    Ok(all)
+}
+
+/// The issues beside its own that the reviewers of the step in `step_dir` were given in
+/// any round. `None` where the text that lists them isn't here as a round was given it.
+///
+/// # Errors
+/// What can't be read.
+pub fn given(step_dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let mut all = Vec::new();
+    let rounds = rounds(step_dir)?;
+    for (dir, fixed) in &rounds {
+        let list = text(&dir.join(TEXTS).join(context::ISSUES))?;
+        let is_it = |list: &String| {
+            let own = FixedText::of(context::ISSUES, list);
+            fixed.texts.contains(&own)
+        };
+        let Some(list) = list.filter(is_it) else {
+            return Ok(None);
+        };
+        all.extend(context::staged(&list));
+    }
+    Ok((!rounds.is_empty()).then_some(all))
 }
 
 /// A round's inputs and where they are.
@@ -127,7 +164,7 @@ impl Inputs {
 /// `known`.
 ///
 /// # Errors
-/// One that can't be read.
+/// One that can't be read, or that is another step's.
 pub async fn opened(
     forge: &dyn RunForge,
     run: &Run,
@@ -149,6 +186,10 @@ pub async fn opened(
         let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
         if change.state != ChangeState::Open {
             continue;
+        }
+        // The review is posted there before anything else asks whose it is.
+        if let Some(why) = round_inputs::taken(run, &args.step, &pr)? {
+            return Err(why);
         }
         let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
         let opened = Opened {
@@ -509,7 +550,7 @@ async fn merged(forge: &dyn RunForge, fixed: &Fixed, all: &[Own]) -> Result<Vec<
 }
 
 /// The mark of inputs whose texts and commits are being made again.
-const AGAIN: &str = "inputs-again";
+pub const AGAIN: &str = "inputs-again";
 
 /// Fix the inputs of the round `place`, of what is checked out in the owner's
 /// clones now. Nothing of the round is asked before. Those that are `known` came back
@@ -585,10 +626,15 @@ pub async fn fix(
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;
     let texts_dir = dir.join(TEXTS);
+    let mut kept_texts = kept(&texts_dir, &texts)?;
+    if let Some(known) = known {
+        // Its issue can name others by now, and the answers are of those it named then.
+        kept_texts.retain(|it| it.name != context::ISSUES || known.texts.contains(it));
+    }
     let fixed = Fixed {
         place: place.clone(),
         changes: known.map_or(changes, |it| it.changes.clone()),
-        texts: kept(&texts_dir, &texts)?,
+        texts: kept_texts,
         rules: kept(&texts_dir.join(RULES), &named(rules))?,
     };
     save(&dir, INPUTS, &fixed)?;

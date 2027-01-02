@@ -34,12 +34,24 @@ pub struct FellShort {
     pub cycle: u8,
     /// The checkers' words, with the cases that they tried.
     pub why: String,
+    /// Not everyone in the project can read all that the checkers were given, so no post
+    /// has these words. Whoever judges on this machine reads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
+}
+
+impl FellShort {
+    /// What the issue of a finding that isn't private says.
+    #[must_use]
+    pub fn told(&self) -> &str {
+        if self.untold { UNTOLD } else { &self.why }
+    }
 }
 
 /// What each check of `all` said, quoted for whoever judges next.
 #[must_use]
 pub fn said(all: &[FellShort]) -> String {
-    let each = all.iter().map(|FellShort { cycle, why }| {
+    let each = all.iter().map(|FellShort { cycle, why, .. }| {
         format!(
             "The check of the repairs of cycle {cycle} found it not met:\n\n{}\n",
             cited(why)
@@ -57,6 +69,9 @@ pub fn disputed(step: &str, evidence: &str) -> String {
         cited(evidence)
     )
 }
+
+/// What a project is told where a check's words may be of what not everyone there can read.
+const UNTOLD: &str = "The check found the condition still unmet. What it said stays on the machine of the review: not everyone here can read all that it was given.";
 
 /// The repair of `check` whose child's review had left `harm`: the harm's name begins
 /// with the step's.
@@ -80,15 +95,16 @@ fn left_by<'a>(check: &'a Verified, harm: &ItemId) -> Option<&'a Repaired> {
 /// Each project gets only the words on its own repairs. They were never judged as a
 /// finding's are. Where they may be about security, tell of a repair that has a private
 /// finding, name another project, or are of a repair whose project nobody knows, the
-/// defect is private in every project.
+/// defect is private in every project. With each check
+/// stands whether its words are [`FellShort::untold`].
 pub fn tell(
     own: &mut [Findings],
     (settlement, claims): (&Settlement, &Inventory),
     known: &[Findings],
-    checks: &[&Verified],
+    checks: &[(&Verified, bool)],
 ) {
     let mut private: BTreeSet<ItemId> = BTreeSet::new();
-    for check in checks {
+    for &(check, untold) in checks {
         let Unit::Repairs { cycle, .. } = check.place.unit else {
             continue;
         };
@@ -141,7 +157,7 @@ pub fn tell(
                         private.insert(finding.known_as().clone());
                     }
                     let why = why.clone();
-                    let one = FellShort { cycle, why };
+                    let one = FellShort { cycle, why, untold };
                     if let Some(told) = &mut finding.told
                         && !told.fell_short.contains(&one)
                     {

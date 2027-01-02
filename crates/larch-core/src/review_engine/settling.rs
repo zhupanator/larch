@@ -393,9 +393,6 @@ fn shown(claim: &Claim) -> String {
             "It says that `{own}`, which an earlier review handed on, still fails."
         );
     }
-    if claim.unseen.is_some() {
-        text.push_str("It says only that nobody could examine this.\n");
-    }
     let _ = writeln!(text, "\n{}", claim.texts.join("\n\n"));
     text
 }
@@ -729,15 +726,9 @@ impl<'a> Table<'a> {
     /// nothing: the other would be taken to agree, and its verdict to be on both.
     fn groups(&self) -> Vec<Vec<ClaimId>> {
         let said = (self.plan.voices.each_ref()).map(|voice| self.alike(voice));
-        // What nobody could examine stays open by its own name.
-        let is_unseen = |it: &ClaimId| {
-            self.inventory
-                .claim(it)
-                .is_some_and(|it| it.unseen.is_some())
-        };
         let is_one = |one: &ClaimId, other: &ClaimId| {
             let mut heads = said.iter();
-            !is_unseen(one) && !is_unseen(other) && heads.all(|of| of.get(one) == of.get(other))
+            heads.all(|of| of.get(one) == of.get(other))
         };
         let mut groups: Vec<Vec<ClaimId>> = Vec::new();
         for claim in &self.inventory.claims {
@@ -848,9 +839,6 @@ impl<'a> Table<'a> {
         };
         if claims.iter().any(|it| it.beside.is_some()) {
             heads.push("Beside the checked repairs");
-        }
-        if claims.iter().any(|it| it.unseen.is_some()) {
-            heads.push("What nobody could examine");
         }
         let architecture = material.architecture();
         if !architecture.is_empty() {

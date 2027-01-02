@@ -89,7 +89,6 @@ mod told_tests {
                 older: None,
                 beside: None,
                 carried: std::collections::BTreeSet::new(),
-                unseen: None,
                 kept: false,
             });
             let inventory = Inventory {

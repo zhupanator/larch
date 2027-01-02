@@ -36,7 +36,7 @@ use crate::{
         grand::{Calls, Held, Question, Review, Stand},
         keeping::{Keeper, REVIEWS, every_conversation},
         outages::{calls_in, given_up, question, told},
-        sorting::Begin,
+        settling::Begin,
     },
     run_and_debug_commands::review::held_in_turn,
 };
@@ -531,14 +531,10 @@ fn on_findings<T>(
 
 // ---- the job -----------------------------------------------------------
 
-/// Takes a review on with real calls or a test's: what lets a batch begin, the
-/// launches that count as failed, and who hears of each question.
-pub(super) type Goes<'a> = &'a dyn Fn(
-    &Review<'_>,
-    &Begin<'_>,
-    &[Launched],
-    &dyn Fn(&[Question]) -> Result<(), String>,
-) -> Result<Stand, String>;
+/// Takes a review on with real calls or a test's: what lets a batch begin, and the
+/// launches that count as failed.
+pub(super) type Goes<'a> =
+    &'a dyn Fn(&Review<'_>, &Begin<'_>, &[Launched]) -> Result<Stand, String>;
 
 /// `grand-review`: the present round, as far as it goes.
 ///
@@ -547,11 +543,8 @@ pub(super) type Goes<'a> = &'a dyn Fn(
 /// named. What holds the round is kept for the session.
 pub fn review(args: &GrandReviewArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let goes = |review: &Review<'_>,
-                begin: &Begin<'_>,
-                lost: &[Launched],
-                tell: &dyn Fn(&[Question]) -> Result<(), String>| {
-        called(&run, review, (begin, lost), tell)
+    let goes = |review: &Review<'_>, begin: &Begin<'_>, lost: &[Launched]| {
+        called(&run, review, (begin, lost))
     };
     review_at(args, &goes, &job_pace(), &Run::settings()?)
 }
@@ -574,10 +567,7 @@ pub(super) fn review_at(
         let now = beside_filing(&run, (at.cycle, &dir), pace, || {
             with_review(&run, (at.cycle, at.round), |review| {
                 let begin = begins(&run, settings, pace, at.cycle);
-                let tell = |all: &[Question]| {
-                    keep(&run, &dir, &of, Standing::asking(questions(&run, all)?))
-                };
-                let stand = goes(review, &begin, &lost(&dir)?, &tell)?;
+                let stand = goes(review, &begin, &lost(&dir)?)?;
                 stood(&run, review, &stand, pace)
             })
         });
@@ -852,7 +842,6 @@ pub(super) fn why(held: &Held) -> String {
             }
             text
         }
-        Held::NoNegotiator(party, why) => format!("{party} and its stand-in took no part: {why}"),
         Held::SignedOut(party) => format!("{party} isn't signed in: the operator signs in"),
         Held::Stopped => "the job was stopped".to_owned(),
         Held::NotLaunched(why) | Held::Refused(why) => why.clone(),
@@ -996,25 +985,28 @@ fn called(
     run: &Run,
     review: &Review<'_>,
     (begin, lost): (&Begin<'_>, &[Launched]),
-    tell: &dyn Fn(&[Question]) -> Result<(), String>,
 ) -> Result<Stand, String> {
     let of = (review.snapshot.cycle(), review.panel);
     let trees = review.trees;
     let trees = |_: &CallId| Ok(trees.to_owned());
     with_calls(run, of, &trees, (begin, lost), |calls| {
-        review.go_on(calls, &discover, tell)
+        review.go_on(calls, &discover)
     })
 }
 
 /// Say once in the log of `step`, or of the cycle that it names, why a reviewer's call is
 /// made again (#10705).
 pub(super) fn log_retry(run: &Run, step: &str, (call, why): (&CallId, &str)) -> Result<(), String> {
-    let text = untaken(call, why);
+    log_once(run, step, &untaken(call, why))
+}
+
+/// Say `text` in the log of `step`, or of the cycle that it names, unless it is there.
+pub(super) fn log_once(run: &Run, step: &str, text: &str) -> Result<(), String> {
     let log = read_optional_file(&run.dir.join("steps").join(step).join("log.md"))?;
-    if log.lines().any(|line| line.ends_with(&text)) {
+    if log.lines().any(|line| line.ends_with(text)) {
         return Ok(());
     }
-    run.log(step, &timeline::line(&utc_now(), "note", &text))
+    run.log(step, &timeline::line(&utc_now(), "note", text))
 }
 
 /// Let `act` call the reviewers of `panel` for the epic's review in `cycle`, each

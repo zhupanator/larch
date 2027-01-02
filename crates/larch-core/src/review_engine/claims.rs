@@ -1,18 +1,20 @@
 //! The inventory of a round's claims, with their groups and decisions.
 //!
 //! The command joins findings of the same place and the same failure text to
-//! one claim. The judge names the other duplicates and gives each group one
-//! decision. An inventory without a claim is a round that found nothing, and
-//! needs no judge.
+//! one claim. The two voices name the other duplicates, and settle each group
+//! once. An inventory without a claim is a round that found nothing, and
+//! needs no voice.
 
 use super::{
     call::{CallId, Duty},
-    decision::{Decision, Route},
     record::Record,
+    settled::{Said, Settlement},
+    settling::word,
     subject::{
         Assignment, ClaimId, ClaimRef, Evidence, FindingRef, ItemId, Obligation, Party, Place,
         Revision, check_evidence, distinct, filled,
     },
+    verdict::Side,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +34,7 @@ pub struct Inventory {
     pub coverage: Vec<Coverage>,
     pub claims: Vec<Claim>,
     /// Each finding that repeats a claim of an earlier round or check. That
-    /// claim was judged, so this one isn't.
+    /// claim was settled, so this one isn't.
     pub known: Vec<Known>,
     pub sorting: Sorting,
 }
@@ -88,11 +90,10 @@ pub struct Claim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<String>,
     /// The items that an earlier review settled and handed on, and that still fail
-    /// by this claim. No judge decides it again: it goes to the discussion.
+    /// by this claim.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub carried: BTreeSet<ItemId>,
-    /// What nobody could examine, where the claim says only that. No judge can
-    /// decide it: it goes to the discussion.
+    /// What nobody could examine, where the claim says only that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unseen: Option<Obligation>,
     /// It came of something that is kept on this machine, so it stays here too,
@@ -101,73 +102,18 @@ pub struct Claim {
     pub kept: bool,
 }
 
-/// How far the judge's work on an inventory is.
+/// How far the claims are settled.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Sorting {
     /// The claims are frozen, and nothing is decided on record.
     Pending,
     Ended {
-        /// The judge's calls, the failed ones too.
+        /// The voices' calls, the failed ones too. None without a claim.
         calls: Vec<CallId>,
         /// Every claim is in exactly one.
         groups: Vec<Group>,
-        /// Pairs of groups, each by its first claim, that may be one defect
-        /// and that no judge could tell apart.
-        maybe_same: Vec<(ClaimId, ClaimId)>,
-        /// Each claim that a judge found to be the same defect as another.
-        same: Vec<Same>,
     },
-}
-
-impl Sorting {
-    /// The same with a group for each of `claims` that no judge decides. Two of them
-    /// on one item may be one defect, and so may one of them and a judged one in the
-    /// same file: no judge compared them.
-    #[must_use]
-    pub fn with_carried(mut self, claims: &[Claim]) -> Self {
-        if let Self::Ended {
-            groups, maybe_same, ..
-        } = &mut self
-        {
-            let carried: Vec<&Claim> = claims.iter().filter(|it| !it.is_new()).collect();
-            let named = |id: &ClaimId| claims.iter().find(|it| it.id == *id);
-            let judged: Vec<(ClaimId, BTreeSet<&str>)> = (groups.iter())
-                .filter(|it| it.outcome.route() != Route::Discard)
-                .filter_map(|it| {
-                    let own = it.claims.iter().filter_map(named).flat_map(files);
-                    Some((it.claims.first()?.clone(), own.collect()))
-                })
-                .collect();
-            for (at, one) in carried.iter().enumerate() {
-                let own = files(one);
-                let near = judged.iter().filter(|(_, it)| !it.is_disjoint(&own));
-                maybe_same.extend(near.map(|(it, _)| (one.id.clone(), it.clone())));
-                groups.push(Group {
-                    claims: vec![one.id.clone()],
-                    outcome: Outcome::Unfiltered,
-                });
-                let others = carried[at + 1..].iter();
-                let others = others.filter(|it| !it.carried.is_disjoint(&one.carried));
-                maybe_same.extend(others.map(|it| (one.id.clone(), it.id.clone())));
-            }
-            groups.sort_by(|one, other| one.claims.first().cmp(&other.claims.first()));
-        }
-        self
-    }
-}
-
-/// One claim that lies in the group of another.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Same {
-    pub claim: ClaimId,
-    /// Another claim of its group.
-    pub of: ClaimId,
-    pub why: String,
-    /// What its own part had made of it before the last call joined the parts.
-    /// The group's outcome is what counts.
-    pub was: Option<Outcome>,
 }
 
 /// One finding as the inventory takes it.
@@ -224,12 +170,6 @@ impl Claim {
         };
     }
 
-    /// Whether a judge decides it.
-    #[must_use]
-    pub fn is_new(&self) -> bool {
-        self.carried.is_empty() && self.unseen.is_none()
-    }
-
     fn order(&self) -> (&str, u64, &str, String) {
         let text = self.texts.first().map_or("", String::as_str);
         order(&self.at, &self.title, text)
@@ -244,104 +184,65 @@ pub(super) fn failure(text: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// The files that `claim` lies in, whole and without their lines, or its
-/// requirement.
-fn files(claim: &Claim) -> BTreeSet<&str> {
-    fn file(at: &str) -> &str {
-        let at = at.trim().trim_matches('`');
-        let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
-        let parts = at.rsplit_once(':').filter(|(_, line)| is_line(line));
-        parts.map_or(at, |(file, _)| file)
-    }
-    claim.at.split(", ").map(file).collect()
-}
-
 /// Claims of one defect.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
-    /// The claim that holds the decision, then the others.
+    /// The claim that it goes by, then the others.
     pub claims: Vec<ClaimId>,
     pub outcome: Outcome,
 }
 
-/// What the judge made of a group.
+/// What becomes of a group.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Outcome {
-    Decided {
-        #[serde(with = "words")]
-        decision: Decision,
-        /// The deciding fact, as the judge's line gives it.
-        fact: String,
-    },
-    /// Every attempt of its part failed, or its `false` named no evidence that is there:
-    /// it goes to the discussion undecided.
-    Unfiltered,
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    pub side: Side,
+    /// Everything that the voices said of it, in order.
+    pub said: Vec<Said>,
+    /// Why they take its claims for one defect, or for one of an earlier round, and what
+    /// they said of each of several before that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<String>,
+    /// A voice takes it for an earlier defect that is kept private, so it is private too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl Outcome {
-    /// Which outcome stands for one defect that has several, the lowest first:
-    /// kept, then undecided, then any other.
+    /// Each voice's last word in one line, without a name.
     #[must_use]
-    pub const fn rank(&self) -> u8 {
-        match (self, self.route()) {
-            (Self::Unfiltered, _) => 1,
-            (_, Route::Keep) => 0,
-            _ => CLOSED,
-        }
-    }
-
-    /// Where its claims go. What no judge could decide goes to the discussion.
-    #[must_use]
-    pub const fn route(&self) -> Route {
-        match self {
-            Self::Decided { decision, .. } => decision.route(),
-            Self::Unfiltered => Route::Keep,
-        }
+    pub fn last(&self) -> String {
+        let exchange = self.said.last().map(|it| it.exchange);
+        let last = self.said.iter().filter(|it| Some(it.exchange) == exchange);
+        let last: Vec<String> = last.map(|it| word(&it.verdict)).collect();
+        last.join(" / ")
     }
 }
 
-/// The rank of what goes to no discussion.
-const CLOSED: u8 = 2;
+/// How a voice begins its reason to leave a claim that it couldn't examine either.
+pub const NOT_SEEN: &str = "not seen:";
 
-/// Where the groups of a sorted inventory go.
+impl Outcome {
+    /// Whether every last word says that nobody could tell.
+    #[must_use]
+    pub fn is_unseen(&self) -> bool {
+        let exchange = self.said.last().map(|it| it.exchange);
+        let mut last = self.said.iter().filter(|it| Some(it.exchange) == exchange);
+        self.side == Side::Leave
+            && !self.said.is_empty()
+            && last.all(|it| it.verdict.why.to_lowercase().starts_with(NOT_SEEN))
+    }
+}
+
+/// Where the groups of a settled inventory go.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Routed<'a> {
-    /// To settlement: the kept ones, and those no judge could decide.
-    pub kept: Vec<&'a Group>,
+    pub repair: Vec<&'a Group>,
     /// To the caller's deduplicated filing route.
     pub file: Vec<&'a Group>,
-    /// To be filed once settlement has said which of those beside a kept one are
-    /// one defect with it.
-    /// [`Settlement::released`](super::settled::Settlement::released) names the
-    /// others.
-    pub held: Vec<&'a Group>,
-    /// Nowhere. Only the count and the judge's lines are told.
-    pub discarded: Vec<&'a Group>,
-}
-
-/// A decision as the judge writes it: `KEEP harm`.
-mod words {
-    use super::Decision;
-    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
-
-    #[allow(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde calls it with a reference"
-    )]
-    pub fn serialize<S: Serializer>(decision: &Decision, to: S) -> Result<S::Ok, S::Error> {
-        let (decision, reason) = decision.words();
-        to.collect_str(&format_args!("{decision} {reason}"))
-    }
-
-    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Decision, D::Error> {
-        let text = String::deserialize(from)?;
-        Decision::ALL
-            .into_iter()
-            .find(|known| text.split_once(' ') == Some(known.words()))
-            .ok_or_else(|| D::Error::custom(format!("`{text}` is no decision of a judge")))
-    }
+    /// Nowhere.
+    pub left: Vec<&'a Group>,
 }
 
 /// `text` with its spaces evened out.
@@ -349,11 +250,11 @@ pub(super) fn even(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A place and a failure, with the rank of what became of it and the claim.
-type Decided = BTreeMap<(String, String), (u8, ClaimRef)>;
+/// A place and a failure, with what became of it and the claim.
+type Decided = BTreeMap<(String, String), (Side, ClaimRef)>;
 
 /// The place and the failure of every claim of the inventories `before`, with the
-/// claim that stands for it: of several, the one that was kept.
+/// claim that stands for it: of several, one that is to be repaired.
 fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
     let mut earlier = Decided::new();
     for inventory in before.iter().filter(|it| it.place != *place) {
@@ -368,7 +269,7 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
             continue;
         };
         for group in groups {
-            let rank = group.outcome.rank();
+            let side = group.outcome.side;
             let claims = group.claims.iter().filter_map(|id| inventory.claim(id));
             // What nobody saw of one cycle's trees says nothing of another's.
             let claims =
@@ -376,12 +277,12 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
             for claim in claims {
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
-                    if earlier.get(&key).is_none_or(|(other, _)| rank < *other) {
+                    if earlier.get(&key).is_none_or(|(other, _)| side > *other) {
                         let claim = ClaimRef {
                             place: inventory.place.clone(),
                             claim: claim.id.clone(),
                         };
-                        earlier.insert(key, (rank, claim));
+                        earlier.insert(key, (side, claim));
                     }
                 }
             }
@@ -418,18 +319,18 @@ fn check_calls(
 impl Inventory {
     /// The undecided claims of `proposals`, all that the calls `answered` raised
     /// in the round `place`. Those of the same place and the same failure text,
-    /// the title included, are one claim. The judge names the other duplicates.
+    /// the title included, are one claim. The voices name the other duplicates.
     /// Without a claim there is nothing to decide.
     ///
     /// A proposal with the place and the failure of a claim of `before`, the
     /// review's earlier inventories, is that claim, whatever its title: nothing
-    /// is judged twice. Of several such claims it is the one that was kept.
+    /// is settled twice. Of several such claims it is one that was to be repaired.
     ///
     /// The same proposals give the same inventory, in whatever order they come.
     ///
     /// # Errors
     /// What [`Record::check`] refuses, and a `before` that is of another review
-    /// or isn't sorted yet.
+    /// or isn't settled yet.
     pub fn collect(
         (place, revisions): (&Place, &[Revision]),
         answered: Vec<CallId>,
@@ -455,8 +356,8 @@ impl Inventory {
     /// # Errors
     /// As [`Self::collect`], and an inventory whose claims are decided.
     pub fn with(self, mut proposals: Vec<Proposal<'_>>, before: &[Self]) -> Result<Self, String> {
-        if self.sorting != Sorting::Pending && self.claims.iter().any(Claim::is_new) {
-            return Err(format!("the claims of {} were sorted", self.place));
+        if self.sorting != Sorting::Pending && !self.claims.is_empty() {
+            return Err(format!("the claims of {} were settled", self.place));
         }
         let place = &self.place;
         proposals.sort_by(|one, other| (one.order(), &one.from).cmp(&(other.order(), &other.from)));
@@ -488,10 +389,10 @@ impl Inventory {
             .collect();
         for one in proposals {
             let (at, failure) = (even(one.at), failure(one.text));
-            // What still fails, though its claim was once discarded, is told whole.
-            let is_closed = |rank: u8| rank < CLOSED || one.carried.is_empty();
+            // What still fails, though its claim was once left, is told whole.
+            let is_closed = |side: Side| side == Side::Repair || one.carried.is_empty();
             if let Some((_, claim)) =
-                (earlier.get(&(at.clone(), failure.clone()))).filter(|(rank, _)| is_closed(*rank))
+                (earlier.get(&(at.clone(), failure.clone()))).filter(|(side, _)| is_closed(*side))
             {
                 known.push(Known {
                     from: one.from,
@@ -533,16 +434,13 @@ impl Inventory {
         for (number, claim) in (1..).zip(&mut claims) {
             claim.id = ClaimId::new(&format!("B{number:03}"))?;
         }
-        let sorting = if claims.iter().any(Claim::is_new) {
-            Sorting::Pending
-        } else {
-            let nobody = Sorting::Ended {
+        let sorting = if claims.is_empty() {
+            Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
-            };
-            nobody.with_carried(&claims)
+            }
+        } else {
+            Sorting::Pending
         };
         let inventory = Self {
             sorting,
@@ -560,56 +458,39 @@ impl Inventory {
     /// Where each group goes.
     ///
     /// # Errors
-    /// Claims that no judge's work has ended on.
+    /// Claims that aren't settled.
     pub fn routed(&self) -> Result<Routed<'_>, String> {
-        let Sorting::Ended {
-            groups, maybe_same, ..
-        } = &self.sorting
-        else {
-            return Err(format!("the claims of {} are not sorted yet", self.place));
+        let Sorting::Ended { groups, .. } = &self.sorting else {
+            return Err(format!("the claims of {} are not settled yet", self.place));
         };
-        // A claim to be filed is held back beside a kept one, and so is every
-        // other to be filed that may be one defect with a held one.
-        let route = |id: &ClaimId| {
-            let own = groups.iter().find(|it| it.claims.first() == Some(id));
-            own.map(|it| it.outcome.route())
-        };
-        let mut waits: BTreeSet<&ClaimId> = BTreeSet::new();
-        loop {
-            let before = waits.len();
-            for (one, other) in maybe_same {
-                for (own, beside) in [(one, other), (other, one)] {
-                    if route(own) == Some(Route::File)
-                        && (route(beside) == Some(Route::Keep) || waits.contains(beside))
-                    {
-                        waits.insert(own);
-                    }
-                }
-            }
-            if waits.len() == before {
-                break;
-            }
-        }
         let mut routed = Routed::default();
         for group in groups {
-            let held = group.claims.first().is_some_and(|id| waits.contains(id));
-            match group.outcome.route() {
-                Route::Keep => routed.kept.push(group),
-                Route::File if held => routed.held.push(group),
-                Route::File => routed.file.push(group),
-                Route::Discard => routed.discarded.push(group),
+            match group.outcome.side {
+                Side::Repair => routed.repair.push(group),
+                Side::File => routed.file.push(group),
+                Side::Leave => routed.left.push(group),
             }
         }
         Ok(routed)
     }
 
-    /// Whether positions are to be asked for: something is kept, or went on
-    /// undecided.
-    ///
-    /// # Errors
-    /// As [`Self::routed`]: claims not sorted yet are never nothing to discuss.
-    pub fn needs_discussion(&self) -> Result<bool, String> {
-        Ok(!self.routed()?.kept.is_empty())
+    /// The same with the outcome that `settlement` has of each item, which counts after a
+    /// contest. Only for a reader: the record that others name stays as it is.
+    #[must_use]
+    pub fn as_settled(&self, settlement: Option<&Settlement>) -> Self {
+        let mut all = self.clone();
+        let Sorting::Ended { groups, .. } = &mut all.sorting else {
+            return all;
+        };
+        for item in settlement.iter().flat_map(|it| &it.items) {
+            let is_own =
+                |it: &&mut Group| it.claims.first() == item.claims.first().map(|it| &it.claim);
+            if let Some(group) = groups.iter_mut().find(is_own) {
+                group.outcome.side = item.outcome.side();
+                group.outcome.said.clone_from(&item.said);
+            }
+        }
+        all
     }
 
     /// The claim `id`.
@@ -648,7 +529,7 @@ impl Inventory {
 
 impl Record for Inventory {
     const KIND: &'static str = "review-claims";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -687,60 +568,58 @@ impl Record for Inventory {
         let raised = self.claims.iter().flat_map(|claim| &claim.from);
         let known = self.known.iter().map(|one| &one.from);
         distinct("a finding", raised.chain(known))?;
-        let Sorting::Ended {
-            calls,
-            groups,
-            maybe_same,
-            same,
-        } = &self.sorting
-        else {
+        let Sorting::Ended { calls, groups } = &self.sorting else {
             return Ok(());
         };
-        let sorts = [Duty::Sort, Duty::Join];
-        let judged = self.claims.iter().any(Claim::is_new);
-        check_calls(&self.place, calls, &sorts, judged)?;
+        let voices = [Duty::Position, Duty::Discuss];
+        check_calls(&self.place, calls, &voices, !self.claims.is_empty())?;
         let grouped = || groups.iter().flat_map(|group| &group.claims);
         distinct("a claim of a group", grouped())?;
         let known: BTreeSet<&ClaimId> = self.claims.iter().map(|claim| &claim.id).collect();
         if grouped().collect::<BTreeSet<_>>() != known {
             return Err("the groups don't hold exactly the claims".to_owned());
         }
-        for group in groups {
-            let Some(first) = group.claims.first() else {
-                return Err("a group holds no claim".to_owned());
-            };
-            if let Outcome::Decided { fact, .. } = &group.outcome {
-                filled(&format!("claim {first}"), "deciding fact", fact)?;
+        groups.iter().try_for_each(|group| {
+            let first = group.claims.first().ok_or("a group holds no claim")?;
+            if group.outcome.said.is_empty() {
+                return Err(format!("claim {first}: no voice judged it"));
             }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+impl Outcome {
+    /// What both voices said at once of a claim, for a test.
+    pub(crate) fn tested(side: Side) -> Self {
+        let said = ["child-generic", "child-peer"].map(|by| Said {
+            by: Party::new(by).expect("a party"),
+            exchange: 0,
+            verdict: super::verdict::Verdict {
+                claim: ClaimId::new("B001").expect("a claim"),
+                side,
+                grade: super::verdict::Grade::Moderate,
+                why: "src/a.rs:1 shows it".to_owned(),
+                changed: None,
+            },
+        });
+        Self {
+            side,
+            said: said.into(),
+            joined: Vec::new(),
+            private: false,
         }
-        let heads: BTreeSet<&ClaimId> = groups.iter().filter_map(|it| it.claims.first()).collect();
-        for (one, other) in maybe_same {
-            if one == other || !heads.contains(one) || !heads.contains(other) {
-                return Err(format!("{one} and {other} are no two groups"));
-            }
-        }
-        distinct("a duplicate", same.iter().map(|it| &it.claim))?;
-        for one in same {
-            let (claim, of) = (&one.claim, &one.of);
-            filled(
-                &format!("claim {claim}"),
-                "reason to be one defect",
-                &one.why,
-            )?;
-            let together =
-                |group: &Group| group.claims.contains(claim) && group.claims.contains(of);
-            if claim == of || !groups.iter().any(together) {
-                return Err(format!("{claim} and {of} are not in one group"));
-            }
-        }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod carried_tests {
     use super::*;
-    use crate::review_engine::subject::{Commit, Digest, Unit};
+    use crate::review_engine::{
+        subject::{Commit, Digest, Unit},
+        verdict::{Grade, Verdict},
+    };
 
     fn place(round: u8) -> Place {
         Place {
@@ -801,54 +680,38 @@ mod carried_tests {
         .expect("claims")
     }
 
-    fn judged(claims: &Inventory, id: &str, decision: Decision) -> Inventory {
-        let sorting = Sorting::Ended {
-            calls: vec![CallId {
-                duty: Duty::Sort,
-                ..call(claims.place.round)
-            }],
-            groups: vec![Group {
-                claims: vec![ClaimId::new(id).expect("claim")],
-                outcome: Outcome::Decided {
-                    decision,
-                    fact: "a.rs:1".to_owned(),
-                },
-            }],
-            maybe_same: Vec::new(),
-            same: Vec::new(),
+    fn settled(claims: &Inventory, side: Side) -> Inventory {
+        let group = |claim: &Claim| Group {
+            claims: vec![claim.id.clone()],
+            outcome: Outcome {
+                side,
+                said: vec![Said {
+                    by: Party::new("child-generic").expect("a party"),
+                    exchange: 0,
+                    verdict: Verdict {
+                        claim: claim.id.clone(),
+                        side,
+                        grade: Grade::Moderate,
+                        why: "a.rs:1".to_owned(),
+                        changed: None,
+                    },
+                }],
+                joined: Vec::new(),
+                private: false,
+            },
         };
         let all = Inventory {
-            sorting: sorting.with_carried(&claims.claims),
+            sorting: Sorting::Ended {
+                calls: vec![CallId {
+                    duty: Duty::Position,
+                    ..call(claims.place.round)
+                }],
+                groups: claims.claims.iter().map(group).collect(),
+            },
             ..claims.clone()
         };
         all.check().expect("a record");
         all
-    }
-
-    /// The judge compares no carried claim, so one to be filed that lies in the same
-    /// file waits until the discussion has said whether they are one defect.
-    #[test]
-    fn a_claim_beside_a_carried_one_is_not_filed_yet() {
-        let near = [
-            ("x/a.rs:1", "it still fails", true),
-            ("x/a.rs:9", "a loss", false),
-        ];
-        let far = [near[0], ("x/b.rs:9", "a loss", false)];
-        // A shared end of two names is no common file, and a space ends none.
-        let alike = [
-            ("x/old model.rs:1", "it still fails", true),
-            ("y/new model.rs:9", "a loss", false),
-        ];
-        let odd = [
-            ("x/$id/a b.rs:40", "it still fails", true),
-            ("x/$id/a b.rs:50-60", "a loss", false),
-        ];
-        for (proposals, held) in [(near, 1), (far, 0), (alike, 0), (odd, 1)] {
-            let all = judged(&found(1, &proposals, &[]), "B002", Decision::FileOlder);
-            let routed = all.routed().expect("routed");
-            assert_eq!((routed.kept.len(), routed.held.len()), (1, held));
-            assert_eq!(routed.file.len(), 1 - held);
-        }
     }
 
     /// A claim is kept here once one of those that say the same is, be they one claim or
@@ -899,7 +762,7 @@ mod carried_tests {
                 if all.claims.len() > 1 {
                     continue;
                 }
-                let before = [judged(&all, "B001", Decision::KeepHarm)];
+                let before = [settled(&all, Side::Repair)];
                 let again = Inventory::collect(
                     (&place(2), &all.revisions),
                     vec![call(2)],
@@ -912,23 +775,23 @@ mod carried_tests {
         }
     }
 
-    /// In the words of a claim that was discarded, a carried item is still told.
+    /// In the words of a claim that was left, a carried item is still told.
     #[test]
-    fn a_carried_claim_outlives_a_discarded_one() {
+    fn a_carried_claim_outlives_one_that_was_left() {
         let first = found(1, &[("x/a.rs:1", "a loss", false)], &[]);
-        for (decision, told) in [(Decision::DiscardMinor, 1), (Decision::KeepHarm, 0)] {
-            let before = [judged(&first, "B001", decision)];
+        for (side, told) in [(Side::Leave, 1), (Side::Repair, 0)] {
+            let before = [settled(&first, side)];
             let carried = found(2, &[("x/a.rs:1", "a loss", true)], &before);
-            assert_eq!(carried.claims.len(), told, "{decision:?}");
-            assert_eq!(carried.known.len(), 1 - told, "{decision:?}");
+            assert_eq!(carried.claims.len(), told, "{side:?}");
+            assert_eq!(carried.known.len(), 1 - told, "{side:?}");
             // Another finder that says the same stays with it.
             let both = [("x/a.rs:1", "a loss", true), ("x/a.rs:1", "a loss", false)];
             let both = found(2, &both, &before);
-            assert_eq!(both.claims.len(), told, "{decision:?}");
+            assert_eq!(both.claims.len(), told, "{side:?}");
             assert!(both.claims.iter().all(|it| it.from.len() == 2));
-            assert_eq!(both.known.len(), 2 * (1 - told), "{decision:?}");
+            assert_eq!(both.known.len(), 2 * (1 - told), "{side:?}");
             let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
-            assert_eq!(new.known.len(), 1, "{decision:?}");
+            assert_eq!(new.known.len(), 1, "{side:?}");
         }
     }
 
@@ -939,17 +802,7 @@ mod carried_tests {
         let all = [("x/a.rs:1", "a loss", false), ("x/b.rs:1", "unseen", false)];
         let mut first = found(1, &all, &[]);
         first.claims[1].unseen = Some(Obligation::Requirement("r1".to_owned()));
-        let groups = vec![Group {
-            claims: vec![first.claims[0].id.clone()],
-            outcome: Outcome::Unfiltered,
-        }];
-        let sorting = Sorting::Ended {
-            calls: Vec::new(),
-            groups,
-            maybe_same: Vec::new(),
-            same: Vec::new(),
-        };
-        first.sorting = sorting.with_carried(&first.claims);
+        first = settled(&first, Side::Leave);
         for (cycle, round, matched) in [(1, 2, 2), (2, 1, 1)] {
             let later = Place {
                 unit: Unit::Epic { cycle },

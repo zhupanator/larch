@@ -48,7 +48,7 @@ use crate::{
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
-        sorting::Launcher,
+        settling::Launcher,
     },
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -66,6 +66,7 @@ use larch_core::{
         conversation::{ATTEMPTS, Launched, RunsOn},
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
+        rounds::Round as Records,
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -119,17 +120,17 @@ pub(super) struct Round<'a> {
 /// Where one look left the review.
 pub struct Looked {
     pub outcome: Outcome,
-    /// What the owner is asked now, beside a job too.
+    /// What the owner is asked now.
     pub request: Option<Request>,
     /// Why the review can't go on by itself, `None` while a job of it works.
     pub stand: Option<Stand>,
 }
 
 impl Looked {
-    const fn works(outcome: Outcome, request: Option<Request>) -> Self {
+    const fn works(outcome: Outcome) -> Self {
         Self {
             outcome,
-            request,
+            request: None,
             stand: None,
         }
     }
@@ -225,12 +226,7 @@ pub fn look(
     let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
         lines.extend(waits);
-        let mut request = None;
-        if let Some(inputs) = &known {
-            request = round.asks_meanwhile()?;
-            lines.extend(request.iter().flat_map(|it| it.lines(args, inputs)));
-        }
-        return Ok(Looked::works(Outcome::ok(lines), request));
+        return Ok(Looked::works(Outcome::ok(lines)));
     }
     let (inputs, told, counts) = round.inputs(args, effects)?;
     lines.extend(round.panel_lines());
@@ -550,11 +546,12 @@ impl<'a> Round<'a> {
     /// again after more of them adds a line.
     fn counted(&self) -> Result<(), String> {
         let child = Child::load(&self.dir, &self.place)?;
+        self.log_settled(&child)?;
         let rounds = child.rounds();
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
         let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
-        let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
+        let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
         let line = figures(&repairs, &checks, &judged)?.line();
         line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }

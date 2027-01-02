@@ -5,7 +5,7 @@ use super::{
     covering::{Cover, Covered, cover},
     driving::{Ended, Ledger, Out, Work, answered, counting},
     keeping::{Keeper, restored},
-    sorting::{Begin, Launcher, at_once},
+    settling::{Begin, Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_adapters::{CommitFiles, EntryKind};
@@ -15,7 +15,7 @@ use larch_core::{
     implement_epic::table::one_line,
     review_engine::{
         call::{CallId, Duty},
-        confirmed::{Demands, split},
+        confirmed::{Demands, own},
         conversation::{Launched, Missed, RunsOn},
         division::Division,
         evidence::{AnswerFile, Findings},
@@ -59,7 +59,7 @@ pub struct Asked<'a> {
     pub demands: Option<&'a Demands>,
 }
 
-/// How a round's searches ended. Only the first goes on to the judge. After the
+/// How a round's searches ended. Only the first goes on to the two voices. After the
 /// others the same command asks again only those that didn't answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Searched {
@@ -88,6 +88,14 @@ pub fn search(asked: &Asked<'_>, launch: &Launcher<'_>) -> Ends {
     at_once(asked.finders, |finder| one(asked, finder, launch))
 }
 
+/// Why nobody of `missed` answered.
+pub fn nobody(missed: &[Missed]) -> String {
+    let each = missed
+        .iter()
+        .map(|it| format!("{}: {}", it.call.reviewer, it.why));
+    each.collect::<Vec<_>>().join("; ")
+}
+
 /// One line for each of `finders`, as its search ended in `ends`: `answered`
 /// with the number of findings, `empty`, or `failed` with the reason. The search of a part
 /// has its name behind the finder's.
@@ -97,12 +105,6 @@ pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
         &Result<Covered<Findings>, String>,
     )| {
         let failed = |why: &str| format!("failed {}", one_line(why));
-        let whys = |missed: &[Missed]| {
-            let each = missed
-                .iter()
-                .map(|it| format!("{}: {}", it.call.reviewer, it.why));
-            each.collect::<Vec<_>>().join("; ")
-        };
         let end = match end {
             Err(why) | Ok(Covered::NotLaunched(why)) => failed(why),
             Ok(Covered::Answered { answer, instead_of }) => {
@@ -117,7 +119,7 @@ pub fn lines(finders: &[(Party, Assignment)], ends: &Ends) -> Vec<String> {
                 found + by.as_deref().unwrap_or_default()
             }
             Ok(Covered::Gap(gap)) => failed(&gap.why),
-            Ok(Covered::NoReviewer(missed)) => failed(&whys(missed)),
+            Ok(Covered::NoReviewer(missed)) => failed(&nobody(missed)),
             Ok(Covered::SignedOut(party)) => failed(&format!("{party} has no login")),
             Ok(Covered::Stopped) => failed("it was stopped"),
             Ok(Covered::Uncertain(open)) => failed(&format!("nobody knows whether {open} ran")),
@@ -265,9 +267,8 @@ pub fn one(
                 },
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
-                    let own = split(&reply.answer).map(|(own, _)| own);
-                    let own = own.as_ref().unwrap_or(&reply.answer);
-                    read_answer(of, (revisions, asked.material.owes), before, own)
+                    let own = own(demands, &reply.answer);
+                    read_answer(of, (revisions, asked.material.owes), before, &own)
                 },
                 lost,
                 holds: asked.holds,

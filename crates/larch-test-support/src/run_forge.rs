@@ -2074,8 +2074,7 @@ impl RunForge for FakeRunForge {
         let trees = state.trees.clone();
         drop(state);
         if let Some(judge) = judge {
-            let judged = judge(source, pairs);
-            return boxed(judged.map_err(|why| Failure::new(FailureKind::Other, why)));
+            return boxed(judge(source, pairs));
         }
         let tree = |head: &String| trees.get(head).ok_or_else(|| not_found(head));
         boxed((|| {

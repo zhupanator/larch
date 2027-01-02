@@ -39,6 +39,8 @@ use crate::{
         left::{self, Cause, Gap, LastRepair, Left, Open},
         localizing::{MARK, as_name},
         record::Record,
+        settled::Settled,
+        settling::evidence,
         subject::{
             Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
         },
@@ -883,7 +885,7 @@ pub enum Handed {
     /// says too little.
     Named(String),
     /// A last repair that nobody checked.
-    Repair(LastRepair),
+    Repair(Box<LastRepair>),
     Disagreement(left::Carried),
     /// A serious defect whose condition is not met.
     Open(Open),
@@ -911,19 +913,10 @@ impl Handed {
                 facts
             }
             Self::Disagreement(one) => {
-                let views = one.disagreement.views.iter();
-                let evidence = views.flat_map(|view| {
-                    let refuted = view.refutations.iter().map(|it| &it.evidence);
-                    let against = view.against.iter().map(|it| &it.evidence);
-                    let own = view.evidence.iter().chain(&view.changed);
-                    own.chain(refuted).chain(against)
-                });
-                let decided = one.disagreement.refuted_by.iter().map(|it| &it.evidence);
                 let mut facts = one.about.clone();
-                for fact in evidence.chain(decided).map(shown) {
-                    if !facts.contains(&fact) {
-                        facts.push(fact);
-                    }
+                for said in one.said.iter().map(|it| &it.verdict) {
+                    let reasons = [Some(&said.why), said.changed.as_ref()];
+                    facts.extend(reasons.into_iter().flatten().map(|it| shown(&evidence(it))));
                 }
                 facts
             }
@@ -960,6 +953,9 @@ pub struct Carried {
     pub id: ItemId,
     /// The step it comes from; `None` for the epic's own review.
     pub step: Option<String>,
+    /// The PRs of that step which a check reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<String>,
     pub what: Handed,
     /// For a gap of the last cycle in an obligation, what the obligation demanded.
     /// Its id goes by the numbers of its criteria, which are others when somebody
@@ -1098,6 +1094,7 @@ pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>,
         Ok(Carried {
             id,
             step: Some(landing.step.clone()),
+            prs: Vec::new(),
             what: Handed::Named(told),
             demands: None,
         })
@@ -1152,6 +1149,7 @@ pub fn unknown_rest(step: &str) -> Result<Carried, String> {
     Ok(Carried {
         id: item_id(&[step, NAME])?,
         step: Some(step.to_owned()),
+        prs: Vec::new(),
         what: Handed::Named(NAME.to_owned()),
         demands: None,
     })
@@ -1181,6 +1179,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         items.push(Carried {
             id,
             step: step.clone(),
+            prs: Vec::new(),
             what,
             demands: None,
         });
@@ -1191,9 +1190,13 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
             Cause::Item(item) => item.to_string(),
             cause => cause.to_string(),
         };
-        add("repair", &name, Handed::Repair(repair.clone()))?;
+        add("repair", &name, Handed::Repair(Box::new(repair.clone())))?;
     }
-    for one in &left.disagreements {
+    // One that was left is settled, and what both said last stays in the record. One that
+    // is repaired, since a voice maintained that it is severe, is looked at again.
+    let repaired =
+        (left.disagreements.iter()).filter(|it| matches!(it.outcome, Settled::Repair { .. }));
+    for one in repaired {
         add(
             "disagreement",
             one.item.as_str(),
@@ -1279,6 +1282,7 @@ pub fn shown_before(
             all.push(Carried {
                 id,
                 step: None,
+                prs: Vec::new(),
                 what: Handed::Open(Open {
                     item: finding.known_as().clone(),
                     severity: finding.severity,
@@ -1322,6 +1326,7 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
             carried.push(Carried {
                 id,
                 step: None,
+                prs: Vec::new(),
                 what,
                 demands: None,
             });
@@ -1655,6 +1660,17 @@ impl Snapshot {
         self.revisions
             .iter()
             .find(|it| (it.project.as_str(), it.branch.as_str()) == (project, branch))
+    }
+
+    /// The files with the patches of the landed changes and of what others changed there
+    /// since, as context, where `own` takes the paths of one.
+    pub fn patches(&self, own: impl Fn(&[Touched]) -> bool) -> Vec<String> {
+        // One whose commits nobody knows has no patch.
+        let changes = (self.gathered.changes.iter())
+            .filter(|it| own(&it.paths) && it.patched().is_some())
+            .map(Change::patch);
+        let later = self.later.iter().filter(|it| own(&it.paths));
+        changes.chain(later.map(LaterEdit::patch)).collect()
     }
 
     /// Each path that the epic's work changed, once, with its changed lines.

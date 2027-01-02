@@ -34,7 +34,7 @@ use crate::review_engine_commands::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision,
+    RepositoryRead as _, Revision as GitRevision, balanced_fence_line_indices,
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
         ci::{Check, CheckState as CiState, Conclusion},
@@ -465,6 +465,24 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
     Ok(agreed_in(run, step, &run.step_dir(&step.name)?))
 }
 
+/// Why the review of `step` doesn't show that a reviewer read `pr` at `head`, and that
+/// nothing serious is open there. `None` where it does.
+///
+/// # Errors
+/// A review that didn't end, or whose records can't be read: nobody knows yet.
+pub(super) fn unread_at(
+    run: &Run,
+    step: &str,
+    pr: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
+    let place = remainders::place(run, step, 1);
+    let agreed = Child::load(&run.step_dir(step)?, &place)?.history(Agreed::of)?;
+    let is_read = |it: &Revision| it.of == pr && it.head.as_str() == head;
+    let is_there = agreed.reviewed.iter().any(is_read);
+    Ok((!is_there).then(|| format!("no reviewer of the step has read {head}")))
+}
+
 /// [`agreed`], by the step's directory `dir` of this run or an earlier one.
 fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
     let first = Place {
@@ -655,16 +673,11 @@ async fn off_target(
     if let Some(why) = goes_elsewhere(dir, agreed.place(), &goes)? {
         return Ok(Some(why));
     }
-    // A last repair of an item can be one of the description, which nobody read.
-    let of_item = |it: &Push| (it.repairs.due.iter()).any(|it| matches!(it.cause, Cause::Item(_)));
-    if !agreed.pushes.iter().any(of_item) {
-        let open = now.changes.values();
-        let open = open.filter(|it| it.state != ChangeState::Merged);
-        let said = |it: &ChangeRequest| description(&it.title, &it.description);
-        let said: Vec<_> = open.map(|it| (it.reference.as_str(), said(it))).collect();
-        if let Some(why) = unsaid(dir, agreed.place(), &said)? {
-            return Ok(Some(why));
-        }
+    let open = (now.changes.values()).filter(|it| it.state != ChangeState::Merged);
+    let said = |it: &ChangeRequest| description(&it.title, &it.description);
+    let said: Vec<_> = open.map(|it| (it.reference.as_str(), said(it))).collect();
+    if let Some(why) = unsaid(dir, agreed.place(), &agreed.pushes, &said)? {
+        return Ok(Some(why));
     }
     let left = &agreed.left.revisions;
     let mut held: Vec<&Vec<Revision>> = Vec::new();
@@ -1106,7 +1119,10 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
     let head = output.lines().rev().find_map(|it| it.strip_prefix(&start));
     let head = head.and_then(|it| it.split(' ').next());
     let head = head.ok_or_else(|| format!("the landing names no head of {pr}"))?;
-    let jobs = findings.lines().filter_map(|line| {
+    let lines: Vec<&str> = findings.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let own = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    let jobs = own.filter_map(|(_, line)| {
         let (_, job) = line
             .strip_prefix("## ")?
             .split_once(". blocking: the job ")?;
@@ -1223,14 +1239,15 @@ pub(super) struct Fault {
     pub url: String,
 }
 
-/// The PR and the head of each red CI and each conflict on record.
+/// The PR and the head of each red CI and each conflict on record, and the head alone of
+/// each failed check.
 ///
 /// # Errors
 /// Names a record that can't be read.
-pub(super) fn heads_on_record(dir: &Path) -> Result<BTreeSet<(String, String)>, String> {
-    let red = failed(dir)?.into_iter();
-    let mut heads: BTreeSet<_> = red.filter_map(|it| Some((it.of?, it.head))).collect();
-    heads.extend(met(dir)?.into_iter().map(|(_, it)| (it.pr, it.head)));
+pub(super) fn heads_on_record(dir: &Path) -> Result<BTreeSet<(Option<String>, String)>, String> {
+    let failed = failed(dir)?.into_iter();
+    let mut heads: BTreeSet<_> = failed.map(|it| (it.of, it.head)).collect();
+    heads.extend(met(dir)?.into_iter().map(|(_, it)| (Some(it.pr), it.head)));
     Ok(heads)
 }
 
@@ -1669,7 +1686,9 @@ impl Commits for Clone {
     fn same(&self, before: &str, head: &str) -> Result<bool, String> {
         self.need(before)?;
         self.need(head)?;
-        Ok(same::judge(&self.git, &self.target, before, head)? == same::Verdict::Same)
+        // Two without any common commit are of two projects, and no change is in both.
+        Ok(self.git.are_related(before, head)?
+            && same::judge(&self.git, &self.target, before, head)? == same::Verdict::Same)
     }
 
     fn conflict(&self, head: &str, with: Option<&str>) -> Result<Option<String>, String> {

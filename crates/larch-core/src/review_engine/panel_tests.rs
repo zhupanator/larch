@@ -13,12 +13,12 @@ mod role_tests {
     };
 
     /// The reviewers of contracts 4 to 7, 13, 17 and 18 of #10465.
-    const PANELS: [&str; 15] = [
+    const PANELS: [&str; 14] = [
         "child-generic generic propose,negotiate,check - codex gpt-6.3-astra high",
         "child-proposer generic propose - claude claude-sonnet-5-6 high",
         "child-generic-substitute generic propose,negotiate,check child-generic claude claude-opus-5-6 medium",
-        "child-judge - sort - claude claude-opus-5-6 medium",
-        "child-judge-substitute - sort child-judge claude claude-sonnet-5-6 high",
+        "child-peer generic negotiate - claude claude-opus-5-6 medium",
+        "child-peer-substitute generic negotiate child-peer claude claude-sonnet-5-6 high",
         "epic-generic generic propose,negotiate,check - codex gpt-6.3-astra high",
         "epic-requirements requirements propose - claude claude-sonnet-5-6 high",
         "epic-data data propose - claude claude-sonnet-5-6 high",
@@ -27,8 +27,7 @@ mod role_tests {
         "epic-tests tests propose - claude claude-sonnet-5-6 high",
         "epic-peer generic negotiate,check - claude claude-opus-5-6 medium",
         "epic-generic-substitute generic propose,negotiate,check epic-generic claude claude-opus-5-6 medium",
-        "epic-judge - sort - claude claude-opus-5-6 medium",
-        "epic-judge-substitute - sort epic-judge claude claude-sonnet-5-6 high",
+        "epic-peer-substitute generic negotiate epic-peer claude claude-sonnet-5-6 high",
     ];
 
     fn party(id: &str) -> Party {
@@ -113,15 +112,29 @@ mod role_tests {
         );
         let that =
             |holds: fn(&Role) -> bool| ids(panel.reviewers().iter().filter(|one| holds(&one.role)));
-        let settling = [
-            "child-generic",
-            "child-generic-substitute",
-            "epic-generic",
-            "epic-peer",
-            "epic-generic-substitute",
-        ];
-        assert_eq!(that(|role| role.may(Right::Negotiate)), settling);
-        assert_eq!(that(|role| role.may(Right::Check)), settling);
+        assert_eq!(
+            that(|role| role.may(Right::Negotiate)),
+            [
+                "child-generic",
+                "child-generic-substitute",
+                "child-peer",
+                "child-peer-substitute",
+                "epic-generic",
+                "epic-peer",
+                "epic-generic-substitute",
+                "epic-peer-substitute"
+            ]
+        );
+        assert_eq!(
+            that(|role| role.may(Right::Check)),
+            [
+                "child-generic",
+                "child-generic-substitute",
+                "epic-generic",
+                "epic-peer",
+                "epic-generic-substitute"
+            ]
+        );
         assert_eq!(
             that(Role::answers_for_rules),
             [
@@ -131,17 +144,6 @@ mod role_tests {
                 "epic-generic-substitute"
             ]
         );
-        let sorting = that(|role| role.may(Right::Sort));
-        assert_eq!(
-            sorting,
-            [
-                "child-judge",
-                "child-judge-substitute",
-                "epic-judge",
-                "epic-judge-substitute"
-            ]
-        );
-        assert_eq!(that(|role| role.rights == [Right::Sort]), sorting);
         assert_eq!(
             ROLES
                 .map(|role| role.specialty)
@@ -152,7 +154,7 @@ mod role_tests {
         );
         for role in ROLES {
             let substitute = panel.substitute(&party(role.id)).map(|one| one.role.id);
-            let permitted = ["child-generic", "child-judge", "epic-generic", "epic-judge"];
+            let permitted = ["child-generic", "child-peer", "epic-generic", "epic-peer"];
             let named = format!("{}-substitute", role.id);
             let want = permitted.contains(&role.id).then_some(named.as_str());
             assert_eq!(substitute, want, "{}", role.id);
@@ -182,8 +184,12 @@ mod role_tests {
                 "line 16: epic-state: its rights are `propose`, not `propose,negotiate`",
             ),
             (
-                replaced("epic-judge", "\tsort\t", "\tsort,propose\t"),
-                "line 21: epic-judge: its rights are `sort`, not `sort,propose`",
+                replaced(
+                    "epic-peer-substitute",
+                    "\tnegotiate\t",
+                    "\tnegotiate,check\t",
+                ),
+                "line 21: epic-peer-substitute: its rights are `negotiate`, not `negotiate,check`",
             ),
             (
                 replaced(
@@ -386,10 +392,9 @@ mod role_tests {
             .expect_err("Opus has no price");
         for id in [
             "child-generic-substitute",
-            "child-judge",
+            "child-peer",
             "epic-peer",
             "epic-generic-substitute",
-            "epic-judge",
         ] {
             assert!(
                 why.contains(&format!("{id}: model claude-opus-5-6 (metered)")),
@@ -432,7 +437,6 @@ mod role_tests {
                 asked(substitute, Some(generic), duty, &child),
                 Ok(substitute)
             );
-            assert!(asked("child-judge", None, duty, &child).is_err());
         }
         let checkers = |unit: &Unit| -> Vec<&str> {
             let first = ROLES.iter().filter(|role| role.covers.is_none());
@@ -444,7 +448,12 @@ mod role_tests {
         let epic = Unit::Epic { cycle: 1 };
         assert_eq!(checkers(&epic), ["epic-generic", "epic-peer"]);
         assert!(asked("child-proposer", None, Duty::Search, &child).is_ok());
-        assert!(asked("child-judge", None, Duty::Sort, &child).is_ok());
+        for duty in [Duty::Position, Duty::Discuss] {
+            assert!(asked("child-peer", None, duty, &child).is_ok());
+        }
+        for duty in [Duty::Search, Duty::Check] {
+            assert!(asked("child-peer", None, duty, &child).is_err());
+        }
         for (by, stands_for) in [
             ("child-proposer", None),
             ("child-proposer", Some(generic)),

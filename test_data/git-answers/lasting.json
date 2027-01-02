@@ -203,19 +203,6 @@
         "-z",
         "-M50%",
         "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
-        "207a89eb74da011e01b4ceb333206bc293250d3e"
-      ],
-      "code": 0,
-      "stdout": "3\t0\tlib/b110.ex\u00003\t0\tlib/b111.ex\u00003\t0\tlib/b112.ex\u00003\t0\tlib/b131.ex\u00003\t0\tlib/b141.ex\u00003\t0\tlib/s1.ex\u0000"
-    },
-    {
-      "arguments": [
-        "diff",
-        "--no-ext-diff",
-        "--numstat",
-        "-z",
-        "-M50%",
-        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
         "2173b4a93d32237f9d5b679c8e6e3e8045cbbd3e"
       ],
       "code": 0,
@@ -353,6 +340,16 @@
         "diff",
         "--no-ext-diff",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "26e3127882202eb0b26004ac460d392d2db90065"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b110.ex b/lib/b110.ex\nnew file mode 100644\nindex 0000000..4a975c9\n--- /dev/null\n+++ b/lib/b110.ex\n@@ -0,0 +1,3 @@\n+defmodule b110 do\n+  def run, do: :ok\n+end\ndiff --git a/lib/b111.ex b/lib/b111.ex\nnew file mode 100644\nindex 0000000..647f749\n--- /dev/null\n+++ b/lib/b111.ex\n@@ -0,0 +1,3 @@\n+defmodule b111 do\n+  def run, do: :ok\n+end\ndiff --git a/lib/b112.ex b/lib/b112.ex\nnew file mode 100644\nindex 0000000..c1804f0\n--- /dev/null\n+++ b/lib/b112.ex\n@@ -0,0 +1,3 @@\n+defmodule b112 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "26e3127882202eb0b26004ac460d392d2db90065",
         "--",
         ":(top,literal)lib/b110.ex",
@@ -437,6 +434,16 @@
       ],
       "code": 0,
       "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26e3127882202eb0b26004ac460d392d2db90065",
+        "7235f396b95e48895ab570d6ce59efa473a0f6c6"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b131.ex b/lib/b131.ex\nnew file mode 100644\nindex 0000000..961f173\n--- /dev/null\n+++ b/lib/b131.ex\n@@ -0,0 +1,3 @@\n+defmodule b131 do\n+  def run, do: :ok\n+end\n"
     },
     {
       "arguments": [
@@ -566,6 +573,16 @@
         "--no-ext-diff",
         "7235f396b95e48895ab570d6ce59efa473a0f6c6",
         "022d5d434415499c27daa47d55f8a7de7f563a96"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b141.ex b/lib/b141.ex\nnew file mode 100644\nindex 0000000..61915c8\n--- /dev/null\n+++ b/lib/b141.ex\n@@ -0,0 +1,3 @@\n+defmodule b141 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "7235f396b95e48895ab570d6ce59efa473a0f6c6",
+        "207a89eb74da011e01b4ceb333206bc293250d3e"
       ],
       "code": 0,
       "stdout": "diff --git a/lib/b141.ex b/lib/b141.ex\nnew file mode 100644\nindex 0000000..61915c8\n--- /dev/null\n+++ b/lib/b141.ex\n@@ -0,0 +1,3 @@\n+defmodule b141 do\n+  def run, do: :ok\n+end\n"

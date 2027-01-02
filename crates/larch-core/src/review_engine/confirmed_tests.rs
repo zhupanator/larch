@@ -107,6 +107,21 @@ mod review_engine_confirmed_tests {
         assert_eq!(demands.read_joined(&by, &short), None);
     }
 
+    /// A heading that an answer quotes in a fence is no heading of its own (G-Md-3).
+    #[test]
+    fn a_quoted_heading_is_no_judgment() {
+        let quote = "```markdown\n## lists. holds: an example\n## word 1. fails: another\n```";
+        let own = format!("## repair-1. done: it says\n{quote}\nnew: 0");
+        assert_eq!(split(&answer(&own)), None);
+        let (repairs, word) = split(&answer(&format!("{own}\n{HOLDS}"))).expect("both");
+        assert_eq!(repairs, answer(&own));
+        assert_eq!(word, answer(HOLDS));
+        let quoted = HOLDS.replace("and no fault", &format!("as in\n{quote}"));
+        let confirmed = said("child-generic", &quoted);
+        assert!(confirmed.words[0].why.contains("another"));
+        assert_eq!(confirmed.opens(&demands()), Ok(()));
+    }
+
     /// Only a frontier reviewer's yes to all of it, and to exactly this, opens it.
     #[test]
     fn it_opens_only_what_was_confirmed() {

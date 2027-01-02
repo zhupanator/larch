@@ -21,6 +21,19 @@
         "-z",
         "-M50%",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b113.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "48d187b5b3049875f7c0442ee557cdbdfc4fbbdd"
       ],
       "code": 0,
@@ -64,6 +77,19 @@
       ],
       "code": 0,
       "stdout": "3\t0\tlib/b111.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b113.ex\u0000"
     },
     {
       "arguments": [
@@ -405,12 +431,32 @@
         "diff",
         "--no-ext-diff",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "3dba27348d1f0a424c5bce3b0ae26966d0d22a75"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b110.ex b/lib/b110.ex\nnew file mode 100644\nindex 0000000..4a975c9\n--- /dev/null\n+++ b/lib/b110.ex\n@@ -0,0 +1,3 @@\n+defmodule b110 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "3dba27348d1f0a424c5bce3b0ae26966d0d22a75",
         "--",
         ":(top,literal)lib/b110.ex"
       ],
       "code": 0,
       "stdout": "diff --git a/lib/b110.ex b/lib/b110.ex\nnew file mode 100644\nindex 0000000..4a975c9\n--- /dev/null\n+++ b/lib/b110.ex\n@@ -0,0 +1,3 @@\n+defmodule b110 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b113.ex b/lib/b113.ex\nnew file mode 100644\nindex 0000000..46ae5ee\n--- /dev/null\n+++ b/lib/b113.ex\n@@ -0,0 +1,3 @@\n+defmodule b113 do\n+  def run, do: :ok\n+end\n"
     },
     {
       "arguments": [
@@ -447,6 +493,16 @@
         "diff",
         "--no-ext-diff",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "85ab8e05b0d1de008e86043351254f177348b9f1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b111.ex b/lib/b111.ex\nnew file mode 100644\nindex 0000000..647f749\n--- /dev/null\n+++ b/lib/b111.ex\n@@ -0,0 +1,3 @@\n+defmodule b111 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "85ab8e05b0d1de008e86043351254f177348b9f1",
         "--",
         ":(top,literal)lib/b111.ex"
@@ -459,10 +515,30 @@
         "diff",
         "--no-ext-diff",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b113.ex b/lib/b113.ex\nnew file mode 100644\nindex 0000000..46ae5ee\n--- /dev/null\n+++ b/lib/b113.ex\n@@ -0,0 +1,3 @@\n+defmodule b113 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "bcb30fe2b8d723331e2ea720baae62b09001593f"
       ],
       "code": 0,
       "stdout": "diff --git a/lib/s2.ex b/lib/s2.ex\nnew file mode 100644\nindex 0000000..6b51461\n--- /dev/null\n+++ b/lib/s2.ex\n@@ -0,0 +1,3 @@\n+defmodule s2 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "c4007c960128d291652476dfaed6f6c5f94a742e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/late.ex b/lib/late.ex\nnew file mode 100644\nindex 0000000..cce379e\n--- /dev/null\n+++ b/lib/late.ex\n@@ -0,0 +1,3 @@\n+defmodule late do\n+  def run, do: :ok\n+end\n"
     },
     {
       "arguments": [
@@ -541,6 +617,16 @@
         "diff",
         "--no-ext-diff",
         "4be5b943c5a14767a46f43e6a7aa1ecf8391831d",
+        "e8d020fcc316fb9fcb38a558b3919bb80ffc815e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b111.ex b/lib/b111.ex\nnew file mode 100644\nindex 0000000..647f749\n--- /dev/null\n+++ b/lib/b111.ex\n@@ -0,0 +1,3 @@\n+defmodule b111 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "4be5b943c5a14767a46f43e6a7aa1ecf8391831d",
         "e8d020fcc316fb9fcb38a558b3919bb80ffc815e",
         "--",
         ":(top,literal)lib/b111.ex"
@@ -603,12 +689,32 @@
         "diff",
         "--no-ext-diff",
         "8c17c1bd3d7f6405bf40927b5a8b515394b0c285",
+        "560d046e758e1f6a600d06e68b0d041733039bb0"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nindex f5f15cf..8757d5e 100644\n--- a/lib/s1.ex\n+++ b/lib/s1.ex\n@@ -2,3 +2,4 @@ defmodule s1 do\n   def run, do: :ok\n end\n # It keeps both.\n+# It keeps both.\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "8c17c1bd3d7f6405bf40927b5a8b515394b0c285",
         "560d046e758e1f6a600d06e68b0d041733039bb0",
         "--",
         ":(top,literal)lib/s1.ex"
       ],
       "code": 0,
       "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nindex f5f15cf..8757d5e 100644\n--- a/lib/s1.ex\n+++ b/lib/s1.ex\n@@ -2,3 +2,4 @@ defmodule s1 do\n   def run, do: :ok\n end\n # It keeps both.\n+# It keeps both.\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "8e64cc4e0d139853b5a533f3ccc52163263c0826",
+        "8c17c1bd3d7f6405bf40927b5a8b515394b0c285"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nindex 048a613..f5f15cf 100644\n--- a/lib/s1.ex\n+++ b/lib/s1.ex\n@@ -1,3 +1,4 @@\n defmodule s1 do\n   def run, do: :ok\n end\n+# It keeps both.\n"
     },
     {
       "arguments": [
@@ -631,6 +737,16 @@
       ],
       "code": 0,
       "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "98f3f1c846c75dac4d7c450ed5a164f876763c00",
+        "1a8def57106082b8e93c98b4a553ce200be6c01c"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\ndiff --git a/three.md b/three.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/three.md\n@@ -0,0 +1 @@\n+Theirs.\ndiff --git a/two.md b/two.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/two.md\n@@ -0,0 +1 @@\n+Theirs.\n"
     },
     {
       "arguments": [
@@ -669,6 +785,29 @@
       ],
       "code": 0,
       "stdout": "diff --git a/lib/b109.ex b/lib/b109.ex\nnew file mode 100644\nindex 0000000..7e0f41a\n--- /dev/null\n+++ b/lib/b109.ex\n@@ -0,0 +1,3 @@\n+defmodule b109 do\n+  def run, do: :ok\n+end\ndiff --git a/three.md b/three.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/three.md\n@@ -0,0 +1 @@\n+Theirs.\ndiff --git a/two.md b/two.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/two.md\n@@ -0,0 +1 @@\n+Theirs.\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "98f3f1c846c75dac4d7c450ed5a164f876763c00",
+        "1a8def57106082b8e93c98b4a553ce200be6c01c",
+        "--",
+        ":(top,literal)three.md",
+        ":(top,literal)two.md"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/three.md b/three.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/three.md\n@@ -0,0 +1 @@\n+Theirs.\ndiff --git a/two.md b/two.md\nnew file mode 100644\nindex 0000000..1672378\n--- /dev/null\n+++ b/two.md\n@@ -0,0 +1 @@\n+Theirs.\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "a2c75f1d3ce5166c0022d34955dc94451f8feb1c",
+        "458d94023bd3b01c409671566a9ab2bca433ff03"
+      ],
+      "code": 0,
+      "stdout": ""
     },
     {
       "arguments": [
@@ -728,6 +867,19 @@
       ],
       "code": 0,
       "stdout": "2f6e05e8304db1e75db8280a74526c23aa878140\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "code": 0,
+      "stdout": "a2c75f1d3ce5166c0022d34955dc94451f8feb1c\u0000"
     },
     {
       "arguments": [
@@ -891,6 +1043,21 @@
         "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
       }
     },
+    "458d94023bd3b01c409671566a9ab2bca433ff03": {
+      "parents": [
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "9a2663bee79abb6420882e93c310a4184f23946d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b113.ex": "100644 46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
     "48d187b5b3049875f7c0442ee557cdbdfc4fbbdd": {
       "parents": [
         "03c4435e66692701551ddb6755fa4dd352e44a0e"
@@ -1039,6 +1206,20 @@
         "one.md": "100644 16723788a566ba7b942300291ce84153f8457755"
       }
     },
+    "9a2663bee79abb6420882e93c310a4184f23946d": {
+      "parents": [
+        "03c4435e66692701551ddb6755fa4dd352e44a0e"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Build b113\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/b113.ex": "100644 46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81",
+        "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
     "a9c2ae401542855751dd823eede23ba5943d4d33": {
       "parents": [
         "4be5b943c5a14767a46f43e6a7aa1ecf8391831d"
@@ -1161,6 +1342,12 @@
       "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
       "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
     },
+    "a2c75f1d3ce5166c0022d34955dc94451f8feb1c": {
+      "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+      "lib/b113.ex": "100644 46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81",
+      "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+      "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+    },
     "c418a29336acc5af648d2524e1772b059c4d3d1e": {
       "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
       "lib/b109.ex": "100644 7e0f41a6118ba6e0687bbf73b227e75c3d638e2e",
@@ -1175,6 +1362,7 @@
     "16723788a566ba7b942300291ce84153f8457755": "Theirs.\n",
     "25769f4a4084661c1ea5fc0f8a97ef9a9feb9376": "defmodule s1 do\n  def run, do: :ok\nend\n# It keeps both.\n# It keeps both.\n# It keeps both.\n",
     "31d183f72ec485fb94233b81782007efc9ad27bb": "defmodule Shop do\nend\n",
+    "46ae5ee96a9443a2e86e9d3c0dbad177c0ddda81": "defmodule b113 do\n  def run, do: :ok\nend\n",
     "4a975c951f206868a0c5c6a4bbcb3042277d02e4": "defmodule b110 do\n  def run, do: :ok\nend\n",
     "647f7490d1c30d4e4c23147e16720059bf6e230e": "defmodule b111 do\n  def run, do: :ok\nend\n",
     "6b51461d90c1bdfc3f27174e6b39c079417aed6c": "defmodule s2 do\n  def run, do: :ok\nend\n",

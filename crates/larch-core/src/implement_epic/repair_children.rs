@@ -9,7 +9,7 @@ use super::{
     already_done,
     forge::Issue,
     going_on::Verified,
-    grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
+    grand_review::{Finding, Findings, Reference, named, repaired_in},
     landed::merged_prs,
     lift::{note_parts, note_without, with_note},
     phases::mark_of,
@@ -339,8 +339,6 @@ pub enum Left<'a> {
     /// The same defect was found before, and this step of the same cycle repairs it: the
     /// code that was read lacks that repair.
     Again(Reference, &'a Finding, String),
-    /// No repair is possible: it stays open.
-    Open(Reference),
     /// Its text is private and on another machine.
     Untold(Reference),
     /// The operator moved the child that repairs it out of the epic.
@@ -407,16 +405,12 @@ pub fn left<'a>(
         for finding in &record.findings {
             let reference = record.reference(finding.number);
             let first = finding.first.as_ref().unwrap_or(&finding.defect);
-            let open = (finding.told.as_ref())
-                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
             if held.contains_key(&reference) {
                 continue;
             }
             found.push(
                 if moved.contains(&reference) || gone.contains(&(record.project.as_str(), first)) {
                     Left::Moved(reference)
-                } else if open {
-                    Left::Open(reference)
                 } else if let Some(step) = before.get(&(&record.project, first)) {
                     Left::Again(reference, finding, (*step).to_owned())
                 } else if finding.told.is_none() {
@@ -778,10 +772,10 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
         } else {
             one.told()
         };
-        let cycle = one.cycle;
         let _ = write!(
             text,
-            "\nWhy it isn't met yet, by the check of the repairs of cycle {cycle}. What had landed before that check isn't enough:\n\n{}",
+            "\nWhy it isn't met yet, by the {}. What had landed before that check isn't enough:\n\n{}",
+            one.check(),
             cited(why)
         );
     }
@@ -791,12 +785,11 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
     for one in &due.evidence {
         let _ = write!(text, "\nEvidence:\n\n{}", cited(&shown(one)));
     }
-    let settled = if told.repair.needs_check() {
-        "The repair, chosen by the driver, so that its result is checked once more:"
-    } else {
-        "The repair that was agreed:"
-    };
-    let _ = write!(text, "\n{settled}\n\n{}", cited(told.repair.text()));
+    let _ = write!(
+        text,
+        "\nA way to repair it. Another one that meets the condition will do:\n\n{}",
+        cited(&told.repair)
+    );
     text
 }
 

@@ -12,7 +12,7 @@
 
 use super::{
     epic_snapshot::{TreePath, map::Interface},
-    grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
+    grand_review::{Finding, Findings, New, Reference, named, repaired_in},
     phases::{LIMIT, Phase, Position, SEARCHES},
     repair_children::{Left, Searched, left, moved_defects, repaired_by},
     sorting::record::is_private,
@@ -219,9 +219,17 @@ pub struct Harm {
     /// In words for the whole epic. They can name any of its projects, so none is
     /// told them as they are.
     pub why: String,
+    /// The PRs that it came with, where only some of those that were checked can have
+    /// brought it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<String>,
     /// A focused check found it, and it is older than what was checked.
     #[serde(default)]
     pub older: bool,
+    /// A checker couldn't tell whether it is there. It is told of, and no change is
+    /// taken back for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unshown: bool,
 }
 
 /// A finished round. One that isn't complete has no figures, and so is none.
@@ -664,12 +672,9 @@ impl Review<'_> {
             {
                 continue;
             }
-            let open = (finding.told.as_ref())
-                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
             let why = match verdict {
                 Some(it) if it.done => format!("it is back after its repair by {}", it.step),
                 Some(it) => format!("its repair by {} doesn't hold: {}", it.step, it.why),
-                None if open => "no repair was possible".to_owned(),
                 None => "nobody has repaired it".to_owned(),
             };
             // A checker's reason was never told as a finding's text is.
@@ -687,7 +692,9 @@ impl Review<'_> {
                     private,
                     findings: vec![reference],
                     why,
+                    prs: Vec::new(),
                     older: false,
+                    unshown: false,
                 });
             }
         }

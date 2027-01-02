@@ -10,18 +10,17 @@ pub mod review_engine_child_rounds_tests {
         call::{CallId, Duty},
         checked::{Checked, Verdict},
         claims::{Claim, Group, Inventory, Outcome, Sorting},
-        decision::Decision,
         left::{Cause, Gap, Gaps, Left},
-        position::{Condition, Position, Positions, Required, View, Wording},
         record::{Record, RecordRef, write},
         remainder::{read_remainder, remainder},
         repairs::{Due, Repairs, answered},
         rounds::Next,
-        settled::{Disagreement, Item, Settled, Settlement, Stand},
+        settled::{Condition, Counts, Item, Said, Settled, Settlement},
         subject::{
             Assignment, ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef,
             ItemId, Party, Place, Revision, Severity, Unit,
         },
+        verdict::{EXCHANGES, Grade, Side, Verdict as Word},
     };
     use larch_test_support::{RecordedGit, RunFolder, git};
     use std::{fmt::Write as _, fs, path::Path};
@@ -45,6 +44,53 @@ pub mod review_engine_child_rounds_tests {
             duty,
             part: 1,
             attempt: 1,
+        }
+    }
+
+    /// What `by` said of a claim.
+    pub fn said(by: &str, side: Side, exchange: u32) -> Said {
+        Said {
+            by: Party::new(by).expect("party"),
+            exchange,
+            verdict: Word {
+                claim: ClaimId::new("B001").expect("claim id"),
+                side,
+                grade: Grade::Moderate,
+                why: "src/a.rs:3 shows it".to_owned(),
+                changed: None,
+            },
+        }
+    }
+
+    /// What both voices said at once.
+    pub fn settled(side: Side) -> Outcome {
+        Outcome {
+            private: false,
+            side,
+            said: ["child-generic", "child-peer"]
+                .map(|by| said(by, side, 0))
+                .into(),
+            joined: Vec::new(),
+        }
+    }
+
+    /// The settlement of `claims` with `items`.
+    pub fn settlement(claims: &Inventory, items: Vec<Item>) -> Settlement {
+        Settlement {
+            calls: Vec::new(),
+            place: claims.place.clone(),
+            claims: named(claims),
+            verdicts: vec![RecordRef {
+                record: "review-verdicts".to_owned(),
+                place: claims.place.clone(),
+                digest: Digest::of("the verdicts"),
+            }],
+            contest: None,
+            counts: Counts {
+                claims: claims.claims.len(),
+                ..Counts::default()
+            },
+            items,
         }
     }
 
@@ -165,7 +211,7 @@ pub mod review_engine_child_rounds_tests {
         Commit::new(&git(repo, &["rev-parse", "HEAD"])).expect("commit")
     }
 
-    /// The claims of the first round: none, or one that the judge kept.
+    /// The claims of the first round: none, or one that is to be repaired.
     fn claims(revisions: Vec<Revision>, kept: bool) -> Inventory {
         let id = ClaimId::new("B001").expect("claim id");
         let claim = Claim {
@@ -188,10 +234,7 @@ pub mod review_engine_child_rounds_tests {
         };
         let group = Group {
             claims: vec![id],
-            outcome: Outcome::Decided {
-                decision: Decision::KeepHarm,
-                fact: "it does".to_owned(),
-            },
+            outcome: settled(Side::Repair),
         };
         Inventory {
             place: place(1),
@@ -204,10 +247,11 @@ pub mod review_engine_child_rounds_tests {
             claims: kept.then_some(claim).into_iter().collect(),
             known: Vec::new(),
             sorting: Sorting::Ended {
-                calls: (kept.then(|| call(1, Duty::Sort, "child-judge")).into_iter()).collect(),
+                calls: (kept
+                    .then(|| call(1, Duty::Position, "child-peer"))
+                    .into_iter())
+                .collect(),
                 groups: kept.then_some(group).into_iter().collect(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }
@@ -280,7 +324,17 @@ pub mod review_engine_child_rounds_tests {
         };
         let refused = fixed("it waits").expect_err("unread");
         assert!(refused.contains("no answer names"), "{refused}");
-        fixed(&format!("it waits, to {head}")).expect("all of it is the repair");
+        // A commit of another project, which has none in common with this one.
+        let own = review.repo();
+        let beside = own.join("beside");
+        fs::create_dir(&beside).expect("a folder");
+        git(&beside, &["init", "--quiet", "-b", "main"]);
+        let other = commit(&beside, "elsewhere");
+        let (from, to) = (beside.to_string_lossy(), "+refs/heads/main:refs/other/main");
+        git(&own, &["fetch", "--quiet", &from, to]);
+        fixed(&format!("it waits, to {other}")).expect_err("another project's");
+        let both = format!("it waits, to {other} and {head}");
+        fixed(&both).expect("all of it is the repair");
     }
 
     /// A finder that was out is on record, or the review doesn't go on.
@@ -377,83 +431,42 @@ pub mod review_engine_child_rounds_tests {
         }
     }
 
-    /// The records of the judge and of the negotiators are read where those
-    /// wrote them.
+    /// The records of the two voices are read where the command wrote them.
     #[test]
-    fn a_settled_claim_is_due_with_the_condition_of_its_position() {
+    fn a_settled_claim_is_due_with_its_condition() {
         let review = Review::new();
         let claims = claims(review.push("change"), true);
         let round = folder(&review.dir(), 1);
         fs::create_dir_all(&round).expect("folder");
         save(&round, "sorted.json", &claims).expect("sorted");
         assert_eq!(review.next(&[]), Ok(Next::Settle { round: 1 }));
-        let item = ItemId::new("7b-1").expect("item id");
-        let of = vec![ClaimRef {
-            place: place(1),
-            claim: claims.claims[0].id.clone(),
-        }];
-        let evidence = vec![Evidence {
-            kind: EvidenceKind::Test,
-            reference: "cut_file".to_owned(),
-            shows: "the tail is gone".to_owned(),
-        }];
-        let condition = Condition {
-            failure: "a cut file reads as empty".to_owned(),
-            required: Required::Text("it is refused by name".to_owned()),
-            cases: Vec::new(),
-            proof: "cut it at every byte".to_owned(),
-            contract: None,
-        };
-        let positions = Positions {
-            place: place(1),
-            exchange: 1,
-            by: Party::new("child-generic").expect("party"),
-            calls: Vec::new(),
-            stands_for: None,
-            claims: named(&claims),
-            shown: Vec::new(),
-            items: vec![Position {
-                item: item.clone(),
-                claims: of.clone(),
-                regrouped: None,
-                view: View::Repair {
-                    severity: Severity::Blocking,
-                    condition: Wording::Text(Box::new(condition)),
-                },
-                repairs: Vec::new(),
-                evidence: evidence.clone(),
-                refutations: Vec::new(),
-                against: Vec::new(),
-                changed: None,
-                same: Vec::new(),
-                known: None,
+        let item = Item {
+            id: ItemId::new("7b-1").expect("item id"),
+            claims: vec![ClaimRef {
+                place: place(1),
+                claim: claims.claims[0].id.clone(),
             }],
-        };
-        save(&round, "positions-1-child-generic.json", &positions).expect("positions");
-        let mut settlement = Settlement {
-            place: place(1),
-            claims: named(&claims),
-            positions: vec![named(&positions)],
-            choices: None,
-            items: vec![Item {
-                id: item.clone(),
-                claims: of,
-                finders: claims.claims[0].from.clone(),
-                outcome: Settled::Repair {
-                    severity: Severity::Blocking,
-                    condition: Wording::Position {
-                        record: named(&positions),
-                        item,
-                    },
-                    choice: None,
+            finders: claims.claims[0].from.clone(),
+            outcome: Settled::Repair {
+                severity: Severity::Blocking,
+                condition: Condition {
+                    failure: "a cut file reads as empty".to_owned(),
+                    required: "it is refused by name".to_owned(),
+                    cases: Vec::new(),
+                    proof: "cut it at every byte".to_owned(),
+                    ways: Vec::new(),
                 },
-                evidence,
-                unfiltered: false,
-                beside: Vec::new(),
-                disagreement: None,
-                known: None,
+            },
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Test,
+                reference: "cut_file".to_owned(),
+                shows: "the tail is gone".to_owned(),
             }],
+            said: vec![said("child-generic", Side::Repair, 0)],
+            apart: None,
+            known: None,
         };
+        let mut settlement = settlement(&claims, vec![item]);
         save(&round, "settlement.json", &settlement).expect("settlement");
         let Ok(Next::Repair { round: 1, due }) = review.next(&[red_job()]) else {
             panic!("{:?}", review.next(&[red_job()]));
@@ -473,12 +486,10 @@ pub mod review_engine_child_rounds_tests {
         *severity = Severity::Critical;
         save(&round, "settlement.json", &settlement).expect("settlement");
         assert_eq!(severities(), ([false, true], "1".to_owned()));
-        fs::remove_file(round.join("positions-1-child-generic.json")).expect("removed");
-        review.next(&[]).expect_err("the condition is gone");
     }
 
     /// Two rounds' checks, and in the first round the search, by the stand-in of the
-    /// generic reviewer; `apart` claims on which the owner and it stay apart.
+    /// generic reviewer; `apart` claims on which it and its peer stay apart.
     fn with_stand_ins(review: &Review, apart: usize) {
         let mut found = claims(review.push("change"), true);
         found.answered[0].reviewer = Party::new("child-generic-substitute").expect("party");
@@ -507,15 +518,6 @@ pub mod review_engine_child_rounds_tests {
                 shows: "the tail is gone".to_owned(),
             }]
         };
-        let stand = |by: &str, view: View| Stand {
-            by: Party::new(by).expect("party"),
-            view,
-            evidence: evidence(),
-            refutations: Vec::new(),
-            against: Vec::new(),
-            changed: None,
-            same: Vec::new(),
-        };
         let numbered = || {
             found.claims.iter().zip(1..).map(|(claim, number)| {
                 let of = ClaimRef {
@@ -526,58 +528,30 @@ pub mod review_engine_child_rounds_tests {
                 (id, vec![of], claim)
             })
         };
-        let round = folder(&review.dir(), 1);
-        let positions = Positions {
-            place: place(1),
-            exchange: 1,
-            by: Party::new("child-generic").expect("party"),
-            calls: Vec::new(),
-            stands_for: None,
-            claims: named(&found),
-            shown: Vec::new(),
-            items: numbered()
-                .map(|(item, claims, _)| Position {
-                    item,
-                    claims,
-                    regrouped: None,
-                    view: View::Older { severity: None },
-                    repairs: Vec::new(),
-                    evidence: evidence(),
-                    refutations: Vec::new(),
-                    against: Vec::new(),
-                    changed: None,
-                    same: Vec::new(),
-                    known: None,
-                })
-                .collect(),
-        };
-        save(&round, "positions-1-child-generic.json", &positions).expect("positions");
         let items = numbered().map(|(id, claims, claim)| Item {
             id,
             claims,
             finders: claim.from.clone(),
-            outcome: Settled::Refuted,
+            outcome: Settled::Repair {
+                severity: Severity::Critical,
+                condition: Condition {
+                    failure: "a cut file reads as empty".to_owned(),
+                    required: "it is refused by name".to_owned(),
+                    cases: Vec::new(),
+                    proof: "cut it at every byte".to_owned(),
+                    ways: Vec::new(),
+                },
+            },
             evidence: evidence(),
-            unfiltered: false,
-            beside: Vec::new(),
-            disagreement: Some(Disagreement {
-                views: vec![
-                    stand("owner", View::NoDefect),
-                    stand("child-generic", View::Older { severity: None }),
-                ],
-                decided_by: "the test shows it".to_owned(),
-                refuted_by: Vec::new(),
-            }),
+            said: vec![
+                said("child-generic-substitute", Side::Repair, EXCHANGES),
+                said("child-peer", Side::Leave, EXCHANGES),
+            ],
+            apart: Some("one voice maintains that it is severe".to_owned()),
             known: None,
         });
-        let settlement = Settlement {
-            place: place(1),
-            claims: named(&found),
-            positions: vec![named(&positions)],
-            choices: None,
-            items: items.collect(),
-        };
-        save(&round, "settlement.json", &settlement).expect("settlement");
+        let settlement = settlement(&found, items.collect());
+        save(&folder(&review.dir(), 1), "settlement.json", &settlement).expect("settlement");
     }
 
     /// #9558, acceptance 6: what a child of three rounds, stand-ins and carried
@@ -609,7 +583,10 @@ pub mod review_engine_child_rounds_tests {
         assert!(text < 400, "{keys:?}");
 
         let left = what_is_left(&child).expect("left");
-        assert_eq!((left.disagreements.len(), left.repairs.len()), (APART, 1));
+        assert_eq!(
+            (left.disagreements.len(), left.repairs.len()),
+            (APART, APART + 1)
+        );
         let files = remainder(&left).expect("its text");
         assert_eq!(files.len(), 1, "one file has it all");
         // By what the hand-back names, and nothing else.

@@ -5,9 +5,7 @@ mod beside_ci_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, has},
-        child_review::child_review_tests::{
-            ITEM, REPAIR, Request, Told, ours, repaired, repairs, request, second,
-        },
+        child_review::child_review_tests::{ITEM, Told, repaired, repairs, request, second},
         names,
     };
     use crate::implement_epic_commands::{
@@ -171,15 +169,12 @@ mod beside_ci_tests {
         let (child, pr) = Child::begun();
         let head = child.head();
         child.found();
-        // The negotiator answers while the owner does.
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         ci(&child, &head, vec![vec![running("test")]]);
         let slow = "slow 7 ci/test 400 100 u/test";
         fs::write(child.step_dir().join("advance-slow.md"), slow).expect("slow");
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
 
         let app = names(ForgeKind::GitHub).app;
         let forge = &child.looped.world.forge;
@@ -189,20 +184,15 @@ mod beside_ci_tests {
             beside::asks(&child.run, "s1", &prs, &NO_JOB).expect("asks")
         };
         let lines = seen();
-        assert!(lines.contains(&format!("review request {id}")), "{lines:?}");
         assert!(
             lines[0].starts_with("ci ") && lines[0].contains("failed"),
             "{lines:?}"
         );
-        let evidence = lines
-            .iter()
-            .find_map(|it| it.strip_prefix("review evidence "));
-        let asks = Request {
-            id: id.to_owned(),
-            evidence: evidence.expect("evidence").into(),
-        };
-        let taken = child.answers(id, &ours(&asks, &item)).expect("taken");
-        let repair = request(&taken);
+        // The red joins what the review asks.
+        let repair = request(&child.first());
+        assert_ne!(repair.id, id);
+        let asks = format!("review request {}", repair.id);
+        assert!(lines.contains(&asks), "{lines:?}");
         let text = fs::read_to_string(&repair.evidence).expect("the request");
         assert!(text.contains(ITEM) && text.contains("job "), "{text}");
         let job = text.lines().find_map(|it| it.strip_prefix("## job "));
@@ -256,12 +246,10 @@ mod beside_ci_tests {
         let (child, pr) = Child::begun();
         let head = child.head();
         child.found();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         ci(&child, &head, vec![vec![running("test")]]);
         handed(&child, &pr, "first review");
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
         let succeeds = |n: u32| {
             let brief = child.step_dir().join(format!("brief-own-{n}.md"));
             fs::write(brief, "the brief").expect("brief");
@@ -271,10 +259,8 @@ mod beside_ci_tests {
             assert!(looks.expect("asks").contains(&own));
             asks
         };
-        let first = succeeds(2);
-        assert_eq!(first.id, id);
-        child.answers(id, &ours(&first, &item)).expect("taken");
-        let repair = request(&child.first());
+        let repair = succeeds(2);
+        assert_eq!(repair.id, id);
 
         // It has pushed, and said nothing yet.
         let now = child.pushes(&pr, "fn login() { keep_both() }\n");
@@ -796,18 +782,17 @@ mod beside_ci_tests {
         assert_eq!(after.code, 0, "{:?}", after.lines);
     }
 
-    /// As above, where the judge had answered, and the round wasn't told yet: its answer
-    /// counts, and it isn't asked anew.
+    /// As above, where the voices had answered, and the round wasn't told yet: their
+    /// answers count, and nobody is asked anew.
     #[test]
-    fn a_judges_answer_counts_under_the_new_name() {
+    fn the_voices_answers_count_under_the_new_name() {
         let (mut child, _) = Child::begun();
         child.found();
         let job = child.job();
         assert_eq!(job.code, 0, "{:?}", job.lines);
         let sorted = child.step_dir().join("review-1/sorted.json");
-        fs::remove_file(&sorted).expect("the judge's decisions");
-        let later = child.run.dir.join("reviews/s1/discussion-1");
-        fs::remove_dir_all(later).expect("what follows from them");
+        fs::remove_file(&sorted).expect("what became of the claims");
+        fs::remove_file(sorted.with_file_name("settlement.json")).expect("their settlement");
         let asked = child.machine.panel.reads().len();
         relocated(&mut child);
         let job = child.job();
@@ -829,21 +814,14 @@ mod beside_ci_tests {
         let app = names(kind).app;
         let (mut child, pr) = Child::begun_on(kind);
         child.found();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         handed(&child, &pr, "first review");
         let green = vec![vec![check("test", Conclusion::Success)]];
         let forge = &child.looped.world.forge;
         forge.script_checks(app, &child.head(), green.clone());
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
-        let asks = request(&child.first());
-        assert_eq!(asks.id, id);
-        let repair = request(&child.answers(id, &ours(&asks, &item)).expect("taken"));
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
         let now = child.pushes(&pr, "fn login() { keep_both() }\n");
-        child
-            .answers(&repair.id, &repaired(ITEM, &now))
-            .expect("taken");
+        child.answers(id, &repaired(ITEM, &now)).expect("taken");
 
         relocated(&mut child);
         let pr = pr.replace(app, "new/r");

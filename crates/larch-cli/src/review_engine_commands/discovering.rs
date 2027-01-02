@@ -10,14 +10,13 @@ use super::{
     driving::{answered, load, save, text},
     grand::{CARRIED, Discovered, Discovering, Held, handed_on},
     searching::{Asked, Ends, Searched, architecture_files, first_call, one, rule_files, together},
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
 };
 use crate::implement_epic_commands::{programs::programs, review_cli::ReviewClone};
 use larch_core::{
     implement_epic::{
         epic_snapshot::{
-            Carried, Change, Handed, LaterEdit, Pinned, Snapshot, Touched, TreePath,
-            is_kept_private, is_shown_before,
+            Carried, Handed, Pinned, Snapshot, Touched, TreePath, is_kept_private, is_shown_before,
         },
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
@@ -341,15 +340,8 @@ impl Brief {
             let mut paths = paths.iter();
             whole || paths.any(|one| about.contains(&one.path))
         };
-        let changes = given.snapshot.gathered.changes.iter();
-        // One whose commits nobody knows has no patch.
-        let changes = changes.filter(|it| own(&it.paths) && it.patched().is_some());
-        let changes = changes.map(Change::patch);
-        // What others changed there since, as context.
-        let since = given.snapshot.later.iter();
-        let since = since.filter(|it| own(&it.paths)).map(LaterEdit::patch);
         let mut lacks = Vec::new();
-        for name in changes.chain(since) {
+        for name in given.snapshot.patches(own) {
             match text(&given.changes.join(&name))? {
                 Some(patch) => files.push((format!("epic/changes/{name}"), patch)),
                 None => lacks.push(name),

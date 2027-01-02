@@ -8,14 +8,13 @@
 use super::{
     covering::{Cover, Covered, cover},
     discovering::add_architecture,
-    discussing::Held as Discussed,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, Tell, WHOLE, make, material},
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, make, material},
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
-    sorting::at_once,
+    settling::at_once,
 };
 use larch_core::{
     implement_epic::{
@@ -23,7 +22,7 @@ use larch_core::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
         epic_snapshot::{Snapshot, is_kept_private, map::Map},
-        going_on::{Harm, LateChecked, Verified},
+        going_on::{LateChecked, Verified},
         grand_review::Findings,
         sorting::record::is_on,
     },
@@ -200,9 +199,8 @@ impl Merged<'_> {
         &self,
         of: &Check<'_>,
         calls: &Calls<'_>,
-        tell: &Tell<'_>,
     ) -> Result<Result<Outcome, Stand>, String> {
-        let checked = self.settled(of, false, calls, tell)?;
+        let checked = self.settled(of, false, calls)?;
         Ok(checked.map(|(outcome, _)| outcome))
     }
 
@@ -214,9 +212,8 @@ impl Merged<'_> {
         &self,
         of: &Check<'_>,
         calls: &Calls<'_>,
-        tell: &Tell<'_>,
     ) -> Result<Result<(Outcome, Vec<Findings>), Stand>, String> {
-        self.settled(of, true, calls, tell)
+        self.settled(of, true, calls)
     }
 
     /// [`Self::check`]. With `worded` each project has its findings of it as well.
@@ -225,7 +222,6 @@ impl Merged<'_> {
         of: &Check<'_>,
         worded: bool,
         calls: &Calls<'_>,
-        tell: &Tell<'_>,
     ) -> Result<Result<(Outcome, Vec<Findings>), Stand>, String> {
         of.place.check()?;
         if of.repairs.revisions != revisions(self.changes) {
@@ -264,7 +260,6 @@ impl Merged<'_> {
             Err(held) => return Ok(Err(Stand::Held(held))),
         };
         let settling = Settling {
-            place: of.place,
             dir: &dir,
             trees: self.trees,
             snapshot: self.snapshot,
@@ -272,6 +267,11 @@ impl Merged<'_> {
             material: &material,
             keeper: &keeper,
             panel: self.panel,
+            changes: &self
+                .records
+                .folder
+                .join(format!("cycle-{}/changes", self.snapshot.cycle())),
+            repairs: self.changes,
             only_repairs: of.repairs.only_repairs,
         };
         // It reads what is kept private too.
@@ -282,22 +282,20 @@ impl Merged<'_> {
             of.kept || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
         };
         let found = together(of.place, (&checked, kept), &known)?;
-        let sorted = match settling.settled(&found, &earlier, calls, tell)? {
-            Ok(sorted) => sorted,
-            Err(stand) => return Ok(Err(stand)),
+        let settled = match settling.settled(&found, &earlier, calls)? {
+            Ok(settled) => settled,
+            Err(why) => return Ok(Err(Stand::Held(why))),
         };
         let told = if worded {
-            match settling.worded(&sorted)? {
+            match settling.worded(&settled)? {
                 Ok(told) => told,
                 Err(stand) => return Ok(Err(stand)),
             }
         } else {
             Vec::new()
         };
-        let discussion = keeper.discussion(of.place.round);
-        let settled = Discussed::again(&discussion, &sorted)?;
         let mut confirmed = settled.confirmed()?;
-        let again = repeated(&earlier, &sorted, &confirmed)?;
+        let again = repeated(&earlier, &settled.claims, &confirmed)?;
         confirmed.extend(again);
         let mut smaller = smaller(&checked);
         smaller.extend(settled.smaller()?);
@@ -321,14 +319,14 @@ impl Merged<'_> {
         let mut late: Vec<Inventory> = late.filter(|it| it.place != *place).collect();
         let dir = self.records.dir(place);
         let Some(began) = load::<Began>(&dir, BEGAN, place)? else {
-            let all = earlier.iter().map(|it| &it.claims).chain(&late);
+            let all = (earlier.iter().map(|it| &it.place)).chain(late.iter().map(|it| &it.place));
             let began = Began {
                 place: place.clone(),
-                earlier: all.map(|it| it.place.clone()).collect(),
+                earlier: all.cloned().collect(),
             };
             return Ok((earlier, late, began));
         };
-        earlier.retain(|it| began.reads(&it.claims.place));
+        earlier.retain(|it| began.reads(&it.place));
         late.retain(|it| began.reads(&it.place));
         if earlier.len() + late.len() == began.earlier.len() {
             Ok((earlier, late, began))
@@ -401,7 +399,6 @@ impl Merged<'_> {
         &self,
         subject: &Subject,
         calls: &Calls<'_>,
-        tell: &Tell<'_>,
     ) -> Result<Result<Verified, Stand>, String> {
         self.hold(subject)?;
         let before = past(&self.records.before(Some(&subject.place))?)?;
@@ -414,7 +411,7 @@ impl Merged<'_> {
             note: &subject.note(),
             kept: subject.is_kept(),
         };
-        let outcome = match self.settled(&of, true, calls, tell)? {
+        let outcome = match self.settled(&of, true, calls)? {
             Ok((outcome, _)) => outcome,
             Err(stand) => return Ok(Err(stand)),
         };
@@ -440,7 +437,6 @@ impl Merged<'_> {
         &self,
         subject: &Subject,
         calls: &Calls<'_>,
-        tell: &Tell<'_>,
     ) -> Result<Result<LateChecked, Stand>, String> {
         self.hold(subject)?;
         let of = Check {
@@ -450,12 +446,12 @@ impl Merged<'_> {
             note: &subject.note(),
             kept: subject.is_kept(),
         };
-        let outcome = match self.check(&of, calls, tell)? {
+        let outcome = match self.check(&of, calls)? {
             Ok(outcome) => outcome,
             Err(stand) => return Ok(Err(stand)),
         };
         let mut harms = subject.harms(&outcome.verdicts)?;
-        harms.extend(outcome.confirmed.into_iter().map(Harm::from));
+        harms.extend((outcome.confirmed.into_iter()).map(|it| subject.late_harm(it)));
         let done = LateChecked {
             place: subject.place.clone(),
             revisions: subject.revisions.clone(),

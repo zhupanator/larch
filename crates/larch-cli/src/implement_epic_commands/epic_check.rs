@@ -11,7 +11,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     epic_driver::{
         self, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log, lost,
-        post, questions, standing, stands, through_outages, unread, waiting, with_calls,
+        post, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
     epic_snapshot::{self, clones, left_by, mapped, messages, named_by, tree, trees},
@@ -27,12 +27,12 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{Calls, GENERIC, Question, WHOLE, take_judgment},
+    grand::{Calls, GENERIC, WHOLE, take_judgment},
     keeping::REVIEWS,
     local_findings::{Past, past},
     records::{Read, Records},
     repair_check::{Ours, since_landed},
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
     verifying::{Merged, SUBJECT},
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -528,7 +528,7 @@ fn unseen(rounds: &[Past]) -> Vec<(&Obligation, &Claim)> {
     let searches = rounds
         .iter()
         .filter(|it| matches!(it.claims.place.unit, Unit::Epic { .. }));
-    let searches: Vec<_> = searches.map(|it| (&it.claims, &it.settlement)).collect();
+    let searches: Vec<_> = searches.map(|it| &it.claims).collect();
     still_unseen(&searches)
 }
 
@@ -557,6 +557,25 @@ pub(super) fn named_smaller(run: &Run) -> Result<Vec<String>, String> {
     Ok(verified.into_iter().flat_map(|it| it.noted).collect())
 }
 
+/// How each settled round and check of `cycle` was settled, and each of what ends the
+/// epic: a line for the log.
+fn settlings(run: &Run, cycle: u8) -> Result<Vec<String>, String> {
+    epic_snapshot::with_records(run, |records| {
+        let mut all = Vec::new();
+        for before in records.every()? {
+            let (Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. }) = before.place.unit
+            else {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+                continue;
+            };
+            if of == cycle {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+            }
+        }
+        Ok(all)
+    })
+}
+
 /// Log each decision of `cycle`, the newest one, with its figures, once.
 ///
 /// # Errors
@@ -568,10 +587,14 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
     if known.cycle() != cycle {
         return Ok(());
     }
-    for (place, line) in known.review().course()?.decided {
-        let own = matches!(place.unit,
-            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle);
-        if own && !told.lines().any(|it| it == line) {
+    let decided = known.review().course()?.decided.into_iter();
+    let decided = decided.filter(|(place, _)| {
+        matches!(place.unit,
+            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle)
+    });
+    let settled = settlings(run, cycle)?.into_iter();
+    for line in settled.chain(decided.map(|(_, line)| line)) {
+        if !told.lines().any(|it| it == line) {
             log(run, cycle, &line)?;
             told.push_str(&line);
             told.push('\n');
@@ -765,6 +788,7 @@ impl Known {
             owed: Vec::new(),
             prs: late.to_vec(),
             left: Vec::new(),
+            paths: BTreeMap::new(),
             described: BTreeMap::new(),
             kept: false,
             only_repairs: place.reads_only_repairs(),
@@ -773,12 +797,21 @@ impl Known {
         let landed = landings(run)?;
         let Unit::Repairs { cycle, .. } = subject.place.unit else {
             let mut works = Vec::new();
+            let mut is_whole = true;
             for Late { pr, step } in self.late.iter().filter(|it| late.contains(&it.pr)) {
                 let read = in_git(|| touched(&landed, frozen, step, std::slice::from_ref(pr)));
-                read.map_err(|why| {
+                let read = read.map_err(|why| {
                     format!("nobody can check {pr}, which landed late: {why}. Once the forge shows it, run this again")
                 })?;
+                if late.len() > 1 {
+                    subject.paths.insert(pr.clone(), read);
+                }
+                is_whole &= landed.outermost(pr).is_some_and(Landing::is_whole);
                 works.push((step.as_str(), pr.as_str()));
+            }
+            if !is_whole {
+                // What nobody knows of one can lie in any file.
+                subject.paths.clear();
             }
             subject.left = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
@@ -889,6 +922,12 @@ pub(super) fn left(
         all.extend(named_by(run, landing)?);
     }
     all.extend(rest);
+    for one in &mut all {
+        let own = works
+            .iter()
+            .filter(|(step, _)| one.step.as_deref() == Some(*step));
+        one.prs = own.map(|(_, pr)| (*pr).to_owned()).collect();
+    }
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));
@@ -1188,16 +1227,11 @@ impl Ready {
             trees: &self.frozen.trees,
             described: &self.subject.described,
         };
-        let of = unit_name(&place.unit);
-        let tell = |all: &[Question]| {
-            let asking = Standing::asking(questions(run, all)?);
-            keep(run, job.dir, &of, asking)
-        };
         let is_late = matches!(place.unit, Unit::Closing { .. });
         let stand = if is_late {
-            merged.late(&self.subject, calls, &tell)?.err()
+            merged.late(&self.subject, calls)?.err()
         } else {
-            merged.verify(&self.subject, calls, &tell)?.err()
+            merged.verify(&self.subject, calls)?.err()
         };
         if let Some(stand) = stand {
             return waiting(run, &stand);

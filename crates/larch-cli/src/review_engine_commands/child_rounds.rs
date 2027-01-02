@@ -5,11 +5,10 @@
 //! [`History::next`]'s to say. Nobody gives a round's number.
 
 use super::{
-    discussing::SETTLEMENT,
     driving::{load, save, text},
     keeping::REVIEWS,
     repair_check::{equivalent, moved_files},
-    sorting::{CLAIMS, SORTED},
+    settling::{CLAIMS, CONTESTED, SETTLED_ANEW, SETTLEMENT, SORTED},
 };
 use crate::{
     implement_epic_commands::{
@@ -27,9 +26,8 @@ use larch_core::{
         gate::Agreed,
         left::{Change, Gaps, Touched},
         material::Origin,
-        position::Positions,
         posted::{Posted, bundle_comments},
-        record::{Fault, RecordRef, read_at, write},
+        record::{read_at, write},
         remainder::file_name,
         repairs::{Push, Repairs},
         rounds::{History, ROUNDS, Round},
@@ -52,7 +50,6 @@ pub(super) const GAPS: &str = "gaps.json";
 pub struct Child {
     first: Place,
     rounds: Vec<Round>,
-    positions: Vec<(RecordRef, Positions)>,
 }
 
 /// How the directory of a round begins; its number follows.
@@ -90,7 +87,6 @@ impl Child {
         let mut child = Self {
             first: first.clone(),
             rounds: Vec::new(),
-            positions: Vec::new(),
         };
         let mut begun = numbered(dir, ROUND, "")?;
         begun.sort_unstable();
@@ -106,17 +102,17 @@ impl Child {
                 ..first.clone()
             };
             let before: Vec<Inventory> = (child.rounds.iter())
-                .filter_map(|it| it.claims.clone())
+                .filter_map(Round::as_settled)
                 .collect();
-            let of = child.round(&folder(dir, round), &place, &before)?;
+            let of = Self::round(&folder(dir, round), &place, &before)?;
             child.rounds.push(of);
         }
         Ok(child)
     }
 
-    fn round(&mut self, dir: &Path, place: &Place, before: &[Inventory]) -> Result<Round, String> {
+    fn round(dir: &Path, place: &Place, before: &[Inventory]) -> Result<Round, String> {
         let checked = kept::<Checked>(dir, CHECKED, place)?;
-        // Without a claim there is nothing to sort, and no file of it.
+        // Without a claim there is nothing to settle, and no file of it.
         let claims = match load::<Inventory>(dir, SORTED, place)? {
             Some(sorted) => Some(sorted),
             None => match load::<Inventory>(dir, CLAIMS, place)? {
@@ -139,19 +135,14 @@ impl Child {
             repairs
                 .push(one.ok_or_else(|| format!("{}: it isn't there", dir.join(name).display()))?);
         }
-        for name in names(dir)? {
-            let positions = name.strip_prefix("positions-");
-            if positions.is_some_and(|it| it.strip_suffix(".json").is_some()) {
-                let positions = kept::<Positions>(dir, &name, place)?
-                    .ok_or_else(|| format!("{}: it isn't there", dir.join(&name).display()))?;
-                let named = RecordRef::of(&positions, &write(&positions)?);
-                self.positions.push((named, positions));
-            }
-        }
         Ok(Round {
             checked,
             claims,
-            settlement: load(dir, SETTLEMENT, place)?,
+            settlement: match load(dir, SETTLED_ANEW, place)? {
+                Some(anew) => Some(anew),
+                None => load(dir, SETTLEMENT, place)?,
+            },
+            contest: load(dir, CONTESTED, place)?,
             repairs,
             gaps: load::<Gaps>(dir, GAPS, place)?.map_or_else(Vec::new, |it| it.gaps),
         })
@@ -203,7 +194,7 @@ impl Child {
         );
         vec![
             ("reviewers", reviewers),
-            ("contested", count(&|it| it.disagreement.is_some())),
+            ("contested", count(&|it| it.split().is_some())),
             ("rounds", rounds.to_string()),
             (
                 "blocking",
@@ -211,31 +202,16 @@ impl Child {
             ),
             (
                 "other",
-                count(&|it| matches!(it.outcome, Settled::NotNeeded { .. } | Settled::File { .. })),
+                count(&|it| matches!(it.outcome, Settled::Left | Settled::File)),
             ),
         ]
     }
 
-    /// The positions that `named` refers to.
-    ///
-    /// # Errors
-    /// They aren't there.
-    pub fn given(&self, named: &RecordRef) -> Result<Positions, Fault> {
-        let own = self.positions.iter().find(|(record, _)| record == named);
-        own.map(|(_, positions)| positions.clone())
-            .ok_or_else(|| Fault::Unreadable {
-                name: "the positions that a settlement refers to".to_owned(),
-                why: "they aren't there".to_owned(),
-            })
-    }
-
     /// Ask the review's history something, as for the next operation.
     pub fn history<T>(&self, ask: impl FnOnce(&History<'_>) -> T) -> T {
-        let positions = |named: &RecordRef| self.given(named);
         ask(&History {
             place: &self.first,
             rounds: &self.rounds,
-            positions: &positions,
         })
     }
 }

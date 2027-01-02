@@ -211,7 +211,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
 
     /// Protocol 3's first round of `step` read each of `prs` at its head and
     /// found nothing.
-    fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
+    pub fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
         phases_tests::larch_runs(3);
         fs::write(world.run.path("protocol"), "3\n").expect("protocol");
         let claims = clean(&place(&world.run.epic(), step, 1), prs);
@@ -265,8 +265,6 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }
@@ -496,6 +494,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                     repairs,
                 )
             });
+            let read = serde_json::json!({&self.pr: Digest::of("what it says")});
+            let file = folder(&self.dir(), round - 1).join("descriptions.json");
+            fs::write(file, read.to_string()).expect("what it read");
             let checked = Checked {
                 call: call(self.place(round), Duty::Check, "child-generic"),
                 repairs: RecordRef::of(&repairs, &write(&repairs).expect("written")),

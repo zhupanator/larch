@@ -366,7 +366,7 @@ fn no_run(demand: &Demand, subject: &Subject, launches: &[Launch]) -> String {
     } else if CheckCommand::parse_in(&demand.words, demand.directory.is_empty()).is_err()
         && startable(&demand.words, demand.directory.is_empty()).is_err()
     {
-        "larch can't run it, and nobody vouched for a run by hand on this tree".to_owned()
+        "larch can't run it, and nobody vouched for a run by hand on this tree, as `checks vouch --repo-root <clone> --tmpdir <step dir> --text <seen> -- <words>` does".to_owned()
     } else {
         "no run of it on this tree is on record".to_owned()
     }

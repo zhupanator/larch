@@ -356,6 +356,8 @@ mod child_ends_tests {
                 }
             }
             let text = shipped(name).to_lowercase();
+            // The mark that a step's note has for what the session decided.
+            let text = text.replace("`decided alone`", "");
             for gone in [
                 " vote",
                 "ballot",

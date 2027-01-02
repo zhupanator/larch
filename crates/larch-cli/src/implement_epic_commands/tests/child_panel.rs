@@ -948,6 +948,17 @@ pub mod child_panel_tests {
             target: vec!["main".to_owned(), "keep".to_owned()],
             ..child.args()
         };
+        // One target for two, or a pair too many, could be meant for either change.
+        for (texts, targets) in [(2, 0), (2, 1), (3, 3)] {
+            let unclear = ReviewFirstArgs {
+                pr_text: vec![at.join("pr.md"); texts],
+                target: vec!["main".to_owned(); targets],
+                clone: args.clone.clone(),
+                ..child.args()
+            };
+            let why = child.first_by(&unclear, &[]).expect_err("unclear");
+            assert!(why.contains("2 of the clones have no PR"), "{why}");
+        }
         child.first_by(&args, &[]).expect("fixed");
         let changes = child.fixed().changes;
         let read: Vec<_> = (changes.iter())

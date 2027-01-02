@@ -1187,6 +1187,7 @@ impl FakeRunForge {
             body: kept,
             created_at: String::new(),
             system: false,
+            internal: false,
         });
         state.calls.push(format!("comment {target}"));
         drop(state);

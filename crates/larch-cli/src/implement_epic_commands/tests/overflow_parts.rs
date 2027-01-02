@@ -765,6 +765,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
                 ),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
     }
 

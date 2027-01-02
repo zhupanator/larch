@@ -107,6 +107,7 @@ mod round_files_tests {
                 body: compose_comment("s1", file, "x", content).expect("body"),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
     }
 

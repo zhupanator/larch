@@ -206,6 +206,7 @@ mod scripted_access_tests {
                 body: chore::done_marker("s1", 1, &actions[0]),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             world
                 .forge

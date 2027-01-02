@@ -1733,6 +1733,17 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    #[test]
+    fn a_note_is_for_everyone_only_when_gitlab_says_so() {
+        for (internal, members) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let note: larch_core::gitlab::GitLabNote = serde_json::from_value(serde_json::json!({
+                "id": 1, "body": "it", "author": {"id": 1, "username": "ann"}, "internal": internal,
+            }))
+            .expect("note");
+            assert_eq!(note.members_only(), members, "{internal:?}");
+        }
+    }
+
     fn approval_answer(
         case: &ApprovalCase,
         request: &larch_test_support::StubRequest,

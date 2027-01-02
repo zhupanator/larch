@@ -68,10 +68,11 @@ pub(super) mod epic_check_tests {
             evidence::unit_name,
             ledger::Status,
             left::Gap,
+            material::Origin,
             record::{take as taken, write},
             remedies::{Choice, Judgment, Leaving, Note, Open, Opinion, Plan, Weighed},
             settled::Disagreement,
-            subject::{Assignment, Digest, ItemId, Party, Revision, Severity, Unit},
+            subject::{Assignment, Commit, Digest, ItemId, Party, Revision, Severity, Unit},
         },
     };
     use larch_test_support::{FakeRunForge, RecordedGit, git};
@@ -620,6 +621,29 @@ pub(super) mod epic_check_tests {
             "{what}; then `repair` in the resolution: x9, a/app#99, dropped; it changed nothing"
         );
         assert!(told.findings[0].ends_with(&then), "{:?}", told.findings);
+    }
+
+    /// What a repair left to another step of its issue is checked with it, as one repair.
+    #[test]
+    fn the_rest_of_a_repair_is_checked_with_it() {
+        let epic = Reviewed::new();
+        let repair = epic.repaired();
+        epic.lands("b-rest", 13, "one\nthree\nfour\n");
+        let run = &epic.epic.run;
+        let mut steps = run.table().expect("table").steps;
+        let rest = steps.iter_mut().find(|it| it.name == "b-rest");
+        rest.expect("the rest").issue.clone_from(&repair.issue);
+        epic.epic.save(steps);
+        epic.to_the_end(1, || epic.checked());
+        let read = with_records(run, |records| Ok(records.read()?.verified)).expect("records");
+        let [one] = read[0].repairs.as_slice() else {
+            panic!("{:?}", read[0].repairs);
+        };
+        assert_eq!(one.step, repair.name);
+        assert_eq!(one.prs, ["a/app#12", "a/app#13"]);
+        let briefs = epic.briefs.lock().expect("briefs").join("\n");
+        assert!(briefs.contains("landed as a/app#12, a/app#13"), "{briefs}");
+        assert_eq!(epic.due(), [Action::Freeze { cycle: 2 }]);
     }
 
     /// Acceptance 4 of #10655: an earlier larch began a second round of the first cycle.
@@ -1341,6 +1365,75 @@ pub(super) mod epic_check_tests {
         review.epic.on_main(app, "later", &[("a.txt", "later\n")]);
         assert_eq!(frozen("one").revisions, one.revisions);
         assert_ne!(frozen("two").revisions, one.revisions);
+    }
+
+    /// What others landed between two looks is theirs, and a file of both is of both.
+    #[test]
+    fn a_check_tells_the_work_of_others_from_the_epics() {
+        let mut review = Landed::landed(ForgeKind::GitHub);
+        set_test_programs(Arc::new(RecordedGit::new("epic_check")));
+        let before = review.snapshot(1).revisions;
+        let before: Vec<Revision> = before.iter().map(Pinned::revision).collect();
+        let (app, _) = review.projects();
+        let epic = &review.epic;
+        let first = epic.on_main(app, "theirs", &[("b.txt", "b\n"), ("both.txt", "1\n")]);
+        review.land(app, 3, 15, &[("c.txt", "c\n"), ("both.txt", "1\n2\n")]);
+        let own = review.epic.git(app, &["rev-parse", "main"]);
+        review.epic.on_main(app, "more", &[("d.txt", "d\n")]);
+        review.land(app, 3, 16, &[("e.txt", "e\n")]);
+        let run = &review.epic.run;
+        let forge = review.epic.looped.world.dyn_forge();
+        let frozen = block_on(freeze(forge, run, &run.dir.join("one"), &before)).expect("frozen");
+        let change = &frozen.changes[0];
+        let files: Vec<(Origin, &str)> = (change.files.iter())
+            .map(|(origin, path)| (*origin, path.as_str()))
+            .collect();
+        let expected = [
+            (Origin::Target, "b.txt"),
+            (Origin::Both, "both.txt"),
+            (Origin::Own, "c.txt"),
+            (Origin::Target, "d.txt"),
+            (Origin::Own, "e.txt"),
+        ];
+        assert_eq!(files, expected);
+        assert!(!change.own.contains("b.txt") && !change.own.contains("d.txt"));
+        assert!(change.target.contains("b.txt") && change.target.contains("d.txt"));
+        let of = |id: &str| {
+            let mut all = change.pushes[0].commits.iter();
+            all.find(|it| it.1.as_str() == id).map(|it| it.0)
+        };
+        let origins = (of(&first), of(&own));
+        assert_eq!(origins, (Some(Origin::Target), Some(Origin::Own)));
+    }
+
+    /// A branch that was deleted after the epic landed in it is read at the last commit
+    /// that the epic knows of it.
+    #[test]
+    fn a_check_reads_a_branch_that_is_gone() {
+        let mut review = Landed::landed(ForgeKind::GitHub);
+        set_test_programs(Arc::new(RecordedGit::new("epic_check")));
+        let (app, _) = review.projects();
+        let old = review.snapshot(1).revisions;
+        let old: Vec<Revision> = old.iter().map(Pinned::revision).collect();
+        review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+        let seen = review.epic.git(app, &["rev-parse", "main"]);
+        let later = review.epic.on_main(app, "later", &[("b.txt", "b\n")]);
+        let read_later = Revision {
+            head: Commit::new(&later).expect("a commit"),
+            ..old[0].clone()
+        };
+        let mut state = review.epic.looped.world.forge.state();
+        state.branches.remove(&format!("{app}:main"));
+        drop(state);
+        let run = &review.epic.run;
+        let head = |name: &str, before: &[Revision]| {
+            let forge = review.epic.looped.world.dyn_forge();
+            let frozen = block_on(freeze(forge, run, &run.dir.join(name), before));
+            frozen.expect("frozen").revisions[0].head.to_string()
+        };
+        assert_eq!(head("none", &[]), seen);
+        assert_eq!(head("before", &old), seen);
+        assert_eq!(head("after", &[read_later]), later);
     }
 
     #[test]

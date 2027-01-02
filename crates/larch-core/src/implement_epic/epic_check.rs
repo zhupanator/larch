@@ -394,7 +394,7 @@ impl Subject {
             note_left(&self.left, &mut text);
             return text;
         }
-        text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well.\n\n");
+        text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well: in `revisions.md`, `own` is what the epic landed since the last look, and `target` what others did.\n\n");
         for (number, Owed { finding, step, .. }) in (1..).zip(&self.owed) {
             let _ = writeln!(text, "- `{REPAIR}-{number}`: {finding}, by {step}");
         }

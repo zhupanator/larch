@@ -6,6 +6,7 @@ use super::{
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
+use larch_adapters::GixRepository;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision as GitRevision,
     implement_epic::staging::listed_paths,
@@ -20,7 +21,10 @@ use larch_core::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// What is to be checked, by whom and where.
 pub struct Asked<'a> {
@@ -136,9 +140,69 @@ pub async fn since(
     if heads.last() != Some(&now.head) {
         heads.push(now.head.clone());
     }
-    let (pushes, goes_on) = history(clone, (reviewed, now), &heads)?;
-    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
+    let own = |head: &Commit| (now.base.clone(), head.clone());
+    let history = history(clone, (reviewed, now), &heads, |head| vec![own(head)])?;
     let files = moved_files(clone, (reviewed, now)).await?;
+    apart(clone, (reviewed, now), history, files).await
+}
+
+/// What changed in a target branch since it was read last. `landed` are the first and
+/// last commits of what the epic landed there since, which is its own: the rest is
+/// other people's.
+///
+/// # Errors
+/// As [`since`].
+pub async fn since_landed(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    mut landed: Vec<(Commit, Commit)>,
+) -> Result<PrChange, String> {
+    let repository = clone.repository()?;
+    let mut place = BTreeMap::new();
+    for (_, last) in &landed {
+        let mut before = 0;
+        for (_, other) in &landed {
+            before += usize::from(
+                repository
+                    .is_ancestor(&id(&repository, other)?, &id(&repository, last)?)
+                    .map_err(|error| format!("cannot compare the commits: {error}"))?,
+            );
+        }
+        place.insert(last.clone(), before);
+    }
+    landed.sort_by_key(|(_, last)| place.get(last).copied());
+    let (mut ours, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+    let mut from = &reviewed.head;
+    for (before, last) in &landed {
+        theirs.extend(changed(clone, from.as_str(), before.as_str()).await?);
+        ours.extend(changed(clone, before.as_str(), last.as_str()).await?);
+        from = last;
+    }
+    theirs.extend(changed(clone, from.as_str(), now.head.as_str()).await?);
+    let heads = std::slice::from_ref(&now.head);
+    let history = history(clone, (reviewed, now), heads, |_| landed.clone())?;
+    let files = changed(clone, reviewed.head.as_str(), now.head.as_str()).await?;
+    let files = files.into_iter().map(|path| {
+        let origin = match (ours.contains(&path), theirs.contains(&path)) {
+            (true, true) => Origin::Both,
+            (true, false) => Origin::Own,
+            (false, _) => Origin::Target,
+        };
+        (origin, path)
+    });
+    let files = files.collect();
+    apart(clone, (reviewed, now), history, files).await
+}
+
+/// The patches of `files` by whose they are, with the `pushes` and whether the history
+/// goes on.
+async fn apart(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+    (pushes, goes_on): (Vec<Push>, bool),
+    files: Vec<(Origin, String)>,
+) -> Result<PrChange, String> {
+    let (from, to) = (reviewed.head.as_str(), now.head.as_str());
     let own: Vec<&String> = (files.iter())
         .filter(|(origin, _)| *origin != Origin::Target)
         .map(|(_, path)| path)
@@ -247,19 +311,23 @@ async fn changed(
         .collect()
 }
 
+fn id(repository: &GixRepository, commit: &Commit) -> Result<ObjectId, String> {
+    repository
+        .resolve_revision(&GitRevision::new(commit.as_str()))
+        .map_err(|error| format!("cannot read {commit} in the clone: {error}"))
+}
+
 /// Each push with the commits it added, and whether the reviewed commit is
-/// still below the last.
+/// still below the last. `ours` gives the ranges of the change's own commits below a
+/// head.
 fn history(
     clone: &ReviewClone<'_>,
     (reviewed, now): (&Revision, &Revision),
     heads: &[Commit],
+    ours: impl Fn(&Commit) -> Vec<(Commit, Commit)>,
 ) -> Result<(Vec<Push>, bool), String> {
     let repository = clone.repository()?;
-    let id = |commit: &Commit| -> Result<ObjectId, String> {
-        repository
-            .resolve_revision(&GitRevision::new(commit.as_str()))
-            .map_err(|error| format!("cannot read {commit} in the clone: {error}"))
-    };
+    let id = |commit: &Commit| id(&repository, commit);
     let past = |from: &Commit, to: &Commit| {
         repository
             .walk_commits_range(&id(from)?, &id(to)?, usize::MAX)
@@ -268,9 +336,10 @@ fn history(
     let mut pushes = Vec::new();
     let mut from = &reviewed.head;
     for head in heads {
-        let own: BTreeSet<String> = (past(&now.base, head)?.iter())
-            .map(|commit| commit.id.to_hex())
-            .collect();
+        let mut own = BTreeSet::new();
+        for (from, to) in ours(head) {
+            own.extend(past(&from, &to)?.iter().map(|commit| commit.id.to_hex()));
+        }
         let commits = (past(from, head)?.iter().rev())
             .map(|commit| {
                 let name = commit.id.to_hex();

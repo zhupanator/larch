@@ -31,7 +31,7 @@ use crate::review_engine_commands::{
     keeping::REVIEWS,
     local_findings::{Past, past},
     records::{Read, Records},
-    repair_check::since,
+    repair_check::since_landed,
     sorting::{Begin, at_once},
     verifying::{Merged, SUBJECT},
 };
@@ -54,7 +54,7 @@ use larch_core::{
         phases::{Phase, Position},
         repair_children::{Searched, repaired_by, traced},
         settings::Settings,
-        table::{StateTable, project_of},
+        table::{StateTable, Step, project_of},
     },
     read_optional_text,
     review_engine::{
@@ -147,7 +147,7 @@ pub(super) async fn freeze(
         super::landed::name_again(forge, run).await?;
         let made = Kept {
             moves: moves.len(),
-            targets: targets(forge, run, before).await?,
+            targets: targets(forge, run, &trees(run, dir), before).await?,
         };
         let text = serde_json::to_string_pretty(&made).map_err(|error| error.to_string())?;
         write_atomic(&dir.join(PINNED), &(text + "\n"))?;
@@ -158,10 +158,13 @@ pub(super) async fn freeze(
     let projects = kept.targets.iter().map(|it| it.pinned.project.as_str());
     let clones = clones(forge, projects, since).await;
     let trees = trees(run, dir);
+    let landed = landings(run)?;
     let changes = in_git(|| {
         let all = kept.targets.iter().map(|it| {
-            tree(&trees, &it.pinned, &clones)?;
-            changed(&trees, it)
+            let bare = tree(&trees, &it.pinned, &clones)?;
+            let now = clones.get(&it.pinned.project);
+            let (_, project) = now.ok_or("a project's settings were not read")?.as_ref()?;
+            changed(&trees, it, landed_since(&landed, project, it, &bare)?)
         });
         all.collect::<Result<Vec<_>, _>>()
     })?;
@@ -227,6 +230,7 @@ pub(super) async fn had_landed(
 async fn targets(
     forge: &dyn RunForge,
     run: &Run,
+    trees: &Path,
     before: &[Revision],
 ) -> Result<Vec<Target>, String> {
     let mut all = Vec::new();
@@ -234,16 +238,18 @@ async fn targets(
         let (project, branch) = (&target.project, &target.branch);
         let found = forge.branch(project, branch).await;
         let found = found.map_err(|error| format!("{project} {branch}: {error}"))?;
-        let found = found.ok_or_else(|| format!("{project} {branch}: the branch is gone"))?;
         let mut pinned = Pinned {
             project: project.clone(),
             branch: branch.clone(),
             start: Commit::new(&target.start)?,
-            head: Commit::new(&found.head)?,
+            head: Commit::new(found.as_ref().map_or(&target.seen, |it| &it.head))?,
         };
         let known = before.iter().find(|it| it.of == pinned.tree());
         if let Some(known) = known {
             pinned.start = known.base.clone();
+            if found.is_none() && !is_later(forge, trees, &pinned, &known.head).await? {
+                pinned.head = known.head.clone();
+            }
         }
         let reviewed = known.map_or_else(|| pinned.start.clone(), |it| it.head.clone());
         all.push(Target { pinned, reviewed });
@@ -251,8 +257,51 @@ async fn targets(
     Ok(all)
 }
 
-/// What changed in the branch `of` since it was read before, by its tree in `trees`.
-fn changed(trees: &Path, of: &Target) -> Result<PrChange, String> {
+/// Whether the commit that is `pinned` of a branch that is gone came after `read`.
+async fn is_later(
+    forge: &dyn RunForge,
+    trees: &Path,
+    pinned: &Pinned,
+    read: &Commit,
+) -> Result<bool, String> {
+    let clones = clones(forge, std::iter::once(pinned.project.as_str()), &[]).await;
+    in_git(|| {
+        let bare = tree(trees, pinned, &clones)?;
+        let read = (bare.read(read.as_str()))
+            .ok_or_else(|| format!("the commit {read} of {} can't be read", pinned.tree()))?;
+        BareGit::open(&bare)?.is_ancestor(&read, pinned.head.as_str())
+    })
+}
+
+/// The commits of what the epic landed in the branch `of`, which its project calls
+/// `project` now, since it was read before.
+fn landed_since(
+    landed: &Landed,
+    project: &str,
+    of: &Target,
+    bare: &Bare,
+) -> Result<Vec<(Commit, Commit)>, String> {
+    let git = BareGit::open(bare)?;
+    let mut all = Vec::new();
+    for landing in landed.counted() {
+        if (landing.project(), &landing.branch) != (project, &of.pinned.branch) {
+            continue;
+        }
+        let Some((before, last)) = landing.range() else {
+            continue;
+        };
+        // A commit that is gone is in nothing.
+        let is_in = |head: &Commit| git.is_ancestor(last, head.as_str()).unwrap_or(false);
+        if is_in(&of.pinned.head) && !is_in(&of.reviewed) {
+            all.push((Commit::new(before)?, Commit::new(last)?));
+        }
+    }
+    Ok(all)
+}
+
+/// What changed in the branch `of` since it was read before, by its tree in `trees`:
+/// the epic's own is what it `landed`.
+fn changed(trees: &Path, of: &Target, landed: Vec<(Commit, Commit)>) -> Result<PrChange, String> {
     let now = of.pinned.revision();
     let reviewed = Revision {
         head: of.reviewed.clone(),
@@ -261,7 +310,7 @@ fn changed(trees: &Path, of: &Target) -> Result<PrChange, String> {
     let runner = programs();
     let clone = ReviewClone::new(&trees.join(&now.of), &runner);
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
-    runtime.block_on(since(&clone, (&reviewed, &now), &[]))
+    runtime.block_on(since_landed(&clone, (&reviewed, &now), landed))
 }
 
 fn landings(run: &Run) -> Result<Landed, String> {
@@ -658,8 +707,14 @@ impl Known {
             )?;
             return Ok(subject);
         };
-        for step in self.review().repairs(cycle) {
-            let prs: Vec<String> = merged_prs(step).cloned().collect();
+        let mut works: Vec<(&Step, &String)> = Vec::new();
+        let review = self.review();
+        for step in review.repairs(cycle) {
+            let parts = going_on::parts(&self.table, step);
+            let prs: BTreeSet<String> = (parts.iter())
+                .flat_map(|it| merged_prs(it).cloned())
+                .collect();
+            let prs: Vec<String> = prs.into_iter().collect();
             let changed = if prs.is_empty() {
                 Vec::new()
             } else {
@@ -682,9 +737,12 @@ impl Known {
                     step: step.name.clone(),
                 }
             }));
-            let private = with_forge(&run.epic(), async |forge, _| {
-                is_kept_private(forge, (&run.epic(), Some(run)), (&self.table, step)).await
-            })?;
+            let private = is_any_kept(run, parts.iter().map(|it| it.name.as_str()))?;
+            works.extend(
+                parts
+                    .into_iter()
+                    .flat_map(|it| merged_prs(it).map(move |pr| (it, pr))),
+            );
             subject.repairs.push(Repaired {
                 step: step.name.clone(),
                 prs,
@@ -692,8 +750,7 @@ impl Known {
                 private,
             });
         }
-        let works = subject.repairs.iter();
-        let works = works.flat_map(|it| it.prs.iter().map(|pr| (it.step.as_str(), pr.as_str())));
+        let works = works.iter().map(|(it, pr)| (it.name.as_str(), pr.as_str()));
         subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         // A repair can lie in what another PR says of itself.
         subject.described = described(run, landed.landings.iter().map(|it| &it.pr))?;

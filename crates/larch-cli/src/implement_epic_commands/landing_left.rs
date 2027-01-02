@@ -9,8 +9,9 @@ use super::{
     checkpoint::under_way,
     deciding_alone::tell_of,
     landing::{
-        HAD_MERGED, MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge,
-        merge_is_told, note_lifts, proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
+        HAD_MERGED, MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines,
+        may_be_queued_is_told, may_not_merge, merge_is_told, note_lifts, proven_landed,
+        reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -475,7 +476,8 @@ pub(super) enum Queued {
 }
 
 /// Take out of the merge queue what a landing that ended, or was cut off, left there of
-/// `step`, once something holds the step: no landing starts under a hold. What the forge
+/// `step`, once something holds the step: no landing starts under a hold. That is what it
+/// sent, and each PR that it couldn't take out, whoever put it there. What the forge
 /// doesn't do is told, and asked again at the next look.
 ///
 /// # Errors
@@ -485,15 +487,26 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     // One that didn't start has none, and gets none here.
     let dir = run.path("steps").join(&step.name);
     let file = dir.join(MERGE_SENT);
-    let Some(text) = read_optional(&file)? else {
+    let text = read_optional(&file)?;
+    let told = step.mr.iter().filter(|pr| may_be_queued_is_told(run, pr));
+    let mut prs: Vec<&String> = told.collect();
+    if text.is_none() && prs.is_empty() {
         return Ok(());
-    };
+    }
     let (Ok(Some(why)) | Err(why)) = may_not_merge(run, table, step) else {
         return Ok(());
     };
-    let sent = SentMerge::parse(&text)
-        .ok_or_else(|| format!("{}: not a sent merge, and {why}", file.display()))?;
-    if !sent.how.is_to_queue() {
+    let sent = text.map(|text| {
+        SentMerge::parse(&text)
+            .ok_or_else(|| format!("{}: not a sent merge, and {why}", file.display()))
+    });
+    let sent = sent.transpose()?;
+    if let Some(sent) = sent.as_ref().filter(|sent| sent.how.is_to_queue())
+        && !prs.contains(&&sent.pr)
+    {
+        prs.push(&sent.pr);
+    }
+    if prs.is_empty() {
         return Ok(());
     }
     let (jobs, unread) = live_jobs(&dir);
@@ -505,16 +518,30 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     if jobs.iter().any(lands) {
         return Ok(());
     }
-    let pr = &sent.pr;
+    for pr in prs {
+        let how = sent.as_ref().filter(|it| it.pr == *pr).map(|it| it.how);
+        leave_one(run, step, (pr, how), &why)?;
+    }
+    Ok(())
+}
+
+/// [`leave_held`] for one `pr`, whose merge was sent as `how` says, if one was.
+fn leave_one(
+    run: &Run,
+    step: &Step,
+    (pr, how): (&str, Option<SentAs>),
+    why: &str,
+) -> Result<(), String> {
     let about = format!("{TOO_LATE}{pr}: ");
     if merge_is_told(run, &about) {
         // That is final.
         return Ok(());
     }
+    // It may have merged by now, also where no merge of it was sent.
     let left = with_forge(&run.epic(), async |forge, _| {
         Ok(taken_out(forge, pr, true).await)
     })?;
-    if matches!(left, Ok(Queued::Out)) && sent.how == SentAs::Queue {
+    if matches!(left, Ok(Queued::Out)) && how.is_some_and(|how| how != SentAs::Queued) {
         // Nobody knows whether the forge took the request, or still does: what was told of
         // it stays.
         return Ok(());

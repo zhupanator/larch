@@ -17,7 +17,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence, EvidenceError, granted_holds},
-    forge::{Authorization, LiftKind, RunForge},
+    forge::{Authorization, FailureKind, LiftKind, RunForge},
     identity::same_change,
     operator_answers::Lift,
     protocol,
@@ -73,8 +73,22 @@ async fn operator(
     let no = Refused::No;
     let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| Refused::Unread(why.into()))?;
     let lift = lifts.of(pr).map_err(no)?;
-    // A comparison that could not be made shows nothing: `lift-carry` decides.
-    if !matches!(same_change(forge, pr, &lift.head, head).await, Ok(true)) {
+    // A comparison that could not be made shows nothing, and `lift-carry` refuses a rebase
+    // that makes the same change: it is made once more, then left open. Of a head that is
+    // gone `lift-carry` decides.
+    let mut is_again = false;
+    let same = loop {
+        match same_change(forge, pr, &lift.head, head).await {
+            Ok(same) => break same,
+            Err(why) if why.kind == FailureKind::RelatedNotFound => break false,
+            Err(_) if !is_again => is_again = true,
+            Err(why) => {
+                let why = format!("the heads can't be compared: {why}");
+                return Err(Refused::Unread(why));
+            }
+        }
+    };
+    if !same {
         carried(forge, run, step, pr, &lift.head, head).await?;
     }
     let dir = loop_dir(run).ok_or_else(|| Refused::No("the run has no loop".to_owned()))?;

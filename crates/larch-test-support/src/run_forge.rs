@@ -622,6 +622,7 @@ impl FakeRunForge {
                 squash: SquashPolicy::DefaultOff,
                 public_files: true,
                 public_items: true,
+                open_issues: true,
             },
         );
     }

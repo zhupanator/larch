@@ -467,7 +467,9 @@ pub(super) mod epic_snapshot_tests {
         review.issue(&epic, |it| it.body = it.body.replace(&record, &cut));
         let lines = review.freeze(1, "");
         assert!(
-            lines.iter().any(|it| it.starts_with("missing gone/app#70")),
+            lines
+                .iter()
+                .any(|it| it.starts_with("left-out gone/app#70")),
             "{lines:?}"
         );
         let whole = review.snapshot(1).gathered.sources;
@@ -678,6 +680,83 @@ pub(super) mod epic_snapshot_tests {
         );
     }
 
+    /// An issue of another project is read only where everyone can read it, and the
+    /// snapshot names what not everyone in each project can read.
+    #[test]
+    fn a_snapshot_tells_what_not_everyone_can_read() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let review = Review::landed(kind);
+            let (app, lib) = review.projects();
+            let forge = &review.epic.looped.world.forge;
+            let group = app.split_once('/').expect("a group").0;
+            let (open, closed) = (format!("{group}/open"), format!("{group}/closed"));
+            // Nobody has its text, and its project's name is a special one.
+            let gone = if kind == ForgeKind::GitHub {
+                format!("{group}/.github")
+            } else {
+                format!("{group}/gone")
+            };
+            forge.add_project(&gone);
+            for project in [&open, &closed] {
+                forge.add_project(project);
+                forge.add_issue(&format!("{project}#9"), "Limits", "Its limits.\n");
+            }
+            let mut state = forge.state();
+            for project in [&closed, &gone, &lib.to_owned()] {
+                let settings = state.settings.get_mut(project).expect("project");
+                (settings.public_files, settings.public_items) = (false, false);
+            }
+            drop(state);
+            review.issue(&format!("{app}#3"), |it| {
+                it.body = format!("After {open}#9, {closed}#9 and {gone}#9.\n");
+            });
+            let lines = review.freeze(1, "");
+            for name in [&closed, &gone] {
+                let left = format!("left-out {name}#9: ");
+                assert!(lines.iter().any(|it| it.starts_with(&left)), "{lines:?}");
+            }
+            let snapshot = review.snapshot(1);
+            let sources = &snapshot.gathered.sources;
+            let is_read = |name: &str| sources.iter().any(|it| it.reference == name);
+            assert!(is_read(&format!("{open}#9")) && !is_read(&format!("{closed}#9")));
+            assert!(
+                snapshot.closed.contains(&format!("{lib}#4")),
+                "{:?}",
+                snapshot.closed
+            );
+            assert!(!snapshot.closed.contains(&format!("{app}#3")));
+            // Nobody knows who can read a group's epic.
+            let epic = review.epic.run.epic();
+            assert_eq!(snapshot.closed.contains(&epic), epic.contains('&'));
+        }
+    }
+
+    /// A project where the epic has a PR is one of its own, though no step's issue is there.
+    #[test]
+    fn a_project_with_a_pr_alone_is_of_the_epic() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let mut review = Review::landed(kind);
+            let (app, lib) = review.projects();
+            let source = format!("{lib}#4");
+            review.issue(&source, |it| it.parent = None);
+            for step in &mut review.steps {
+                step.issue = Some(format!("{app}#3"));
+            }
+            review.epic.save(review.steps.clone());
+            review.issue(&format!("{app}#3"), |it| {
+                it.body = format!("After {source}.\n");
+            });
+            let mut state = review.epic.looped.world.forge.state();
+            let settings = state.settings.get_mut(lib).expect("project");
+            (settings.public_files, settings.public_items) = (false, false);
+            drop(state);
+            let lines = review.freeze(1, "");
+            let snapshot = review.snapshot(1);
+            let mut sources = snapshot.gathered.sources.iter();
+            assert!(sources.any(|it| it.reference == source), "{lines:?}");
+        }
+    }
+
     /// What somebody else did to a line of the epic is there as context, with its patch.
     #[test]
     fn a_later_edit_of_others_is_frozen_with_its_patch() {
@@ -803,11 +882,14 @@ pub(super) mod epic_snapshot_tests {
             revisions: vec![main],
             repairs: Vec::new(),
             disagreements: Vec::new(),
-            open: vec![Open {
-                item: ItemId::new("1a-1").expect("an item"),
-                severity: Severity::Blocking,
-                why: "nobody repaired it".to_owned(),
-            }],
+            // The second is what the check below left: a cycle hands on all its harms.
+            open: ["1a-1", "s3-15.no-remainder"]
+                .map(|item| Open {
+                    item: ItemId::new(item).expect("an item"),
+                    severity: Severity::Blocking,
+                    why: "nobody repaired it".to_owned(),
+                })
+                .to_vec(),
             gaps: Vec::new(),
         };
         let file = review.dir(1).join("left.json");

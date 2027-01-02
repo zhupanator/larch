@@ -397,6 +397,7 @@ pub mod review_engine_grand_tests {
             later: Vec::new(),
             told: Vec::new(),
             touches: Vec::new(),
+            closed: Vec::new(),
             missing: Vec::new(),
         }
     }

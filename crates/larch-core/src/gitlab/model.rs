@@ -354,6 +354,14 @@ pub struct GitLabIssue {
     pub confidential: Option<bool>,
 }
 
+impl GitLabIssue {
+    /// Whether not everyone who reads its project can see it, as far as GitLab says.
+    #[must_use]
+    pub fn members_only(&self) -> bool {
+        self.confidential != Some(false)
+    }
+}
+
 /// An issue or merge request note (comment).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct GitLabNote {

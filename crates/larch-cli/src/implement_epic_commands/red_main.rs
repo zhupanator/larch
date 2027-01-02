@@ -6,22 +6,26 @@ use super::{
     binding::is_gitlab,
     read_optional_file,
     recovering::{loop_of, run_name},
+    session_requests::{RED_MAIN, red_project, requests_of},
     steps::log_anomaly,
     waitlist::add_row,
     write_atomic,
 };
-use crate::red_main_commands::issues;
+use crate::red_main_commands::{issues, withdraw_for_epic};
 use larch_core::{
     implement_epic::{
         deciding, protocol,
         table::{WaitingKind, one_line, project_of},
     },
     private_atomic_write,
-    red_main::enter::{Entered, Entry},
+    red_main::{
+        claim::{Claim, Repair},
+        enter::{Entered, Entry},
+    },
     sanitize_diagnostic_line,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -49,6 +53,10 @@ const ISSUES_UNREAD: &str = "red-main-issues-unread";
 /// The repairs that their agents gave up, one a line: `<request> <why>`, in the loop's
 /// directory as [`TRIES`]. Private: a reason may name what a security scan found.
 const GAVE_UP: &str = "red-main-gave-up";
+
+/// The answer of a `red-main` line for a repair that nobody has until this loop's pause
+/// is over.
+pub(super) const PAUSED: &str = "paused";
 
 /// Whether an emergency issue of a project is open.
 pub(super) type IsOpen<'a> = &'a dyn Fn(&str, u64) -> Result<bool, String>;
@@ -167,7 +175,7 @@ pub fn before_steps(
                         end(&name, project, &|| Ok(is_sure))?;
                     }
                     // The owner of a claim is asked to go on also on a green branch.
-                    Entry::Mine => end(&name, project, &|| is_green(project))?,
+                    _ if awaits_end(&own) => end(&name, project, &|| is_green(project))?,
                     _ => {}
                 }
                 lines.extend(line(project, &own));
@@ -316,6 +324,51 @@ fn save_tries(run: &Run, before: &[Try], all: &[Try]) -> Result<(), String> {
         return Ok(());
     }
     write_atomic(&tries_file(run), &next)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The time of a test's session, for the commands that it runs.
+    pub static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the next repair of `project` with the emergency issues `issues` begins later,
+/// as [`next_waits`] says.
+///
+/// # Errors
+/// As [`next_waits`].
+pub(super) fn pauses(run: &Run, project: &str, issues: &[String]) -> Result<bool, String> {
+    let now = jiff::Timestamp::now().as_second();
+    #[cfg(test)]
+    let now = TEST_NOW.get().unwrap_or(now);
+    let waits = next_waits(run, &project.to_ascii_lowercase(), &listed(issues), now)?;
+    Ok(waits.is_some())
+}
+
+/// Take out of the merge queue what an agent of a run in `runs` submitted to repair a red
+/// default branch. What may be there still, each with why.
+pub(super) fn withdraw(epic: &str, runs: &[PathBuf]) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut tell = |whose: &str, why: &str| {
+        left.push(format!(
+            "the merge queue, which may merge the repair of {whose}: {why}"
+        ));
+    };
+    for run in runs {
+        let projects = match requests_of(&run.join(RED_MAIN)) {
+            Ok(requests) => requests.iter().map(red_project).collect::<BTreeSet<_>>(),
+            Err(why) => {
+                tell("a red default branch", &why);
+                continue;
+            }
+        };
+        for project in projects {
+            if let Err(why) = withdraw_for_epic(&project, is_gitlab(epic), run) {
+                tell(&format!("the red default branch of {project}"), &why);
+            }
+        }
+    }
+    left
 }
 
 /// How many repairs of `project`, named in small letters, failed or still work.
@@ -637,9 +690,34 @@ fn line(project: &str, own: &Entered) -> Option<String> {
         own.entry,
         Entry::Mine | Entry::Waiting | Entry::Claimed | Entry::Retrying | Entry::Refused
     );
-    let mut issues = issues(own).join(",");
+    let issues = listed(&issues(own));
+    let answer = if is_paused(own) {
+        PAUSED
+    } else {
+        own.entry.as_str()
+    };
+    is_red.then(|| format!("red-main {project} {answer} {issues}"))
+}
+
+/// `issues` as a line has them.
+fn listed(issues: &[String]) -> String {
     if issues.is_empty() {
-        NO_ISSUE.clone_into(&mut issues);
+        NO_ISSUE.to_owned()
+    } else {
+        issues.join(",")
     }
-    is_red.then(|| format!("red-main {project} {} {issues}", own.entry.as_str()))
+}
+
+/// Whether the tries of the project can have ended although its branch isn't green yet.
+fn awaits_end(own: &Entered) -> bool {
+    own.entry == Entry::Mine || is_paused(own)
+}
+
+/// Whether the branch is red and no session has the repair: this one begins the next
+/// later.
+fn is_paused(own: &Entered) -> bool {
+    let is_free = |claim: &Claim| {
+        claim.owner.is_none() && matches!(claim.repair, Repair::Working | Repair::Waiting { .. })
+    };
+    own.entry == Entry::Claimed && own.claim.as_ref().is_some_and(is_free)
 }

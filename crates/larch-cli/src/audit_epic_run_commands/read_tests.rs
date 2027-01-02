@@ -29,6 +29,10 @@ pub(super) mod audit_epic_run_read_tests {
             },
             parse_utc,
         },
+        review_engine::{
+            posted::{Posted, bundle_comments},
+            subject::Unit,
+        },
     };
     use larch_test_support::{FakeRunForge, RunFolder};
     use std::{
@@ -1605,6 +1609,40 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     "{part}"
                 );
             }
+        });
+    }
+
+    /// Under protocol 3 a comment holds several records of a child's review (#10465).
+    #[test]
+    fn rounds_copies_the_records_of_a_protocol_three_review() {
+        on_each_forge(&body(&state_text()), |world| {
+            post_protocol_two(world);
+            world.lay_out();
+            let pr = world.own("acme/app<pr>4");
+            world.forge.add_change(&pr, "one", "aa");
+            let other = world.own("acme/app<pr>5");
+            world.forge.add_change(&other, "two", "bb");
+            let unit = Unit::Child {
+                step: "s1".to_owned(),
+            };
+            let sorted = Posted::at("review-1/sorted.json", "{\"claims\": []}\n".to_owned());
+            let named = Posted {
+                name: "search-1-child-generic.md".to_owned(),
+                text: "{}\n".to_owned(),
+            };
+            let bodies = bundle_comments(&unit, &[sorted, named]).expect("one");
+            world.comment_on(&pr, "101", "runner", true, &bodies[0]);
+            world.comment_on(&other, "102", "writer", true, &bodies[0]);
+            let lines = world.rounds("s1").expect("rounds");
+            assert_eq!(
+                lines[..2],
+                [
+                    "round round:s1:review-1-sorted.md rounds/s1/review-1-sorted.md",
+                    "round round:s1:search-1-child-generic.md rounds/s1/search-1-child-generic.md",
+                ]
+            );
+            assert!(lines[2].contains("by writer, not"), "{lines:?}");
+            assert_eq!(lines.len(), 3, "{lines:?}");
         });
     }
 

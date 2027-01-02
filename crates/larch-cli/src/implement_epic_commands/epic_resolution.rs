@@ -163,6 +163,16 @@ pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
+/// Whether `writes` came as far as those `before`. The words of a failure count for
+/// nothing: they may name the time, or the request.
+fn same_writes(writes: &[Write], before: &[Write]) -> bool {
+    let alike = |(one, other): (&Write, &Write)| {
+        (&one.project, one.means, one.there.as_ref().ok())
+            == (&other.project, other.means, other.there.as_ref().ok())
+    };
+    writes.len() == before.len() && writes.iter().zip(before).all(alike)
+}
+
 /// The steps that make operation `number`, with those that hold what one of them left of
 /// its issue.
 fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
@@ -1498,7 +1508,7 @@ impl Job<'_> {
                 None => write(Means::Docs, self.docs(&steps, operation, &project)?),
             });
         }
-        if writes != before {
+        if !same_writes(&writes, before) {
             carried.events.push(Event::Documented {
                 number: operation.number,
                 writes: writes.clone(),

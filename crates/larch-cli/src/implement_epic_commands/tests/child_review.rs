@@ -16,6 +16,7 @@ pub mod child_review_tests {
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
+        finding::judged::of_epic,
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
@@ -37,12 +38,12 @@ pub mod child_review_tests {
             blocks::DurableState,
             ci::{Check, CheckState, Conclusion},
             epic_snapshot::is_kept_private,
-            forge::{ChangeState, ForgeKind, RunForge},
+            forge::{ChangeState, FailureKind, ForgeKind, RunForge},
             grand_review::Reference,
             landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
             repair_children::{marker, noted},
-            table::StateTable,
+            table::{StateTable, StepState},
             withheld_words::{Marks, published},
         },
         review_engine::{
@@ -2650,6 +2651,162 @@ pub mod child_review_tests {
                 after.lines
             );
         }
+    }
+
+    /// A step whose review ended with an older defect that isn't filed, and which is done.
+    fn done_and_unfiled(kind: ForgeKind) -> (Child, String) {
+        let (child, pr) = Child::on(kind).opened(TEXT);
+        fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
+        let root = child.looped.root().display().to_string();
+        set_test_var("CLAUDE_PLUGIN_ROOT", &root);
+        let forge = &child.looped.world.forge;
+        child.finds();
+        child.both_say(OLDER);
+        let refused = "create_issue".to_owned();
+        forge.state().fail_times.insert(refused.clone(), 9);
+        child.job();
+        agreed(&child.first(), 1);
+        forge.state().fail_times.remove(&refused);
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("s1").state = StepState::Done;
+        child.run.save_table(&table).expect("table");
+        assert_eq!(unfiled(&child), ["s1 1 B001"]);
+        (child, pr)
+    }
+
+    fn unfiled(child: &Child) -> Vec<String> {
+        of_epic::open(&child.run).expect("read")
+    }
+
+    fn file_older(child: &Child, more: &[&str]) -> Vec<String> {
+        let run = child.run.dir.display().to_string();
+        let words = [&["file-older", "--run", &run], more].concat();
+        verb(&words).expect("file-older").lines
+    }
+
+    const LOST_REVIEW: [&str; 1] = ["s1, whose review isn't here"];
+
+    /// An older defect that wasn't filed when the loop's folder was lost is found on the
+    /// step's PR, before the epic can be closed. What a stop left of an earlier look there
+    /// is no review.
+    #[test]
+    fn an_older_defect_outlasts_the_folder() {
+        for kind in KINDS {
+            let (child, pr) = done_and_unfiled(kind);
+            let inputs = child.step_dir().join("review-1/inputs.json");
+            let text = fs::read(&inputs).expect("inputs");
+            fs::remove_dir_all(child.step_dir()).expect("the folder");
+            assert_eq!(unfiled(&child), LOST_REVIEW);
+            if kind == ForgeKind::GitHub {
+                // Only a part of the review was here.
+                fs::create_dir_all(child.step_dir().join("review-1")).expect("a round");
+                fs::write(&inputs, text).expect("inputs");
+            } else {
+                fs::create_dir_all(child.step_dir().join("review-2")).expect("a round");
+            }
+            // One of its PRs is there no more.
+            let mut table = child.run.table().expect("table");
+            let gone = format!("{pr}999");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr.insert(0, gone);
+            step.head.insert(0, step.head[0].clone());
+            child.run.save_table(&table).expect("table");
+            assert_eq!(unfiled(&child), LOST_REVIEW);
+            let told = file_older(&child, &[]);
+            // Nobody here knows what its reviewers read.
+            assert!(told[0].starts_with("s1 word 1 B001: "), "{told:?}");
+            assert_eq!(unfiled(&child), ["s1 1 B001"]);
+        }
+    }
+
+    /// A PR that can't be read now is asked again, and fails no other step's filings.
+    #[test]
+    fn a_review_that_cannot_be_read_now_is_asked_for_again() {
+        let (child, _) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let forge = &child.looped.world.forge;
+        // Whether its PR was deleted, or can't be read now, the forge doesn't say.
+        forge.script_refusal("comments", FailureKind::NotFound, "404 Not Found");
+        let told = file_older(&child, &[]);
+        assert!(told[0].starts_with("s1 failed "), "{told:?}");
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        forge.state().failing.insert("comments".to_owned());
+        let told = file_older(&child, &[]);
+        assert!(told[0].starts_with("s1 failed "), "{told:?}");
+        let waits = older_waiting(&child.step_dir()).expect("waits");
+        assert!(waits[0].starts_with("failed "), "{waits:?}");
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        forge.state().failing.clear();
+        file_older(&child, &["--step", "s1"]);
+        assert_eq!(unfiled(&child), ["s1 1 B001"]);
+    }
+
+    /// A review that ended and is whole nowhere holds nothing up, and the end says so.
+    #[test]
+    fn a_review_that_is_lost_is_told() {
+        let (child, pr) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let forge = &child.looped.world.forge;
+        if let Some(there) = forge.state().changes.get_mut(&pr) {
+            there.comments.clear();
+        }
+        assert_eq!(file_older(&child, &[]), [""; 0]);
+        assert_eq!(unfiled(&child), [""; 0]);
+        let told = "what the review of step s1 sent (it is whole neither here nor on its PR)";
+        assert_eq!(of_epic::withheld(&child.run), Ok(vec![told.to_owned()]));
+    }
+
+    /// A step that was dropped before its review ended: neither a PR that is gone nor what
+    /// a stop left of the review holds the end.
+    #[test]
+    fn a_dropped_review_holds_nothing() {
+        let (child, pr) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        fs::create_dir_all(child.step_dir().join("review-2")).expect("a round");
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("s1").note = "-".to_owned();
+        child.run.save_table(&table).expect("table");
+        child.looped.world.forge.state().changes.remove(&pr);
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        assert_eq!(file_older(&child, &[]), [""; 0]);
+        assert_eq!(unfiled(&child), [""; 0]);
+    }
+
+    /// An issue that somebody deleted isn't counted as filed: the end names it.
+    #[test]
+    fn a_filed_issue_that_is_gone_is_told_at_the_end() {
+        let (child, _) = done_and_unfiled(ForgeKind::GitHub);
+        let filed = file_older(&child, &[]);
+        let issue = filed[0].split('\t').nth(1).expect("an issue");
+        assert_eq!(of_epic::withheld(&child.run), Ok(Vec::new()));
+        child.looped.world.forge.state().issues.remove(issue);
+        for _ in 0..2 {
+            let told = file_older(&child, &["--step", "s1"]);
+            assert_eq!(told, [format!("gone 1 B001 {issue}")]);
+        }
+        let all = of_epic::withheld(&child.run).expect("read");
+        assert!(
+            all.len() == 1 && all[0].ends_with("(its issue was deleted or moved)"),
+            "{all:?}"
+        );
+        assert_eq!(unfiled(&child), [""; 0]);
+    }
+
+    /// A PR without a review is asked once.
+    #[test]
+    fn a_step_without_a_review_is_looked_for_once() {
+        let (child, _) = Child::begun();
+        fs::write(child.looped.dir().join("protocol"), "3\n").expect("protocol");
+        let root = child.looped.root().display().to_string();
+        set_test_var("CLAUDE_PLUGIN_ROOT", &root);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let mut table = child.run.table().expect("table");
+        table.get_mut("s1").expect("s1").state = StepState::Done;
+        child.run.save_table(&table).expect("table");
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        assert_eq!(file_older(&child, &[]), [""; 0]);
+        assert_eq!(unfiled(&child), [""; 0]);
+        assert_eq!(of_epic::withheld(&child.run), Ok(Vec::new()));
     }
 
     /// The session's answer to a step's filing that waits goes by the command that the

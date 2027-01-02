@@ -500,6 +500,28 @@ pub mod filing_tests {
         }
     }
 
+    /// An issue that somebody took away is told, and made no second time. The other older
+    /// defects of its project are filed all the same.
+    #[test]
+    fn an_issue_that_is_gone_stops_no_other() {
+        for kind in KINDS {
+            let epic = in_one_project(kind);
+            let claims = [("src/a.rs:2", "an old stop", FILE)];
+            let first = child(&epic, "s1", &claims);
+            let gone = filed(&send(&epic, &first, None, &[]).expect("filed")[0]);
+            epic.world.forge.state().issues.remove(&gone);
+            let step = Unit::Child {
+                step: "s2".to_owned(),
+            };
+            let app = [format!("{}#9", epic.names().app)];
+            let claims = [("src/b.rs:4", "an old wait", FILE)];
+            let second = round(&epic.world.run.epic(), step, &app, &claims);
+            filed(&send(&epic, &second, None, &[]).expect("filed")[0]);
+            let told = send(&epic, &first, None, &[]);
+            assert_eq!(told, Ok(vec![format!("gone 1 B001 {gone}")]));
+        }
+    }
+
     /// Contract 26 of #10465: in an epic over several projects an issue has the
     /// session agent's words alone, and these stay in its project.
     #[test]

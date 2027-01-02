@@ -1,9 +1,12 @@
 //! Which of a step's round files `rounds` copies.
 
-use crate::implement_epic::{
-    forge::Comment,
-    protocol::has_named_records,
-    rounds::{IdComment, MarkedComment, parse_comment, restore, select_by},
+use crate::{
+    implement_epic::{
+        forge::Comment,
+        protocol::has_named_records,
+        rounds::{IdComment, MarkedComment, parse_comment, restore, select_by},
+    },
+    review_engine::posted::{self, is_bundle},
 };
 use std::collections::BTreeMap;
 
@@ -58,7 +61,11 @@ pub fn choose(step: &str, protocol: u8, comments: Vec<Comment>, accounts: &[&str
     if !has_named_records(protocol) {
         return choose_latest(step, comments);
     }
-    let comments: Vec<IdComment> = comments.into_iter().map(IdComment::from).collect();
+    let comments = comments.into_iter().map(IdComment::from);
+    // Protocol 3 posts several records of a review in one comment.
+    let (bundles, comments): (Vec<IdComment>, Vec<IdComment>) =
+        comments.partition(|comment| is_bundle(&comment.body));
+    let (records, unread) = posted::round_files(step, &bundles, accounts);
     let selection = select_by(step, &comments, accounts);
     let prefix = format!("<!-- implement-epic:{step}:");
     let malformed = comments
@@ -67,14 +74,24 @@ pub fn choose(step: &str, protocol: u8, comments: Vec<Comment>, accounts: &[&str
             comment.body.starts_with(&prefix) && parse_comment(step, &comment.body).is_none()
         })
         .map(|comment| format!("malformed round-file comment by {}", comment.author));
+    let records = records.into_iter();
+    let records = records.map(|(name, (comment, content))| RoundFile {
+        name,
+        comment,
+        content,
+    });
     Chosen {
         ignored: selection
             .skipped
             .iter()
             .map(|why| why.strip_prefix("skipped ").unwrap_or(why).to_owned())
             .chain(malformed)
+            .chain(unread)
             .collect(),
-        files: round_files(selection.files, &selection.chosen),
+        files: round_files(selection.files, &selection.chosen)
+            .into_iter()
+            .chain(records)
+            .collect(),
     }
 }
 

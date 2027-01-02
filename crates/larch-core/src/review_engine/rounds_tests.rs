@@ -1027,6 +1027,42 @@ pub mod review_engine_rounds_tests {
         assert!(faults.expect_err("a key").concat().contains("line 1"));
     }
 
+    /// A name that looks like a key stays in the record, which is the review's own only
+    /// with it. The comment shows it in no text that the forge's adapter would change.
+    #[test]
+    fn a_remainder_keeps_the_names_of_its_review() {
+        let mut left = Child::searched('a', 0).left().expect("left");
+        let pr = "acme/flask-admin-dashboard-service#3";
+        left.place = Place {
+            subject: "acme/flask-admin-dashboard-service#1".to_owned(),
+            unit: Unit::Child {
+                step: "risk-assessment-platform-api".to_owned(),
+            },
+            round: 1,
+        };
+        pr.clone_into(&mut left.revisions[0].of);
+        left.gaps = vec![gap("flask-admin-dashboard-service", "it ended")];
+        let text = whole(&left);
+        let shown = crate::redact_issue_text_outbound(&text).expect("redacted");
+        assert_eq!(shown, text);
+        let name = file_name(1, 1);
+        assert_eq!(
+            read_parts(&[(name.clone(), Some(text.clone()))], &left.place),
+            Ok(left)
+        );
+        let step = ("risk-assessment-platform-api", &[pr.to_owned()][..]);
+        assert!(is_of(step, (&name, 1), &text, &|_| None));
+
+        // In parts too.
+        let mut left = Child::searched('a', 0).left().expect("left");
+        left.place.subject = "acme/flask-admin-dashboard-service#1".to_owned();
+        left.gaps = vec![gap("long", &"l\u{f6}ng ".repeat(20_000))];
+        let texts = remainder(&left).expect("a file").into_iter().map(Some);
+        let parts: Vec<_> = (1..).map(|part| file_name(1, part)).zip(texts).collect();
+        assert!(parts.len() > 1);
+        assert_eq!(read_parts(&parts, &left.place), Ok(left));
+    }
+
     /// A secret is in neither the text nor the record of the file.
     #[test]
     fn a_remainder_holds_no_secret() {

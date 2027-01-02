@@ -659,6 +659,16 @@
         "diff",
         "--no-ext-diff",
         "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "40830388a7090e084797ac833e8069960eb7535e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/s1.ex b/lib/s1.ex\nnew file mode 100644\nindex 0000000..8757d5e\n--- /dev/null\n+++ b/lib/s1.ex\n@@ -0,0 +1,5 @@\n+defmodule s1 do\n+  def run, do: :ok\n+end\n+# It keeps both.\n+# It keeps both.\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
         "8e64cc4e0d139853b5a533f3ccc52163263c0826"
       ],
       "code": 0,
@@ -1040,6 +1050,20 @@
         "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
         "lib/b110.ex": "100644 4a975c951f206868a0c5c6a4bbcb3042277d02e4",
         "lib/s1.ex": "100644 048a613f936b4e860c36fe2dc6d5fcff4bcdf4c7",
+        "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
+      }
+    },
+    "40830388a7090e084797ac833e8069960eb7535e": {
+      "parents": [
+        "6ccfc5b4e81cccba9f1025bf1f2464eeaff6b4d0",
+        "560d046e758e1f6a600d06e68b0d041733039bb0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge it\n",
+      "files": {
+        "CONTRIBUTING.md": "100644 f7c9fe6266d0b4bfaf80357d040849b25baca501",
+        "lib/s1.ex": "100644 8757d5e288f704786d5b7578755ae4d2e6b7949b",
         "lib/shop.ex": "100644 31d183f72ec485fb94233b81782007efc9ad27bb"
       }
     },

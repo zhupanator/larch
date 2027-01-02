@@ -2846,8 +2846,8 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     )
 }
 
-/// Hold the question `row` to what `settle-merged` does with it (#10275), or `step
-/// done` (#10700). Whether its recorded `answer` accepts the merge, or ends the step.
+/// Hold the question `row` to what `settle-merged` does with it (#10275), `step
+/// done` (#10700), or `file-older`. Whether its recorded `answer` accepts the merge, or ends the step.
 ///
 /// # Errors
 /// Refuses it once its answer ended the step, whether or not this loop has the
@@ -2860,6 +2860,13 @@ fn keep_acceptance(
     withdrawn: Option<&str>,
 ) -> Result<bool, String> {
     let reference = &row.reference;
+    if withdrawn.is_none_or(|why| why.trim().is_empty())
+        && let Some(step) = super::review_first::gives_up(run, &row.why, answer)?
+    {
+        return Err(format!(
+            "waiting-settle: {reference} gives up what the review of {step} sent to be filed: run `file-older --step {step}` first, or --withdrawn <why> takes the question back"
+        ));
+    }
     let table = run.table()?;
     let Some(step) = unreviewed::asked(row) else {
         let Some(step) = ended_by_word::asked(row) else {
@@ -2983,13 +2990,6 @@ fn settle_after(
         if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(
                 "waiting-settle: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
-            ));
-        }
-        if withdrawn.is_none_or(|why| why.trim().is_empty())
-            && let Some(step) = super::review_first::gives_up(run, &row.why, answer)?
-        {
-            return Err(format!(
-                "waiting-settle: {reference} gives up what the review of {step} sent to be filed: run `file-older --step {step}` first, or --withdrawn <why> takes the question back"
             ));
         }
         let accepted = keep_acceptance(run, &row, answer, withdrawn)?;

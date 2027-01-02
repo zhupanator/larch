@@ -169,8 +169,8 @@ pub(super) fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>,
     Ok(row.mr.iter().cloned().chain(recorded).collect())
 }
 
-/// The PRs of the newest round record of `step` in its directory, none with no
-/// record. One carried from an earlier session counts before it is verified:
+/// The PRs of the newest round record of `step` in its directory, and those that its
+/// review was given (#9552), none with no record. One carried from an earlier session counts before it is verified:
 /// this tells an owner where to look, and shows no PR to be the step's.
 ///
 /// # Errors
@@ -188,9 +188,60 @@ pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
             files.insert(name, text);
         }
     }
-    Ok(inputs::records(step, &files)
+    let mut prs = inputs::records(step, &files)
         .max_by_key(|record| record.round)
-        .map_or_default(|record| record.references()))
+        .map_or_default(|record| record.references());
+    for pr in reviewed(dir)? {
+        if !prs.contains(&pr) {
+            prs.push(pr);
+        }
+    }
+    Ok(prs)
+}
+
+/// The PRs that the rounds of the review in `dir` were given.
+///
+/// # Errors
+/// Inputs that can't be read.
+pub(super) fn reviewed(dir: &Path) -> Result<Vec<String>, String> {
+    let rounds = child_inputs::rounds(dir)?;
+    Ok(rounds.iter().flat_map(|(_, fixed)| fixed.prs()).collect())
+}
+
+/// Those of `prs`, which a record names beside the [`complete`] set, that are `step`'s: none
+/// that another step's row has, and, where `must_show`, none that nothing shows to be its own.
+///
+/// # Errors
+/// A PR two steps claim, and a file or a forge read that fails.
+pub(super) async fn beside(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, dir, files): (&str, &Path, &Files),
+    (prs, must_show): (Vec<String>, bool),
+) -> Result<Vec<String>, String> {
+    let has_in_row = |step: &str, pr: &String| -> Result<bool, String> {
+        Ok((run.table()?.get(step)).is_some_and(|row| row.mr.contains(pr)))
+    };
+    let mut own = Vec::new();
+    for pr in prs {
+        match owner(run, step, &pr)? {
+            Owner::Own => {}
+            Owner::Other(other) if has_in_row(&other, &pr)? => continue,
+            // What names `pr` here is a claim of `step`'s against that of a record.
+            Owner::Other(other) | Owner::Both(other) => {
+                return Err(claimed_by_both(step, &pr, &other));
+            }
+        }
+        if must_show {
+            let change = forge.read_change(&pr).await;
+            let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+            if !shown(forge, run, step, dir, files, &change).await? {
+                continue;
+            }
+        }
+        own.push(pr);
+    }
+    Ok(own)
 }
 
 /// Refuse a PR nothing but the call says is the step's: neither the table, an
@@ -306,7 +357,7 @@ fn owned_by(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s: it is step {other}'s")
 }
 
-fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
+pub(super) fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
 }
 

@@ -26,7 +26,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 - **End your turn when nothing is left to judge or write.** Write the hand-back to the file in `expects`, then your account, and run the second command. Unless a repair below is held back, wait for no CI, landing or reviewer, absent or not.
 - **`end:`** says that your turn is over. **`wait:`** says that this host can't wake you: run the first command again at once, and nothing else, until it gives a request or `end:`.
 - **The account** is for your next turn or a successor. It replaces the last one, so carry over what still holds. Its headings, in this order, with `none` where there is nothing: `## intended`, `## decisions`, `## rejected` (alternatives, and why not), `## weak spots` (open risks), `## unchecked`, `## evidence`, `## left`. Facts, no story: keep each failed attempt, workaround and larch fault, what was and wasn't checked, and what triggers a failure. Never leave out a condition, a number, a name or a doubt. In a long turn write `{{step_dir}}/account.md` as soon as your intent is settled.
-- **A successor** gets `before` and `account` lines: why the last owner is gone, and what it knew. Go on in its clone, or in a new one at the heads of the `pr` lines, and keep its unpushed work. What is answered on record is not asked again. A merge approval that is waited for stays as it is: ask for none, and take none from a file.
+- **A successor** gets `before`, `account` and `clone` lines: why the last owner is gone, and what it knew. Go on in its clone, or in a new one at the heads of the `pr` lines, and keep its unpushed work. What is answered on record is not asked again. A merge approval that is waited for stays as it is: ask for none, and take none from a file.
 
 ## The change
 
@@ -153,7 +153,7 @@ end: handback
 ```
 
 - **`more`** says that you did what was due: with `next: first review` after your first push, `next: round <n> check` after an answer or a repair (`<n>` from the request's name), `next: implement <what is left>` when the change isn't whole.
-- **Other verdicts** are `already-done` and `escalate`, with a line `escalate: question <text>`, `escalate: rule <file>`, `escalate: infra <URL>`, `escalate: stuck <why>` or, when the host declines a call that you can't do without, `escalate: declined <the tool or verb>: <why>`. Never try that call another way. A wrong finding is none of them: contest it. larch writes `agreed` and `merged`, with their counts, from its own records.
+- **Other verdicts** are `already-done` and `escalate`, with a line `escalate: question <text>`, `escalate: rule <file>`, `escalate: infra <URL>`, `escalate: stuck <why>` or, when the host declines a call you need, ``escalate: declined `<tool or verb, its command>`: <why>``. Never try it another way. A wrong finding is none of them: contest it. larch writes `agreed` and `merged`, with their counts, from its own records.
 - **`left`** is what of the issue the pull requests don't do, never a check, CI run, review or landing. It gets a step of its own. It stands, shown in your requests, until another `left` replaces it; `none` takes it back. The account's `## left` doesn't count. **`found: <text>`** is for other work that you met.
 - **Leave out** every field that is as it should be, and all counts. Write `unknown` for a count you are asked for and can't tell.
 - The last line comes last. A cut file, or one for another request, changes nothing.

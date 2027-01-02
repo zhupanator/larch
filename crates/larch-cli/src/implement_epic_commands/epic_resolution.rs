@@ -1356,7 +1356,7 @@ impl Job<'_> {
             }
             // Nothing is closed when all of it is there already.
             let mut merged: Vec<String> = Vec::new();
-            let prs = one_owner::known_prs(step, &self.run.step_dir(&step.name)?)?;
+            let prs = one_owner::known_prs(forge, self.run, step).await?;
             for pr in &prs {
                 let state = forge.read_change(pr).await;
                 let state = state.map_err(|why| format!("{pr}: {why}"))?.state;

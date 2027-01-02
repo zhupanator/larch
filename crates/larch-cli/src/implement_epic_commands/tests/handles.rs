@@ -7,6 +7,7 @@ mod handle_tests {
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Run, allowance, argument,
         bindings::set_test_var,
+        call_forms::{FORMS, Role},
         dispatch,
         handles::{Holder, expand, make, shown},
         ledger::{LEDGER, RUN_TSV, render_pairs},
@@ -223,6 +224,8 @@ mod handle_tests {
                 &["step", "--handle", handle, "give-up", "s2"][..],
                 &["step", "give-up", "s2", "--handle", handle],
                 &["set", "--handle", handle, "s2", "note=x"],
+                &["round-post", "--handle", handle, "--answered", "q1"],
+                &["round-post", "--handle", handle, "--answered=q1"],
             ] {
                 refused_call(&world, call, "is the session's to run");
             }
@@ -234,6 +237,47 @@ mod handle_tests {
                 );
             }
         }
+    }
+
+    /// B229: of what `forms` gives the session alone, an owner's handle runs only what
+    /// changes no table, limit or question of the epic.
+    #[test]
+    fn a_call_of_the_session_alone_changes_nothing_by_an_owners_handle() {
+        const HARMLESS: [&str; 14] = [
+            // They read.
+            "continuation-read",
+            "inbox",
+            "reviewers",
+            "show",
+            "table",
+            "waiting-show",
+            // They take no handle.
+            "agent-id",
+            "rule",
+            "start-run",
+            // An owner of protocol 2 makes them, or it asks the evidence itself.
+            "anomaly",
+            "land",
+            "round-post",
+            // They are of its own step.
+            "deadline",
+            "stop-jobs",
+        ];
+        let is_sessions = |verb: &str| {
+            let mut own = FORMS.iter().filter(|(_, form)| words_of(form) == verb);
+            own.all(|(roles, _)| *roles == [Role::Session])
+        };
+        for (_, form) in FORMS {
+            let verb = words_of(form);
+            assert!(
+                !is_sessions(verb) || STATE_VERBS.contains(&verb) != HARMLESS.contains(&verb),
+                "{verb}"
+            );
+        }
+    }
+
+    fn words_of(form: &str) -> &str {
+        form.split(' ').next().unwrap_or_default()
     }
 
     /// A step's name may have dots.
@@ -585,7 +629,7 @@ mod handle_tests {
         let words = put(&["log", "--handle", &handle, "--text", "steps/s1 is new"]).expect("log");
         assert_eq!(words[6], "steps/s1 is new");
 
-        assert_eq!(shown(&line), "file steps/s1/a.md");
+        assert_eq!(shown(&line), line, "its caller works elsewhere");
         for same in [
             format!("cloned\t{run}/steps/s1/clones/s1-1\tabc"),
             format!("(3 earlier lines in {run}/steps/s1/bgjob/ci.stdout.log)"),
@@ -597,17 +641,13 @@ mod handle_tests {
         ] {
             assert_eq!(shown(&same), same);
         }
-        for (file, comes_back) in [
-            ("PR it's.md", false),
-            ("users' guide.md", false),
-            ("it's-a$.md", true),
-        ] {
+        for file in ["PR it's.md", "users' guide.md", "it's-a$.md"] {
             let path = world.run.dir.join("steps/s1").join(file);
             let line = shown(&format!(
                 "log --handle {handle} --file {} --phase note",
                 argument(&path)
             ));
-            assert_eq!(line.contains(&run), !comes_back, "{line}");
+            assert!(line.contains(&run), "{line}");
             let given = of_shell(&line).expect("a command");
             let given: Vec<&str> = given.iter().map(String::as_str).collect();
             let back = put(&given).expect("log");

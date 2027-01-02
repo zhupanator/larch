@@ -65,7 +65,7 @@ impl Driver<'_> {
             // As the pass, `prepared` and `begin` refuse them: none of these begins.
             let begins = match kind {
                 Some("advance" | "chore" | "reformat") => !halted(self.run),
-                Some("close") if !self.goes_on_with_skill(&table, &step.name)? => false,
+                Some("close") if !self.goes_on_with_skill(&table, &step.name) => false,
                 _ => {
                     !self.stopping()
                         && !view.holds.contains_key(&step.name)
@@ -103,17 +103,18 @@ impl Driver<'_> {
         table: &StateTable,
         line: &str,
         places: &BTreeSet<String>,
-    ) -> Result<bool, String> {
+    ) -> bool {
         let Some(step) = begins_work(line).filter(|step| !places.contains(*step)) else {
-            return Ok(false);
+            return false;
         };
         // Any other `close` is the session's own act.
-        Ok(!line.starts_with("close ") || self.goes_on_with_skill(table, step)?)
+        !line.starts_with("close ") || self.goes_on_with_skill(table, step)
     }
 
-    /// Whether the skill of `step` gets another agent for what its last one left.
-    fn goes_on_with_skill(&self, table: &StateTable, step: &str) -> Result<bool, String> {
-        unfinished_skill(table, &self.dir(step), step)
+    /// Whether the skill of `step` gets another agent for what its last one left. One whose
+    /// records can't be read gets none: the pass says so and holds it.
+    fn goes_on_with_skill(&self, table: &StateTable, step: &str) -> bool {
+        unfinished_skill(table, &self.dir(step), step).unwrap_or(false)
     }
 
     /// Whether a step that waited for a place has one now: the next pass begins it.

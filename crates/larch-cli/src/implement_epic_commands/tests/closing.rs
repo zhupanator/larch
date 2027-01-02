@@ -30,7 +30,8 @@ mod closing_tests {
         },
         review_engine::subject::{Place, Severity, Unit},
     };
-    use std::{collections::BTreeSet, fs, path::PathBuf};
+    use larch_test_support::CallHook;
+    use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const WORDS: &str = "The settings have a page.";
@@ -195,6 +196,41 @@ mod closing_tests {
             assert_eq!(again.lines[0], format!("already-closed {epic}"));
             assert_eq!(ended.run.read("summary.md"), summary);
             assert_eq!(ended.closes(), 1);
+        }
+    }
+
+    /// B662: work that came in while the decision was written is asked about before the close.
+    #[test]
+    fn a_child_that_comes_while_the_decision_is_written_keeps_the_epic_open() {
+        for (kind, is_new) in KINDS.into_iter().flat_map(|it| [(it, true), (it, false)]) {
+            let ended = Ended::new(kind);
+            let forge = Arc::clone(&ended.looped.world.forge);
+            let (epic, app) = (ended.looped.epic, names(kind).app);
+            let child = format!("{app}#{}", if is_new { 9 } else { 2 });
+            let of = child.clone();
+            let comes = move || {
+                if is_new {
+                    forge.add_issue(&of, "b", "A leaf.\n");
+                }
+                let mut state = forge.state();
+                let issue = state.issues.get_mut(&of).expect("child");
+                issue.parent = Some(epic.to_owned());
+                issue.open = true;
+                drop(state);
+            };
+            let hook = [("post_comment".to_owned(), CallHook(Box::new(comes)))];
+            ended.looped.world.forge.state().before.extend(hook);
+            let outcome = ended.finish().expect("an answer");
+            assert_eq!(outcome.code, 1, "{:?}", outcome.lines);
+            assert!(outcome.lines[0].contains(&child), "{:?}", outcome.lines);
+            assert!(ended.is_open() && !ended.run.exists("summary.md"));
+            assert_eq!(ended.closes(), 0);
+
+            let mut state = ended.looped.world.forge.state();
+            state.issues.get_mut(&child).expect("child").open = false;
+            drop(state);
+            assert_eq!(ended.finish().expect("finish").code, 0);
+            assert!(!ended.is_open());
         }
     }
 

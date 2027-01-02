@@ -80,7 +80,7 @@ pub(super) const KEPT_CLONES: &str = "kept the clones of ";
 pub(super) const CLONES_LEFT: &str = "clones-left";
 
 /// What git knows of such a clone, in place of its `.git`.
-const GIT_LEFT: &str = "git-left";
+pub(super) const GIT_LEFT: &str = "git-left";
 
 /// How long such an agent is waited for, where the run decides alone, on top of
 /// [`QUIET_SECONDS`]: an owner's longest job in the background is no longer without a

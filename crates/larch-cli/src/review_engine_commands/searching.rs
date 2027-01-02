@@ -37,6 +37,8 @@ pub struct Asked<'a> {
     pub place: &'a Place,
     /// Each finder with what it is assigned.
     pub finders: &'a [(Party, Assignment)],
+    /// Which question of each one's conversation in this round it is, from 1.
+    pub part: u32,
     /// How what is searched is divided among those of them that have a part.
     pub division: Option<&'a Division>,
     pub material: &'a Material<'a>,
@@ -179,15 +181,16 @@ pub fn together(ends: Ends) -> Result<Searched, String> {
     })
 }
 
-/// The first attempt of `finder` at its search in the round `place`.
-pub fn first_call(place: &Place, finder: &Party, assignment: &Assignment) -> CallId {
+/// The first attempt of `finder` at the question `part` of its search in the round
+/// `place`.
+pub fn first_call(place: &Place, finder: &Party, assignment: &Assignment, part: u32) -> CallId {
     CallId {
         place: place.clone(),
         reviewer: finder.clone(),
         stands_for: None,
         assignment: assignment.clone(),
         duty: Duty::Search,
-        part: 1,
+        part,
         attempt: 1,
     }
 }
@@ -209,7 +212,7 @@ pub fn one(
     (finder, assignment): &(Party, Assignment),
     launch: &Launcher<'_>,
 ) -> Result<Covered<Findings>, String> {
-    let call = first_call(asked.place, finder, assignment);
+    let call = first_call(asked.place, finder, assignment, asked.part);
     let dir = asked.keeper.conversation(finder, assignment);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let before = before(asked, &call)?;
@@ -287,13 +290,17 @@ pub fn one(
     })
 }
 
-/// How many findings the role raised on its assignment in the rounds before,
-/// itself or by its stand-in.
+/// How many findings the role raised on its assignment in the rounds and questions
+/// before, itself or by its stand-in.
 fn before(asked: &Asked<'_>, call: &CallId) -> Result<u32, String> {
     let mut count = 0;
-    for round in 1..call.place.round {
-        let mut own = AnswerFile::of(call);
-        own.round = round;
+    let rounds = (1..call.place.round).flat_map(|round| [(round, 1), (round, 2)]);
+    for (round, part) in rounds.chain((1..call.part).map(|part| (call.place.round, part))) {
+        let own = AnswerFile {
+            round,
+            part,
+            ..AnswerFile::of(call)
+        };
         let mut files = vec![own.clone()];
         if let Some(substitute) = asked.panel.substitute(&call.reviewer) {
             files.push(AnswerFile {

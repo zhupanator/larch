@@ -1317,9 +1317,6 @@ pub mod whole_epic_tests {
     /// What a voice of `plot` says of `claim`, its number and title.
     fn verdict(plot: &Plot, claim: &str) -> String {
         let (number, title) = claim.split_once(' ').expect("a title");
-        if title.contains("Nobody could examine") {
-            return format!("B{number} | leave | slight | not seen: lib/shop.ex:1 is all there is");
-        }
         let known = plot.finds.iter().find(|it| title.contains(it.title));
         let known = known.unwrap_or_else(|| panic!("{claim}"));
         // What the PR says of itself is at fault, and not the code.
@@ -1707,8 +1704,8 @@ pub mod whole_epic_tests {
     fn a_clean_epic(kind: ForgeKind) {
         let (whole, calls) = at_its_end(kind, &[("s1", names(kind).app, "")], Plot::default());
         whole.repetitions_are_seen();
-        // The generic reviewer reads both areas of its duty, and five specialists do.
-        assert_eq!(did(&calls, "search 1-1 "), 7, "{calls:?}");
+        // The generic reviewer has one area, and each of the five specialists has all.
+        assert_eq!(did(&calls, "search 1-1 "), 6, "{calls:?}");
         assert_eq!(did(&calls, "verdict "), 0);
         assert_eq!(did(&calls, "land "), 1);
     }
@@ -1958,9 +1955,9 @@ pub mod whole_epic_tests {
         }
         drop(state);
         for (what, times) in [
-            ("search 1-1 ", 7),
+            ("search 1-1 ", 6),
             ("search 1-2 ", 0),
-            ("search 2-1 ", 7),
+            ("search 2-1 ", 6),
             ("search 2-2 ", 0),
             ("search 3-1 ", 0),
             ("check @repairs-1 ", 2),

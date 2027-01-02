@@ -27,7 +27,7 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{Calls, GENERIC, WHOLE, take_judgment},
+    grand::{Calls, GENERIC, WHOLE, generic, take_judgment},
     keeping::REVIEWS,
     local_findings::{Past, past},
     records::{Read, Records},
@@ -59,7 +59,6 @@ use larch_core::{
     read_optional_text,
     review_engine::{
         call::CallId,
-        claims::Claim,
         conversation::Launched,
         evidence::unit_name,
         left::{Gap, Left, Open},
@@ -484,11 +483,11 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     let snapshot = snapshot.ok_or_else(|| format!("cycle {cycle} is not the last one"))?;
     let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
     let (reviewer, assignment) = (Party::new(GENERIC)?, Assignment::new(WHOLE)?);
-    let gaps = unseen(&rounds).into_iter().map(|(what, claim)| Gap {
+    let gaps = unseen(run, &rounds)?.into_iter().map(|(what, why)| Gap {
         reviewer: reviewer.clone(),
         assignment: assignment.clone(),
-        what: Some(what.clone()),
-        why: claim.texts.join("\n"),
+        what: Some(what),
+        why,
     });
     let gaps = gaps.collect();
     let (mut place, mut disagreements) = (None, Vec::new());
@@ -523,26 +522,41 @@ pub(super) fn handed_on(run: &Run, cycle: u8) -> Result<Left, String> {
     })
 }
 
-/// What the last search of `rounds` left unexamined, each with its claim.
-fn unseen(rounds: &[Past]) -> Vec<(&Obligation, &Claim)> {
-    let searches = rounds
-        .iter()
-        .filter(|it| matches!(it.claims.place.unit, Unit::Epic { .. }));
-    let searches: Vec<_> = searches.map(|it| &it.claims).collect();
-    still_unseen(&searches)
+/// What nobody has examined by the end of the last search of `rounds`, each with what was
+/// missing.
+fn unseen(run: &Run, rounds: &[Past]) -> Result<Vec<(Obligation, String)>, String> {
+    let mut searches = rounds.iter().map(|it| &it.claims);
+    let last = searches.rfind(|it| matches!(it.place.unit, Unit::Epic { .. }));
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    let carried = |cycle: u8| {
+        let frozen = epic_snapshot::of_cycle(run, cycle)?;
+        Ok::<_, String>(frozen.map_or_else(Vec::new, |it| it.0.gathered.carried))
+    };
+    let handed = match last.place.unit {
+        Unit::Epic { cycle } if cycle > 1 => (carried(cycle)?, carried(cycle - 1)?),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let generic = generic(&Panel::shipped()?)?;
+    Ok(still_unseen(last, &generic, (&handed.0, &handed.1)))
 }
 
-/// A line for each obligation that nobody could examine by the end of the review of
-/// `run`'s epic. Only the operator may read them.
+/// A line for each thing of `run`'s epic that a search should have examined and nobody
+/// could. Only the operator may read them.
 ///
 /// # Errors
 /// Records that can't be read.
 pub(super) fn named_unseen(run: &Run) -> Result<Vec<String>, String> {
     let rounds = epic_snapshot::with_records(run, |records| past(&records.before(None)?))?;
-    let told = unseen(&rounds).into_iter().map(|(_, claim)| {
-        let text = claim.texts.join(" ");
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        format!("{}: {text}", claim.at)
+    let told = unseen(run, &rounds)?.into_iter().map(|(what, why)| {
+        let what = match what {
+            Obligation::Requirement(id) => format!("requirement {id}"),
+            Obligation::Interface(name) => format!("interface {name}"),
+            Obligation::Carried(id) => format!("item {id}"),
+        };
+        let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("{what}: {why}")
     });
     Ok(told.collect())
 }

@@ -24,7 +24,7 @@ use larch_core::{
             Carried, Handed, Pinned, Role, Snapshot, Source, Touched, file_name, is_kept_private,
             map::{Judged, Map},
         },
-        grand_result::{GrandResult, with_gaps, with_unseen},
+        grand_result::{GrandResult, with_gaps},
         grand_review::Findings,
     },
     review_engine::{
@@ -343,7 +343,7 @@ impl Review<'_> {
         findings: &[Findings],
     ) -> Result<GrandResult, String> {
         let of = (&held.claims, &held.settlement);
-        GrandResult::of(map, of, findings, &self.generic()?)
+        GrandResult::of(map, of, findings, &generic(self.panel)?)
     }
 
     /// Refuse a kept result that is not `result`.
@@ -355,14 +355,6 @@ impl Review<'_> {
             )),
             _ => Ok(()),
         }
-    }
-
-    /// The generic reviewer and its stand-in.
-    fn generic(&self) -> Result<Vec<Party>, String> {
-        let generic = Party::new(GENERIC)?;
-        let substitute = self.panel.substitute(&generic);
-        let substitute = substitute.map(|it| Party::new(it.role.id)).transpose()?;
-        Ok(std::iter::once(generic).chain(substitute).collect())
     }
 
     /// The cycle's map, which the driver judged.
@@ -493,23 +485,19 @@ impl Review<'_> {
         if inventory.place != place || inventory.revisions != read {
             return Err(format!("the panel's claims are not of {place}'s snapshot"));
         }
-        let generic = self.generic()?;
-        let whole = Assignment::new(WHOLE)?;
-        let of = (map, self.snapshot);
-        Ok(match with_unseen(of, inventory, &generic, earlier)? {
-            Ok(inventory) => Ok(with_gaps(map, inventory, earlier)?),
-            Err(missing) => Err(Stand::Held(Held::Incomplete(
-                (missing.into_iter())
-                    .map(|what| Gap {
-                        reviewer: generic[0].clone(),
-                        assignment: whole.clone(),
-                        what: Some(what),
-                        why: "neither it nor its stand-in answered for it".to_owned(),
-                    })
-                    .collect(),
-            ))),
-        })
+        with_gaps(map, inventory, earlier).map(Ok)
     }
+}
+
+/// The generic reviewer of `panel` and its stand-in.
+///
+/// # Errors
+/// As [`Party::new`].
+pub fn generic(panel: &Panel) -> Result<Vec<Party>, String> {
+    let generic = Party::new(GENERIC)?;
+    let substitute = panel.substitute(&generic);
+    let substitute = substitute.map(|it| Party::new(it.role.id)).transpose()?;
+    Ok(std::iter::once(generic).chain(substitute).collect())
 }
 
 /// What the claims of a round or a check are settled with.

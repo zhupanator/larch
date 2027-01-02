@@ -93,9 +93,6 @@ pub struct Claim {
     /// by this claim.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub carried: BTreeSet<ItemId>,
-    /// What nobody could examine, where the claim says only that.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unseen: Option<Obligation>,
     /// It came of something that is kept on this machine, so it stays here too,
     /// whatever its words are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -128,8 +125,6 @@ pub struct Proposal<'a> {
     pub beside: Option<&'a str>,
     /// As in [`Claim::carried`].
     pub carried: BTreeSet<ItemId>,
-    /// As in [`Claim::unseen`].
-    pub unseen: Option<Obligation>,
     /// As in [`Claim::kept`].
     pub kept: bool,
 }
@@ -224,20 +219,6 @@ impl Outcome {
     }
 }
 
-/// How a voice begins its reason to leave a claim that it couldn't examine either.
-pub const NOT_SEEN: &str = "not seen:";
-
-impl Outcome {
-    /// Whether every last word says that nobody could tell.
-    #[must_use]
-    pub fn is_unseen(&self) -> bool {
-        let mut last = self.last_words();
-        self.side == Side::Leave
-            && !self.said.is_empty()
-            && last.all(|it| it.verdict.why.to_lowercase().starts_with(NOT_SEEN))
-    }
-}
-
 /// Where the groups of a settled inventory go.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Routed<'a> {
@@ -274,9 +255,6 @@ fn decided(place: &Place, before: &[Inventory]) -> Result<Decided, String> {
         for group in groups {
             let side = group.outcome.side;
             let claims = group.claims.iter().filter_map(|id| inventory.claim(id));
-            // What nobody saw of one cycle's trees says nothing of another's.
-            let claims =
-                claims.filter(|it| it.unseen.is_none() || inventory.place.same_unit(place));
             for claim in claims {
                 for text in &claim.texts {
                     let key = (even(&claim.at), failure(text));
@@ -429,7 +407,6 @@ impl Inventory {
                 older,
                 beside,
                 carried: one.carried,
-                unseen: one.unseen,
                 kept: one.kept,
             });
         }
@@ -532,7 +509,7 @@ impl Inventory {
 
 impl Record for Inventory {
     const KIND: &'static str = "review-claims";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -670,7 +647,6 @@ mod carried_tests {
                 older: None,
                 beside: None,
                 carried: carried.then(|| item.clone()).into_iter().collect(),
-                unseen: None,
                 kept: false,
             });
         Inventory::collect(
@@ -723,7 +699,6 @@ mod carried_tests {
     fn a_claim_is_kept_with_what_says_the_same() {
         let of = |round, number, title, kept| Proposal {
             beside: None,
-            unseen: None,
             from: FindingRef {
                 place: place(round),
                 finder: call(round).reviewer,
@@ -795,24 +770,6 @@ mod carried_tests {
             assert_eq!(both.known.len(), 2 * (1 - told), "{side:?}");
             let new = found(2, &[("x/a.rs:1", "a loss", false)], &before);
             assert_eq!(new.known.len(), 1, "{side:?}");
-        }
-    }
-
-    /// What nobody saw on one cycle's trees is matched in that cycle alone; what
-    /// somebody found is matched in the next one too.
-    #[test]
-    fn an_unseen_claim_is_matched_in_its_own_cycle_alone() {
-        let all = [("x/a.rs:1", "a loss", false), ("x/b.rs:1", "unseen", false)];
-        let mut first = found(1, &all, &[]);
-        first.claims[1].unseen = Some(Obligation::Requirement("r1".to_owned()));
-        first = settled(&first, Side::Leave);
-        for (cycle, round, matched) in [(1, 2, 2), (2, 1, 1)] {
-            let later = Place {
-                unit: Unit::Epic { cycle },
-                ..place(round)
-            };
-            let earlier = decided(&later, &[first.clone()]).expect("the earlier ones");
-            assert_eq!(earlier.len(), matched, "cycle {cycle}");
         }
     }
 }

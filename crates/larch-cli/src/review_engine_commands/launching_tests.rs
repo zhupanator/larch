@@ -178,6 +178,7 @@ mod review_engine_launching_tests {
                 round: 1,
             },
             finders: &finders,
+            part: 1,
             division: None,
             material: &Material {
                 scope: "`issue.md` is the issue.",

@@ -6,7 +6,10 @@ mod epic_snapshot_tests {
     };
     use crate::{
         AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
-        implement_epic::landed::{How, Paths},
+        implement_epic::{
+            landed::{How, Paths},
+            table::StepKind,
+        },
         review_engine::{
             ledger::{
                 At, Kind as Why, Ledger, Status, Violation,
@@ -119,7 +122,7 @@ mod epic_snapshot_tests {
         let mut landed = landing("a/app#12", "s2", 5);
         landed.head = Some(commit(8).as_str().to_owned());
         landed.left = vec!["unread:q3".to_owned(), "capped:2".to_owned()];
-        let items = carried_by(&landed).expect("items");
+        let items = carried_by(&landed, &StateTable::default()).expect("items");
         let facts = |at: usize| items[at].what.facts().join("\n");
         assert_eq!(
             items[0].id,
@@ -137,9 +140,54 @@ mod epic_snapshot_tests {
         assert_eq!(facts(1), "capped:2");
         // Another PR of the step has an item of its own.
         landed.pr = "a/app#13".to_owned();
-        let other = carried_by(&landed).expect("items");
+        let other = carried_by(&landed, &StateTable::default()).expect("items");
         assert_ne!(items[0].id, other[0].id);
         assert_eq!(items[1].id, other[1].id);
+    }
+
+    /// What was settled alone is told with its place and its decisions, and nothing is told
+    /// by a number that the record of what the review left tells in words.
+    #[test]
+    fn what_was_settled_alone_says_what_it_is() {
+        let mut landed = landing("a/app#12", "s2", 5);
+        landed.left = ["alone:1", "capped:2", "disputed:review", "remainder:r:1"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut row = Step::new("s2", StepKind::Issue, Some("a/app#3"));
+        row.mr = vec!["a/app#12".to_owned()];
+        let asked = ("Is the cache in scope?", "No", "the issue leaves it out");
+        let of = deciding::of_question("q5", &[]);
+        row.note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
+        let mut table = StateTable {
+            steps: vec![row.clone()],
+            ..StateTable::default()
+        };
+        let items = carried_by(&landed, &table).expect("items");
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].id, item_id(&["s2", "alone:1"]).expect("id"));
+        let told = items[0].what.facts().join("\n");
+        for word in [
+            "a/app#12",
+            asked.0,
+            asked.1,
+            asked.2,
+            "this item holds unless",
+        ] {
+            assert!(told.contains(word), "{word}: {told}");
+        }
+        // A question that another step had too can have its words.
+        let of = deciding::of_question("q5", &["s2".to_owned(), "s3".to_owned()]);
+        row.note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
+        table.steps = vec![row];
+        let items = carried_by(&landed, &table).expect("items");
+        assert!(is_kept_private(&items[0].id));
+        table.steps[0].note.clear();
+        let items = carried_by(&landed, &table).expect("items");
+        assert!(items[0].what.facts()[0].contains("no record tells which"));
+        // Without that record the numbers are all there is.
+        landed.left.pop();
+        let items = carried_by(&landed, &table).expect("items");
+        assert_eq!(items.len(), 3);
     }
 
     /// Three children in two projects.
@@ -183,7 +231,7 @@ mod epic_snapshot_tests {
                     &[("lib.go", 3)],
                 ),
             ],
-            carried: carried_by(&second).expect("items"),
+            carried: carried_by(&second, &StateTable::default()).expect("items"),
         }
     }
 
@@ -1155,13 +1203,58 @@ After the list.
             harm("a", true),
             harm("b", false),
         ];
-        found_wrong(&mut carried, &harms).expect("marked");
+        found_wrong(&mut carried, &harms, 1).expect("marked");
         let ids: Vec<&str> = carried.iter().map(|it| it.id.as_str()).collect();
         assert_eq!(ids, ["kept-private.s1.no-remainder", "kept-private.a", "b"]);
         let again = kept_private(&carried[0].id).expect("an item");
         assert_eq!(again, carried[0].id);
         let private: Vec<bool> = carried.iter().map(|it| is_kept_private(&it.id)).collect();
         assert_eq!(private, [true, true, false]);
+    }
+
+    /// What a check left is one item, whichever name the cycle before gave it.
+    #[test]
+    fn a_harm_that_a_check_left_is_carried_once() {
+        let named = |name: &str| ItemId::new(name).expect("an item");
+        let open = |id: &str| Carried {
+            id: named(id),
+            step: None,
+            what: Handed::Named("before".to_owned()),
+            demands: None,
+        };
+        let harm = |private| super::super::Harm {
+            defect: named("s3.no-remainder"),
+            severity: Severity::Blocking,
+            private,
+            findings: Vec::new(),
+            why: "it still fails".to_owned(),
+            older: false,
+        };
+        for (had, private, wanted) in [
+            (
+                &["cycle-1.open.s3.no-remainder"][..],
+                false,
+                "s3.no-remainder",
+            ),
+            (
+                &["s3.no-remainder", "cycle-1.open.s3.no-remainder"],
+                false,
+                "s3.no-remainder",
+            ),
+            (
+                &["cycle-1.open.kept-private.s3.no-remainder"],
+                false,
+                "kept-private.s3.no-remainder",
+            ),
+            (&["s3.no-remainder"], true, "kept-private.s3.no-remainder"),
+        ] {
+            let mut carried: Vec<Carried> = had.iter().map(|it| open(it)).collect();
+            carried.push(open("cycle-1.open.other"));
+            found_wrong(&mut carried, &[harm(private)], 1).expect("marked");
+            let ids: Vec<&str> = carried.iter().map(|it| it.id.as_str()).collect();
+            assert_eq!(ids, [wanted, "cycle-1.open.other"], "{had:?}");
+            assert_eq!(carried[0].what.facts(), ["it still fails"]);
+        }
     }
 
     /// A judge learns what is there, and nothing of who judged it before.

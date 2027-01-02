@@ -268,7 +268,7 @@ pub(super) async fn left_by(
 /// # Errors
 /// As [`carried_by`] and [`has_private`].
 pub(super) fn named_by(run: &Run, landing: &Landing) -> Result<Vec<Carried>, String> {
-    let mut all = carried_by(landing)?;
+    let mut all = carried_by(landing, &run.table()?)?;
     if !all.is_empty() && has_private(run, &landing.step)? {
         for one in &mut all {
             one.id = kept_private(&one.id)?;
@@ -1079,7 +1079,11 @@ impl Freeze<'_> {
             .collect();
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
-        found_wrong(&mut all.carried, &self.harms)?;
+        let cycle = match self.at.unit {
+            Unit::Epic { cycle } => cycle,
+            _ => 1,
+        };
+        found_wrong(&mut all.carried, &self.harms, cycle.saturating_sub(1))?;
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {

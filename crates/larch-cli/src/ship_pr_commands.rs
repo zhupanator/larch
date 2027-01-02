@@ -533,6 +533,11 @@ fn run_merge_loop(
                 if let Some(result) = main_health_gate(context, None, false)? {
                     return Err(DriverFailure::Result(Box::new(result)));
                 }
+                // That can wait for minutes too, and nothing merges but what was checked.
+                if head_of(repo_root).ok() != checked {
+                    iteration = iteration.saturating_add(1);
+                    continue;
+                }
                 match submit_merge(context, number)? {
                     MergeDisposition::Merged(result) => {
                         let pull_request = read_pull_request(context, number)?;
@@ -2099,12 +2104,8 @@ fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFa
         None => Some(ForceWithLease::ExpectingAbsent { reference }),
     };
     still_at(repo_root, &checked)?;
-    let refspec = GitRefspec::new(format!(
-        "{}:refs/heads/{}",
-        checked.to_hex(),
-        context.branch
-    ))
-    .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
+    let refspec = GitRefspec::new(format!("HEAD:refs/heads/{}", context.branch))
+        .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
     runtime
         .runtime
         .block_on(runtime.git_cli().push(
@@ -2296,7 +2297,10 @@ mod tests {
     use larch_core::{ProcessOutput, ProcessStatus};
     use larch_test_support::{IssueServiceExchange, IssueServiceStub, git};
     use serde_json::json;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
     use tempfile::TempDir;
 
     fn output(code: i32, stdout: &str) -> ProcessOutput {
@@ -2937,16 +2941,25 @@ mod tests {
 
     #[test]
     fn another_commit_before_the_merge_starts_the_check_beside_ci_anew() {
-        // It may come during the very wait that ends with the merge.
-        for answers in [vec!["merge", "wait"], vec!["merge"]] {
+        // It may come during the very wait that ends with the merge, or after that.
+        for (during, answers) in [
+            ("wait", vec!["merge", "wait"]),
+            ("wait", vec!["merge"]),
+            ("main-health", vec!["merge", "merge"]),
+        ] {
             let (root, context) = fixture();
             let repo = made_up(root.path(), None);
             owe_check(&context.tmpdir).expect("owed");
             let checked = Arc::new(Mutex::new(Vec::new()));
             let log = Arc::clone(&checked);
-            let (at, waits) = (repo.clone(), Mutex::new((answers, false)));
+            install_main_heads("a");
+            let (at, waits) = (repo.clone(), Mutex::new(answers));
+            let is_moved = AtomicBool::new(false);
             install_larch(move |arguments, _| {
                 let verb = arguments[1].to_string_lossy().into_owned();
+                if verb == during && !is_moved.swap(true, Ordering::Relaxed) {
+                    commit(&at, "rebased\n");
+                }
                 Ok(match verb.as_str() {
                     "run-relevant" => {
                         let code = value(arguments, "--repo-root").join("code.py");
@@ -2956,13 +2969,10 @@ mod tests {
                         output(i32::from(fails), "STATUS=fail a fault\n")
                     }
                     "wait" => {
-                        let mut waits = waits.lock().expect("waits");
-                        let action = waits.0.pop().expect("an action");
-                        if !std::mem::replace(&mut waits.1, true) {
-                            commit(&at, "rebased\n");
-                        }
+                        let action = waits.lock().expect("waits").pop().expect("an action");
                         output(0, &format!("ACTION={action}\n{CI_FIELDS}"))
                     }
+                    "main-health" => output(0, "MAIN_CI_STATUS=pass\n"),
                     _ => panic!("{arguments:?}"),
                 })
             });

@@ -1470,6 +1470,7 @@ After the list.
             cause: Cause::Item(ItemId::new("left-1").expect("an item")),
             done: false,
             why: "it is still wrong".to_owned(),
+            cases: Vec::new(),
         };
         // Of a private one the files too, whatever their names, also where the check is the
         // first to tell that it is private.

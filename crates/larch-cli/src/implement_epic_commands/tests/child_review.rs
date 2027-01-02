@@ -92,7 +92,7 @@ pub mod child_review_tests {
         )
     }
 
-    fn agreed(outcome: &Outcome, round: u8) {
+    pub fn agreed(outcome: &Outcome, round: u8) {
         assert_eq!(
             (outcome.code, outcome.lines.last()),
             (0, Some(&format!("agreed round {round}"))),
@@ -250,7 +250,13 @@ pub mod child_review_tests {
 
         /// Go to the request for the repair of the one finding.
         fn asked(&self) -> Request {
-            self.found();
+            self.asked_as("moderate")
+        }
+
+        /// The same, the finding being called `grade`.
+        pub fn asked_as(&self, grade: &str) -> Request {
+            self.finds();
+            self.both_say(&REPAIR.replace("moderate", grade));
             let job = self.job();
             assert_eq!(job.code, 0, "{:?}", job.lines);
             let reads = self.machine.panel.reads();
@@ -266,7 +272,7 @@ pub mod child_review_tests {
         }
 
         /// The reviewer finds `item` done at `head`, in one call.
-        fn checked(&self, head: &str, item: &str) {
+        pub fn checked(&self, head: &str, item: &str) {
             let asked = self.machine.panel.reads().len();
             self.says(
                 "codex",
@@ -577,7 +583,7 @@ pub mod child_review_tests {
     fn only_the_brief_lets_a_defect_be_raised_again() {
         const LEAVE: &str = "## What to raise again\n\nA defect of `raised.md` that was repaired.";
         let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{LEAVE}\n"));
-        let mut asks = child.asked();
+        let mut asks = child.asked_as("severe");
         for round in 2..=3 {
             let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
             child
@@ -1061,7 +1067,7 @@ pub mod child_review_tests {
     #[test]
     fn the_steps_log_counts_its_repairs() {
         let (child, pr) = Child::begun();
-        let repair = child.asked();
+        let repair = child.asked_as("severe");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
         let new = "## new 1. The name is dropped\nat: src/auth.rs:1\nA second name is to be kept, and keep_both() drops it.\nAssumption: none\nRepair: keep it\nnew: 1";
@@ -1288,7 +1294,7 @@ pub mod child_review_tests {
     }
 
     /// Everything of the review on this machine is gone, as on another one.
-    fn moves_away(child: &Child) {
+    pub fn moves_away(child: &Child) {
         fs::remove_dir_all(child.run.dir.join("reviews")).expect("the reviews");
         fs::remove_dir_all(child.step_dir().join("clones")).expect("the clones");
         for name in fs::read_dir(child.step_dir()).expect("the step") {
@@ -1358,7 +1364,7 @@ pub mod child_review_tests {
         );
         // One voice answers, and the call of the other is cut off.
         (child.machine.panel).answer_by(|_, _| Some(answer_of(REPAIR)));
-        child.machine.killed.store(2, Ordering::SeqCst);
+        child.machine.killed.store(3, Ordering::SeqCst);
         let _ = catch_unwind(AssertUnwindSafe(|| child.job()));
         let names = posted(&child, &pr);
         assert!(
@@ -1651,9 +1657,7 @@ pub mod child_review_tests {
         let head = child.head();
         child.says("codex", &format!("heads: {head}\n{finding}"));
         child.finds_nothing("sonnet", &head);
-        child.both_say(&format!(
-            "B001 | repair | moderate | src/auth.rs:1: {judged}"
-        ));
+        child.both_say(&format!("B001 | repair | severe | src/auth.rs:1: {judged}"));
         assert_eq!(child.job().code, 0);
         let mut repair = request(&child.first());
         for round in 2..=4 {

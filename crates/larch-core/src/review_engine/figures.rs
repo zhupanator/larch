@@ -8,7 +8,7 @@ use super::{
     evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
-    subject::{FindingRef, ItemId, Party, Place},
+    subject::{FindingRef, ItemId, Party, Place, WHOLE},
     verdict::Side,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,15 +63,16 @@ impl Figures {
     }
 }
 
-/// Count `repairs`, their `checks` and the judged claims, in the order of the
-/// rounds.
+/// Count `repairs`, the checks as they were answered and as they `stand` after a
+/// dispute, and the judged claims, in the order of the rounds.
 ///
 /// # Errors
 /// A check that [`Record::check`](super::record::Record::check) refuses, and a
-/// claim of a check that is not among `checks`.
+/// claim of a check that is not among `checks`. A claim of the search beside a check
+/// counts for the role that made it.
 pub fn figures(
     repairs: &[Repairs],
-    checks: &[Checked],
+    (checks, stand): (&[Checked], &[Checked]),
     judged: &[Inventory],
 ) -> Result<Figures, String> {
     let mut figures = Figures::default();
@@ -103,13 +104,18 @@ pub fn figures(
         .flat_map(kept)
         .collect();
     let texts = Texts::of([], checks)?;
-    for name in &kept {
+    let (of_checks, late): (Vec<_>, Vec<_>) =
+        (kept.iter()).partition(|name| name.assignment.as_str() == WHOLE);
+    for name in of_checks {
         texts.resolve(name)?;
+    }
+    for name in late {
+        (figures.roles.entry(name.finder.clone()).or_default()).regressions += 1;
     }
     let mut last: BTreeMap<(&Party, &ItemId), bool> = BTreeMap::new();
     let mut reopened: BTreeSet<(&Party, &ItemId)> = BTreeSet::new();
     let mut rounds: BTreeSet<(&Party, &Place)> = BTreeSet::new();
-    for check in checks {
+    for check in stand {
         let role = role(&check.call);
         rounds.insert((role, &check.call.place));
         for verdict in &check.verdicts {
@@ -120,7 +126,9 @@ pub fn figures(
                 }
             }
         }
-        let of = figures.roles.entry(role.clone()).or_default();
+    }
+    for check in checks {
+        let of = figures.roles.entry(role(&check.call).clone()).or_default();
         for (number, _) in (1..).zip(&check.raised) {
             of.regressions += usize::from(kept.contains(&check.reference(number)?));
         }

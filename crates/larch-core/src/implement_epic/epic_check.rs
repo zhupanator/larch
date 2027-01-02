@@ -644,6 +644,8 @@ pub fn verdicts(repairs: &Repairs, all: &[Checked]) -> Result<Vec<Verdict>, Stri
             } else {
                 failed.join("\n")
             },
+            // Each checker says it of every case in the reason.
+            cases: Vec::new(),
         })
     };
     if first.repairs.place != repairs.place {

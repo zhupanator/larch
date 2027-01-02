@@ -1228,15 +1228,22 @@ fn divided(text: &str) -> (String, Option<String>) {
 /// What a repair of `claims` must achieve, by the voices that want it.
 fn condition(claims: &[&Claim], backing: &[&Said]) -> Condition {
     let (mut failures, mut ways) = (Vec::new(), Vec::new());
+    let mut cases: Vec<String> = Vec::new();
+    // Each finder of a joined claim has an example of its own, and a repair of one alone
+    // isn't the whole.
+    let is_joined = claims.iter().map(|it| it.texts.len()).sum::<usize>() > 1;
     for claim in claims {
         for text in &claim.texts {
             let (own, way) = divided(text);
-            failures.push(format!("{} ({})\n{own}", claim.title, claim.at));
+            let failure = format!("{} ({})\n{own}", claim.title, claim.at);
+            if is_joined {
+                cases.push(failure.clone());
+            }
+            failures.push(failure);
             ways.extend(way);
         }
     }
     ways.dedup();
-    let mut cases: Vec<String> = Vec::new();
     for one in backing {
         if !cases.contains(&one.verdict.why) {
             cases.push(one.verdict.why.clone());

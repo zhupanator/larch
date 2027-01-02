@@ -412,6 +412,9 @@ impl Round<'_> {
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
         let demands = demands_at(self.run, self.step, &repairs.revisions);
+        if let Some(demands) = demands.as_ref().filter(|_| hands.works) {
+            confirming::keep_demands(&self.dir, &self.at(round), demands)?;
+        }
         let with = Cover {
             dir: &dir,
             panel: &self.panel,

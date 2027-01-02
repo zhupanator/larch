@@ -41,6 +41,7 @@ use larch_core::{
         landing::Outcome as Landed,
         last_line, read_optional,
         red_round::{End, is_label},
+        relocation::rename_values,
         remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
@@ -336,6 +337,8 @@ pub(super) async fn unconfirmed(
     if let Some(why) = not_green(forge, &now, &demands.left, When::Agreed).await? {
         return Ok(Err(why));
     }
+    // Before anybody is asked about them, and beside an answer that came back.
+    confirming::keep_demands(&dir, agreed.place(), &demands)?;
     let open = confirming::confirmed(&dir, agreed.place(), &demands).is_err();
     Ok(Ok(open.then_some(demands)))
 }
@@ -477,11 +480,23 @@ fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
     Ok(digests.eq(named.digests.iter().cloned()))
 }
 
-/// Whether `named` is the file of what `agreed` left, as any reader may see it.
-fn is_any_of(named: &Named, agreed: &Agreed) -> Result<bool, String> {
-    Ok(is_of(named, &agreed.left)?
-        || is_of(named, &agreed.shown)?
-        || is_of(named, &agreed.left.without_words())?)
+/// Whether `named` is the file of what `agreed` left, as any reader may see it. One put
+/// on record before one of `moves` names the epic and its changes as they were.
+fn is_any_of(named: &Named, agreed: &Agreed, moves: &[(String, String)]) -> Result<bool, String> {
+    for left in [&agreed.left, &agreed.shown, &agreed.left.without_words()] {
+        if is_of(named, left)? {
+            return Ok(true);
+        }
+        let mut text = serde_json::to_string(left).map_err(|error| error.to_string())?;
+        for (from, to) in moves.iter().rev() {
+            text = rename_values(&text, to, from);
+            let before: Left = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+            if is_of(named, &before)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// What the review of `step` left, with the words that a project which anyone may read
@@ -498,21 +513,22 @@ pub(super) async fn with_words(
     let Some(named) = remainder_record::of(step).filter(|_| shown.lacks_words()) else {
         return Ok(shown);
     };
+    let moves = relocating::moves(run)?;
     let mut dirs = earlier_dirs(run, &step.name)?;
     dirs.push(run.step_dir(&step.name)?);
     for dir in dirs.iter().rev() {
         if let Ok(agreed) = agreed_in(run, step, dir)
-            && is_any_of(&named, &agreed)?
+            && is_any_of(&named, &agreed, &moves)?
         {
             return Ok(agreed.left);
         }
     }
     // Where the folder of those runs is lost, the machine may still have the review. Its
     // records name the epic as it was: after a move they aren't this one's.
-    if relocating::moves(run)?.is_empty()
+    if moves.is_empty()
         && child_panel::restored(forge, run, &step.name).await?.is_ok()
         && let Ok(agreed) = agreed(run, step)?
-        && is_any_of(&named, &agreed)?
+        && is_any_of(&named, &agreed, &moves)?
     {
         return Ok(agreed.left);
     }
@@ -720,7 +736,7 @@ async fn unpublished(
     let mut known = named.round == u32::from(agreed.place().round);
     if known {
         // Who may read the project can have changed since.
-        known = is_any_of(&named, agreed)?;
+        known = is_any_of(&named, agreed, &relocating::moves(run)?)?;
     }
     if !known {
         return Ok(Some(format!(

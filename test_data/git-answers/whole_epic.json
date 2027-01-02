@@ -73,6 +73,19 @@
         "-z",
         "-M50%",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "667d37a3efaf34cf83c793e5bcaae9962e7789b3"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b114.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "ff87457e12094ac8e93ac461e5a35bfa89ca0a64"
       ],
       "code": 0,
@@ -298,6 +311,32 @@
       ],
       "code": 0,
       "stdout": "3\t0\tlib/b142.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "5e95beaa471a9d6fed4585711dd1fa002c5de6d1",
+        "5233de45910c00bfba55ba222192e528d0fd9d37"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b116.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "667d37a3efaf34cf83c793e5bcaae9962e7789b3",
+        "5e95beaa471a9d6fed4585711dd1fa002c5de6d1"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b115.ex\u0000"
     },
     {
       "arguments": [
@@ -605,6 +644,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "b79dfd5e971200e341d3fd95d31c8be2c4de8100",
+        "cf0c7f5659f5a774cc24087d31c7902d04cd3d61"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b143.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "c30942499b1365669313e45859e6943a8d78c3b9",
         "0790bcfc208b0be747ceeed506feedac99c040fa"
       ],
@@ -675,6 +727,19 @@
       ],
       "code": 0,
       "stdout": "3\t0\tlib/b115.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "cf0c7f5659f5a774cc24087d31c7902d04cd3d61",
+        "9059422b73de1b0200cac483af7dfaf5382c37ec"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b144.ex\u0000"
     },
     {
       "arguments": [

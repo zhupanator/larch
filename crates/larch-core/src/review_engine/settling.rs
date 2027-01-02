@@ -108,14 +108,16 @@ impl<'a> Material<'a> {
             .collect()
     }
 
-    fn digest(&self) -> Digest {
+    /// What its digest is of: the scope, and each file by its own.
+    #[must_use]
+    pub fn text(&self) -> String {
         let mut all = format!("{}\n{:?}\n", self.scope, self.spec);
         // A PR's description may have changed since an earlier round read it, and another
         // machine then can't read it as it was. That holds no round up.
         for (name, text) in self.files.iter().filter(|it| !it.0.starts_with("pr-")) {
             let _ = writeln!(all, "{name} {}", Digest::of(text));
         }
-        Digest::of(&all)
+        all
     }
 }
 
@@ -179,7 +181,7 @@ pub fn plan(
         place: inventory.place.clone(),
         claims,
         brief: Digest::of(shared_text(SETTLE)),
-        material: material.digest(),
+        material: Digest::of(&material.text()),
         voices: [Party::new(level.generic())?, Party::new(level.peer())?],
         parts: parts(inventory.claims.iter(), PART),
         earlier,

@@ -41,7 +41,7 @@ use larch_core::{
         fell_short::{disputed, said},
         forge::{ChangeState, Failure, FailureKind, Issue, RunForge},
         found::{FoundKind, labels_for},
-        going_on::{Action, Harm as Left, LateChecked},
+        going_on::{self, Action, Harm as Left, LateChecked},
         grand_driver::{Asked, Standing},
         grand_review::{self, Finding, named, operation},
         landed::Sure,
@@ -163,7 +163,8 @@ pub(super) fn folder(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(WORK)
 }
 
-/// The steps that make operation `number`.
+/// The steps that make operation `number`, with those that hold what one of them left of
+/// its issue.
 fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
     let place = operation(&run.epic(), number);
     let own = |step: &Step| {
@@ -171,7 +172,16 @@ fn steps_of(run: &Run, number: u16) -> Result<Vec<Step>, String> {
             .iter()
             .any(|it| *it == repaired(&it.project, &place.subject, number))
     };
-    Ok(run.table()?.steps.into_iter().filter(own).collect())
+    let table = run.table()?;
+    let mut all: Vec<Step> = Vec::new();
+    for step in table.steps.iter().filter(|it| own(it)) {
+        for part in going_on::parts(&table, step) {
+            if all.iter().all(|it| it.name != part.name) {
+                all.push(part.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Whether one of `steps` waits for a person: for an approval, an answer or a deed.
@@ -1217,7 +1227,9 @@ impl Job<'_> {
         let Some(handed) = operation.children(series, &self.epic, &self.reviewed())? else {
             return Ok(Some(steps));
         };
-        if steps.len() > handed.findings.len() {
+        let own = steps.iter().filter(|it| !repaired_by(it).is_empty());
+        let own = own.count();
+        if own > handed.findings.len() {
             // One of its projects became private since, and has no child any more.
             return Ok(Some(steps));
         }
@@ -1228,7 +1240,7 @@ impl Job<'_> {
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
-        if steps.len() == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
+        if own == handed.findings.len() && steps.iter().all(|it| it.state.is_finished()) {
             return Ok(Some(steps));
         }
         let all = self.folder.join(REPAIRS);
@@ -1404,7 +1416,12 @@ impl Job<'_> {
             if private {
                 // Nothing public follows any more.
                 let own = |it: &&Step| repaired_by(it).iter().any(|it| it.project == project);
-                let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+                let issues = steps.iter().filter(own).filter_map(|it| it.issue.as_ref());
+                let issues: BTreeSet<&String> = issues.collect();
+                // So does nothing that holds the rest of its issue.
+                let shared = |it: &&Step| it.issue.as_ref().is_some_and(|it| issues.contains(it));
+                let own = steps.iter().filter(|it| own(it) || shared(it));
+                let own: Vec<Step> = own.cloned().collect();
                 self.taken_back(forge, (&own, true), carried).await?;
                 if let Some(kept) = there(Means::Private) {
                     writes.extend([Means::Issue, Means::Docs].into_iter().filter_map(there));
@@ -1578,10 +1595,12 @@ impl Job<'_> {
             )));
         };
         let issue = step.issue.as_deref().unwrap_or("-");
-        if !step.state.is_finished() {
+        let own = |it: &&Step| it.name == step.name || it.issue.as_deref() == Some(issue);
+        let own: Vec<Step> = steps.iter().filter(own).cloned().collect();
+        if own.iter().any(|it| !it.state.is_finished()) {
             return Ok(Err(format!("{issue} is under way")));
         }
-        let prs = self.prs_of(std::slice::from_ref(step))?;
+        let prs = self.prs_of(&own)?;
         Ok(prs
             .into_iter()
             .next()

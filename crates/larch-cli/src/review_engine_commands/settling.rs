@@ -10,7 +10,7 @@ use super::{
     covering::{Cover, Covered, cover},
     driving::{
         Brought, CONVERSATION, Ended, Ledger, Out, Work, answered, attempted, counting, is_renewed,
-        load, miss, missed, save,
+        keep, load, miss, missed, save,
     },
     keeping::{Keeper, restored},
 };
@@ -43,6 +43,8 @@ use std::{
 pub(super) const CLAIMS: &str = "claims.json";
 /// The [`Plan`].
 pub(super) const PLAN: &str = "settling.json";
+/// What the claims are settled by: [`Material::text`].
+pub const MATERIAL: &str = "settling-material.txt";
 /// The claims with what became of each.
 pub const SORTED: &str = "sorted.json";
 pub const SETTLEMENT: &str = "settlement.json";
@@ -677,7 +679,12 @@ fn frozen(asked: &Asked<'_>) -> Result<Plan, String> {
             ));
         }
     }
+    // Where a repository moves, its present name goes into this and into the plan.
+    let keep_material = || keep(dir, MATERIAL, asked.material.text().as_bytes());
     if here.as_ref() == Some(&now) {
+        if !dir.join(MATERIAL).is_file() {
+            keep_material()?;
+        }
         return Ok(now);
     }
     for ask in asks(&now) {
@@ -690,6 +697,7 @@ fn frozen(asked: &Asked<'_>) -> Result<Plan, String> {
         }
     }
     // Nobody was asked by another one here, so this takes its place.
+    keep_material()?;
     save(dir, PLAN, &now)?;
     Ok(now)
 }

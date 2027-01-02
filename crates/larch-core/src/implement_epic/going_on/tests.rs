@@ -347,6 +347,20 @@ mod going_on_tests {
         assert_eq!(played.course().position.phase, Phase::Repairs);
     }
 
+    /// A repair that left a part of its issue to another step is whole with that one.
+    #[test]
+    fn the_check_waits_for_the_rest_of_a_repair() {
+        let mut played = Played::new();
+        played.round(0, 1);
+        played.child("b1", &["C1-R1-F1"], StepState::Done);
+        let mut rest = Step::new("b1-rest", StepKind::Issue, played.steps[0].issue.as_deref());
+        rest.state = StepState::Todo;
+        played.steps.push(rest);
+        assert_eq!(played.due(), [wait(&["b1-rest"])]);
+        played.finish();
+        assert_eq!(played.due(), [Action::Verify { cycle: 1 }]);
+    }
+
     #[test]
     fn a_quiet_cycle_ends_the_loop() {
         let mut none = Played::new();

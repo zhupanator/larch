@@ -793,6 +793,56 @@ mod review_engine_discovering_tests {
         }
     }
 
+    /// A finding on an item that is kept private stays so, whoever raises it: also a
+    /// reviewer that doesn't have the item on its list, and so can't link the two. It
+    /// doesn't read the item either.
+    #[test]
+    fn a_finding_on_a_private_item_is_private_whoever_raises_it() {
+        let id = "kept-private.s1.F1";
+        let in_file = |file: &str| format!("the tail is lost\ncode {TREE}/{file}:2: it is cut");
+        for (why, cites, is_kept) in [
+            (in_file("part1/a.rs"), false, true),
+            (in_file("part2/a.rs"), false, false),
+            (in_file("part2/a.rs"), true, true),
+        ] {
+            let panel = Panel::new(
+                200,
+                vec![Carried {
+                    id: ItemId::new(id).expect("id"),
+                    step: Some("s1".to_owned()),
+                    demands: None,
+                    what: Handed::Open(Open {
+                        item: ItemId::new("s1.F1").expect("id"),
+                        severity: Severity::Critical,
+                        why: why.clone(),
+                    }),
+                }],
+            );
+            panel.tell("specialists", &format!("{id}: state"));
+            let says = |call: &CallId, _: &Launch, stage: &Path| {
+                let is_listed = file(stage, "assigned.md").contains(id);
+                let handed = file(stage, "epic/carried.json");
+                assert_eq!(handed.contains("the tail is lost"), is_listed, "{call}");
+                assert_eq!(handed.contains(id), is_listed, "{call}");
+                // `loss 1` lies in `part1/a.rs`.
+                let is_own = [("epic-generic", "whole"), ("epic-tests", "areas")]
+                    .contains(&(call.reviewer.as_str(), call.assignment.as_str()));
+                assert!(!(is_own && is_listed), "{call}");
+                let mut said = finds(stage, usize::from(is_own), &|_| true);
+                if cites {
+                    let cited = format!("Situation: a stop, see {id}");
+                    said.answer = said.answer.replace("Situation: a stop", &cited);
+                }
+                said
+            };
+            let found = searched(panel.goes(&says));
+            assert_eq!(found.claims.len(), 1);
+            assert_eq!(found.claims[0].from.len(), 2);
+            assert_eq!(found.claims[0].kept, is_kept, "{why}, {cites}");
+            assert!(found.claims[0].carried.is_empty());
+        }
+    }
+
     /// An item that was handed on goes to the generic reviewer and to the
     /// specialist that the driver names, once for the cycle.
     #[test]

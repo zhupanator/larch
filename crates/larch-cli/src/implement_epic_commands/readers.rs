@@ -6,9 +6,11 @@
 use super::{
     Run, lasting,
     repair_children::{is_one_kept_private, private_steps},
+    review_first::child_inputs,
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
+    epic_snapshot::is_group_epic,
     forge::{ForgeKind, RunForge},
     table::{Step, StepKind, StepState, WaitingKind, is_issue_ref, project_of},
     withheld_words::{self, Hidden, Marks},
@@ -57,6 +59,41 @@ impl<'a> Readers<'a> {
             asked: BTreeMap::new(),
             unfiled: BTreeMap::new(),
         }
+    }
+
+    /// Whether everyone who reads the project `home` can read `reference` too. Where
+    /// nobody knows that, as of a group's epic, they can't.
+    pub(super) async fn reads_from(&mut self, home: &str, reference: &str) -> bool {
+        self.home = Some(home.to_owned());
+        let is_here = project_of(reference).is_some_and(|it| it.eq_ignore_ascii_case(home));
+        self.read_named(reference).await
+            && (!is_here || !is_issue_ref(reference) || self.read_issues_of(home).await)
+    }
+
+    /// Whether they can read `reference`, an issue or a PR by the name that somebody gave
+    /// it. Where that name doesn't tell its project, they can't.
+    pub(super) async fn read_named(&mut self, reference: &str) -> bool {
+        let project = reference.split(['#', '!']).next().unwrap_or_default();
+        // A project of GitHub can be called `.github`.
+        let is_known = project_of(reference).is_some()
+            || self.forge.kind() == ForgeKind::GitHub && project.contains('/');
+        is_known
+            && !reference.contains('&')
+            && self.read_all(&BTreeSet::from([project.to_owned()])).await
+            && self.reads_item(reference).await
+    }
+
+    /// Whether whoever can read the files and PRs of `project` can read its issues too: a
+    /// public project can keep these to its members.
+    async fn read_issues_of(&mut self, project: &str) -> bool {
+        let name = format!("{project} issues");
+        if let Some(open) = self.asked.get(&name) {
+            return *open;
+        }
+        let settings = self.forge.settings(project).await;
+        let open = settings.is_ok_and(|it| it.open_issues);
+        self.asked.insert(name, open);
+        open
     }
 
     /// Whether they can read each of `projects`, of which there is one.
@@ -195,6 +232,32 @@ impl<'a> Readers<'a> {
             .with_private(kept)
             .with_closed(of_closed)
     }
+}
+
+/// Whether everyone who reads `target`, the PR where the review of `step` is posted,
+/// can read all that its reviewers were given: each of its `prs`, its issue, those that
+/// this one names, and the epic. The forge doesn't say it of a group's epic, which
+/// is not counted. Where nobody knows what they were given, they can't.
+///
+/// # Errors
+/// What the reviewers were given can't be read.
+pub(super) async fn reads_review(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, prs): (&Step, &[String]),
+    target: &str,
+) -> Result<bool, String> {
+    let (epic, home) = (run.epic(), project_of(target));
+    let (Some(home), Some(named)) = (home, child_inputs::given(&run.step_dir(&step.name)?)?) else {
+        return Ok(false);
+    };
+    let mut readers = Readers::of(forge, epic.clone(), None);
+    for it in prs.iter().chain(&step.issue).chain(&named).chain([&epic]) {
+        if !is_group_epic(it) && !readers.reads_from(home, it).await {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The records of `run` that name issues and PRs.

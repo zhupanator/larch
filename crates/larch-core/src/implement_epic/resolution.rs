@@ -468,6 +468,21 @@ impl Series {
         open.iter().filter(is_left).cloned().collect()
     }
 
+    /// Whether a defect that it has or had is private. What was said of all of them
+    /// together can tell of that one.
+    #[must_use]
+    pub fn has_private(&self) -> bool {
+        let of_operations = self.operations.iter().flat_map(|one| {
+            let harmed = match &one.outcome {
+                Some(Outcome::Harmful(what)) => &what[..],
+                _ => &[],
+            };
+            one.targets.iter().chain(&one.open).chain(harmed)
+        });
+        let own = self.harm.open.iter().chain(&self.left).chain(&self.did);
+        own.chain(of_operations).any(|it| it.finding.private)
+    }
+
     /// What the last remedy did, while a recovery may still take it back.
     fn harmed(&self) -> &[Open] {
         let mut all = self.operations.iter().rev();

@@ -37,7 +37,7 @@ pub struct TrackedIssue {
     /// GitLab: the bodies of the notes posted on this issue, oldest first.
     pub notes: Vec<String>,
     /// GitLab: whether the issue is confidential.
-    pub confidential: bool,
+    pub confidential: Option<bool>,
     /// GitLab: serve this item as a group epic work item.
     pub epic: bool,
     /// GitLab: the item's status, for an item that has the status widget.
@@ -56,6 +56,7 @@ impl TrackedIssue {
         Self {
             title: title.to_owned(),
             open: true,
+            confidential: Some(false),
             ..Self::default()
         }
     }
@@ -108,7 +109,7 @@ impl IssueTracker {
                 open: true,
                 blocked_by: Vec::new(),
                 notes: Vec::new(),
-                confidential: false,
+                confidential: Some(false),
                 epic: false,
                 status: None,
                 parent: None,

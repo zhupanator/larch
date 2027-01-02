@@ -384,12 +384,14 @@ mod audit_epic_forge_tests {
 
     #[test]
     fn a_confidential_issue_or_a_less_visible_project_is_refused() {
-        let mut tracker = IssueTracker::with_open_issues(4);
-        tracker.issues.get_mut(&2).expect("issue").confidential = true;
+        let mut tracker = IssueTracker::with_open_issues(5);
+        tracker.issues.get_mut(&2).expect("issue").confidential = Some(true);
+        // Nobody knows then who can see it.
+        tracker.issues.get_mut(&5).expect("issue").confidential = None;
         for (iid, confidential) in [(3, true), (4, false)] {
             let epic = tracker.issues.get_mut(&iid).expect("epic");
             epic.epic = true;
-            epic.confidential = confidential;
+            epic.confidential = Some(confidential);
             "<!-- larch:epic-proposal:start -->".clone_into(&mut epic.body);
         }
         let served = serve_gitlab(tracker).expect("tracker");
@@ -403,10 +405,12 @@ mod audit_epic_forge_tests {
                 let read = host.epic(&epic(4)).await?;
                 assert_eq!(read.reference, "g&4");
                 assert_eq!(read.state, "open");
-                Ok((host.issue(&issue(2)).await, host.epic(&epic(3)).await))
+                let issues = [host.issue(&issue(2)).await, host.issue(&issue(5)).await];
+                Ok((issues, host.epic(&epic(3)).await))
             });
-            let (issue, epic) = outcome.expect("host");
-            for refused in [issue.expect_err("issue"), epic.expect_err("epic")] {
+            let (issues, epic) = outcome.expect("host");
+            let issues = issues.map(|it| it.expect_err("issue"));
+            for refused in issues.into_iter().chain([epic.expect_err("epic")]) {
                 assert!(refused.contains("confidential"), "{refused}");
             }
         });

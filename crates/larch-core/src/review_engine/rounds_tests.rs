@@ -862,6 +862,12 @@ pub mod review_engine_rounds_tests {
         claims.answered[0].assignment = Assignment::new("part-1-of-2").expect("assignment");
         let fault = divided.next().expect_err("one part alone is no review");
         assert!(fault.contains("part 2"), "{fault}");
+        let claims = divided.last().claims.as_mut().expect("claims");
+        let mut second = claims.answered[0].clone();
+        second.assignment = Assignment::new("part-2-of-2").expect("assignment");
+        claims.answered.push(second);
+        let fault = divided.next().expect_err("nobody was told of the parts");
+        assert!(fault.contains("missed"), "{fault}");
     }
 
     /// Behavior 5: the file says all of it, and nothing changed is taken.

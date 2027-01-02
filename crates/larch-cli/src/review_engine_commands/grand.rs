@@ -21,7 +21,7 @@ use larch_core::{
     OrderedJson,
     implement_epic::{
         epic_snapshot::{
-            Carried, Handed, Pinned, Role, Snapshot, Source, Touched, file_name,
+            Carried, Handed, Pinned, Role, Snapshot, Source, Touched, file_name, is_kept_private,
             map::{Judged, Map},
         },
         grand_result::{GrandResult, with_gaps, with_unseen},

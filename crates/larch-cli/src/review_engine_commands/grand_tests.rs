@@ -923,6 +923,7 @@ pub mod review_engine_grand_tests {
             demands: None,
             id: ItemId::new(id).expect("id"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Disagreement(left::Carried {
                 item: ItemId::new("R1-B002").expect("id"),
                 about: vec![format!("src/a.rs:3: {title}")],

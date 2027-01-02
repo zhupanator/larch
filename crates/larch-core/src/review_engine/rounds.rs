@@ -13,7 +13,7 @@ use super::{
     checked::{Checked, Dispute},
     claims::{Inventory, Sorting},
     conversation::role,
-    division::unsearched,
+    division::{uninformed, unsearched},
     left::{Carried, Cause, Gap, LastRepair, Left},
     panel::{Level, ROLES, Right},
     record::{Record, RecordRef, write},
@@ -501,6 +501,9 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     let parts = || (claims.answered.iter()).filter(|it| it.duty == Duty::Search && is_frontier(it));
     if let Some(part) = unsearched(parts().map(|it| &it.assignment)).first() {
         return Err(format!("nobody searched part {part} of the change"));
+    }
+    if round == 1 && uninformed(parts().map(|it| &it.assignment)) {
+        return Err("nobody searched for what the parts missed".to_owned());
     }
     if round == LAST_SEARCH && parts().next().is_none() {
         return Err("nobody searched what changed since the first round".to_owned());

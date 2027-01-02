@@ -4,7 +4,7 @@
 mod divided_child_tests {
     use super::super::{
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
-        child_review::child_review_tests::{ITEM, REPAIR, agreed, repaired, request},
+        child_review::child_review_tests::{FINDING, ITEM, REPAIR, agreed, repaired, request},
         names,
     };
     use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
@@ -80,6 +80,7 @@ mod divided_child_tests {
                     "reviewer child-generic part-1-of-2 empty",
                     "reviewer child-generic part-2-of-2 empty",
                     "reviewer child-proposer empty",
+                    "reviewer child-generic missed empty",
                 ]
                 .map(str::to_owned)
                 .to_vec()
@@ -94,7 +95,11 @@ mod divided_child_tests {
                 })
                 .count()
         };
-        assert_eq!(briefs.len(), 3);
+        assert_eq!(briefs.len(), 4);
+        // The last one follows, and has the whole.
+        assert!(briefs[3].1.contains("`known.md`"));
+        assert!(!briefs[..3].iter().any(|it| it.1.contains("known.md")));
+        assert_eq!(has("codex", [false, false]), 1);
         assert_eq!(has("codex", [true, false]), 1);
         assert_eq!(has("codex", [false, true]), 1);
         assert_eq!(has("sonnet", [false, false]), 1);
@@ -103,8 +108,43 @@ mod divided_child_tests {
             "child-generic-part-1-of-2",
             "child-generic-part-2-of-2",
             "child-proposer",
+            "child-generic-missed",
         ] {
             assert!(clones.join(format!("review-{reads}")).is_dir(), "{reads}");
+        }
+    }
+
+    /// The search after the others gets what they found, also where the large change is one
+    /// file. Without its answer there is no review, as without a part's.
+    #[test]
+    fn what_the_parts_missed_is_searched_for_with_their_findings() {
+        for files in [&LARGE[..], &[("src/one.rs", 1_600)]] {
+            let (child, _, head) = of(files);
+            let known = Arc::new(Mutex::new(Vec::new()));
+            let read = known.clone();
+            child.machine.panel.answer_by(move |program, stage| {
+                let of_all = fs::read_to_string(stage.join("known.md")).ok();
+                let is_last = of_all.is_some();
+                read.lock().expect("the lists").extend(of_all);
+                Some(if is_last {
+                    "I can't.".to_owned()
+                } else if program == "sonnet" {
+                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{FINDING}\nIMPLEMENT-EPIC-ANSWER>>>")
+                } else {
+                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: src/one.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
+                })
+            });
+            let job = child.job();
+            let missed = "reviewer child-generic missed failed ";
+            assert!(has(&job, missed), "{:?}", job.lines);
+            assert!(!child.step_dir().join("review-1/claims.json").exists());
+            let lists = known.lock().expect("the lists").clone();
+            // Two attempts of the reviewer and two of its stand-in, each asked twice.
+            assert_eq!(lists.len(), 8);
+            assert!(
+                lists.iter().all(|it| it.contains("The login is dropped")),
+                "{lists:?}"
+            );
         }
     }
 
@@ -119,6 +159,7 @@ mod divided_child_tests {
         let (child, pr) = child.opened(TEXT);
         let head = child.head();
         child.finds();
+        child.finds_nothing("codex", &head);
         child.finds_nothing("codex", &head);
         child.both_say(REPAIR);
         assert_eq!(child.fixed().division.parts.len(), 2);

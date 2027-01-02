@@ -153,6 +153,28 @@ pub fn staged(path: &str) -> String {
     format!("rules/{path}")
 }
 
+/// Where the findings of a large change's first searches stand, for the one after them.
+pub const KNOWN: &str = "known.md";
+
+/// What the search after those that gave `answers` is told of them, and the file [`KNOWN`].
+///
+/// # Errors
+/// As [`Task::text`].
+pub fn informed(answers: &[&Findings]) -> Result<(String, String), String> {
+    let mut known = "# What the other searches found\n".to_owned();
+    for one in answers.iter().flat_map(|it| &it.findings) {
+        let _ = write!(
+            known,
+            "\n## {}\n\nat: {}\n{}\n",
+            one.title,
+            one.at,
+            one.text.trim()
+        );
+    }
+    let told = section(GENERIC, "What is known already")?;
+    Ok((format!("## What is known already\n\n{told}"), known))
+}
+
 /// The shared texts of one role's brief.
 pub struct Texts {
     task: String,

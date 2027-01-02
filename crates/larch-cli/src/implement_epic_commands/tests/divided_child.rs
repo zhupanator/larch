@@ -1,0 +1,318 @@
+//! The wide first round of a child's review (#10762): a large change in parts, the
+//! issues beside its own, and what its author lists.
+#[cfg(test)]
+mod divided_child_tests {
+    use super::super::{
+        child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
+        child_review::child_review_tests::{ITEM, request},
+        names,
+    };
+    use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
+    use larch_core::implement_epic::{
+        forge::{Comment, ForgeKind},
+        table::{Step, StepKind},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
+    /// A change of `files`, each with so many new lines, the first call of its review, and
+    /// its head.
+    fn of(files: &[(&str, usize)]) -> (Child, Vec<String>, String) {
+        let child = Child::new();
+        for (name, lines) in files {
+            write(&child.own, name, &"1\n".repeat(*lines));
+        }
+        commit(&child.own, "More of it");
+        let first = child.first();
+        assert!(has(&first, "STARTED first-1-1"), "{:?}", first.lines);
+        let head = child.head();
+        (child, first.lines, head)
+    }
+
+    /// The parts of a change in two files, whose names are in the order of the parts.
+    const LARGE: [(&str, usize); 2] = [("src/one.rs", 800), ("src/two.rs", 800)];
+
+    /// Have every search of `child` find nothing but those that `fails` names by program
+    /// and brief, which give no answer. The briefs that were read.
+    fn answers(
+        child: &Child,
+        head: &str,
+        fails: impl Fn(&str, &str) -> bool + Send + 'static,
+    ) -> Arc<Mutex<Vec<(String, String)>>> {
+        let briefs = Arc::new(Mutex::new(Vec::new()));
+        let (read, head) = (briefs.clone(), head.to_owned());
+        child.machine.panel.answer_by(move |program, stage| {
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+            let fails = fails(program, &brief);
+            let called = (program.to_owned(), brief);
+            read.lock().expect("the briefs").push(called);
+            Some(if fails {
+                "I can't.".to_owned()
+            } else {
+                format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: src/one.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
+            })
+        });
+        briefs
+    }
+
+    fn is_part(brief: &str, file: &str) -> bool {
+        brief.contains("## Your part") && brief.contains(&format!("\n- `{file}`"))
+    }
+
+    /// Each part has one search of the reviewer that checks later, and the other reviewer
+    /// reads the whole.
+    #[test]
+    fn a_large_change_is_searched_in_parts_at_once() {
+        let (child, first, head) = of(&LARGE);
+        let warned = first.iter().any(|line| line.starts_with("large 160"));
+        assert!(warned, "{first:?}");
+        assert_eq!(child.fixed().division.parts.len(), 2);
+        let briefs = answers(&child, &head, |_, _| false);
+        let job = child.job();
+        assert_eq!(
+            (job.code, job.lines),
+            (
+                0,
+                [
+                    "reviewer child-generic part-1-of-2 empty",
+                    "reviewer child-generic part-2-of-2 empty",
+                    "reviewer child-proposer empty",
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+        let briefs = briefs.lock().expect("the briefs").clone();
+        let has = |program: &str, files: [bool; 2]| {
+            briefs
+                .iter()
+                .filter(|(who, brief)| {
+                    who == program && LARGE.map(|(file, _)| is_part(brief, file)) == files
+                })
+                .count()
+        };
+        assert_eq!(briefs.len(), 3);
+        assert_eq!(has("codex", [true, false]), 1);
+        assert_eq!(has("codex", [false, true]), 1);
+        assert_eq!(has("sonnet", [false, false]), 1);
+        let clones = clones_dir(&child.step_dir()).expect("the clones");
+        for reads in [
+            "child-generic-part-1-of-2",
+            "child-generic-part-2-of-2",
+            "child-proposer",
+        ] {
+            assert!(clones.join(format!("review-{reads}")).is_dir(), "{reads}");
+        }
+    }
+
+    /// Whoever searched a part settles what is disputed in a new conversation on the whole.
+    #[test]
+    fn a_divided_review_goes_on_with_the_whole() {
+        let child = Child::new();
+        for (name, lines) in LARGE {
+            write(&child.own, name, &"1\n".repeat(lines));
+        }
+        commit(&child.own, "More of it");
+        let (child, _) = child.opened(TEXT);
+        let head = child.head();
+        child.found();
+        child.finds_nothing("codex", &head);
+        assert_eq!(child.fixed().division.parts.len(), 2);
+        assert_eq!(child.job().code, 0);
+        let repair = child.settled(&request(&child.first()));
+        let asked = fs::read_to_string(repair.evidence).expect("the request");
+        assert!(asked.contains(ITEM), "{asked}");
+    }
+
+    /// A smaller change has one search of each reviewer, and no warning.
+    #[test]
+    fn a_smaller_change_is_searched_whole() {
+        let (child, first, head) = of(&[("src/one.rs", 700), ("src/two.rs", 700)]);
+        assert!(!first.iter().any(|line| line.starts_with("large ")));
+        assert_eq!(child.fixed().division.parts.len(), 0);
+        let briefs = answers(&child, &head, |_, _| false);
+        assert_eq!(child.job().code, 0);
+        let briefs = briefs.lock().expect("the briefs").clone();
+        assert_eq!(briefs.len(), 2);
+        assert!(
+            !briefs
+                .iter()
+                .any(|(_, brief)| brief.contains("## Your part"))
+        );
+    }
+
+    /// Without one part, by its reviewer or the stand-in, there is no review. The other
+    /// answers are kept, and only that part is asked for again.
+    #[test]
+    fn a_part_that_nobody_searches_is_no_review() {
+        let (child, _, head) = of(&LARGE);
+        // The brief of a second attempt says why the first one's answer wasn't taken.
+        let of_two =
+            |brief: &str| is_part(brief, "src/two.rs") || brief.contains("It could not be taken");
+        let briefs = answers(&child, &head, move |_, brief| of_two(brief));
+        let job = child.job();
+        assert!(
+            has(&job, "reviewer child-generic part-1-of-2 empty"),
+            "{:?}",
+            job.lines
+        );
+        assert!(
+            has(&job, "reviewer child-generic part-2-of-2 failed "),
+            "{:?}",
+            job.lines
+        );
+        assert!(!child.step_dir().join("review-1/claims.json").exists());
+        // Two attempts of the reviewer, and two of its stand-in.
+        let briefs = briefs.lock().expect("the briefs").clone();
+        let searched = |file| briefs.iter().filter(|it| is_part(&it.1, file)).count();
+        assert_eq!((searched("src/one.rs"), searched("src/two.rs")), (1, 4));
+        let others = briefs.iter().filter(|it| !of_two(&it.1)).count();
+        assert_eq!(others, 2);
+    }
+
+    /// The issues of the steps that feed the change or use it, at most three, and only what
+    /// every reader of its project can read.
+    #[test]
+    fn neighbours_come_from_the_plan_and_the_notes() {
+        let github = ForgeKind::GitHub;
+        for (kind, feeds, uses, notes, expected) in [
+            (github, vec![], vec![], false, vec![]),
+            (github, vec!["6"], vec!["7"], false, vec!["6", "7"]),
+            (ForgeKind::GitLab, vec!["6"], vec![], false, vec!["6"]),
+            (github, vec!["6"], vec![], true, vec!["6", "9"]),
+            (
+                github,
+                vec!["6", "7"],
+                vec!["8", "10"],
+                true,
+                vec!["6", "7", "8"],
+            ),
+        ] {
+            let n = names(kind);
+            let child = Child::on(kind);
+            let forge = &child.looped.world.forge;
+            let mut table = child.run.table().expect("table");
+            let hidden = format!("{}-hidden#3", n.app);
+            forge.add_project(&format!("{}-hidden", n.app));
+            let mut state = forge.state();
+            let closed = state.settings.get_mut(&format!("{}-hidden", n.app));
+            closed.expect("the project").public_files = false;
+            drop(state);
+            forge.add_issue(&hidden, "Hidden", "Nobody reads it.");
+            let mut add = |name: &str, issue: &str, waits: bool| {
+                let mut step = Step::new(name, StepKind::Issue, Some(issue));
+                if waits {
+                    step.blocked_by.push("s1:agreed".to_owned());
+                }
+                table.steps.push(step);
+            };
+            for number in ["6", "7", "8", "9", "10"] {
+                let issue = format!("{}#{number}", n.app);
+                forge.add_issue(&issue, &format!("Issue {number}"), "Its work.");
+                let note = Comment {
+                    id: number.to_owned(),
+                    author: "somebody".to_owned(),
+                    author_id: String::new(),
+                    trusted: false,
+                    body: "A note.".to_owned(),
+                    created_at: String::new(),
+                    system: false,
+                };
+                let mut state = forge.state();
+                let noted = state.issues.get_mut(&issue).expect("the issue");
+                noted.comments.push(note);
+                drop(state);
+                add(&format!("s{number}"), &issue, uses.contains(&number));
+                // Another step of the same issue is no other neighbour.
+                add(&format!("t{number}"), &issue, uses.contains(&number));
+            }
+            add("s3", &hidden, false);
+            let own = table.steps.iter_mut().find(|it| it.name == "s1");
+            own.expect("the step").blocked_by = (std::iter::once("s3".to_owned()))
+                .chain(feeds.iter().map(|it| format!("s{it}:agreed")))
+                .collect();
+            if notes {
+                let pr = format!("{}{}19", n.app, n.change);
+                forge.add_change(&pr, "nine", &"9".repeat(40));
+                let text =
+                    "## Changed interfaces\n\n- `login`: new; producers [src/auth.rs](auth).\n";
+                let mut state = forge.state();
+                text.clone_into(&mut state.changes.get_mut(&pr).expect("pr").description);
+                drop(state);
+                let nine = table.steps.iter_mut().find(|it| it.name == "s9");
+                // Its first one can't be read, which stops nothing.
+                nine.expect("the step").mr = vec![format!("{}{}18", n.app, n.change), pr];
+            }
+            child.run.save_table(&table).expect("table");
+            child.first();
+            let expected: Vec<String> = expected
+                .iter()
+                .map(|number| format!("{}#{number}", n.app))
+                .collect();
+            assert_eq!(given(&child.step_dir()), Ok(Some(expected.clone())));
+            let inputs = child.step_dir().join("review-1/inputs");
+            let list = fs::read_to_string(inputs.join("issues")).expect("the list");
+            assert_eq!(list.contains("none"), expected.is_empty(), "{list}");
+            for at in 1..=4 {
+                let text = fs::read_to_string(inputs.join(format!("neighbour-{at}.md")));
+                let number = expected.get(at - 1).and_then(|it| it.rsplit('#').next());
+                assert_eq!(
+                    text.ok()
+                        .map(|it| (it.contains("Its work."), it.contains("A note."))),
+                    // A note on GitLab can be internal.
+                    number.map(|_| (true, kind == github))
+                );
+            }
+        }
+    }
+
+    fn described(child: &Child, list: &str) -> PathBuf {
+        let file = child.own.with_file_name("pr.md");
+        fs::write(&file, format!("{TEXT}\n## Lasting changes\n\n{list}")).expect("text");
+        file
+    }
+
+    /// A test that the author names for a failure between two lasting changes is looked
+    /// for at the reviewed commit, and nothing is fixed without it.
+    #[test]
+    fn a_named_test_has_to_be_there() {
+        let child = Child::new();
+        write(&child.own, "src/cut.rs", "fn cut_in_between() {}\n");
+        commit(&child.own, "Test it");
+        let inputs = |child: &Child| Path::exists(&child.step_dir().join("review-1/inputs.json"));
+        for (file, name) in [
+            ("src/cut.rs", "another"),
+            ("src/none.rs", "cut_in_between"),
+            ("src", "cut_in_between"),
+            ("src/cut.rs", "in_between"),
+        ] {
+            described(
+                &child,
+                &format!("- test `{file}`: `{name}`: the push fails\n"),
+            );
+            let refused = child.first_by(&child.args(), &[]);
+            assert!(
+                refused.is_err_and(|why| why.contains(&format!("`{name}` in `{file}`"))),
+                "{file}"
+            );
+            assert!(!inputs(&child));
+        }
+        described(
+            &child,
+            "- test `src/cut.rs`: `tests::cut_in_between`: the push fails\n- record `login.json`: written by `login`\n",
+        );
+        let first = child.first();
+        assert!(
+            has(
+                &first,
+                "lasting changes: 1 tests named, which are there, and 1 records. Nobody checked whether the list is complete"
+            ),
+            "{:?}",
+            first.lines
+        );
+        assert!(inputs(&child));
+    }
+}

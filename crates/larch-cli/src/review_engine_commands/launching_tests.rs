@@ -178,6 +178,7 @@ mod review_engine_launching_tests {
                 round: 1,
             },
             finders: &finders,
+            division: None,
             material: &Material {
                 scope: "`issue.md` is the issue.",
                 files: &[("issue.md".to_owned(), "It must keep it.".to_owned())],

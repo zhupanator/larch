@@ -1364,6 +1364,7 @@ pub mod child_review_tests {
     fn a_last_repair_of_the_description_leaves_the_others() {
         const NAMED: &str = "Departs from G-1: see task-background-processing-notes.md.";
         const OTHER: &str = "R1-B002";
+        const LAST: &str = "It keeps both logins.";
         for (grade, texts) in [
             ("severe", &["Not yet.", NAMED, NAMED][..]),
             ("moderate", &[NAMED, NAMED]),
@@ -1373,12 +1374,12 @@ pub mod child_review_tests {
             let last = u8::try_from(texts.len()).expect("few rounds");
             let mut asks = request(&child.first());
             for (round, text) in (1..).zip(texts) {
-                let wrong = if round == last {
-                    ""
+                let other = if round == last {
+                    LAST
                 } else {
-                    "It keeps one login.\n"
+                    "It keeps one login."
                 };
-                child.reword(&pr, &format!("{TEXT}\n{text}\n{wrong}"));
+                child.reword(&pr, &format!("{TEXT}\n{text}\n{other}\n"));
                 let head = says_so(&child, &pr);
                 let tree = (head.clone(), "one".to_owned());
                 child.looped.world.forge.state().trees.extend([tree]);
@@ -1405,7 +1406,7 @@ pub mod child_review_tests {
             let goes_on = |last: u8| {
                 child.reword(&pr, TEXT);
                 assert!(has(&child.first(), &format!("blocked {pr}: its title")));
-                child.reword(&pr, &format!("{TEXT}\n{NAMED}\nMore.\n"));
+                child.reword(&pr, &format!("{TEXT}\n{NAMED}\n{LAST}\nMore.\n"));
                 agreed(&child.first(), last);
             };
             goes_on(last);
@@ -1415,8 +1416,14 @@ pub mod child_review_tests {
                 let asks = request(&child.first());
                 let head = child.pushes(&pr, "fn login() { keep_both() }\n");
                 let fixed = repaired("job build", &head);
-                child.answers(&asks.id, &fixed).expect("taken");
+                // What the last repair wrote has to be there too, and until the landing.
+                child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+                let why = child.answers(&asks.id, &fixed).expect_err("lost");
+                assert!(why.contains(OTHER) && why.contains(LAST), "{why}");
+                child.reword(&pr, &format!("{TEXT}\n{NAMED}\n{LAST}\n"));
                 child.checked(&head, "job build");
+                child.reword(&pr, &format!("{TEXT}\n{NAMED}\n"));
+                assert!(has(&child.first(), &format!("blocked {pr}: its title")));
                 goes_on(3);
             }
         }

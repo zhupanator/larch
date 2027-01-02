@@ -12,7 +12,7 @@ use larch_adapters::{CommitFiles, EntryKind};
 use larch_core::{
     GitPath, RepositoryError, RepositoryRead as _, Revision as GitRevision,
     balanced_fence_line_indices,
-    implement_epic::table::one_line,
+    implement_epic::{panel_answer::Fault, table::one_line},
     review_engine::{
         call::{CallId, Duty},
         confirmed::{Demands, own},
@@ -271,7 +271,11 @@ pub fn one(
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
                     let own = own(demands, &reply.answer);
-                    read_answer(of, (revisions, asked.material.owes), before, &own)
+                    let owes = asked.material.owes;
+                    let answer = read_answer(of, (revisions, owes), before, &own)?;
+                    let unread =
+                        (asked.division).and_then(|it| it.unread(assignment, &answer.read));
+                    unread.map_or(Ok(answer), |why| Err(Fault::new(why)))
                 },
                 lost,
                 holds: asked.holds,

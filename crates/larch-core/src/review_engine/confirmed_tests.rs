@@ -169,6 +169,10 @@ mod review_engine_confirmed_tests {
         for (body, why) in [
             ("## lists. holds: all there", "missing"),
             ("unread: AGENTS.md, it isn't there", "could not read"),
+            (
+                "## lists. holds: x\n## word 1. holds: x\n- unread: its output",
+                "could not read",
+            ),
             ("## lists. perhaps: x\n## word 1. holds: x", "no heading"),
             ("## lists. holds: x\n## word 2. holds: x", "no heading"),
             ("## lists. holds: x\n## lists. holds: x", "twice"),

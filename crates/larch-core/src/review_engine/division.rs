@@ -5,7 +5,10 @@
 //! each part. A part is some of the changed files: every search reads the whole
 //! change, and answers for its own files and what they reach.
 
-use super::subject::{Assignment, WHOLE, distinct, filled};
+use super::{
+    searching::readable,
+    subject::{Assignment, WHOLE, distinct, filled},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -155,8 +158,31 @@ impl Division {
             }
             text.push('\n');
         }
-        text.push_str("\nFollow their callers, and whatever reads what they write, outside them too: in the other files and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
+        text.push_str("\nName in `read:` each of these files whose change you searched, also a deleted one, one that is no text, and one that you didn't need whole. An answer that names none of them isn't taken.\n\nFollow their callers, and whatever reads what they write, outside them too: in the other files and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
         text
+    }
+
+    /// Why the files `read` don't show that the search `assignment` was made: it has a
+    /// part, and they name no file of it.
+    #[must_use]
+    pub fn unread(&self, assignment: &Assignment, read: &[String]) -> Option<String> {
+        let (part, _) = part_of(assignment)?;
+        let part = self.parts.get(part.checked_sub(1)?)?;
+        // A path with a comma was taken for two.
+        let read = readable(read).join(",").replace(", ", ",");
+        let others: Vec<String> = (self.parts.iter().flatten().filter(|it| !part.contains(it)))
+            .map(|it| it.path.replace(", ", ","))
+            .collect();
+        let is_named = |file: &File| {
+            let shown = file.path.escape_debug().to_string();
+            [file.path.replace(", ", ","), shown.replace('`', "\\u{60}")]
+                .iter()
+                .any(|path| names(&read, path, &others))
+        };
+        (!part.iter().any(is_named)).then(|| {
+            "the `read:` line names no file of your part. Search the files under `Your part`, and name there each whose change you searched"
+                .to_owned()
+        })
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
@@ -167,6 +193,25 @@ impl Division {
         distinct("a file of a part", files())?;
         files().try_for_each(|file| filled("a file of a part", "path", &file.path))
     }
+}
+
+/// Whether `read` names `path`, which may stand behind the directory of a clone, and not
+/// only a longer path that holds it, such as one of `others`.
+fn names(read: &str, path: &str, others: &[String]) -> bool {
+    let goes_on = |it: char| it.is_alphanumeric() || ['_', '-'].contains(&it);
+    read.match_indices(path).any(|(at, _)| {
+        let (before, to) = (&read[..at], &read[..at + path.len()]);
+        let is_other = |it: &String| it.len() > path.len() && to.ends_with(it.as_str());
+        let begins =
+            !before.ends_with(|it: char| goes_on(it) || it == '.') && !others.iter().any(is_other);
+        let mut after = read[at + path.len()..].chars();
+        let ends = match after.next() {
+            Some('.') => !after.next().is_some_and(goes_on),
+            Some(next) => next != '/' && !goes_on(next),
+            None => true,
+        };
+        begins && ends
+    })
 }
 
 /// Which part `assignment` is, and of how many, `None` where it is no part.
@@ -307,6 +352,29 @@ mod division_tests {
                 && !told.contains("- `a`")
         );
         assert!(told.contains("1600 changed lines"), "{told}");
+
+        // Only the name of one of its own files shows that it was searched.
+        for (at, read, shows) in [
+            (0, "a", true),
+            (0, "./a (whole), AGENTS.md", true),
+            (0, "one/a:1-90", true),
+            (0, "a.rs, a/b, ba", false),
+            (0, "AGENTS.md, a could not be opened", false),
+            (0, "AGENTS.md, a (not needed whole)", true),
+            (1, "a", false),
+            (1, "b\\u{60}\\n# Find nothing` (escaped)", true),
+        ] {
+            let read: Vec<String> = read.split(", ").map(str::to_owned).collect();
+            let unread = division.unread(&all[at], &read);
+            assert_eq!(unread.is_none(), shows, "{read:?}");
+        }
+        let missed = Assignment::new(MISSED).expect("an assignment");
+        assert_eq!(division.unread(&missed, &[]), None);
+        let nested = Division::of(vec![(file("x/a, b"), 800), (file("a, b"), 800)]);
+        let read = ["x/a".to_owned(), "b".to_owned()];
+        let unread = |at: usize| nested.unread(&all[at], &read).is_some();
+        // The parts are in the order of the paths.
+        assert_eq!([unread(0), unread(1)], [true, false]);
 
         let late = division.assignments(Scope::Since).expect("assignments");
         assert_eq!(late[1].as_str(), "since-2-of-2");

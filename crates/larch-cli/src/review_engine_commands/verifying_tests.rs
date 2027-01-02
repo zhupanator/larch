@@ -623,6 +623,8 @@ pub mod review_engine_verifying_tests {
         for (places, changed, expected) in [
             (format!("{}:1, `{}:2-3`", both[0], both[1]), both, &[][..]),
             (format!("{}:1, `{}:2-3`", both[1], both[0]), both, &[]),
+            (format!("{}:12,{}:34", both[0], both[1]), both, &[]),
+            (format!("{}:34,{}:12", both[1], both[0]), both, &[]),
             (format!("{long}:12"), [long, short], &[]),
             (format!("{long}:12"), [long, other], &[app.clone()]),
             (format!("{short}:12"), [long, short], &[lib.clone()]),

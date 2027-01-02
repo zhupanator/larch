@@ -301,7 +301,8 @@ fn is_place(at: &str, path: &str) -> bool {
         // A file's name can end like a line too, and is quoted then: `a:80`:12.
         let is_line = |it: &str| {
             let behind = it.trim_start_matches(|it: char| it.is_ascii_digit() || it == '-');
-            behind.len() < it.len() && is_end(behind) && !behind.starts_with("`:")
+            let is_last = is_end(behind) || behind.starts_with(',');
+            behind.len() < it.len() && is_last && !behind.starts_with("`:")
         };
         is_end(rest) || rest.strip_prefix(':').is_some_and(is_line)
     };

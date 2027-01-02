@@ -449,16 +449,13 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
         return Ok(());
     }
     let (changes, _) = with_forge(&run.epic(), async |forge, _| {
-        let (changes, pace) = reviewing::current(forge, prs).await?;
-        let files = round_inputs::trusted(dir)?;
-        for change in &changes {
-            let foreign = round_inputs::foreign(forge, run, step, dir, &files, change).await?;
-            if let Some(why) = foreign {
-                return Err(why);
-            }
-        }
-        Ok((changes, pace))
+        reviewing::current(forge, prs).await
     })?;
+    for pr in prs {
+        if let Some(why) = round_inputs::taken(run, step, pr)? {
+            return Err(why);
+        }
+    }
     let table = run.table()?;
     let row = named_step(&table, step)?;
     let (mut all, mut merged) = (Vec::new(), Vec::new());

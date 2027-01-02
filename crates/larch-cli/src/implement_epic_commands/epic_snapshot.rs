@@ -952,21 +952,22 @@ impl Freeze<'_> {
                 read.missing.push(missing(name, why));
                 continue;
             }
-            if !is_own(&name) && (is_group_epic(&name) || !readers.closed([&name]).await.is_empty())
-            {
-                read.left_out.push(LeftOut {
-                    reference: name,
-                    why: "it is outside the epic's projects, and not everyone can read it"
-                        .to_owned(),
-                });
-                continue;
-            }
+            let is_hidden = !is_own(&name)
+                && (is_group_epic(&name) || !readers.closed([&name]).await.is_empty());
+            let hidden = |reference| LeftOut {
+                reference,
+                why: "it is outside the epic's projects, and not everyone can read it".to_owned(),
+            };
             if is_group_epic(&name) {
-                read.named += 1;
                 match forge.read_epic(&name).await {
+                    Ok(_) if is_hidden => {
+                        read.left_out.push(hidden(name));
+                        continue;
+                    }
                     Ok(view) => read.sources.push(of_epic(Role::Control, &name, &view)),
                     Err(error) => read.missing.push(missing(name, error.to_string())),
                 }
+                read.named += 1;
                 continue;
             }
             match forge.read_issue(&name).await {
@@ -977,6 +978,7 @@ impl Freeze<'_> {
                 {
                     read.left_out.push(is_pr(name));
                 }
+                Ok(_) if is_hidden => read.left_out.push(hidden(name)),
                 Ok(issue) => {
                     let role = if is_controlling_epic_title(&issue.title) {
                         Role::Control

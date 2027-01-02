@@ -903,6 +903,7 @@ mod told_tests {
         let of = |record: &Findings, project: &str, at: &Place| {
             let mut record = record.clone();
             project.clone_into(&mut record.project);
+            record.revisions = vec![revision(project)];
             record.place = at.clone();
             record
         };
@@ -911,6 +912,8 @@ mod told_tests {
             let mut web = of(&told[0], WEB, &second);
             web.findings[0].defect = id(&second, 1);
             web.findings[0].first = Some(id(&first, 1));
+            let own = web.findings[0].told.as_mut().expect("told");
+            own.due.cause = Cause::Item(id(&second, 1));
             web.findings[0].private = private;
             let mut app = of(&told[0], APP, &second);
             app.findings.clear();

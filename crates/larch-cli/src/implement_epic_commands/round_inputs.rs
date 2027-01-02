@@ -297,6 +297,18 @@ fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
 }
 
+/// Why `pr` is another step's than `step`'s, by the rows and the records.
+///
+/// # Errors
+/// As [`owner`].
+pub(super) fn taken(run: &Run, step: &str, pr: &String) -> Result<Option<String>, String> {
+    Ok(match owner(run, step, pr)? {
+        Owner::Own => None,
+        Owner::Other(other) => Some(owned_by(step, pr, &other)),
+        Owner::Both(other) => Some(claimed_by_both(step, pr, &other)),
+    })
+}
+
 /// Why `change` may not complete `step` or free its clones (#9788). A PR
 /// another step's row or records name is that step's, whatever its branch and
 /// description say: the parts of a split share an issue. So is one that a
@@ -313,10 +325,8 @@ pub(super) async fn foreign(
     change: &ChangeRequest,
 ) -> Result<Option<String>, String> {
     let pr = &change.reference;
-    match owner(run, step, pr)? {
-        Owner::Own => {}
-        Owner::Other(other) => return Ok(Some(owned_by(step, pr, &other))),
-        Owner::Both(other) => return Ok(Some(claimed_by_both(step, pr, &other))),
+    if let Some(why) = taken(run, step, pr)? {
+        return Ok(Some(why));
     }
     let own = shown(forge, run, step, dir, files, change).await?;
     Ok((!own).then(|| unshown(step, pr)))

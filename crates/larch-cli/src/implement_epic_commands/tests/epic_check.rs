@@ -4,6 +4,7 @@
 pub(super) mod epic_check_tests {
     use super::super::{
         block_on, epic_snapshot::epic_snapshot_tests::Review as Landed, landed::landed_tests::Epic,
+        whole_epic::whole_epic_tests::words,
     };
     use crate::{
         implement_epic_commands::{
@@ -295,6 +296,7 @@ pub(super) mod epic_check_tests {
                         };
                         positions(&request, &format!("## {item}. as 2\n"))
                     }
+                    "words" => words(&request),
                     _ if is_round => positions(&request, &wants("driver")),
                     _ => wanted(&request, "driver"),
                 };

@@ -231,8 +231,13 @@ pub(crate) fn stays_in(
     let is_named = |it: &Evidence| {
         let reference = it.reference.to_lowercase();
         let own = own.to_lowercase();
+        let name = as_name(&own);
+        // A tree has the project's name with an `@` behind it, and a file with its
+        // issue's or PR's text one with a `+`.
         it.kind != EvidenceKind::Code && reference.contains(&own)
-            || reference.contains(&format!("{}@", as_name(&own)))
+            || ["@", "+"]
+                .iter()
+                .any(|mark| reference.contains(&format!("{name}{mark}")))
     };
     for one in evidence {
         let of = projects_in(&one.reference);
@@ -309,7 +314,7 @@ pub struct Audience<'a> {
 impl Audience<'_> {
     /// Whether the settlement's own words can hold what somebody in a project can't
     /// read. Then the driver has to word each finding.
-    pub(crate) fn has_others(&self) -> bool {
+    pub(crate) const fn has_others(&self) -> bool {
         self.projects.len() > 1 || !self.closed.is_empty()
     }
 

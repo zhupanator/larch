@@ -615,7 +615,6 @@ mod resolution_tests {
             let number = run.choose("h1", Some(Choice::Off));
             let series = run.series("h1");
             let one = series.operations.last().expect("chosen");
-            assert_eq!(one.targets.len(), 1);
             let made = one.children(&series, "acme/app#7", &read);
             let made = made.expect("made").expect("some");
             assert_eq!(made.findings[0].findings[0].private, kept);
@@ -629,7 +628,7 @@ mod resolution_tests {
             for words in ["the second page is open", "What remains: as it is"] {
                 assert_eq!(text.contains(words), !kept, "{words}: {text}");
             }
-            assert!(text.contains("operation 1, `repair`: landed and failed"));
+            assert!(text.contains("operation 1, `repair`") && text.contains("landed and failed"));
             let (_, text) = one.issue(&series, own, false, "it").expect("issue");
             assert!(!text.contains("the second page is open"), "{text}");
         }

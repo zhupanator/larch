@@ -1362,9 +1362,10 @@ pub mod whole_epic_tests {
 
     /// Each defect of `request` for the projects that its title speaks of: the
     /// library, both sides, or the shop itself.
-    fn words(request: &str) -> String {
+    pub fn words(request: &str) -> String {
         let (_, rest) = request.split_once("\n# The projects\n").expect("some");
         let (projects, defects) = rest.split_once("\n# The defects\n").expect("some");
+        let projects = projects.split("\n# ").next().expect("the projects");
         let projects = projects.lines().filter_map(|it| it.strip_prefix("- `"));
         let projects: Vec<&str> = projects.map(|it| it.trim_end_matches('`')).collect();
         let mut text = request.lines().next().expect("binding").to_owned() + "\n";

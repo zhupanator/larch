@@ -56,6 +56,7 @@ impl TrackedIssue {
         Self {
             title: title.to_owned(),
             open: true,
+            confidential: Some(false),
             ..Self::default()
         }
     }

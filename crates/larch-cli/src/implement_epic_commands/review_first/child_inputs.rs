@@ -128,7 +128,7 @@ impl Inputs {
 /// `known`.
 ///
 /// # Errors
-/// One that can't be read, or that nothing shows to be the step's.
+/// One that can't be read, or that is another step's.
 pub async fn opened(
     forge: &dyn RunForge,
     run: &Run,
@@ -144,8 +144,6 @@ pub async fn opened(
             prs.push(pr.clone());
         }
     }
-    let dir = run.step_dir(&args.step)?;
-    let files = round_inputs::trusted(&dir)?;
     let mut found = Vec::new();
     for pr in prs {
         let change = forge.read_change(&pr).await;
@@ -154,8 +152,7 @@ pub async fn opened(
             continue;
         }
         // The review is posted there before anything else asks whose it is.
-        let foreign = round_inputs::foreign(forge, run, &args.step, &dir, &files, &change).await?;
-        if let Some(why) = foreign {
+        if let Some(why) = round_inputs::taken(run, &args.step, &pr)? {
             return Err(why);
         }
         let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;

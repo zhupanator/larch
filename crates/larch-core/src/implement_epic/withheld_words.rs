@@ -12,7 +12,7 @@ use super::{
     authority,
     blocks::DurableState,
     capped, closing,
-    cost::{AGENTS_HEADER, SESSION_HEADER, missing_line, parse_missing_line},
+    cost::{AGENTS_HEADER, SESSION_HEADER, cli::gap_with, missing_line, parse_missing_line},
     deciding, elsewhere, ended_by_word, is_token,
     landed::{Landed, Landing},
     note_entries, owed_check, parse_utc,
@@ -26,7 +26,7 @@ use super::{
     waiting::question_number,
     withheld_paths,
 };
-use crate::text::hex_lower;
+use crate::{review_engine::costs::ExecutionKey, text::hex_lower};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -731,8 +731,9 @@ pub fn anomalies(text: &str) -> String {
     shown
 }
 
-/// The costs' comment: an agent's description stays where it is larch's own.
-/// The session's note goes, and what a figure lacks but for its item.
+/// The costs' comment: an agent's description stays where it is larch's own, as that of a
+/// reviewer's launch is. The session's note goes, and what a figure lacks but for its item
+/// and its kind.
 #[must_use]
 pub fn costs(text: &str) -> String {
     let mut free: Option<usize> = None;
@@ -746,8 +747,8 @@ pub fn costs(text: &str) -> String {
         if column.is_some() || line.is_empty() {
             free = column;
             is_note = line == SESSION_HEADER;
-        } else if let Some((item, _)) = parse_missing_line(line) {
-            shown.push_str(&missing_line(&item, WITHHELD));
+        } else if let Some((item, gap)) = parse_missing_line(line) {
+            shown.push_str(&missing_line(&item, &gap_with(&gap, WITHHELD)));
             shown.push('\n');
             continue;
         } else if let Some((head, _)) = line
@@ -758,8 +759,10 @@ pub fn costs(text: &str) -> String {
             continue;
         } else if let Some(cell) = free {
             let mut cells: Vec<&str> = line.split('\t').collect();
+            let is_launch = !is_note && ExecutionKey::parse(cells[0]).is_some();
             if let Some(cell) = cells.get_mut(cell)
                 && *cell != "-"
+                && !is_launch
                 && (is_note || *cell != "loop driver" && !is_own_description(cell))
             {
                 *cell = WITHHELD;
@@ -788,6 +791,7 @@ mod tests {
     use super::*;
     use crate::implement_epic::{
         blocks::render_state_for,
+        cost::cli::{calls_gap, review_gap},
         landed::{How, Paths, Sure, Target},
         reports::HANDBACK_COLUMNS,
         shared_notes::define,
@@ -1262,6 +1266,23 @@ mod tests {
             costs(&text("look at secret", "secret own", "secret")),
             withheld
         );
+        // A gap of the panel's calls stays one, and so does a launch that isn't settled.
+        for (gap, kept) in [
+            (calls_gap("secret"), calls_gap(WITHHELD)),
+            (review_gap("secret"), review_gap(WITHHELD)),
+        ] {
+            let line = missing_line("-", &kept) + "\n";
+            assert_eq!(costs(&missing_line("-", &gap)), line);
+            assert_eq!(costs(&line), line);
+        }
+        let launch = |key: &str| {
+            let cells = row("s1 check 1 astra outstanding, usage incomplete");
+            let (_, rest) = cells.split_once('\t').expect("cells");
+            format!("table agents\n{AGENTS_HEADER}\n{key}\t{rest}\n")
+        };
+        let own = launch("cli:s1:findings-1-child-generic:1.1:run-1");
+        assert_eq!(costs(&own), own);
+        assert!(costs(&launch("cli:secret")).contains(WITHHELD));
         let mut steps = SkillSteps::default();
         for step in ["s1", "s2"] {
             let mut row = vec!["-".to_owned(); HANDBACK_COLUMNS.len()];

@@ -240,6 +240,14 @@ pub(super) async fn spent(
     }))
 }
 
+/// What may be missing from `costs`, a session's last comment, that belongs to no one row.
+/// With `is_own` it is the run's own session, which couldn't be priced now.
+fn lacking(costs: &Costs, is_own: bool) -> Vec<String> {
+    let of_all = costs.missing.iter().filter(|(item, _)| item == "-");
+    let named = of_all.map(|(_, what)| what.clone());
+    named.chain(is_own.then(|| LAST.to_owned())).collect()
+}
+
 /// Say of each session before that of `run` what it lacks whose last costs are not on
 /// record (#10696), also of one that published none.
 fn add_open(run: &Run, inputs: &mut Inputs, keys: &mut Vec<String>) -> Result<(), String> {
@@ -345,12 +353,7 @@ pub(super) async fn inputs(
             rows: costs.rows.clone(),
             floor: wide.then(|| floor(costs, timeline)).flatten(),
             whole_loop: costs.driver_interval.is_none(),
-            missing: costs
-                .missing
-                .iter()
-                .filter(|(item, _)| item == "-")
-                .map(|(_, what)| what.clone())
-                .collect(),
+            missing: lacking(costs, inputs.by_duty && *key == own),
         });
     }
     if wide {

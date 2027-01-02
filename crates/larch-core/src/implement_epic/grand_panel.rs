@@ -1,16 +1,18 @@
 //! Who searches what in a round of an epic's final review (#9564).
 //!
 //! The assignments follow from the checked [`Map`]: the generic reviewer has one
-//! for each area and one for the whole, and each specialist one for all areas,
-//! or one for each when they are too much for one conversation. They are on
-//! record before the first call. What an answer leaves out goes into a new
-//! assignment, with the attempts that are left for it.
+//! for each area, or more where an area is too much for one conversation, and one
+//! for the whole. It owes everything that the map names. Each specialist has one
+//! for all areas, with a limited list to examine. They are on record before the
+//! first call. What the generic reviewer leaves out goes into a new assignment,
+//! with the attempts that are left for it. No epic's size moves the limits on how
+//! many there are (#10748).
 
 use super::{
     brief::section,
     epic_snapshot::{
         Snapshot, TreePath,
-        map::{Interface, Map},
+        map::{Area, Interface, Map},
     },
 };
 use crate::review_engine::{
@@ -25,6 +27,7 @@ use crate::review_engine::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
@@ -33,10 +36,18 @@ const SCOPE: &str = include_str!("../../../../skills/implement-epic/references/v
 const DRIVER: &str =
     include_str!("../../../../skills/implement-epic/references/v3/grand-driver.md");
 
-/// The most changed lines that one conversation has.
+/// The most changed lines that one conversation has, while the work fits into
+/// [`AREA_PARTS`] of them. A specialist has all of them in one.
 pub const LINES: usize = 10_000;
-/// The most things that one conversation examines one by one.
+/// The most things that one conversation examines one by one: always for a specialist,
+/// and for the generic reviewer while [`AREA_PARTS`] and [`GAP_PARTS`] allow it.
 pub const OWED: usize = 60;
+/// The most conversations of the generic reviewer for areas. Above it they grow.
+pub const AREA_PARTS: usize = 24;
+/// The most conversations of a wave for what the generic reviewer left out.
+pub const GAP_PARTS: usize = 4;
+/// Where growth ends, in percent of what one conversation has at first.
+const WIDEST: usize = 1_000_000_000;
 
 /// What one reviewer has in one conversation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -58,6 +69,9 @@ pub struct Part {
     /// The changed paths. The whole has every one, and names none.
     pub paths: BTreeSet<TreePath>,
     pub owes: Vec<Obligation>,
+    /// How many more a specialist's focus asks about. They are no gap: the generic
+    /// reviewer owes them.
+    pub left_out: usize,
     /// For a gap, why each of these still counts as open, in their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub why: Vec<String>,
@@ -88,6 +102,11 @@ pub type Answered<'a> = (&'a Assigned, &'a CallId, &'a [Looked]);
 
 fn party(role: &Role) -> Result<Party, String> {
     Party::new(role.id)
+}
+
+fn is_specialist(id: &Party) -> bool {
+    let mut roles = ROLES.iter();
+    roles.any(|role| role.id == id.as_str() && role.specialty.is_some())
 }
 
 /// The specialist of `focus`.
@@ -125,47 +144,147 @@ fn paths_of<'a>(map: &'a Map, one: &Obligation) -> BTreeSet<&'a TreePath> {
     }
 }
 
-/// `owes` and `paths` as parts that one conversation each can have. An obligation
-/// goes where the first of its paths is, by `at`.
-fn split(
-    areas: &BTreeSet<Assignment>,
-    paths: Vec<(&TreePath, usize)>,
-    owes: &[Obligation],
-    at: &dyn Fn(&Obligation, &BTreeSet<TreePath>) -> bool,
-) -> Vec<Part> {
-    let mut groups: Vec<(usize, BTreeSet<TreePath>)> = Vec::new();
-    for (path, lines) in paths {
-        match groups.last_mut() {
-            Some((held, group)) if *held + lines <= LINES => {
-                *held += lines;
-                group.insert(path.clone());
+/// What the generic reviewer has in one area.
+struct Work<'a> {
+    area: Assignment,
+    /// Each with its changed lines.
+    paths: Vec<(&'a TreePath, usize)>,
+    /// Each with the place of the first of its paths among `paths`.
+    owes: Vec<(Obligation, Option<usize>)>,
+}
+
+impl Work<'_> {
+    /// It as parts that one conversation each can have, with `percent` of what one has
+    /// at first. An obligation goes where the first of its paths is.
+    fn split(&self, percent: usize) -> Vec<Part> {
+        let (most_lines, most_owed) = (LINES * percent / 100, OWED * percent / 100);
+        let mut groups: Vec<(usize, BTreeSet<TreePath>, Vec<Obligation>)> = Vec::new();
+        let mut homes = Vec::new();
+        for (path, lines) in &self.paths {
+            match groups.last_mut() {
+                Some((held, group, _)) if *held + lines <= most_lines => {
+                    *held += lines;
+                    group.insert((*path).clone());
+                }
+                _ => groups.push((*lines, BTreeSet::from([(*path).clone()]), Vec::new())),
             }
-            _ => groups.push((lines, BTreeSet::from([path.clone()]))),
+            homes.push(groups.len() - 1);
         }
-    }
-    let mut groups: Vec<_> = groups.into_iter().map(|(_, it)| (it, Vec::new())).collect();
-    if groups.is_empty() {
-        groups.push((BTreeSet::new(), Vec::new()));
-    }
-    for one in owes {
-        let home = groups.iter().position(|(paths, _)| at(one, paths));
-        groups[home.unwrap_or(0)].1.push(one.clone());
-    }
-    let part = |paths: &BTreeSet<TreePath>, owes: &[Obligation]| Part {
-        kind: Kind::Areas,
-        areas: areas.clone(),
-        paths: paths.clone(),
-        owes: owes.to_vec(),
-        why: Vec::new(),
-    };
-    let mut parts = Vec::new();
-    for (paths, owes) in &groups {
-        if owes.is_empty() {
-            parts.push(part(paths, &[]));
+        if groups.is_empty() {
+            groups.push((0, BTreeSet::new(), Vec::new()));
         }
-        parts.extend(owes.chunks(OWED).map(|owes| part(paths, owes)));
+        for (one, at) in &self.owes {
+            let home = at.and_then(|at| homes.get(at).copied());
+            groups[home.unwrap_or(0)].2.push(one.clone());
+        }
+        let part = |paths: &BTreeSet<TreePath>, owes: &[Obligation]| Part {
+            kind: Kind::Areas,
+            areas: BTreeSet::from([self.area.clone()]),
+            paths: paths.clone(),
+            owes: owes.to_vec(),
+            ..Part::default()
+        };
+        let mut parts = Vec::new();
+        for (_, paths, owes) in &groups {
+            if owes.is_empty() {
+                parts.push(part(paths, &[]));
+            }
+            parts.extend(owes.chunks(most_owed).map(|owes| part(paths, owes)));
+        }
+        parts
     }
-    parts
+}
+
+/// What `split` gives for the least percentage, from 100 on, that needs no more than
+/// `most` parts.
+///
+/// # Errors
+/// More than `most` parts, however large they are.
+fn within<T>(most: usize, split: impl Fn(usize) -> Vec<T>) -> Result<Vec<T>, String> {
+    let mut percent = 100;
+    while percent < WIDEST {
+        let parts = split(percent);
+        if parts.len() <= most {
+            return Ok(parts);
+        }
+        percent += percent / 20;
+    }
+    Err(format!("the work can't be divided into {most} parts"))
+}
+
+/// The requirements and interfaces of `area`.
+fn asked_in(area: &Area) -> impl Iterator<Item = Obligation> {
+    let requirements = area.obligations.iter().cloned();
+    let interfaces = area.interfaces.iter().cloned();
+    (requirements.map(Obligation::Requirement)).chain(interfaces.map(Obligation::Interface))
+}
+
+fn carried_in(area: &Area) -> impl Iterator<Item = Obligation> {
+    area.carried.iter().cloned().map(Obligation::Carried)
+}
+
+/// The parts of the generic reviewer over the areas of `map`, each with its name.
+/// `changed` has the changed lines of a path.
+fn of_the_areas(
+    map: &Map,
+    changed: impl Fn(&TreePath) -> usize,
+) -> Result<Vec<(String, Part)>, String> {
+    // What lies between two areas is in both. One conversation has it, with all its
+    // paths, and so it has one allowance of attempts.
+    let mut taken = BTreeSet::new();
+    let mut works = Vec::new();
+    for area in &map.areas {
+        let mut owes = Vec::new();
+        for one in asked_in(area).chain(carried_in(area)) {
+            if taken.insert(one.clone()) {
+                let own = paths_of(map, &one);
+                let at = area.paths.iter().position(|it| own.contains(it));
+                owes.push((one, at));
+            }
+        }
+        works.push(Work {
+            area: area.name.clone(),
+            paths: area.paths.iter().map(|it| (it, changed(it))).collect(),
+            owes,
+        });
+    }
+    within(AREA_PARTS, |percent| {
+        let mut all = Vec::new();
+        for (number, work) in (1..).zip(&works) {
+            let parts = work.split(percent);
+            let is_one = parts.len() == 1;
+            for (part, it) in (1..).zip(parts) {
+                let own = format!("area-{number}");
+                let own = if is_one {
+                    own
+                } else {
+                    format!("{own}-part-{part}")
+                };
+                all.push((own, it));
+            }
+        }
+        all
+    })
+}
+
+/// What a specialist examines one by one of what `is_own`, and how many more there are:
+/// its carried items first, and then what lies in the areas with the most changed lines.
+fn selected(
+    map: &Map,
+    changed: impl Fn(&TreePath) -> usize,
+    is_own: impl Fn(&Obligation) -> bool,
+) -> (Vec<Obligation>, usize) {
+    let mut areas: Vec<&Area> = map.areas.iter().collect();
+    areas.sort_by_cached_key(|it| Reverse(it.paths.iter().map(&changed).sum::<usize>()));
+    let carried = areas.iter().flat_map(|it| carried_in(it));
+    let all = carried.chain(areas.iter().flat_map(|it| asked_in(it)));
+    let mut seen = BTreeSet::new();
+    let mut owes: Vec<_> = all
+        .filter(|it| is_own(it) && seen.insert(it.clone()))
+        .collect();
+    let left_out = owes.len().saturating_sub(OWED);
+    owes.truncate(OWED);
+    (owes, left_out)
 }
 
 /// The specialist nearest to each carried item, as the earlier rounds of the cycle
@@ -173,12 +292,8 @@ fn split(
 #[must_use]
 pub fn known(place: &Place, earlier: &[Inventory]) -> BTreeMap<ItemId, Party> {
     let own = earlier.iter().filter(|it| it.place.same_unit(place));
-    let special = |id: &Party| {
-        let mut roles = ROLES.iter();
-        roles.any(|role| role.id == id.as_str() && role.specialty.is_some())
-    };
     own.flat_map(|it| &it.coverage)
-        .filter(|it| special(&it.reviewer))
+        .filter(|it| is_specialist(&it.reviewer))
         .filter_map(|it| match &it.what {
             Obligation::Carried(id) => Some((id.clone(), it.reviewer.clone())),
             _ => None,
@@ -233,12 +348,13 @@ pub fn read_nearest(snapshot: &Snapshot, answer: &str) -> Result<BTreeMap<ItemId
 
 impl Assignments {
     /// The first wave of the round `place`, by the checked `map`, whose digest is
-    /// `written`. `nearest` has a specialist for each carried item.
+    /// `written`. `lines` has the changed lines of each path, and `nearest` a
+    /// specialist for each carried item.
     ///
     /// # Errors
     /// A carried item without one.
     pub fn first(
-        (place, snapshot): (&Place, &Snapshot),
+        (place, lines): (&Place, &BTreeMap<&TreePath, usize>),
         (map, written): (&Map, Digest),
         panel: &Panel,
         nearest: &BTreeMap<ItemId, Party>,
@@ -246,12 +362,9 @@ impl Assignments {
         if let Some(item) = map.carried.iter().find(|it| !nearest.contains_key(it)) {
             return Err(format!("no specialist is named for {item}"));
         }
-        let lines = snapshot.paths();
         let [demands, sides] = [Specialty::Requirements, Specialty::Data].map(specialist);
         let (demands, sides) = (demands?, sides?);
-        let at = |one: &Obligation, own: &BTreeSet<TreePath>| {
-            paths_of(map, one).iter().any(|it| own.contains(*it))
-        };
+        let changed = |it: &TreePath| lines.get(it).copied().unwrap_or_default();
         let mut wave = Vec::new();
         for one in panel.finders(Level::Epic) {
             let reviewer = party(&one.role)?;
@@ -259,7 +372,6 @@ impl Assignments {
                 ATTEMPTS,
                 panel.substitute(&reviewer).map_or(0, |_| ATTEMPTS),
             ];
-            let generic = one.role.specialty.is_none();
             let mut give = |own: &str, part: Part| {
                 wave.push(Assigned {
                     reviewer: reviewer.clone(),
@@ -269,62 +381,37 @@ impl Assignments {
                 });
                 Ok::<_, String>(())
             };
-            let mut areas = Vec::new();
-            // What lies between two areas is in both. One conversation of a reviewer
-            // has it, with all its paths, and so it has one allowance of attempts.
-            let mut taken = BTreeSet::new();
-            for area in &map.areas {
-                let requirements = area.obligations.iter().cloned();
-                let mut owes: Vec<_> = requirements.map(Obligation::Requirement).collect();
-                let interfaces = area.interfaces.iter().cloned();
-                owes.extend(interfaces.map(Obligation::Interface));
-                owes.extend(area.carried.iter().cloned().map(Obligation::Carried));
-                owes.retain(|one| {
-                    generic
-                        || reviewer
-                            == *match one {
-                                Obligation::Requirement(_) => &demands,
-                                Obligation::Interface(_) => &sides,
-                                Obligation::Carried(id) => &nearest[id],
-                            }
-                });
-                owes.retain(|one| taken.insert(one.clone()));
-                let paths = area.paths.iter();
-                let paths: Vec<_> = paths
-                    .map(|it| (it, lines.get(it).copied().unwrap_or_default()))
-                    .collect();
-                areas.push((area.name.clone(), paths, owes));
-            }
-            if generic {
+            if one.role.specialty.is_none() {
                 let whole = Part {
                     kind: Kind::Whole,
                     ..Part::default()
                 };
                 give("whole", whole)?;
-            } else {
-                let owes = areas.iter().flat_map(|(_, _, owes)| owes.iter().cloned());
-                let owes: Vec<_> = owes.collect();
-                let paths = areas.iter().flat_map(|(_, paths, _)| paths.iter().copied());
-                let names = areas.iter().map(|(name, _, _)| name.clone()).collect();
-                let mut all = split(&names, paths.collect(), &owes, &at);
-                if all.len() == 1 {
-                    give("areas", all.remove(0))?;
-                    continue;
+                for (own, part) in of_the_areas(map, changed)? {
+                    give(&own, part)?;
                 }
+                continue;
             }
-            for (number, (area, paths, owes)) in (1..).zip(areas) {
-                let parts = split(&BTreeSet::from([area]), paths, &owes, &at);
-                let is_one = parts.len() == 1;
-                for (part, it) in (1..).zip(parts) {
-                    let own = format!("area-{number}");
-                    let own = if is_one {
-                        own
-                    } else {
-                        format!("{own}-part-{part}")
-                    };
-                    give(&own, it)?;
-                }
-            }
+            let is_own = |one: &Obligation| {
+                reviewer
+                    == *match one {
+                        Obligation::Requirement(_) => &demands,
+                        Obligation::Interface(_) => &sides,
+                        Obligation::Carried(id) => &nearest[id],
+                    }
+            };
+            let (owes, left_out) = selected(map, changed, is_own);
+            let part = Part {
+                kind: Kind::Areas,
+                areas: map.areas.iter().map(|it| it.name.clone()).collect(),
+                paths: (map.areas.iter())
+                    .flat_map(|it| it.paths.iter().cloned())
+                    .collect(),
+                owes,
+                left_out,
+                ..Part::default()
+            };
+            give("areas", part)?;
         }
         Ok(Self {
             place: place.clone(),
@@ -390,48 +477,54 @@ impl Assignments {
         all
     }
 
-    /// Who has an assignment, each once.
-    fn reviewers(&self) -> BTreeSet<&Party> {
-        self.all().map(|it| &it.reviewer).collect()
+    /// Who has to examine all that it is assigned, each once: the generic reviewer. What a
+    /// specialist leaves out is no gap.
+    fn complete(&self) -> BTreeSet<&Party> {
+        let all = self.all().map(|it| &it.reviewer);
+        all.filter(|it| !is_specialist(it)).collect()
     }
 
-    /// The next wave: what `answers` left out, as far as attempts are left for it.
+    /// The next wave: what `answers` left out, as far as attempts are left for it, in
+    /// [`GAP_PARTS`] conversations at most.
     ///
     /// # Errors
-    /// A name that can't be given (there is none).
+    /// A name that can't be given, and more kinds of attempts than conversations (there
+    /// is neither).
     pub fn next(&self, answers: &[Answered<'_>]) -> Result<Vec<Assigned>, String> {
         let mut wave = Vec::new();
-        for reviewer in self.reviewers() {
+        for reviewer in self.complete() {
             let own = || self.all().filter(|it| it.reviewer == *reviewer);
-            let mut number = own().filter(|it| it.part.kind == Kind::Gap).count();
+            let before = own().filter(|it| it.part.kind == Kind::Gap).count();
             let mut by: BTreeMap<[u32; 2], Vec<(&Obligation, String)>> = BTreeMap::new();
             for (what, why, attempts) in self.left(reviewer, answers) {
                 if attempts != [0, 0] {
                     by.entry(attempts).or_default().push((what, why));
                 }
             }
-            for (attempts, owes) in by {
-                for owes in owes.chunks(OWED) {
-                    number += 1;
-                    let from =
-                        own().filter(|it| owes.iter().any(|one| it.part.owes.contains(one.0)));
-                    let mut part = Part {
-                        kind: Kind::Gap,
-                        owes: owes.iter().map(|it| it.0.clone()).collect(),
-                        why: owes.iter().map(|it| it.1.clone()).collect(),
-                        ..Part::default()
-                    };
-                    for one in from {
-                        part.areas.extend(one.part.areas.iter().cloned());
-                        part.paths.extend(one.part.paths.iter().cloned());
-                    }
-                    wave.push(Assigned {
-                        reviewer: reviewer.clone(),
-                        assignment: name(self.place.round, &format!("gap-{number}"))?,
-                        part,
-                        attempts,
-                    });
+            let parts = within(GAP_PARTS, |percent| {
+                let most = OWED * percent / 100;
+                let all = by.iter();
+                all.flat_map(|(attempts, owes)| owes.chunks(most).map(|it| (*attempts, it)))
+                    .collect()
+            })?;
+            for (number, (attempts, owes)) in (before + 1..).zip(parts) {
+                let from = own().filter(|it| owes.iter().any(|one| it.part.owes.contains(one.0)));
+                let mut part = Part {
+                    kind: Kind::Gap,
+                    owes: owes.iter().map(|it| it.0.clone()).collect(),
+                    why: owes.iter().map(|it| it.1.clone()).collect(),
+                    ..Part::default()
+                };
+                for one in from {
+                    part.areas.extend(one.part.areas.iter().cloned());
+                    part.paths.extend(one.part.paths.iter().cloned());
                 }
+                wave.push(Assigned {
+                    reviewer: reviewer.clone(),
+                    assignment: name(self.place.round, &format!("gap-{number}"))?,
+                    part,
+                    attempts,
+                });
             }
         }
         Ok(wave)
@@ -479,6 +572,7 @@ impl Assigned {
         for (due, heading) in [
             (later, "A later round"),
             (!self.part.owes.is_empty(), "What you have to examine"),
+            (self.part.left_out > 0, "A selection"),
         ] {
             if due {
                 let _ = write!(text, "\n\n{}", section(SCOPE, heading)?);
@@ -511,6 +605,10 @@ impl Assigned {
         }
         if !self.part.owes.is_empty() {
             text.push_str("\n## Examine\n\n");
+        }
+        if self.part.left_out > 0 {
+            let more = self.part.left_out;
+            let _ = writeln!(text, "A selection: {more} more are not listed.\n");
         }
         for (at, one) in self.part.owes.iter().enumerate() {
             let number = at + 1;
@@ -616,7 +714,8 @@ pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
 
 impl Record for Assignments {
     const KIND: &'static str = "review-assignments";
-    const VERSION: u32 = 1;
+    /// 2 since #10748: one conversation for each specialist, and a limit for the others.
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn check(&self) -> Result<(), String> {
@@ -645,11 +744,24 @@ impl Record for Assignments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review_engine::{
-        claims::{Claim, Group, Known, Outcome, Sorting},
-        decision::Decision,
-        subject::{ClaimId, FindingRef, Unit},
+    use crate::{
+        implement_epic::epic_snapshot::map::{self, Area, By, Requirement},
+        review_engine::{
+            call::Duty,
+            claims::{Claim, Group, Known, Outcome, Sorting},
+            decision::Decision,
+            ledger::{Answer, Ledger},
+            subject::{ClaimId, FindingRef, Unit},
+        },
     };
+
+    fn cycle(cycle: u8, round: u8) -> Place {
+        Place {
+            subject: "a/app#1".to_owned(),
+            unit: Unit::Epic { cycle },
+            round,
+        }
+    }
 
     fn assigned(kind: Kind, owes: Vec<Obligation>) -> Assigned {
         Assigned {
@@ -693,21 +805,234 @@ mod tests {
         }
     }
 
+    fn path(number: usize) -> TreePath {
+        TreePath::new(&format!("a~app@main/{number}")).expect("path")
+    }
+
+    /// The map of a large epic in six areas, the second of them the largest: `paths`
+    /// changed paths, and as many requirements, interfaces and carried items as said.
+    fn large([paths, requirements, interfaces, carried]: [usize; 4]) -> Map {
+        let home = |path: usize| [0, 1, 1, 1, 1, 2, 3, 4, 5][path % 9];
+        let item = |number: usize| ItemId::new(&format!("s1.q{number}")).expect("item");
+        let mut areas: Vec<Area> = (1..=6)
+            .map(|area| Area {
+                name: Assignment::new(&format!("drawn-{area}")).expect("name"),
+                title: format!("Part {area}"),
+                by: By::Program,
+                within: Vec::new(),
+                paths: Vec::new(),
+                obligations: Vec::new(),
+                interfaces: Vec::new(),
+                carried: Vec::new(),
+            })
+            .collect();
+        for number in 0..paths {
+            areas[home(number)].paths.push(path(number));
+        }
+        // Most of them lie between two areas, and are in both.
+        let at = |number: usize| [number % paths, (number * 5 + 1) % paths];
+        let both = |number: usize| at(number).map(home).into_iter().collect::<BTreeSet<_>>();
+        let rows = (0..requirements).map(|number| {
+            let own = both(number);
+            for area in &own {
+                areas[*area].obligations.push(format!("r{number}"));
+            }
+            Requirement {
+                id: format!("r{number}"),
+                by: By::Judgment,
+                sources: Vec::new(),
+                criteria: Vec::new(),
+                children: Vec::new(),
+                said: Answer::None(String::new()),
+                paths: at(number).map(path).into(),
+                interfaces: Vec::new(),
+                carried: Vec::new(),
+                areas: Vec::new(),
+            }
+        });
+        let rows = rows.collect();
+        for number in 0..interfaces {
+            for area in both(number) {
+                areas[area].interfaces.push(format!("i{number}"));
+            }
+        }
+        let sides = (0..interfaces).map(|number| {
+            let [producer, consumer] = at(number).map(|it| Answer::Found(vec![path(it)]));
+            Interface {
+                name: format!("i{number}"),
+                kind: map::Kind::Command,
+                producers: producer,
+                consumers: consumer,
+                said: Vec::new(),
+            }
+        });
+        for number in 0..carried {
+            areas[number % 6].carried.push(item(number));
+        }
+        Map {
+            place: cycle(1, 1),
+            snapshot: Digest::of("snapshot"),
+            ledger: Ledger {
+                version: 1,
+                snapshot_sha256: String::new(),
+                coverage: Vec::new(),
+                obligations: Vec::new(),
+            },
+            requirements: rows,
+            about: BTreeMap::new(),
+            children: Vec::new(),
+            interfaces: Answer::Found(sides.collect()),
+            no_interface: BTreeMap::new(),
+            carried: (0..carried).map(item).collect(),
+            unsure: Vec::new(),
+            areas,
+        }
+    }
+
+    /// Its first wave, where each path has `lines` changed lines. The carried items go to
+    /// the specialists in turn.
+    fn given_out(map: &Map, lines: usize) -> Assignments {
+        let changed = map.areas.iter().flat_map(|it| &it.paths);
+        let lines = changed.map(|it| (it, lines)).collect();
+        let nearest = (map.carried.iter().cloned()).zip(Specialty::ALL.into_iter().cycle());
+        let nearest = nearest.map(|(item, focus)| (item, specialist(focus).expect("one")));
+        let panel = Panel::shipped().expect("panel");
+        let written = Digest::of("map");
+        Assignments::first(
+            (&map.place, &lines),
+            (map, written),
+            &panel,
+            &nearest.collect(),
+        )
+        .expect("assignments")
+    }
+
+    fn of<'a>(wave: &'a [Assigned], reviewer: &str) -> Vec<&'a Assigned> {
+        let all = wave.iter();
+        all.filter(|it| it.reviewer.as_str() == reviewer).collect()
+    }
+
+    /// The sizes of epic #10465.
+    const LARGE: [usize; 4] = [816, 2_824, 768, 742];
+
+    /// #10748: the size of an epic multiplies no calls, and the generic reviewer still has
+    /// all of it.
+    #[test]
+    fn a_large_epic_has_thirty_calls_at_most_and_all_of_it_is_owed_once() {
+        for lines in [282, 20_000] {
+            let map = large(LARGE);
+            let plan = given_out(&map, lines);
+            let wave = &plan.waves[0];
+            for role in ROLES.iter().filter(|it| it.specialty.is_some()) {
+                let own = of(wave, role.id);
+                assert_eq!(own.len(), 1, "{}", role.id);
+                assert_eq!(own[0].part.areas.len(), 6);
+                assert_eq!(own[0].part.paths.len(), 816);
+                assert!(own[0].part.owes.len() <= 60);
+            }
+            let own = of(wave, "epic-generic");
+            assert!((20..=25).contains(&own.len()), "{}", own.len());
+            assert_eq!(wave.len(), own.len() + 5);
+            let owed: Vec<_> = own.iter().flat_map(|it| &it.part.owes).collect();
+            assert_eq!(owed.len(), 2_824 + 768 + 742);
+            assert_eq!(owed.iter().collect::<BTreeSet<_>>().len(), owed.len());
+            let paths: BTreeSet<_> = own.iter().flat_map(|it| &it.part.paths).collect();
+            assert_eq!(paths.len(), 816);
+            // They grow together: none has a multiple of what it would have alone.
+            let most = own.iter().map(|it| it.part.owes.len()).max();
+            assert!(most <= Some(3 * owed.len() / 24), "{most:?}");
+            // It can be written and read again.
+            assert_eq!(plan.check(), Ok(()));
+        }
+    }
+
+    /// #10748: what a specialist examines one by one: first its carried items, then what
+    /// its focus asks in the areas with the most changed lines.
+    #[test]
+    fn a_specialist_has_the_nearest_sixty() {
+        let map = large([816, 2_824, 768, 150]);
+        let wave = given_out(&map, 282).waves.remove(0);
+        let count = |it: &Assigned| {
+            let carried = |it: &&Obligation| matches!(it, Obligation::Carried(_));
+            it.part.owes.iter().filter(carried).count()
+        };
+        for (reviewer, all) in [("epic-data", 768 + 30), ("epic-requirements", 2_824 + 30)] {
+            let own = of(&wave, reviewer)[0];
+            assert_eq!([own.part.owes.len(), count(own)], [60, 30]);
+            assert!(
+                own.part.owes[..30]
+                    .iter()
+                    .all(|it| matches!(it, Obligation::Carried(_)))
+            );
+            assert_eq!(own.part.left_out, all - 60);
+            for one in &own.part.owes[30..] {
+                let is_there = match one {
+                    Obligation::Requirement(id) => map.areas[1].obligations.contains(id),
+                    Obligation::Interface(name) => map.areas[1].interfaces.contains(name),
+                    Obligation::Carried(_) => false,
+                };
+                assert!(is_there, "{one:?}");
+            }
+            let told = own.scope("The files.", false).expect("scope");
+            assert!(told.contains("a selection"), "{told}");
+            assert!(told.contains("over all areas"), "{told}");
+        }
+        let own = of(&wave, "epic-state")[0];
+        assert_eq!([own.part.owes.len(), own.part.left_out], [30, 0]);
+        let told = own.scope("The files.", false).expect("scope");
+        assert!(!told.contains("a selection"), "{told}");
+        // What fits is split as before.
+        let small = given_out(&large([27, 100, 20, 10]), 1_000).waves.remove(0);
+        let names = of(&small, "epic-generic");
+        let names: Vec<&str> = names.iter().map(|it| it.assignment.as_str()).collect();
+        assert_eq!(names.len(), 1 + 6 + 1, "{names:?}");
+        assert!(names.contains(&"area-2-part-2"), "{names:?}");
+    }
+
+    /// #10748: what the answers leave out is given out in four conversations at most, all
+    /// of it and with the attempts that are left. A specialist's goes to nobody.
+    #[test]
+    fn what_is_left_out_multiplies_no_calls() {
+        let map = large(LARGE);
+        let mut plan = given_out(&map, 282);
+        let call = |it: &Assigned| CallId {
+            place: map.place.clone(),
+            reviewer: it.reviewer.clone(),
+            stands_for: None,
+            assignment: it.assignment.clone(),
+            duty: Duty::Search,
+            part: 1,
+            // Some answers came only at the second attempt.
+            attempt: 1 + u32::from(it.assignment.as_str() == "area-1-part-1"),
+        };
+        let first: Vec<_> = plan.all().map(|it| (it.clone(), call(it))).collect();
+        let answers: Vec<Answered<'_>> =
+            first.iter().map(|(it, call)| (it, call, &[][..])).collect();
+        let next = plan.next(&answers).expect("a wave");
+        assert!((2..=4).contains(&next.len()), "{}", next.len());
+        assert_eq!(of(&next, "epic-generic").len(), next.len());
+        let attempts: BTreeSet<_> = next.iter().map(|it| it.attempts).collect();
+        assert_eq!(attempts, BTreeSet::from([[0, 2], [1, 2]]));
+        let owed: Vec<_> = next.iter().flat_map(|it| &it.part.owes).collect();
+        assert_eq!(owed.len(), 2_824 + 768 + 742);
+        assert_eq!(owed.iter().collect::<BTreeSet<_>>().len(), owed.len());
+        plan.waves.push(next);
+        assert_eq!(plan.check(), Ok(()));
+    }
+
     /// What is due together stays below both limits, and nothing is lost.
     #[test]
     fn a_part_is_never_too_much() {
-        let areas = BTreeSet::new();
-        let paths: Vec<TreePath> = (0..5)
-            .map(|it| TreePath::new(&format!("a~app@main/{it}")).expect("path"))
-            .collect();
-        let owes: Vec<Obligation> = (0..150)
-            .map(|it| Obligation::Interface(format!("i{it}")))
-            .collect();
-        let at = |one: &Obligation, own: &BTreeSet<TreePath>| {
-            own.contains(&paths[4]) && *one == Obligation::Interface("i7".to_owned())
+        let paths: Vec<TreePath> = (0..5).map(path).collect();
+        let interface = |number| Obligation::Interface(format!("i{number}"));
+        let mut work = Work {
+            area: Assignment::new("drawn-1").expect("name"),
+            paths: paths.iter().zip([4_000, 6_000, 1, 20_000, 5]).collect(),
+            owes: (0..150)
+                .map(|it| (interface(it), (it == 7).then_some(4)))
+                .collect(),
         };
-        let sizes = [4_000, 6_000, 1, 20_000, 5];
-        let parts = split(&areas, paths.iter().zip(sizes).collect(), &owes, &at);
+        let parts = work.split(100);
         // 10,000 lines, one, 20,000 in a single file, and the last.
         let mut held: Vec<usize> = parts.iter().map(|it| it.paths.len()).collect();
         held.dedup();
@@ -715,24 +1040,33 @@ mod tests {
         assert_eq!(parts.len(), 3 + 1 + 1 + 1);
         assert!(parts.iter().all(|it| it.owes.len() <= OWED));
         assert_eq!(parts.iter().map(|it| it.owes.len()).sum::<usize>(), 150);
-        assert_eq!(parts[5].owes, [Obligation::Interface("i7".to_owned())]);
+        assert_eq!(parts[5].owes, [interface(7)]);
+        // With room for more, both limits grow.
+        assert_eq!(work.split(400).len(), 1);
         // Without a path there is still one conversation.
-        assert_eq!(split(&areas, Vec::new(), &[], &at).len(), 1);
+        work.paths.clear();
+        work.owes.clear();
+        assert_eq!(work.split(100).len(), 1);
+    }
+
+    /// Parts grow until they are few enough, and work that can't be is refused.
+    #[test]
+    fn the_least_growth_that_fits_is_taken() {
+        let split = |percent: usize| vec![percent; 1_000_usize.div_ceil(percent)];
+        assert_eq!(within(10, split), Ok(vec![100; 10]));
+        let parts = within(4, split).expect("parts");
+        assert!(parts.len() == 4 && parts[0] < 270, "{parts:?}");
+        assert!(within(4, |_| vec![(); 5]).is_err());
     }
 
     /// A defect that an earlier cycle kept may be back in the new trees. What was
     /// raised on the same trees, or is closed, isn't to be raised again.
     #[test]
     fn a_kept_claim_of_an_earlier_cycle_may_be_raised_again() {
-        let place = |cycle, round| Place {
-            subject: "a/app#1".to_owned(),
-            unit: Unit::Epic { cycle },
-            round,
-        };
-        let of = |cycle, title: &str, outcome| {
+        let of = |number, title: &str, outcome| {
             let claim = ClaimId::new("B001").expect("claim");
             Inventory {
-                place: place(cycle, 1),
+                place: cycle(number, 1),
                 revisions: Vec::new(),
                 answered: Vec::new(),
                 coverage: Vec::new(),
@@ -769,7 +1103,7 @@ mod tests {
             of(1, "closed before", discarded()),
             of(2, "kept here", Outcome::Unfiltered),
         ];
-        let text = earlier(&place(2, 2), &rounds).expect("text");
+        let text = earlier(&cycle(2, 2), &rounds).expect("text");
         let (closed, repaired) = text.split_once("# Kept in an earlier").expect("both");
         assert!(closed.contains("closed before") && closed.contains("kept here"));
         assert!(repaired.contains("kept before"));
@@ -780,19 +1114,19 @@ mod tests {
         let known = Known {
             kept: false,
             from: FindingRef {
-                place: place(2, 1),
+                place: cycle(2, 1),
                 finder: Party::new("epic-generic").expect("party"),
                 assignment: Assignment::new("whole").expect("assignment"),
                 number: 1,
                 record: Digest::of("it"),
             },
             claim: ClaimRef {
-                place: place(1, 1),
+                place: cycle(1, 1),
                 claim: ClaimId::new("B001").expect("claim"),
             },
         };
         rounds[2].known.push(known);
-        let text = earlier(&place(2, 2), &rounds[..]).expect("text");
+        let text = earlier(&cycle(2, 2), &rounds[..]).expect("text");
         assert!(!text.contains("# Kept in an earlier"), "{text}");
     }
 }

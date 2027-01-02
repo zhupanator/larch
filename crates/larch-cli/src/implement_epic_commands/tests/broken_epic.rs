@@ -686,9 +686,9 @@ pub(super) mod broken_epic_tests {
     /// summary names it.
     fn stays_open(whole: &Whole) {
         whole.goes_to_its_end();
-        // Two attempts of Astra and two of its stand-in, and two of the specialist.
+        // Two attempts of Astra and two of its stand-in. The specialist isn't asked again.
         whole.did(&[
-            ("search 1-1 ", 7 + 3 + 1),
+            ("search 1-1 ", 7 + 3),
             ("sort 1-1 ", 0),
             ("position 1-1 ", 2),
             ("search b", 0),

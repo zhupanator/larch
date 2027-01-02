@@ -32,7 +32,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 
 1. **Clone** with `clone --handle <handle>`, `--prs <PRs>` for branches that exist. Its `cloned` line has the path. Read the issue, and the repository's instructions for contributors.
 2. **Write** what the issue asks, and nothing beside it. Another bug that you meet is a `found:` line, unless its repair is under ten lines in files you change anyway. Name the branch `<issue number>-<short name>` unless the repository says otherwise, and never rewrite what is pushed. Put no secret into a commit, not even one for a test.
-3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the lists below: the reviewers and the epic's final review read them, so bring them up to date with each repair. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
+3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the lists below, which every review reads: bring them up to date with each repair. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
 4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --prs <PRs> --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first. Where the repository demands a check before a push, start it at the commit, beside that check. With no pull request yet, give `--pr-text <file> --target <branch>` in place of `--prs`, a pair for each clone without one, in the clones' order: the title in the file's first line, then the description, and the branch to merge into, as the pull request is to have them. Its findings come once it is open.
 
 ```markdown
@@ -46,15 +46,14 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 
 ## Lasting changes
 
-- test `<file>`: `<the test's name>`: <what fails, and between which two lasting changes>
-- record `<what>`: written by <who>, read by <who>; when it is lost, <what happens>
+- test `<file>`: `<its name>`: <what fails, between which two>
+- record `<what>`: <who writes and reads it, what its loss does>
 ```
 
-Leave out the heading of a list that would be empty.
+Leave out empty lists.
 
-- **Lasting changes** outlive the process: a file, a commit, a push, a comment, a state on a forge. Where your change makes two in a row, it can fail between them: write a test of each such failure, and a `test` line for it. Each file or stored state that you add or change has a `record` line. `review-first` refuses a named test that isn't there, and can't tell whether the lists are complete.
-- **A `large` line** of `review-first` warns that a review finds less in so large a change. Nothing is refused: plan the next push smaller.
-
+- **Lasting changes** are to a file, a commit, a push, a comment or a forge's state. Test each failure between two of them, one `test` line each. Each stored state that you add or change has a `record` line.
+- **A `large` line** refuses nothing: plan the next push smaller.
 - **Done already?** Where a merged change meets the issue, push nothing: `verdict: already-done` with `done_by: <PR>`. Where nothing had to change in a repository, `done_by` says what was done. Where the issue says why the last repair wasn't enough, a PR from before that check is refused: repair what it names, or write your evidence against the check to `{{step_dir}}/check-wrong.md` and give `done_by: check wrong`.
 - **A finding about the title or description of a landed pull request** is repaired there, by `own-text --run <run> --step {{step}}`. Text of an issue or a comment stays: `--left <issue>`. Hand back `already-done` with its `done_by:` line, and tell what is `left`.
 - **What is open, you decide**, and say why in the PR. What you have no right to decide: `escalate: question <text>`. The note's answers are the operator's, whoever proposed their words, and its `decided alone` is the session's: ask neither again.

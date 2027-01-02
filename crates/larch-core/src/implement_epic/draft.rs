@@ -133,11 +133,20 @@ pub fn check(
     check
 }
 
-/// The changed lines that a note's `size:` names, the largest number of its words.
+/// The changed lines that a note's `size:` names: of `1,200 to 1,800 changed lines` or
+/// `about 2k lines` the number before the word, which is the larger one of two.
 fn planned_lines(note: &str) -> Option<usize> {
     let size = note_parts(note).find_map(|part| part.strip_prefix("size:"))?;
-    let words = size.split(|c: char| !c.is_ascii_digit() && c != ',');
-    (words.filter_map(|word| word.replace(',', "").parse().ok())).max()
+    let words: Vec<&str> = (size.split(|c: char| c.is_whitespace() || matches!(c, '-' | '–')))
+        .filter(|word| !word.is_empty() && *word != "changed")
+        .collect();
+    let at = (words.iter()).position(|word| word.trim_end_matches([',', '.', ';', ')']) == "lines");
+    let word = words[..at.unwrap_or(words.len())].last()?.replace(',', "");
+    let (number, times) = word
+        .strip_suffix('k')
+        .map_or((word.as_str(), 1), |it| (it, 1_000));
+    let number = number.trim_start_matches(|c: char| !c.is_ascii_digit());
+    number.parse::<usize>().ok()?.checked_mul(times)
 }
 
 fn mentions(note: &str, repo: &str) -> bool {
@@ -577,10 +586,21 @@ mod tests {
             assert_eq!(verdict.faults, Vec::<String>::new());
             verdict.warnings
         };
-        for small in ["", "size: 1,499 changed lines", "since 2000; size: 400"] {
+        for small in [
+            "",
+            "size: 1,499 changed lines",
+            "since 2000; size: 400",
+            "size: 300 changed lines (see #10762), measured 2026-12-31",
+        ] {
             assert_eq!(verdict(small, 3), Vec::<String>::new(), "{small}");
         }
-        for large in ["size: 1,500 changed lines", "first; size: 900 to 1800"] {
+        for large in [
+            "size: 1,500 changed lines",
+            "first; size: 900 to 1800",
+            "size: 900-1,800 lines",
+            "size: about 2k changed lines",
+            "size: ~1,800 changed lines",
+        ] {
             let warnings = verdict(large, 3);
             assert!(
                 warnings[0].contains("changed lines: from 1500"),

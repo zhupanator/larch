@@ -187,7 +187,7 @@ pub mod child_review_tests {
             Self::on(kind).opened(TEXT)
         }
 
-        fn opened(self, text: &str) -> (Self, String) {
+        pub fn opened(self, text: &str) -> (Self, String) {
             let child = self;
             let pr = child.open(text);
             child.served();

@@ -64,12 +64,11 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
-        division::WHOLE,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
         rounds::{ROUNDS, Round as Records},
         searching::{A_CLONE, Material},
-        subject::{Assignment, Party, Place, Revision, Unit},
+        subject::{Assignment, Party, Place, Revision, Unit, WHOLE},
     },
 };
 use std::{
@@ -366,7 +365,7 @@ impl<'a> Round<'a> {
             let assignments = if one.role.may(Right::Check) {
                 inputs.fixed.division.assignments(WHOLE)?
             } else {
-                vec![whole()?]
+                vec![Assignment::whole()]
             };
             all.extend(assignments.into_iter().map(|it| (finder.clone(), it)));
         }
@@ -485,11 +484,10 @@ impl<'a> Round<'a> {
                 Some(inputs) if inputs.is_whole() => inputs,
                 Some(inputs) => {
                     let known = Some(&inputs.fixed);
-                    fix(forge, self.run, args, &self.place, known).await?
+                    fix(forge, self.run, args, &self.place, known).await?.0
                 }
                 None => {
-                    let fixed = fix(forge, self.run, args, &self.place, None).await?;
-                    let told = fixed.author_lines()?;
+                    let (fixed, told) = fix(forge, self.run, args, &self.place, None).await?;
                     return Ok((fixed, told, true));
                 }
             };
@@ -773,7 +771,7 @@ impl<'a> Round<'a> {
                 return None;
             }
             // Only the one with a stand-in has parts.
-            let whole = whole().ok()?;
+            let whole = Assignment::whole();
             let dir = keeper.conversation(&finder, &whole);
             missed(&dir, &first_call(&self.place, &finder, &whole)).transpose()
         };
@@ -987,7 +985,7 @@ impl<'a> Round<'a> {
         let head = &read.last().ok_or("nothing is to be reviewed")?.head;
         let clones = clones_dir(&self.dir)?;
         // The searches of the parts run at the same time, and no clone is for two calls.
-        let name = if call.assignment == whole()? {
+        let name = if call.assignment == Assignment::whole() {
             format!("review-{}", call.reviewer)
         } else {
             format!("review-{}-{}", call.reviewer, call.assignment)
@@ -1005,11 +1003,6 @@ impl<'a> Round<'a> {
         })?;
         Ok(path)
     }
-}
-
-/// The assignment of whoever reads the whole change.
-pub(super) fn whole() -> Result<Assignment, String> {
-    Assignment::new(WHOLE)
 }
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {

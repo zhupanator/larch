@@ -6,7 +6,7 @@
 
 use super::{
     child_inputs::{Inputs, description, rules_since},
-    child_panel::{Calls, Round, whole},
+    child_panel::{Calls, Round},
     child_requests::{Commits, Request, stands},
 };
 use crate::{
@@ -427,7 +427,7 @@ impl Round<'_> {
             place: self.at(round),
             reviewer: self.frontier(Right::Check)?,
             stands_for: None,
-            assignment: whole()?,
+            assignment: Assignment::whole(),
             duty,
             part: 1,
             attempt: 1,

@@ -31,7 +31,7 @@ use larch_core::{
     GitPath, Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
         forge::{ChangeRequest, ChangeState, RunForge},
-        lasting_changes::listed,
+        lasting_changes::{Listed, listed},
         staging::{issue_text, listed_lines},
         table::project_of,
     },
@@ -149,31 +149,6 @@ impl Inputs {
             read(texts.clone(), &self.fixed.texts)?,
             read(texts.join(RULES), &self.fixed.rules)?,
         ])
-    }
-
-    /// What the author is told once, when the inputs are fixed: that the change is large,
-    /// and what of its list of lasting changes larch looked at.
-    ///
-    /// # Errors
-    /// As [`Self::texts`].
-    pub fn author_lines(&self) -> Result<Vec<String>, String> {
-        let warns = warning(self.fixed.division.lines);
-        let mut lines: Vec<String> = warns
-            .map(|why| format!("large {why}"))
-            .into_iter()
-            .collect();
-        let (mut tests, mut records) = (0, 0);
-        for (name, text) in &self.texts()?[0] {
-            if name.starts_with("pr-") {
-                let list = listed(text)?;
-                tests += list.tests.len();
-                records += list.records;
-            }
-        }
-        lines.push(format!(
-            "lasting changes: {tests} tests named, which are there, and {records} records. Nobody checked whether the list is complete"
-        ));
-        Ok(lines)
     }
 
     /// Record `fixed` in place of what is there.
@@ -581,7 +556,8 @@ pub const AGAIN: &str = "inputs-again";
 
 /// Fix the inputs of the round `place`, of what is checked out in the owner's
 /// clones now. Nothing of the round is asked before. Those that are `known` came back
-/// from another machine without their texts and commits, which are made again.
+/// from another machine without their texts and commits, which are made again. Beside them
+/// comes what the author is told.
 ///
 /// # Errors
 /// What `args` lacks, and what can't be read, copied or written.
@@ -591,7 +567,7 @@ pub async fn fix(
     args: &ReviewFirstArgs,
     place: &Place,
     known: Option<&Fixed>,
-) -> Result<Inputs, String> {
+) -> Result<(Inputs, Vec<String>), String> {
     let step_dir = run.step_dir(&args.step)?;
     let mut all = changes(forge, run, args, &known.map_or_else(Vec::new, Fixed::prs)).await?;
     let at = |own: &Own| known.and_then(|it| it.changes.iter().position(|it| it.pr == own.pr));
@@ -624,7 +600,11 @@ pub async fn fix(
     let runner = super::super::programs::programs();
     let copy = ReviewClone::new(&commits, &runner);
     let (mut changes, mut touched, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut lists = Vec::new();
     for ((number, own), revision) in (1..).zip(&all).zip(revisions) {
+        if known.is_none() {
+            lists.push(listed(&own.description)?);
+        }
         let (base, head) = (revision.base.as_str(), revision.head.as_str());
         let diff = copy.diff(base, head, &[], false).await?;
         let diff = String::from_utf8_lossy(&diff).into_owned();
@@ -632,17 +612,18 @@ pub async fn fix(
         let text = description(&own.title, &own.description);
         texts.push((format!("pr-{number}.md"), text));
         let listed = copy.diff(base, head, &[], true).await?;
-        let mut paths = BTreeSet::new();
+        // Two names that aren't UTF-8 can come to one.
+        let mut paths = BTreeMap::new();
         for (path, lines) in listed_lines(&listed)? {
-            let path = String::from_utf8_lossy(path).into_owned();
-            let file = File {
-                change: number,
-                path: path.clone(),
-            };
-            sizes.push((file, lines));
-            paths.insert(path);
+            *paths
+                .entry(String::from_utf8_lossy(path).into_owned())
+                .or_default() += lines;
         }
-        touched.push(paths);
+        touched.push(paths.keys().cloned().collect::<BTreeSet<String>>());
+        sizes.extend(paths.into_iter().map(|(path, lines)| {
+            let change = number;
+            (File { change, path }, lines)
+        }));
         changes.push(FixedChange {
             project: own.project.clone(),
             source: own.source.clone(),
@@ -653,9 +634,7 @@ pub async fn fix(
             description: FixedChange::described(&own.title, &own.description),
         });
     }
-    if known.is_none() {
-        has_named_tests(&copy, &all, &changes)?;
-    }
+    has_named_tests(&copy, &lists, &changes)?;
     let projects = (changes.iter().map(|it| it.project.as_str()))
         .chain(project_of(issue))
         .collect();
@@ -668,7 +647,8 @@ pub async fn fix(
     let mut kept_texts = kept(&texts_dir, &texts)?;
     if let Some(known) = known {
         // Its issue can name others by now, and the answers are of those it named then.
-        kept_texts.retain(|it| it.name != context::ISSUES || known.texts.contains(it));
+        let goes_by_now = |name: &str| name == context::ISSUES || context::is_neighbour(name);
+        kept_texts.retain(|it| !goes_by_now(&it.name) || known.texts.contains(it));
     }
     let fixed = Fixed {
         place: place.clone(),
@@ -679,28 +659,39 @@ pub async fn fix(
     };
     save(&dir, INPUTS, &fixed)?;
     remove_file_if_present(&dir.join(AGAIN))?;
-    Ok(Inputs {
+    let told = author_lines(fixed.division.lines, &lists);
+    let inputs = Inputs {
         dir,
         commits,
         fixed,
-    })
+    };
+    Ok((inputs, told))
 }
 
-/// Look for each test that the descriptions of `all` name for a failure between two lasting
-/// changes, in the files that one of `changes` leaves.
+/// What the author is told once, when the inputs are fixed: that the change of so many
+/// `lines` is large, and what of its `lists` of lasting changes larch looked at.
+fn author_lines(lines: usize, lists: &[Listed]) -> Vec<String> {
+    let tests: usize = lists.iter().map(|it| it.tests.len()).sum();
+    let records: usize = lists.iter().map(|it| it.records).sum();
+    let warned = warning(lines).map(|why| format!("large {why}"));
+    let listed = format!(
+        "lasting changes: {tests} tests named, which are there, and {records} records. Nobody checked whether the list is complete"
+    );
+    warned.into_iter().chain([listed]).collect()
+}
+
+/// Look for each test that one of `lists` names for a failure between two lasting changes,
+/// in the files that one of `changes` leaves.
 ///
 /// # Errors
 /// One that isn't there, and a commit that can't be read.
 fn has_named_tests(
     copy: &ReviewClone<'_>,
-    all: &[Own],
+    lists: &[Listed],
     changes: &[FixedChange],
 ) -> Result<(), String> {
-    let mut named = Vec::new();
-    for own in all {
-        named.extend(listed(&own.description)?.tests);
-    }
-    if named.is_empty() {
+    let mut named = lists.iter().flat_map(|it| &it.tests).peekable();
+    if named.peek().is_none() {
         return Ok(());
     }
     let repository = copy.repository()?;
@@ -713,11 +704,12 @@ fn has_named_tests(
             let files = repository.files_of(&head.map_err(|error| failed(&error))?);
             let files = files.map_err(|error| failed(&error))?;
             let path = GitPath::new(test.path.as_bytes());
-            if !matches!(files.kind(&path), Ok(Some(EntryKind::File))) {
+            let kind = files.kind(&path).map_err(|error| failed(&error))?;
+            if kind != Some(EntryKind::File) {
                 continue;
             }
             let text = files.blob(&path).map_err(|error| failed(&error))?;
-            let text = text.unwrap_or_default();
+            let text = text.ok_or_else(|| failed(&format!("{} has no content", test.path)))?;
             is_there |= test.is_in(&String::from_utf8_lossy(&text));
         }
         if !is_there {

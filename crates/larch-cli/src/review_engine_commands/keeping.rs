@@ -61,6 +61,8 @@ pub const INPUTS: &str = "inputs.json";
 
 /// The digest of what each pull request said of itself when the check of the next round began.
 pub const DESCRIBED: &str = "descriptions.json";
+/// The same after a repair that no check follows.
+pub const DESCRIBED_LAST: &str = "descriptions-last.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
 pub const POSTED: &str = "posted.json";
@@ -76,9 +78,10 @@ pub struct Cut {
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 12] = [
+const OF_ROUND: [&str; 13] = [
     INPUTS,
     DESCRIBED,
+    DESCRIBED_LAST,
     GAPS,
     DISPUTE,
     RECHECKED,
@@ -456,7 +459,7 @@ impl Keeper<'_> {
             let of_calls = file.name.starts_with("conversation-");
             // A child's plan names its claims and has no word of them.
             of_calls
-                || [INPUTS, DESCRIBED, PLAN]
+                || [INPUTS, DESCRIBED, DESCRIBED_LAST, PLAN]
                     .iter()
                     .any(|name| file.name.ends_with(name))
         };

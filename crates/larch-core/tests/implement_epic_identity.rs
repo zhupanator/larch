@@ -2,7 +2,7 @@
 //! (#9147, #9761).
 
 use larch_core::implement_epic::{
-    forge::{ChangeState, ForgeKind},
+    forge::{ChangeState, Failure, FailureKind, ForgeKind},
     identity::{ObjectSource, StackResult, StepPr, Target, first_same, same_change, stack_change},
 };
 use larch_test_support::FakeRunForge;
@@ -34,11 +34,11 @@ fn an_equal_head_needs_no_read_and_an_unreadable_one_is_an_error() {
 
 #[test]
 fn an_open_change_is_read_from_its_target_branch_and_a_merged_one_from_its_base() {
-    fn judge(source: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, String> {
+    fn judge(source: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, Failure> {
         match &source.target {
             Target::Branch(name) if name == "main" => Ok(None),
             Target::Commit(base) if base == "base-0" => Ok(Some(0)),
-            _ => Err(format!("{source:?}")),
+            _ => Err(Failure::new(FailureKind::Other, format!("{source:?}"))),
         }
     }
     for (kind, change) in [(ForgeKind::GitHub, "o/r#1"), (ForgeKind::GitLab, "o/r!1")] {

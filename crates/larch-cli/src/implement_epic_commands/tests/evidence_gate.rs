@@ -477,6 +477,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let push = Push {
                 repairs: answers.expect("answers"),
                 changes: changed.into_iter().collect(),
+                seen: Vec::new(),
             };
             let name = format!("repairs-{number}.json");
             save(&folder(&self.dir(), round), &name, &push).expect("kept");
@@ -493,6 +494,9 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                     repairs,
                 )
             });
+            let read = serde_json::json!({&self.pr: Digest::of("what it says")});
+            let file = folder(&self.dir(), round - 1).join("descriptions.json");
+            fs::write(file, read.to_string()).expect("what it read");
             let checked = Checked {
                 call: call(self.place(round), Duty::Check, "child-generic"),
                 repairs: RecordRef::of(&repairs, &write(&repairs).expect("written")),
@@ -747,6 +751,35 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
+    /// The record of a last repair lands nothing that came after the commit which its
+    /// answer names. A further PR's last commit is named in `change`.
+    #[test]
+    fn a_last_repair_lands_what_it_names() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.third();
+            step.red(3, 'c');
+            step.commit('d', "src/d.rs");
+            step.commit('e', "src/e.rs");
+            step.moved('e');
+            step.repair(1, 'e', Cause::Job(JOB.to_owned()));
+            step.publish();
+            step.passes('e');
+            let file = folder(&step.dir(), 3).join("repairs-1.json");
+            let text = fs::read_to_string(&file).expect("the push");
+            let whole = format!("\"commit\": \"{}\"", sha('e'));
+            assert!(text.contains(&whole), "{text}");
+            let text = text.replace(&whole, &format!("\"commit\": \"{}\"", sha('d')));
+            fs::write(&file, &text).expect("written");
+            step.publish();
+            step.blocks('e', &["no answer names", &sha('e')]);
+            let both = format!("it waits, in the other PR by {}", sha('e'));
+            fs::write(&file, text.replace("it waits", &both)).expect("written");
+            step.publish();
+            step.passes('e');
+        }
+    }
+
     /// A head that stands where it stood brings in what nobody read, once its
     /// target no longer holds what it was read on.
     #[test]
@@ -862,6 +895,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let push = Push {
                 repairs: answers.expect("answers"),
                 changes: Vec::new(),
+                seen: Vec::new(),
             };
             save(&folder(&step.dir(), 1), "repairs-1.json", &push).expect("kept");
             step.publish();

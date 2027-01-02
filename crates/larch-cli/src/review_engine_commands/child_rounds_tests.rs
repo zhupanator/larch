@@ -326,6 +326,44 @@ pub mod review_engine_child_rounds_tests {
         review.next(&[]).expect_err("a round is missing");
     }
 
+    /// What follows the commit that the answer names is read by nobody after the last
+    /// round, so it isn't taken for a part of the repair.
+    #[test]
+    fn a_last_repair_brings_nothing_that_it_does_not_name() {
+        let review = Review::new();
+        keep_claims(&review.dir(), &claims(review.push("change"), false)).expect("kept");
+        review.repair("one", &[red_job()]);
+        review.check();
+        review.repair("two", &[]);
+        review.check();
+        let Ok(Next::Repair { round: 3, due }) = review.next(&[]) else {
+            panic!("{:?}", review.next(&[]));
+        };
+        let fix = review.push("three").remove(0).head;
+        let now = review.push("unrelated");
+        let head = &now[0].head;
+        let fixed = |change: &str| {
+            let text = format!(
+                "## job CI/test. fixed in {fix}\nchange: {change}\nfailed: run crash: it fails\ncase 1: test cut_file: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n"
+            );
+            let repairs = answered((&place(3), &now), &due, &text, &|_| true).expect("answers");
+            review.keep(&repairs)
+        };
+        let refused = fixed("it waits").expect_err("unread");
+        assert!(refused.contains("no answer names"), "{refused}");
+        // A commit of another project, which has none in common with this one.
+        let own = review.repo();
+        let beside = own.join("beside");
+        fs::create_dir(&beside).expect("a folder");
+        git(&beside, &["init", "--quiet", "-b", "main"]);
+        let other = commit(&beside, "elsewhere");
+        let (from, to) = (beside.to_string_lossy(), "+refs/heads/main:refs/other/main");
+        git(&own, &["fetch", "--quiet", &from, to]);
+        fixed(&format!("it waits, to {other}")).expect_err("another project's");
+        let both = format!("it waits, to {other} and {head}");
+        fixed(&both).expect("all of it is the repair");
+    }
+
     /// A finder that was out is on record, or the review doesn't go on.
     #[test]
     fn a_gap_outlives_the_session_that_met_it() {

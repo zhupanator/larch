@@ -78,6 +78,7 @@ pub mod review_engine_verifying_tests {
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
             .expect("a form")
             .1;
+        let mut is_done = true;
         let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
         for line in form.lines() {
             if line.starts_with("heads: ") {
@@ -87,6 +88,11 @@ pub mod review_engine_verifying_tests {
             if let Some((name, _)) = name.filter(|(name, _)| !name.starts_with("new")) {
                 let word = if done(name) { "done" } else { "not done" };
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                is_done = done(name);
+            }
+            if let Some((case, _)) = line.split_once(": <holds or fails>") {
+                let word = if is_done { "holds" } else { "fails" };
+                let _ = writeln!(answer, "{case}: {word}: line 1");
             }
         }
         let mut count = 0;
@@ -110,8 +116,12 @@ pub mod review_engine_verifying_tests {
 
     impl Cycle {
         fn new() -> Self {
+            Self::settled_by(&agrees)
+        }
+
+        fn settled_by(says: &Says<'_>) -> Self {
             let epic = Epic::mapped();
-            let stand = epic.goes((&[], ledger()), &alone, &agrees);
+            let stand = epic.goes((&[], ledger()), &alone, says);
             let Ok(Stand::Done(result)) = stand else {
                 panic!("{stand:?}");
             };
@@ -460,6 +470,7 @@ pub mod review_engine_verifying_tests {
                 item: ItemId::new("s1.F1").expect("an item"),
                 severity: Severity::Critical,
                 why: "it is cut, as src/a.rs and src/b.rs show".to_owned(),
+                changed: Vec::new(),
             }),
         }];
         let done = cycle.late_to_the_end(&|call, stage| match call.duty {
@@ -467,6 +478,41 @@ pub mod review_engine_verifying_tests {
             _ => agrees(call, stage),
         });
         assert!(done.harms[0].private);
+    }
+
+    /// So is one in the file of a private defect of an earlier round.
+    #[test]
+    fn a_check_that_lands_beside_a_private_defect_is_private() {
+        let word = "repair | moderate | src/a.rs:1 shows an attacker the credential";
+        let cycle = Cycle::settled_by(&|call, stage| says_of_all(call, stage, word));
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(done.harms[0].private);
+        // Also of an earlier focused check.
+        let cycle = Cycle::new();
+        cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => says_of_all(call, stage, word),
+        });
+        let next = Subject {
+            place: late_place(EPIC, 2),
+            ..cycle.late()
+        };
+        let door = LOCK.replace("leaves the lock", "shuts the door");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, &door),
+            _ => agrees(call, stage),
+        };
+        let stand = cycle.with(&says, |merged, calls| merged.late(&next, calls));
+        assert!(stand.expect("a stand").expect("the end").harms[0].private);
+        let other = Cycle::new();
+        let done = other.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(!done.harms[0].private);
     }
 
     /// A late PR undoes a repair that held. Nobody judges the defect again, and it is

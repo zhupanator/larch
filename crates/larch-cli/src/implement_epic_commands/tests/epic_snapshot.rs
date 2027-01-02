@@ -911,6 +911,7 @@ pub(super) mod epic_snapshot_tests {
                     item: ItemId::new(item).expect("an item"),
                     severity: Severity::Blocking,
                     why: "nobody repaired it".to_owned(),
+                    changed: Vec::new(),
                 })
                 .to_vec(),
             gaps: Vec::new(),
@@ -1001,6 +1002,7 @@ pub(super) mod epic_snapshot_tests {
                 body: body.to_owned(),
                 created_at: time.to_owned(),
                 system: false,
+                internal: false,
             };
             let review = Review::landed(kind);
             let forge = &review.epic.looped.world.forge;
@@ -1028,6 +1030,10 @@ pub(super) mod epic_snapshot_tests {
                             "2026-01-03",
                         ),
                         outside.clone(),
+                        Comment {
+                            internal: true,
+                            ..says("It is wrong.", "2026-01-03")
+                        },
                     ];
                 });
             }
@@ -1044,6 +1050,11 @@ pub(super) mod epic_snapshot_tests {
             failing(false);
             let lines = review.freeze(1, "");
             let told = lines.iter().filter(|it| it.starts_with("outside ")).count();
+            assert_eq!(told, 2, "{lines:?}");
+            let told = lines
+                .iter()
+                .filter(|it| it.starts_with("internal "))
+                .count();
             assert_eq!(told, 2, "{lines:?}");
             let snapshot = review.snapshot(1);
             assert_eq!(snapshot.criteria, bare.criteria);

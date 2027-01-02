@@ -171,6 +171,9 @@ pub struct Open {
     pub item: ItemId,
     pub severity: Severity,
     pub why: String,
+    /// The files that its repair changed, where it is kept private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
 }
 
 /// Coverage that a reviewer owed and nobody gave.
@@ -260,6 +263,7 @@ impl Left {
             open: (self.open.iter())
                 .map(|it| Open {
                     why: kept(),
+                    changed: Vec::new(),
                     ..it.clone()
                 })
                 .collect(),

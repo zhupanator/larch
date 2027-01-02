@@ -1394,6 +1394,7 @@ fn add_other(forge: &FakeRunForge, pr: &str, file: &Path) {
         body,
         created_at: String::new(),
         system: false,
+        internal: false,
     });
     drop(state);
 }

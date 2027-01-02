@@ -311,6 +311,7 @@ mod review_engine_tests {
             cause: due.cause.clone(),
             done: true,
             why: "the reader takes half".to_owned(),
+            cases: Vec::new(),
         };
         let mut verdicts: Vec<Checks> = repairs.due.iter().map(verdict).collect();
         assert_eq!(subject.harms(&verdicts), Ok(Vec::new()));
@@ -389,6 +390,7 @@ mod review_engine_tests {
                 item: item_id("2"),
                 severity: Severity::Critical,
                 why: "no repair is possible here".to_owned(),
+                changed: Vec::new(),
             }],
             gaps: vec![Gap {
                 reviewer: party("child-proposer"),

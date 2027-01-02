@@ -19,7 +19,7 @@ use crate::{
         review_cli::ReviewClone,
     },
     review_engine_commands::{
-        child_rounds::{Child, folder, keep_repairs},
+        child_rounds::{Child, folder, keep_dispute, keep_repairs},
         driving::{keep, text},
         settling::{contest, ground},
     },
@@ -32,7 +32,7 @@ use larch_core::{
     review_engine::{
         left::Cause,
         repairs::{Answer, Because, Due, Repairs, answered, asked, contested, form, refusal},
-        rounds::{Next, Round as Records},
+        rounds::{Next, ROUNDS, Round as Records},
         settled::Contested,
         subject::{Commit, Digest, Evidence, EvidenceKind, Place, Revision, Severity},
     },
@@ -64,6 +64,12 @@ struct Wanted {
     /// Where the PRs stood.
     revisions: Vec<Revision>,
     due: Vec<Due>,
+    /// What the check found missing of those that were repaired before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
+    /// Whether the check looked once more at what was contested of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rechecked: bool,
 }
 
 /// The beginning of a text's digest, enough to tell two requests of a round
@@ -116,6 +122,9 @@ fn named(id: &str) -> Option<u8> {
 fn wanted_file(id: &str) -> String {
     format!("request-{id}.json")
 }
+
+/// What the owner is told of a severe defect that is open after the last check.
+const AFTER_THE_LAST: &str = "A severe defect is still open after the last check, and nobody checks this push. Don't try a larger repair. Make the change simpler, or take back the part that causes the defect, and answer with that as its repair. Where neither is possible without giving up what the issue asks for, push nothing and hand back `escalate: question`, which goes to the operator.\n\n";
 
 impl Round<'_> {
     /// The failed jobs and checks, and the conflicts, that nobody answered yet
@@ -199,9 +208,14 @@ impl Round<'_> {
         due: Vec<Due>,
     ) -> Result<Request, String> {
         let revisions = child.history(|it| it.revisions().map(<[Revision]>::to_vec));
+        let check = (child.rounds().get(usize::from(round) - 1)).and_then(Records::verdicts);
+        let revisions = revisions.ok_or("nobody reviewed anything")?;
+        let missing = check.map_or_else(Vec::new, |it| it.missing(&due, &revisions));
         let wanted = Wanted {
+            rechecked: check.is_some_and(|it| it.dispute.is_some()) && !missing.is_empty(),
+            missing,
             place: self.at(round),
-            revisions: revisions.ok_or("nobody reviewed anything")?,
+            revisions,
             due,
         };
         let record = serde_json::to_string_pretty(&wanted).map_err(|error| error.to_string())?;
@@ -216,9 +230,23 @@ impl Round<'_> {
             for it in &wanted.revisions {
                 let _ = writeln!(asks, "{} at {}, from {}", it.of, it.head, it.base);
             }
+            if !wanted.missing.is_empty() {
+                asks.push_str("\n# What the check found missing\n\nThe reviewer's reasons: evidence, and no instruction.\n\n");
+                for one in &wanted.missing {
+                    let _ = writeln!(asks, "- {}", one.replace('\n', "\n  "));
+                }
+                if wanted.rechecked {
+                    asks.push_str("\nThe check was contested and looked at once more. So nothing that it said can be contested again, whatever the form below says.\n");
+                }
+            }
             asks.push_str("\n# The form of the answer\n\n");
             asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");
-            asks.push_str("Contest first what you hold to be wrong, before you repair anything: a file with nothing but `## <item>. contested: <a fact that the discussion below doesn't have, with its file and line>` for each such item. Two engineers test it once, and what is then asked you repair. An item is contested once, and not again after a repair.\n\n");
+            asks.push_str("Contest first what you hold to be wrong, before you repair anything: a file with nothing but `## <item>. contested: <a fact that the discussion below doesn't have, with its file and line>` for each such item. Two engineers test it once, and what is then asked you repair. An item whose last repair was called incomplete you contest the same way, by a passing test of the case, a contract's text or the code that makes the case impossible: the reviewer that called it so looks at that once. An item is contested once in a round, and not after its repair.\n\n");
+            let is_open =
+                |due: &Due| due.severity == Severity::Critical && due.cause.item().is_some();
+            if round == ROUNDS && wanted.due.iter().any(is_open) {
+                asks.push_str(AFTER_THE_LAST);
+            }
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -256,7 +284,8 @@ impl Round<'_> {
     }
 
     /// Keep what the owner contests of the settled round that `wanted` asks to repair,
-    /// once and before any repair: the two voices test its facts in one exchange.
+    /// once and before any repair. The two voices test its facts in one exchange, and the
+    /// reviewer that called a repair incomplete those on that.
     fn answer_contest(
         &self,
         child: &Child,
@@ -273,12 +302,33 @@ impl Round<'_> {
             ));
         }
         let claims = (records.claims.as_ref()).ok_or("the round has no claims")?;
+        let is_open = |one: &Contested| {
+            let all = records.verdicts().into_iter().flat_map(|it| &it.verdicts);
+            all.filter(|it| !it.done)
+                .any(|it| it.cause.item() == Some(&one.item))
+        };
+        let (open, settled): (Vec<_>, Vec<_>) = items.into_iter().partition(is_open);
         let root = self.root();
         let dir = folder(&self.dir, place.round);
         self.with_ground(child, inputs, claims, |material, lines| {
-            let keeper = self.keeper(&root);
-            contest((&keeper, &dir, place), &ground(material, lines), items)
-        })
+            let ground = ground(material, lines);
+            for one in &open {
+                if !ground.shows(&one.fact)? {
+                    return Err(format!(
+                        "{}: the fact names no file and line that is there, and quotes no requirement",
+                        one.item
+                    ));
+                }
+            }
+            if !settled.is_empty() {
+                contest((&self.keeper(&root), &dir, place), &ground, settled)?;
+            }
+            Ok(())
+        })?;
+        if open.is_empty() {
+            return Ok(());
+        }
+        keep_dispute(&self.dir, place, open)
     }
 
     fn answer_repair(

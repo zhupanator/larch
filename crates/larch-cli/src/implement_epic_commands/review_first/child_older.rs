@@ -9,6 +9,7 @@ use crate::{
     implement_epic_commands::{
         Run,
         binding::with_forge,
+        evidence_gate::has_ended_as,
         finding::judged::{
             Due, Looked, file_judged,
             of_epic::{Sent, is_waiting},
@@ -17,16 +18,22 @@ use crate::{
         recovering::earlier_dirs,
         relocating,
         repair_children::has_private,
-        review_first::child_panel,
+        review_first::{child_inputs, child_panel},
         round_files::write_durable,
     },
     review_engine_commands::{
         child_rounds::{Child, folder},
+        keeping::INPUTS,
         settling::SORTED,
     },
 };
 use larch_core::{
-    implement_epic::{forge::RunForge, relocation::rename_project, sorting::record::is_private},
+    implement_epic::{
+        forge::{FailureKind, RunForge},
+        relocation::rename_project,
+        remainder_record,
+        sorting::record::is_private,
+    },
     read_optional_text,
     review_engine::{
         claims::Sorting,
@@ -38,8 +45,8 @@ use std::path::{Path, PathBuf};
 /// What of it waits for the session's agent, in the step's directory.
 const OLDER: &str = "older.md";
 
-/// In the step's directory: its PRs were asked for the review that no run of the loop
-/// has, and it didn't come back. Why not, where it is there.
+/// In the step's directory: this run asked the step's PRs for the review that no run of the
+/// loop has whole, and it didn't come back. What is lost by that, where there was one.
 const SOUGHT: &str = "older-sought";
 
 /// The step's directories in the runs of the loop, the newest last.
@@ -49,32 +56,49 @@ fn dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
-/// Why the review of `step` is only on another machine, if [`seek`] was told so.
+/// Why the review of `step` can't be had here, if [`seek`] found that there is one.
 ///
 /// # Errors
 /// It can't be read.
 pub fn elsewhere(run: &Run, step: &str) -> Result<Option<String>, String> {
-    for dir in dirs(run, step)?.iter().rev() {
-        if let Some(why) = read_optional_text(&dir.join(SOUGHT))? {
-            return Ok(Some(why).filter(|it| !it.is_empty()));
-        }
-    }
-    Ok(None)
+    let why = read_optional_text(&run.dir.join("steps").join(step).join(SOUGHT))?;
+    Ok(why.filter(|it| !it.is_empty()))
 }
 
-/// Whether `step` has a PR, and no run of the loop has a review of it or has asked the
-/// PR for one: what it sent to be filed is unknown.
+/// Whether `step` has a PR, no run of the loop has its whole review, and this run hasn't
+/// asked the PR for one, nor an earlier one learned that there is none: what it sent to
+/// be filed is unknown.
 ///
 /// # Errors
 /// A record that can't be read.
 pub fn is_missing(run: &Run, step: &str) -> Result<bool, String> {
-    if named_step(&run.table()?, step)?.mr.is_empty() {
+    let own = run.dir.join("steps").join(step);
+    for dir in dirs(run, step)? {
+        // What is lost may be there for a later run.
+        if read_optional_text(&dir.join(SOUGHT))?.is_some_and(|it| it.is_empty() || dir == own) {
+            return Ok(false);
+        }
+    }
+    is_lost(run, step)
+}
+
+/// [`is_missing`], whether the PR was asked or not.
+fn is_lost(run: &Run, step: &str) -> Result<bool, String> {
+    let table = run.table()?;
+    let row = named_step(&table, step)?;
+    if row.mr.is_empty() {
         return Ok(false);
     }
+    let named = remainder_record::of(row);
     let moves = relocating::moves(run)?;
-    for dir in dirs(run, step)? {
-        let is_here = !loaded(&dir, &run.epic(), step, &moves)?.rounds().is_empty();
-        if is_here || read_optional_text(&dir.join(SOUGHT))?.is_some() {
+    for dir in dirs(run, step)?.iter().rev() {
+        let is_here = match &named {
+            // One that stopped here may have ended on another machine.
+            Some(named) => has_ended_as(named, &loaded(dir, &run.epic(), step, &moves)?, &moves)?,
+            // They are written last when a review comes back.
+            None => folder(dir, 1).join(INPUTS).exists(),
+        };
+        if is_here {
             return Ok(false);
         }
     }
@@ -89,12 +113,28 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
     if !is_missing(run, step)? {
         return Ok(());
     }
-    let why = child_panel::restored(forge, run, step).await?.err();
-    if is_missing(run, step)? {
-        let why = why.unwrap_or_default();
-        write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)?;
-    }
-    Ok(())
+    let table = run.table()?;
+    let row = named_step(&table, step)?;
+    let why = match child_panel::restored(forge, run, step).await {
+        Ok(Err(_)) => "it is only on the machine that ran the review",
+        Ok(Ok(())) if !is_lost(run, step)? => return Ok(()),
+        // It ended, as the step's row says.
+        Ok(Ok(())) if remainder_record::of(row).is_some() => {
+            "it is whole neither here nor on its PR"
+        }
+        Ok(Ok(())) => "",
+        Err(why) => {
+            for pr in &row.mr {
+                let gone = [FailureKind::NotFound, FailureKind::Elsewhere];
+                let read = forge.read_change(pr).await;
+                if !read.is_err_and(|it| gone.contains(&it.kind)) {
+                    return Err(why);
+                }
+            }
+            "its PR was deleted or moved"
+        }
+    };
+    write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)
 }
 
 /// What the review of `step` sends to be filed, by the newest run of the loop that has
@@ -107,8 +147,10 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
     let moves = relocating::moves(run)?;
     // What lies beside a private finding can tell of it.
     let private = has_private(run, step)?;
+    let issue = run.table()?.get(step).and_then(|it| it.issue.clone());
     for dir in dirs.iter().rev() {
         let child = loaded(dir, &run.epic(), step, &moves)?;
+        let given = child_inputs::given(dir)?;
         let rounds = child.rounds().iter();
         let judged = rounds.filter_map(|of| {
             let contest = of.contest.as_ref();
@@ -126,8 +168,14 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
                     let own = facts.filter(|it| it.item.as_str() == one.older.claim.id);
                     one.private |= private || own.into_iter().any(|it| is_private(&it.fact, []));
                 }
+                let prs = claims.revisions.iter().map(|it| &it.of);
+                let read = given.as_ref().map(|named| {
+                    let own = named.iter().chain(&issue).chain([&claims.place.subject]);
+                    own.chain(prs).cloned().collect()
+                });
                 let one = Sent {
                     filings,
+                    read,
                     claims: claims.clone(),
                     report: talk.join(SORTED),
                     talk,
@@ -207,7 +255,7 @@ pub fn filed(run: &Run, step: &str, looked: &[Looked]) -> Result<Vec<String>, St
 ///
 /// # Errors
 /// It can't be written.
-pub(super) fn unfiled(dir: &Path, why: &str) -> Result<(), String> {
+pub fn unfiled(dir: &Path, why: &str) -> Result<(), String> {
     write_durable(dir, OLDER, format!("failed {why}\n").as_bytes(), None)
 }
 

@@ -20,21 +20,23 @@ use larch_core::{
             Finding, Findings, FindingsId, back, earlier, findings, keep_open, named, private_item,
             projects,
         },
+        sorting::record::told_in_private,
     },
     review_engine::{
         asking::Request,
-        claims::Inventory,
+        claims::{Claim, Inventory, Sorting},
         left::Carried,
         localizing::{Audience, Locals, as_name, request, take},
         rounds::disagreements,
-        settled::Settlement,
+        settled::{Item, Settlement},
         settling::{Earlier, smaller_beside},
-        subject::{ItemId, Place},
+        subject::{ClaimId, ItemId, Place},
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    slice,
 };
 
 const LOCALS: &str = "locals.json";
@@ -207,6 +209,16 @@ pub struct Past {
 }
 
 impl Past {
+    /// Whether `item` of it is private, also by what the rounds `among` told of it.
+    fn is_private(&self, item: &Item, among: &[Self]) -> Result<bool, String> {
+        let found = (among.iter().flat_map(|it| &it.findings)).flat_map(|it| &it.findings);
+        // Another item of the round can be the same defect, and have the finding.
+        let first = item.known.as_ref().unwrap_or(&item.id);
+        let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
+        Ok(found.any(|it| it.private)
+            || private_item(item, (&self.settlement, &self.claims), &self.shown)?)
+    }
+
     /// Its standing disagreements, their texts in full. The name of one that is private
     /// says so.
     ///
@@ -219,18 +231,58 @@ impl Past {
             let Some(item) = items.find(|it| it.id == one.item) else {
                 continue;
             };
-            let found = self.findings.iter().flat_map(|it| &it.findings);
-            // Another item of the round can be the same defect, and have the finding.
-            let first = item.known.as_ref().unwrap_or(&item.id);
-            let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
-            if found.any(|it| it.private)
-                || private_item(item, (&self.settlement, &self.claims), &self.shown)?
-            {
+            if self.is_private(item, slice::from_ref(self))? {
                 one.item = kept_private(&one.item)?;
             }
         }
         Ok(all)
     }
+}
+
+/// The claims of `rounds` for who searches later: each of a defect that came to be private
+/// is marked as kept on this machine, also where only a later round told that.
+///
+/// # Errors
+/// A text that is gone.
+pub fn marked(rounds: &[Past]) -> Result<Vec<Inventory>, String> {
+    let mark = |round: &Past| {
+        let mut private: BTreeSet<ClaimId> = BTreeSet::new();
+        // What is filed is no item.
+        if let Sorting::Ended { groups, .. } = &round.claims.sorting {
+            let groups = groups.iter().map(|it| &it.claims);
+            let groups = groups.filter(|it| told_in_private(&round.claims, *it));
+            private.extend(groups.flatten().cloned());
+        }
+        for item in &round.settlement.items {
+            if round.is_private(item, rounds)? {
+                let own = (item.claims.iter()).filter(|it| it.place == round.claims.place);
+                private.extend(own.map(|it| it.claim.clone()));
+            }
+        }
+        let mut claims = round.claims.clone();
+        for one in &mut claims.claims {
+            one.kept |= private.contains(&one.id);
+        }
+        Ok(claims)
+    };
+    rounds.iter().map(mark).collect()
+}
+
+/// The claims of `earlier` rounds that stood, and that only who finds all in private is
+/// shown. Whoever finds something in the file of one can't say that it is the same.
+///
+/// # Errors
+/// One whose claims aren't settled.
+pub fn withheld(earlier: &[Inventory]) -> Result<Vec<&Claim>, String> {
+    let mut all = Vec::new();
+    for round in earlier {
+        let routed = round.routed()?;
+        let stood = routed.repair.iter().chain(&routed.file);
+        let private = stood.filter(|it| told_in_private(round, &it.claims));
+        let claims = private.flat_map(|it| &it.claims);
+        all.extend(claims.filter_map(|it| round.claim(it)));
+    }
+    Ok(all)
 }
 
 /// What each of `rounds` came to, which are all of a review from its first on.

@@ -9,6 +9,7 @@ use super::{
     covering::Covered,
     driving::{answered, load, save, text},
     grand::{CARRIED, Discovered, Discovering, Held, handed_on},
+    local_findings::withheld,
     searching::{Asked, Ends, Searched, architecture_files, first_call, one, rule_files, together},
     settling::{Begin, at_once},
 };
@@ -17,16 +18,17 @@ use larch_core::{
     implement_epic::{
         epic_snapshot::{
             Carried, Handed, Pinned, Snapshot, Touched, TreePath, is_kept_private, is_shown_before,
+            kept_private,
         },
         grand_panel::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
         },
-        sorting::record::is_on,
+        sorting::record::{is_in_one_file, is_on},
     },
     review_engine::{
         call::CallId,
-        claims::Examined,
+        claims::{Examined, Inventory},
         evidence::Findings,
         examined::{DESCRIPTIONS, Looked, NONE},
         left::Gap,
@@ -92,6 +94,7 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             let mut carried = Vec::new();
             for answer in &answers {
                 carried.extend(on_private(given.snapshot, answer));
+                carried.extend(on_withheld(given.earlier, answer)?);
                 for one in &answer.examined {
                     if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
                         && (settled.contains(item) || is_kept_private(item))
@@ -133,6 +136,26 @@ fn on_private(snapshot: &Snapshot, answer: &Findings) -> Vec<StillFails> {
         }
     }
     all
+}
+
+/// The findings of `answer` in the file of a claim that is [`withheld`].
+fn on_withheld(earlier: &[Inventory], answer: &Findings) -> Result<Vec<StillFails>, String> {
+    let mut all = Vec::new();
+    for claim in withheld(earlier)? {
+        let item = kept_private(&ItemId::new(claim.id.as_str())?)?;
+        for (finding, one) in (1..).zip(&answer.findings) {
+            if is_in_one_file(&claim.at, &one.at) {
+                all.push(StillFails {
+                    call: answer.call.clone(),
+                    finding,
+                    item: item.clone(),
+                    settled: false,
+                    kept: true,
+                });
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// The items that an earlier review settled and handed on. That one of them still
@@ -319,7 +342,7 @@ impl Brief {
         if later {
             files.push((
                 "epic/earlier.md".to_owned(),
-                earlier(given.place, given.earlier)?,
+                earlier(given.place, given.earlier, &it.reviewer)?,
             ));
         }
         let about = it.paths(given.map);

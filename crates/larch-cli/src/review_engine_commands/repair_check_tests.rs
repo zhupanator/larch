@@ -194,7 +194,7 @@ mod review_engine_repair_check_tests {
         )
     }
 
-    const DONE: &str = "## 7b-1. done: refused at each byte\nnew: 0";
+    const DONE: &str = "## 7b-1. done: refused at each byte\ncase 1: holds: refused\ncase 2: holds: refused\nnew: 0";
 
     /// A reviewer's directory whose search took 100 tokens, and the launches.
     struct Reviewer {
@@ -275,6 +275,7 @@ mod review_engine_repair_check_tests {
                     runs_on: Ok(&runs_on(account)),
                     material: &material,
                     repairs: &round.named,
+                    dispute: None,
                     holds: &|_| Ok(true),
                     ledger: ledger(),
                     lost,
@@ -396,7 +397,7 @@ mod review_engine_repair_check_tests {
         let reviewer = Reviewer::new();
         let first = round(1, 'c', "none: it writes nothing");
         let id = call(2, Duty::Check);
-        let found = "## 7b-1. not done: a file cut in a line still reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nAssumption: none\nRepair: let it go\nnew: 1";
+        let found = "## 7b-1. not done: a file cut in a line still reads\ncase 1: holds: refused\ncase 2: fails: it reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nAssumption: none\nRepair: let it go\nnew: 1";
         let ended = reviewer
             .check((&first, &id, "a"), None, &|launch, stage| {
                 assert_eq!(launch.resume.as_deref(), Some(THREAD));

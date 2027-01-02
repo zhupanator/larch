@@ -117,6 +117,7 @@ mod chore_recovery_tests {
                 body,
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
             drop(state);
         }

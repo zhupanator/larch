@@ -207,7 +207,7 @@ impl Contest {
     }
 
     /// Everything that was contested.
-    pub fn items(&self) -> impl Iterator<Item = &Contested> {
+    pub fn items(&self) -> impl Iterator<Item = &Contested> + Clone {
         self.exchanges.iter().flatten()
     }
 
@@ -246,10 +246,16 @@ impl Record for Contest {
         if self.exchanges.is_empty() || self.exchanges.iter().any(Vec::is_empty) {
             return Err("nothing is contested".to_owned());
         }
-        distinct("a contested item", self.items().map(|it| &it.item))?;
-        (self.items())
-            .try_for_each(|it| filled(&format!("item {}", it.item), "fact against it", &it.fact))
+        check_contested(self.items())
     }
+}
+
+/// Hold that each of `items` is contested once and by a fact.
+pub(super) fn check_contested<'a>(
+    mut items: impl Iterator<Item = &'a Contested> + Clone,
+) -> Result<(), String> {
+    distinct("a contested item", items.clone().map(|it| &it.item))?;
+    items.try_for_each(|it| filled(&format!("item {}", it.item), "fact against it", &it.fact))
 }
 
 impl Condition {

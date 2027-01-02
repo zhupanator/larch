@@ -10,7 +10,7 @@ use super::{
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
     child_older::{filed, unfiled},
     child_requests::Request,
-    child_review::{Books, Hands, Stand, Stood, repairs_before},
+    child_review::{Books, Hands, Searches, Stand, Stood, repairs_before},
     dispatch::{
         Effects, IN_JOB, LOCK, START_WAIT, go_on_with, newest_job, start, starting, tell,
         under_way, wait_line,
@@ -64,9 +64,10 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched, RunsOn},
+        division::Scope,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
-        rounds::Round as Records,
+        rounds::{Opens, ROUNDS, Round as Records},
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -248,10 +249,9 @@ pub fn look(
         return Ok(Looked::over(outcome, Stand::Unopened));
     }
     if begun && child.rounds().len() == 1 {
-        said = ended(
-            &round.finders(&inputs)?,
-            &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
-        );
+        let searches = |hands: &Hands<'_>| round.first_searches(&inputs, hands);
+        let (finders, ends) = round.on_record(searches, (&lost, counts))?;
+        said = ended(&finders, &ends);
     }
     let mut stood =
         round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
@@ -339,6 +339,11 @@ pub(in super::super) async fn restored(
     Ok(round.brought_back(forge, &[]).await?.map(drop))
 }
 
+/// The log's line on why the third check came.
+pub(super) fn third(why: &Opens) -> String {
+    format!("third check, since {why}")
+}
+
 impl<'a> Round<'a> {
     pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
@@ -364,7 +369,7 @@ impl<'a> Round<'a> {
         for one in self.panel.finders(Level::Child) {
             let finder = Party::new(one.role.id)?;
             let assignments = if one.role.may(Right::Check) {
-                inputs.fixed.division.assignments()?
+                inputs.fixed.division.assignments(Scope::Whole)?
             } else {
                 vec![Assignment::whole()]
             };
@@ -550,9 +555,18 @@ impl<'a> Round<'a> {
         let rounds = child.rounds();
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
-        let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
+        let checks: Vec<_> = (rounds.iter())
+            .filter_map(|it| it.checked.clone())
+            .collect();
+        let stand: Vec<_> = (rounds.iter())
+            .filter_map(|it| it.verdicts().cloned())
+            .collect();
         let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
-        let line = figures(&repairs, &checks, &judged)?.line();
+        // A machine that made no third check itself lacks this line.
+        if let Some(why) = child.history(|it| it.opened(ROUNDS)) {
+            self.tell_log(&third(&why));
+        }
+        let line = figures(&repairs, (&checks, &stand), &judged)?.line();
         line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }
 
@@ -789,17 +803,22 @@ impl<'a> Round<'a> {
         })
     }
 
-    pub(super) fn search(&self, inputs: &Inputs, hands: &Hands<'_>) -> Result<Ends, String> {
-        let [files, rules] = inputs.texts()?;
-        let scope = self.scope(FILES)?;
-        let revisions = inputs.fixed.revisions();
-        let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
+    /// Have the searches `of` the round `place` made, by the `scope` and the texts and
+    /// rules beside their briefs.
+    pub(super) fn search(
+        &self,
+        (place, of): (&Place, &Searches),
+        (scope, [files, rules]): (&str, &[Vec<(String, String)>; 2]),
+        hands: &Hands<'_>,
+    ) -> Result<Ends, String> {
+        let revisions = &of.revisions;
+        let demands = (hands.works).then(|| demands_at(self.run, self.step, revisions));
         // Of several searches none is the one that confirms: it is asked for that alone.
         let demands = demands
             .flatten()
-            .filter(|_| inputs.fixed.division.parts.is_empty());
+            .filter(|_| place.round == 1 && of.division.parts.is_empty());
         if let Some(demands) = &demands {
-            keep_demands(&self.dir, &self.place, demands)?;
+            keep_demands(&self.dir, place, demands)?;
         }
         let books = Books::of(self)?;
         let root = self.root();
@@ -810,16 +829,16 @@ impl<'a> Round<'a> {
                 begin: None,
                 demands: demands.as_ref(),
                 keeper: &self.keeper(&root),
-                place: &self.place,
-                finders: &self.finders(inputs)?,
+                place,
+                finders: &of.finders,
                 part: 1,
-                division: Some(&inputs.fixed.division),
+                division: Some(&of.division),
                 material: &Material {
-                    scope: &scope,
-                    files: &files,
-                    rules: &rules,
+                    scope,
+                    files,
+                    rules,
                     rule_lists: "",
-                    revisions: &revisions,
+                    revisions,
                     holds: A_CLONE,
                     owes: &[],
                 },
@@ -994,9 +1013,6 @@ impl<'a> Round<'a> {
         Ok(path)
     }
 }
-
-/// What a reviewer is told of the texts beside its brief.
-const FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {

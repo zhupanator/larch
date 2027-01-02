@@ -3,7 +3,7 @@
 //! (#10618). The session command files them once their round is settled, and `finish`
 //! closes nothing before each has its issue, or stays private.
 
-use super::{Due, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
+use super::{Due, GONE, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
         OlderArgs, Outcome, Run, Verb,
@@ -11,7 +11,7 @@ use crate::{
         epic_snapshot,
         finding::sorted::row,
         read_file, read_optional_file,
-        review_first::{elsewhere, filed, is_missing, seek, sent as of_step},
+        review_first::{elsewhere, filed, is_missing, seek, sent as of_step, unfiled as unsought},
     },
     review_engine_commands::{records::Records, settling::SORTED},
 };
@@ -29,6 +29,8 @@ const RECORDS: &str = "records ";
 pub(in crate::implement_epic_commands) struct Sent {
     pub claims: Inventory,
     pub filings: Vec<Filing>,
+    /// As in [`Due`].
+    pub read: Option<Vec<String>>,
     /// The file of the claims, and the folder of what was said of them.
     pub report: PathBuf,
     pub talk: PathBuf,
@@ -39,6 +41,7 @@ impl Sent {
         Due {
             inventory: &self.claims,
             filings: self.filings.clone(),
+            read: self.read.clone(),
         }
     }
 
@@ -52,7 +55,8 @@ impl Sent {
 
     /// The same by the names that the projects have after `moves`.
     pub fn renamed(mut self, moves: &[(String, String)]) -> Result<Self, String> {
-        for project in self.filings.iter_mut().filter_map(|it| it.project.as_mut()) {
+        let projects = self.filings.iter_mut().filter_map(|it| it.project.as_mut());
+        for project in projects.chain(self.read.iter_mut().flatten()) {
             for (from, to) in moves {
                 *project = rename_project(project, from, to);
             }
@@ -80,6 +84,7 @@ fn done(run: &Run) -> Result<Vec<String>, String> {
 
 /// Those of every settled round and check, by the names that the projects have now.
 fn sent(run: &Run) -> Result<Vec<Sent>, String> {
+    let read = epic_snapshot::read_by_reviewers(run)?;
     epic_snapshot::with_records(run, |records: &Records<'_>| {
         let mut all = Vec::new();
         for before in records.every()? {
@@ -91,6 +96,7 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
                 talk: before.dir.clone(),
                 claims: held.claims,
                 filings,
+                read: read.clone(),
             };
             all.push(one.renamed(before.moves)?);
         }
@@ -128,7 +134,7 @@ fn unfiled(run: &Run, sent: &Sent) -> Result<Vec<String>, String> {
     Ok(named.collect())
 }
 
-/// The filings that go to no forge, each with its title and why.
+/// The filings that go to no forge or are there no more, each with its title and why.
 ///
 /// # Errors
 /// As [`open`].
@@ -140,16 +146,17 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
     {
         let rows = read_optional_file(&review(run, &claims)?.rows)?;
         all.extend(filings.iter().filter_map(|it| {
-            let private = row(&rows, &it.older).is_some_and(|issue| issue == PRIVATE);
-            let why = if private { SECURITY } else { kept_back(it)? };
+            let why = match row(&rows, &it.older) {
+                Some(PRIVATE) => SECURITY,
+                Some(issue) if issue.starts_with(GONE) => "its issue was deleted or moved",
+                _ => kept_back(it)?,
+            };
             Some(format!("{} ({why})", it.older.claim.title))
         }));
     }
     for step in done(run)? {
-        if elsewhere(run, &step)?.is_some() {
-            all.push(format!(
-                "what the review of step {step} sent (it is only on the machine that ran the review)"
-            ));
+        if let Some(why) = elsewhere(run, &step)? {
+            all.push(format!("what the review of step {step} sent ({why})"));
         }
     }
     Ok(all)
@@ -165,6 +172,7 @@ pub fn file_older(args: &OlderArgs) -> Verb {
     let looked = looked.transpose()?.unwrap_or_default();
     // No name of a step begins so.
     if let Some(step) = (args.step.as_ref()).filter(|it| !it.starts_with('@')) {
+        with_forge(&run.epic(), async |forge, _| seek(forge, &run, step).await)?;
         return filed(&run, step, &looked).map(Outcome::ok);
     }
     if args.step.is_none() && !looked.is_empty() {
@@ -203,7 +211,11 @@ pub fn file_older(args: &OlderArgs) -> Verb {
         }
         if args.step.is_none() {
             for step in done(&run)? {
-                seek(forge, &run, &step).await?;
+                // The session's agent has it made again. The other steps don't wait.
+                if let Err(why) = seek(forge, &run, &step).await {
+                    unsought(&run.step_dir(&step)?, &why)?;
+                    lines.push(format!("{step} failed {why}"));
+                }
             }
         }
         Ok::<_, String>(())

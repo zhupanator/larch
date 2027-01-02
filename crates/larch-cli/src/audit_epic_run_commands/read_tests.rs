@@ -201,6 +201,7 @@ pub(super) mod audit_epic_run_read_tests {
                 body: self.own(body),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             let mut state = self.forge.state();
             if let Some(issue) = state.issues.get_mut(target) {

@@ -291,6 +291,7 @@ mod cost_table_tests {
                     body,
                     created_at: String::new(),
                     system: false,
+                    internal: false,
                 });
         }
     }

@@ -1723,11 +1723,15 @@ mod gitlab_tests {
         let item = work_item_node(1, 1, "Epic", "OPEN", "null");
         let epic = format!(r#"{{"data":{{"namespace":{{"workItem":{item}}}}}}}"#);
         let notes = r#"{"data":{"workItem":{"widgets":[{"discussions":{"pageInfo":{"hasNextPage":false},"nodes":[{"notes":{"pageInfo":{"hasNextPage":false},"nodes":[
-            {"id":"gid://gitlab/Note/5","createdAt":"2026-01-01T00:00:00Z","body":"part","system":false,"author":{"id":"gid://gitlab/User/1","username":"ann"}}
+            {"id":"gid://gitlab/Note/5","createdAt":"2026-01-01T00:00:00Z","body":"part","system":false,"internal":false,"author":{"id":"gid://gitlab/User/1","username":"ann"}},
+            {"id":"gid://gitlab/Note/8","createdAt":"2026-01-01T00:00:00Z","body":"own","system":false,"internal":true,"author":{"id":"gid://gitlab/User/1","username":"ann"}}
         ]}}]}}]}}}"#;
         let user = r#"{"id":1,"username":"ann"}"#;
         let harness = Harness::new(
             vec![
+                Exchange::new("GET", "/api/v4/user", 200, user),
+                Exchange::new("POST", GQL, 200, &epic),
+                Exchange::new("POST", GQL, 200, notes),
                 Exchange::new("GET", "/api/v4/user", 200, user),
                 Exchange::new("POST", GQL, 200, &epic),
                 Exchange::new("POST", GQL, 200, notes),
@@ -1756,6 +1760,11 @@ mod gitlab_tests {
             (read.id.as_str(), read.trusted, read.body.as_str()),
             ("gid://gitlab/Note/5", true, "part")
         );
+        let own = harness.run(RunForge::read_comment(&forge, "group&1", "8"));
+        assert_eq!(
+            own.map(|it| it.map(|it| (it.internal, read.internal))),
+            Ok(Some((true, false)))
+        );
         assert_eq!(
             harness.run(RunForge::read_comment(&forge, "group&1", "6")),
             Ok(None)
@@ -1769,7 +1778,7 @@ mod gitlab_tests {
                 .is_err()
         );
         let recorded = harness.finish();
-        let destroy: Value = serde_json::from_str(&recorded[6].body).expect("destroy body");
+        let destroy: Value = serde_json::from_str(&recorded[9].body).expect("destroy body");
         assert_eq!(
             destroy["variables"]["input"],
             json!({"id": "gid://gitlab/Note/5"})

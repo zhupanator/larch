@@ -49,14 +49,19 @@ use larch_core::{
         material::{Material as CheckMaterial, Origin, PrChange, of_child, of_repairs, revisions},
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
-        repairs::{Answer, Repairs, asked},
+        repairs::{Answer, Push, Repairs, asked},
         rounds::{LAST_SEARCH, Next, ROUNDS, Round as Records},
         searching::{KNOWN, collect, collect_late, informed, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{collections::BTreeMap, fmt::Write as _, path::Path, thread};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -441,13 +446,14 @@ impl Round<'_> {
                     }
                     continue;
                 }
+                if known.is_none() {
+                    // Before the text goes where that of a last repair is.
+                    let stays = staying((&self.dir, child, inputs), (round, number), &told)?;
+                    now.insert(pr.clone(), Described::new(&told, stays));
+                }
                 keep(&dir, &name, told.as_bytes())?;
                 told
             };
-            if known.is_none() {
-                let stays = staying((&self.dir, child, inputs), (round, number), &told)?;
-                now.insert(pr.clone(), Described::new(&told, stays));
-            }
             all.push((name, told));
         }
         if known.is_none() {
@@ -991,6 +997,24 @@ pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, Strin
     (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
 }
 
+/// What had to stay in the PRs' texts before the check of round `round`, in which file, and
+/// the pushes since: what its last repair kept, else what the check before it read.
+fn stayed<'a>(
+    dir: &Path,
+    child: &'a Child,
+    round: u8,
+) -> Result<(PathBuf, BTreeMap<String, Described>, &'a [Push]), String> {
+    let pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
+    let last = folder(dir, round - 1).join(DESCRIBED_LAST);
+    let (file, pushes) = if text(&last)?.is_some() {
+        (last, pushes.get(1..).unwrap_or_default())
+    } else {
+        (folder(dir, round - 2).join(DESCRIBED), pushes)
+    };
+    let read = by_name(&file)?;
+    Ok((file, read, pushes))
+}
+
 /// What has to stay in `told`, the text of the PR `number` as the check of round `round`
 /// reads it: what stayed until now, and what it got for the findings that the round's
 /// pushes repair without a change of the code.
@@ -1001,17 +1025,18 @@ fn staying(
 ) -> Result<Vec<Stays>, String> {
     let change = &inputs.fixed.changes[number as usize - 1];
     let pr = change.pr.as_deref().unwrap_or_default();
-    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let mut pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
     let mut stays = Vec::new();
     let before = if round > 2 {
-        let dir = folder(dir, round - 2);
-        let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+        let (file, read, since) = stayed(dir, child, round)?;
+        pushes = since;
+        let dir = file.parent().unwrap_or(dir);
         let read = read
             .get(pr)
-            .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
+            .ok_or_else(|| format!("{}: it lacks {pr}", file.display()))?;
         for it in read.stays() {
             let (is_anew, of) = it.anew(pushes);
-            if !is_anew && let Some(why) = lost(pr, it, (&dir, told))? {
+            if !is_anew && let Some(why) = lost(pr, it, (dir, told))? {
                 return Err(why);
             }
             // Of lines that repaired several findings the others keep what is left: the
@@ -1073,9 +1098,7 @@ fn loosened(
     if round < 3 {
         return Ok(told);
     }
-    let dir = folder(dir, round - 2);
-    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
-    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let (_, read, pushes) = stayed(dir, child, round)?;
     for (number, change) in (1..).zip(&inputs.fixed.changes) {
         let name = format!("pr-{number}.md");
         let text = descriptions.iter().find(|it| it.0 == name);

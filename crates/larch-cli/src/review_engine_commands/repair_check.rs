@@ -158,10 +158,19 @@ pub async fn since(
     }
     let own = |head: &Commit| vec![(now.base.clone(), head.clone())];
     let history = history(clone, (reviewed, now), &heads, (own, Origin::Target))?;
-    let files = moved_files(clone, (reviewed, now)).await?;
+    let (files, undone) = moved(clone, (reviewed, now)).await?;
     let [base, from, to] = [&now.base, &reviewed.head, &now.head].map(Commit::as_str);
     let resolutions = clone.resolutions(base, from, to).await?;
-    apart(clone, (reviewed, now), history, (files, resolutions)).await
+    let mut change = apart(clone, (reviewed, now), history, (files, resolutions)).await?;
+    if let Some((merged, paths)) = undone {
+        // Between the two heads nothing shows it.
+        let paths: Vec<String> = { paths.iter() }
+            .map(|path| format!(":(top,literal){path}"))
+            .collect();
+        let diff = clone.diff(&merged, to, &paths, false).await?;
+        change.own.push_str(&String::from_utf8_lossy(&diff));
+    }
+    Ok(change)
 }
 
 /// What an epic landed in a target branch since it was read last.
@@ -272,19 +281,42 @@ async fn apart(
     })
 }
 
-/// The files that a PR's head moved in between two revisions, and whose each is.
+/// The files that a PR's head moved in between two revisions, and whose each is. One in
+/// which it undid what the target brought is there too, though it is as it was before.
 ///
 /// # Errors
 /// As [`since`].
 pub async fn moved_files(
     clone: &ReviewClone<'_>,
-    (reviewed, now): (&Revision, &Revision),
+    revisions: (&Revision, &Revision),
 ) -> Result<Vec<(Origin, String)>, String> {
+    Ok(moved(clone, revisions).await?.0)
+}
+
+/// Git's own merge of a PR with its target, and the files in which the PR undid that.
+type Undone = (String, Vec<String>);
+
+/// [`moved_files`], and what of them only a comparison with git's own merge shows.
+async fn moved(
+    clone: &ReviewClone<'_>,
+    (reviewed, now): (&Revision, &Revision),
+) -> Result<(Vec<(Origin, String)>, Option<Undone>), String> {
     let (from, to) = (reviewed.head.as_str(), now.head.as_str());
     let before = changed(clone, reviewed.base.as_str(), from).await?;
     let after = changed(clone, now.base.as_str(), to).await?;
     let theirs = changed(clone, reviewed.base.as_str(), now.base.as_str()).await?;
-    let files = (changed(clone, from, to).await?.into_iter()).map(|path| {
+    let mut all = changed(clone, from, to).await?;
+    let same = theirs.intersection(&after).filter(|it| !all.contains(*it));
+    let mut paths: Vec<String> = same.cloned().collect();
+    let mut undone = None;
+    if !paths.is_empty() {
+        let (merged, _) = clone.merged(from, now.base.as_str()).await?;
+        let differs = changed(clone, &merged, to).await?;
+        paths.retain(|it| differs.contains(it));
+        all.extend(paths.iter().cloned());
+        undone = (!paths.is_empty()).then_some((merged, paths));
+    }
+    let files = all.into_iter().map(|path| {
         let origin = if !theirs.contains(&path) {
             Origin::Own
         } else if before.contains(&path) || after.contains(&path) {
@@ -294,7 +326,7 @@ pub async fn moved_files(
         };
         (origin, path)
     });
-    Ok(files.collect())
+    Ok((files.collect(), undone))
 }
 
 /// Whether a PR's own change is the same at `now` as at `before`, on another

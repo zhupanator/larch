@@ -472,8 +472,8 @@ impl Record for Push {
 }
 
 impl Repairs {
-    /// The commits that the repairs end with: where each is `fixed in`, and those that
-    /// its `change` names in full, as one of another PR.
+    /// The commits that the repairs name: where each is `fixed in`, and those that its
+    /// `change` names in full, as further ones and those of another PR.
     #[must_use]
     pub fn commits(&self) -> Vec<&str> {
         let fixes = self.answers.iter().filter_map(|answer| match answer {

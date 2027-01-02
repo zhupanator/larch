@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod review_engine_repair_check_tests {
     use super::super::{
+        child_rounds::touched,
         covering::{Cover, Covered, cover},
         driving::{Brought, CONVERSATION, Ended},
         keeping::{Keeper, Shown},
@@ -981,6 +982,53 @@ mod review_engine_repair_check_tests {
         assert_eq!(change.files, [(Origin::Own, "repair.txt".to_owned())]);
         assert!(change.own.contains("+repair"));
         assert_eq!(change.target, "");
+    }
+
+    /// The target's change came in by a plain merge, and a later commit of the PR undid it:
+    /// between the two heads nothing shows that.
+    #[test]
+    fn what_undoes_the_targets_change_is_the_prs_own() {
+        let folder = RunFolder::new();
+        let dir = folder.path();
+        git(dir, &["init", "--quiet", "-b", "main"]);
+        let base = commit_file(dir, "rule.txt", "old\n", "base");
+        git(dir, &["checkout", "--quiet", "-b", "pr"]);
+        let reviewed = commit_file(dir, "a.txt", "ours\n", "the change");
+        git(dir, &["checkout", "--quiet", "main"]);
+        fs::write(dir.join("later.txt"), "later\n").expect("written");
+        let target = commit_file(dir, "rule.txt", "checked\n", "the target");
+        git(dir, &["checkout", "--quiet", "pr"]);
+        git(dir, &["merge", "--quiet", "--no-edit", "main"]);
+        let merged = head(dir);
+        let undone = commit_file(dir, "rule.txt", "old\n", "the repair");
+        let at = |base: &Commit, head: &Commit| Revision {
+            of: "acme/widgets#12".to_owned(),
+            base: base.clone(),
+            head: head.clone(),
+        };
+        let runner = RecordedGit::new("repair_check");
+        let clone = ReviewClone::new(dir, &runner);
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let (read, now) = (at(&base, &reviewed), at(&target, &undone));
+        let change = runtime.block_on(since(&clone, (&read, &now), &[]));
+        let change = change.expect("the change");
+        assert_eq!(
+            change.files,
+            [
+                (Origin::Target, "later.txt".to_owned()),
+                (Origin::Both, "rule.txt".to_owned()),
+            ]
+        );
+        let own = &change.own;
+        assert!(own.contains("-checked\n+old"), "{own}");
+        assert!(!own.contains("later.txt"), "{own}");
+        let kept = runtime.block_on(touched(&clone, &read, &now));
+        let kept = kept.expect("read").expect("a change");
+        assert_eq!(kept.paths, ["rule.txt"]);
+        assert!(!kept.equivalent);
+        let plain = runtime.block_on(touched(&clone, &read, &at(&target, &merged)));
+        let plain = plain.expect("read").expect("a change");
+        assert!(plain.paths.is_empty() && plain.equivalent, "{plain:?}");
     }
 
     /// More paths than one program may be given are asked for in parts, and none is lost.

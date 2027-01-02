@@ -3143,6 +3143,49 @@ impl<'a> ReviewClone<'a> {
         merged_tree(cli.merge_tree(request, &self.git.cancellation).await)
     }
 
+    /// The commits of `head` past `base` and `before` that change something themselves, the
+    /// oldest first: no empty one, and no merge that is what git makes of its parents.
+    pub async fn made(&self, base: &str, before: &str, head: &str) -> Result<Vec<String>, String> {
+        let mut all = Vec::new();
+        {
+            let repository = self.repository()?;
+            let id = |name: &str| {
+                repository
+                    .resolve_revision(&Revision::new(name))
+                    .map_err(|error| format!("cannot read {name} in the clone: {error}"))
+            };
+            let past = |from: &str| {
+                repository
+                    .walk_commits_range(&id(from)?, &id(head)?, usize::MAX)
+                    .map_err(|error| format!("cannot read the commits past {from}: {error}"))
+            };
+            let own: BTreeSet<String> = (past(base)?.iter()).map(|it| it.id.to_hex()).collect();
+            for commit in past(before)?.into_iter().rev() {
+                if !own.contains(&commit.id.to_hex()) {
+                    continue;
+                }
+                let is_empty = match commit.parents.as_slice() {
+                    [parent] => id(&format!("{}^{{tree}}", parent.to_hex()))? == commit.tree,
+                    _ => false,
+                };
+                if !is_empty {
+                    all.push(commit);
+                }
+            }
+        }
+        let mut made = Vec::new();
+        for commit in all {
+            if let [first, second] = commit.parents.as_slice() {
+                let (tree, conflicts) = self.merged(&first.to_hex(), &second.to_hex()).await?;
+                if conflicts.is_empty() && tree == commit.tree.to_hex() {
+                    continue;
+                }
+            }
+            made.push(commit.id.to_hex());
+        }
+        Ok(made)
+    }
+
     /// Each of [`Self::resolutions`], with its merge's first parent.
     async fn resolved(
         &self,

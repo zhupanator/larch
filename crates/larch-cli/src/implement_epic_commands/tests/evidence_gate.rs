@@ -134,6 +134,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
     struct Held {
         trees: BTreeMap<String, String>,
         conflicts: BTreeMap<String, String>,
+        /// The commits that came with a head, before it.
+        below: BTreeMap<String, String>,
         /// What the commits were asked for with.
         targets: Vec<Target>,
     }
@@ -175,6 +177,12 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
 
         fn stands_on(&self, base: &str, _: &str, _: &[&str]) -> Result<bool, String> {
             Ok(base == sha('0') || base == sha('9'))
+        }
+
+        fn made(&self, _: &str, now: &Revision) -> Result<Vec<String>, String> {
+            let head = now.head.to_string();
+            let below = self.0.lock().expect("held").below.get(&head).cloned();
+            Ok(below.into_iter().chain([head]).collect())
         }
 
         fn same(&self, before: &str, head: &str) -> Result<bool, String> {
@@ -751,8 +759,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
-    /// The record of a last repair lands nothing that came after the commit which its
-    /// answer names. A further PR's last commit is named in `change`.
+    /// The record of a last repair lands nothing that came before or after the commit which
+    /// its answer names. A further commit is named in `change`.
     #[test]
     fn a_last_repair_lands_what_it_names() {
         for kind in KINDS {
@@ -774,9 +782,14 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.publish();
             step.blocks('e', &["no answer names", &sha('e')]);
             let both = format!("it waits, in the other PR by {}", sha('e'));
-            fs::write(&file, text.replace("it waits", &both)).expect("written");
+            let text = text.replace("it waits", &both);
+            fs::write(&file, &text).expect("written");
             step.publish();
             step.passes('e');
+            let mut held = step.fake.0.lock().expect("held");
+            held.below.insert(sha('e'), sha('f'));
+            drop(held);
+            step.blocks('e', &["no answer names", &sha('f')]);
         }
     }
 
@@ -1106,6 +1119,11 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             step.passes('d');
             let none = serde_json::json!({"read": ["AGENTS.md"], "checks": []});
             fs::write(&list, none.to_string()).expect("another list");
+            step.blocks('d', &["make lint"]);
+            // The same words in another directory are another check.
+            let other = serde_json::json!({"rule": "AGENTS.md:1", "words": ["make", "lint"], "directory": "web"});
+            let other = serde_json::json!({"read": ["AGENTS.md"], "checks": [other]});
+            fs::write(&list, other.to_string()).expect("another list");
             step.blocks('d', &["make lint"]);
             fs::write(&list, had).expect("the list");
             step.passes('d');

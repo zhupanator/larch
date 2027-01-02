@@ -322,6 +322,16 @@ fn of_epic(role: Role, reference: &str, view: &EpicView) -> Source {
     Source::new(role, reference, &view.url, &view.title, body)
 }
 
+/// `source` with its comments as they are now.
+///
+/// # Errors
+/// They can't be read.
+async fn commented(forge: &dyn RunForge, source: Source) -> Result<Source, String> {
+    let comments = forge.comments(&source.reference).await;
+    let comments = comments.map_err(|error| format!("its comments: {error}"))?;
+    Ok(source.commented(&comments))
+}
+
 /// The group whose epics a text of `reference` names by their number alone, on
 /// GitLab.
 fn group_of<'a>(forge: &dyn RunForge, reference: &'a str) -> Option<&'a str> {
@@ -355,16 +365,24 @@ pub(super) async fn grow(
     };
     for name in names {
         if project_of(&name).is_some() {
-            match forge.read_issue(&name).await {
-                Ok(issue) => brought.sources.push(source(Role::Child, &name, &issue)),
-                Err(error) => unread(&name, error.to_string()),
+            let read = match forge.read_issue(&name).await {
+                Ok(issue) => commented(forge, source(Role::Child, &name, &issue)).await,
+                Err(error) => Err(error.to_string()),
+            };
+            match read {
+                Ok(source) => brought.sources.push(source),
+                Err(why) => unread(&name, why),
             }
         }
         brought.children.push(child(&table, &name));
     }
-    match forge.read_epic(&epic).await {
-        Ok(view) => brought.sources.push(of_epic(Role::Epic, &epic, &view)),
-        Err(error) => unread(&epic, error.to_string()),
+    let read = match forge.read_epic(&epic).await {
+        Ok(view) => commented(forge, of_epic(Role::Epic, &epic, &view)).await,
+        Err(error) => Err(error.to_string()),
+    };
+    match read {
+        Ok(source) => brought.sources.push(source),
+        Err(why) => unread(&epic, why),
     }
 
     let _lock = StateLock::take(run, "grown")?;
@@ -685,7 +703,8 @@ fn patches(
 /// Write the sources and their inventories as a reader wants them.
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
-        let text = format!("{}\n\n# {}\n\n{}\n", source.url, source.title, source.body);
+        let (url, title) = (&source.url, &source.title);
+        let text = format!("{url}\n\n# {title}\n\n{}\n{}", source.body, source.comments);
         write_atomic(&dir.join("sources").join(source.file()), &text)?;
     }
     let inventory = inventory(snapshot, "");
@@ -811,7 +830,10 @@ impl Freeze<'_> {
             host: epic_host(&self.at.subject)?,
         };
         self.requirements(forge, &mut read).await;
+        self.comments(forge, &mut read, 0).await;
+        let own = read.sources.len();
         self.references(forge, &mut read).await;
+        self.comments(forge, &mut read, own).await;
         self.targets(forge, &mut read).await?;
         self.remainders(forge, &mut read).await?;
         self.lost_reviews(forge, &mut read).await?;
@@ -863,11 +885,20 @@ impl Freeze<'_> {
             }
         }
         children.sort_by(|one, other| one.reference.cmp(&other.reference));
-        for mut child in children {
-            if self.was_read(&child) {
-                child.role = Role::Earlier;
+        read.sources.extend(children);
+    }
+
+    /// The comments of each source after the first `known` ones. With them a child's text is whole, and shows whether
+    /// an earlier cycle read it.
+    async fn comments(&self, forge: &dyn RunForge, read: &mut Read, known: usize) {
+        for source in read.sources.iter_mut().skip(known) {
+            match commented(forge, source.clone()).await {
+                Ok(whole) => *source = whole,
+                Err(why) => read.missing.push(missing(&source.reference, why)),
             }
-            read.sources.push(child);
+            if source.role == Role::Child && self.was_read(source) {
+                source.role = Role::Earlier;
+            }
         }
     }
 
@@ -1030,15 +1061,10 @@ impl Freeze<'_> {
                     }
                 }
             };
-            let last = self.earlier.last();
-            let start = match last.and_then(|it| it.revision(project, branch)) {
-                Some(last) => last.head.clone(),
-                None => Commit::new(&target.start)?,
-            };
             read.revisions.push(Pinned {
                 project: project.to_owned(),
                 branch: branch.to_owned(),
-                start,
+                start: Commit::new(&target.start)?,
                 head: Commit::new(&head)?,
             });
         }
@@ -1143,8 +1169,9 @@ impl Freeze<'_> {
         Ok((snapshot, lines, gone))
     }
 
-    /// Add to `all` each landing that no earlier cycle read, as the `trees` show
-    /// it. Gives what every landed PR says of itself, those of earlier cycles too.
+    /// Add to `all` each landing as the `trees` show it, also one that an earlier cycle
+    /// read: each cycle searches the whole epic. What its review left is carried once.
+    /// Gives what every landed PR says of itself.
     fn changes(
         &self,
         read: &mut Read,
@@ -1174,9 +1201,6 @@ impl Freeze<'_> {
                     .unwrap_or_default(),
                 messages: messages(landing, trees.get(&tree)),
             });
-            if !is_new {
-                continue;
-            }
             let child = child_of(&self.table, &landing.step);
             let text = read.look.texts.get(&landing.pr).map_or("", String::as_str);
             let on = (landing.project(), landing.branch.as_str());
@@ -1190,23 +1214,29 @@ impl Freeze<'_> {
                 }
                 None => Change::with(of, &child, text, &[]),
             };
-            let change = change.or_else(|why| {
+            let mut change = change.or_else(|why| {
                 if !read.missing.iter().any(|it| it.what == landing.pr) {
                     read.missing.push(missing(&landing.pr, why));
                 }
                 Change::with(of, &child, text, &[])
             })?;
+            let carried = if is_new {
+                named_by(self.run, landing)?
+            } else {
+                // The earlier map has an answer to each of these words.
+                change.said.clear();
+                Vec::new()
+            };
             all.take(Gathered {
                 changes: vec![change],
-                carried: named_by(self.run, landing)?,
+                carried,
                 ..Gathered::default()
             });
         }
         Ok(said)
     }
 
-    /// The commits of others on what the epic landed, that no earlier cycle read.
-    /// The changes in `all` take their landing order.
+    /// The commits of others on what the epic landed. The changes in `all` take their landing order.
     fn later(
         &self,
         read: &mut Read,
@@ -1224,21 +1254,10 @@ impl Freeze<'_> {
                 Ok(line) => all.order(&name, &line),
                 Err(why) => read.missing.push(missing(target_name(pinned), why)),
             }
-            // What an earlier cycle read can be edited since too.
-            let before = self.earlier.iter().flat_map(|it| &it.gathered.changes);
-            let changes: Vec<Change> = before.chain(&all.changes).cloned().collect();
-            let known = self.earlier.iter().flat_map(|it| &it.later);
-            let known: BTreeSet<(&String, &Commit)> =
-                known.map(|it| (&it.tree, &it.commit)).collect();
-            let edits = match later_edits(&git, &read.look.landed, pinned, &changes) {
-                Ok(edits) => edits,
-                Err(why) => {
-                    read.missing.push(missing(target_name(pinned), why));
-                    continue;
-                }
-            };
-            let is_new = |edit: &LaterEdit| !known.contains(&(&edit.tree, &edit.commit));
-            later.extend(edits.into_iter().filter(is_new));
+            match later_edits(&git, &read.look.landed, pinned, &all.changes) {
+                Ok(edits) => later.extend(edits),
+                Err(why) => read.missing.push(missing(target_name(pinned), why)),
+            }
         }
         Ok(later)
     }

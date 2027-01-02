@@ -892,7 +892,8 @@ macro_rules! scope {
         concat!(
             "The subject is a whole epic as it stands after all its children landed. \
 `epic/sources/` has the texts that its requirements come from, frozen: the epic, its children and what \
-they name. `epic/map.json` has the ledger of the obligations with their evidence, the interfaces, the \
+they name. Below each text stand its comments, the oldest first: a decision there applies also where the \
+text says otherwise, and a later one overrides an earlier. `epic/map.json` has the ledger of the obligations with their evidence, the interfaces, the \
 carried items and the areas. ",
             $carried,
             " `epic/changes.md` names each PR with the tree and the commits of its change. \
@@ -963,7 +964,8 @@ pub fn material(
 ) -> Result<Files, String> {
     let mut files: Vec<(String, String)> = (snapshot.gathered.sources.iter())
         .map(|it| {
-            let text = format!("# {}: {}\n\n{}\n", it.reference, it.title, it.body);
+            let (name, title) = (&it.reference, &it.title);
+            let text = format!("# {name}: {title}\n\n{}\n{}", it.body, it.comments);
             (source_file(it), text)
         })
         .collect();

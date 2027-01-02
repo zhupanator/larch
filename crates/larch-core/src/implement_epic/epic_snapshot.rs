@@ -16,13 +16,13 @@ pub mod map;
 mod tests;
 
 use super::{
-    forge::ForgeKind,
+    forge::{Comment, ForgeKind},
     going_on::Harm,
     grand_review::{Findings, Reference},
     landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
     relocation::rename_project,
     repair_children::repaired_before,
-    staging::issues_named,
+    staging::{comments_text, issues_named},
     table::StateTable,
 };
 use crate::{
@@ -162,7 +162,11 @@ pub struct Source {
     /// Its text as written, without the blocks that larch keeps in an epic's.
     /// The lines that a criterion names are counted in it from 1.
     pub body: String,
-    /// Of the title and the body.
+    /// Its comments, the oldest first, without those that larch wrote: an operator can
+    /// decide there what the text doesn't say. None in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comments: String,
+    /// Of the title and the body, and of the comments where there are any.
     pub digest: Digest,
 }
 
@@ -179,15 +183,35 @@ impl Source {
             role,
             reference: reference.to_owned(),
             url: url.to_owned(),
-            digest: Self::digest_of(title, &body),
+            digest: Self::digest_of(title, &body, ""),
             title: title.to_owned(),
             body,
+            comments: String::new(),
         }
     }
 
-    fn digest_of(title: &str, body: &str) -> Digest {
-        Digest::of(&format!("{title}\n{body}"))
+    /// The same with its `comments`.
+    #[must_use]
+    pub fn commented(self, comments: &[Comment]) -> Self {
+        let theirs = comments.iter().filter(|it| !is_larchs(&it.body));
+        let comments = comments_text(theirs);
+        Self {
+            digest: Self::digest_of(&self.title, &self.body, &comments),
+            comments,
+            ..self
+        }
     }
+
+    fn digest_of(title: &str, body: &str, comments: &str) -> Digest {
+        Digest::of(&format!("{title}\n{body}{comments}"))
+    }
+}
+
+/// Whether larch wrote the comment `body`: its records of a run, of a round and of its
+/// findings begin so. None of them is a requirement, and a reviewer may not see them.
+fn is_larchs(body: &str) -> bool {
+    let body = body.trim_start_matches('\u{feff}').trim_start();
+    body.starts_with("<!-- larch:") || body.starts_with("<!-- implement-epic:")
 }
 
 /// How many sources each listing gave: a source that is lost later shows.
@@ -1395,6 +1419,7 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
                     key,
                     "title"
                         | "body"
+                        | "comments"
                         | "url"
                         | "why"
                         | "text"
@@ -1465,8 +1490,8 @@ pub struct Snapshot {
     pub host: String,
     pub revisions: Vec<Pinned>,
     pub gathered: Gathered,
-    /// The other children that earlier cycles read. Nothing of theirs is read
-    /// anew, and they can still answer a criterion.
+    /// The other children that earlier cycles read, which changed no code. They can still
+    /// answer a criterion.
     pub earlier: Vec<Child>,
     pub collected: Collected,
     pub left_out: Vec<LeftOut>,
@@ -1477,8 +1502,8 @@ pub struct Snapshot {
     /// have been edited since. None in a snapshot of an older build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<Told>,
-    /// In a later cycle, the interfaces that the last one's map has and that
-    /// the changes since touch.
+    /// In a later cycle, the interfaces that the earlier maps have and that a change of the
+    /// epic touches.
     pub touches: Vec<Interface>,
     pub missing: Vec<Missing>,
 }
@@ -1580,7 +1605,7 @@ impl Record for Snapshot {
             if !is_source(&source.reference) && source.role != Role::Epic {
                 return Err(format!("`{}` is no issue", source.reference));
             }
-            if source.digest != Source::digest_of(&source.title, &source.body) {
+            if source.digest != Source::digest_of(&source.title, &source.body, &source.comments) {
                 return Err(format!(
                     "{}: its text is not the one read",
                     source.reference

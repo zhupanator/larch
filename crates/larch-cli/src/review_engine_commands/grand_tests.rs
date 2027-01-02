@@ -1014,6 +1014,8 @@ pub mod review_engine_grand_tests {
             step: Some("s1".to_owned()),
             what: Handed::Named("unread:q3".to_owned()),
         }];
+        "\n## Comment by operator\n\nOne copy.\n"
+            .clone_into(&mut snapshot.gathered.sources[0].comments);
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
@@ -1025,6 +1027,7 @@ pub mod review_engine_grand_tests {
             epic.map(|(name, _)| &**name),
             Some("epic/sources/a~app+1.md")
         );
+        assert!(epic.is_some_and(|(_, text)| text.contains("One copy.")));
     }
 
     /// Nothing is launched once the caller lets nothing begin.

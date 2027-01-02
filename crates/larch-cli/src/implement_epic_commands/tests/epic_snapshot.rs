@@ -21,11 +21,11 @@ pub(super) mod epic_snapshot_tests {
     use larch_core::{
         implement_epic::{
             epic_snapshot::{
-                Carried, Handed, Role, Snapshot,
-                map::{Answer, Interface, Judged, Kind, Map},
+                Carried, Handed, Role, Snapshot, Source,
+                map::{Answer, Interface, Judged, Kind, Map, inventory},
                 place, renamed, tree_name,
             },
-            forge::{Branch, ForgeKind},
+            forge::{Branch, Comment, ForgeKind},
             going_on::{Harm, Repaired, Verified, check_place},
             grand_review::{Findings, New},
             landed::Landed,
@@ -722,10 +722,11 @@ pub(super) mod epic_snapshot_tests {
         assert!(why.contains("map-read.json is gone"), "{why}");
     }
 
-    /// Acceptance 3: the second cycle reads the repairs, what they touch, and
-    /// every criterion of the epic's end.
+    /// Acceptance 3, as #10655 changed it: the second cycle searches the whole epic again,
+    /// each landing and interface of it, and asks every criterion of the epic's end. What
+    /// the first one settled already is not asked again.
     #[test]
-    fn a_second_cycle_reads_what_is_new() {
+    fn a_second_cycle_reads_the_whole_epic() {
         let mut review = Review::landed(ForgeKind::GitHub);
         let (app, lib) = review.projects();
         let why = review
@@ -802,23 +803,90 @@ pub(super) mod epic_snapshot_tests {
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
         assert_eq!(second.gathered.carried[0].what.facts(), [wrong]);
-        // The others can still answer what the epic's end asks.
-        let earlier: Vec<&str> = second.earlier.iter().map(|it| it.name.as_str()).collect();
-        assert_eq!(earlier, [format!("{app}#2"), format!("{lib}#4")]);
-        let changes = &second.gathered.changes;
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].pr, review.epic.pr(app, 15));
-        let paths: Vec<String> = second.paths().keys().map(ToString::to_string).collect();
-        assert_eq!(paths, [tree(app, "a.txt")]);
+        let prs = |it: &Snapshot| -> BTreeSet<String> {
+            let changes = it.gathered.changes.iter();
+            changes.map(|it| it.pr.clone()).collect()
+        };
+        let mut whole = prs(&first);
+        whole.insert(review.epic.pr(app, 15));
+        assert_eq!(prs(&second), whole);
+        for change in &second.gathered.changes {
+            let patch = review.dir(2).join("changes").join(change.patch());
+            assert_eq!(patch.exists(), change.patched().is_some(), "{}", change.pr);
+        }
+        let known = second.paths();
+        for path in first.paths().keys() {
+            assert!(known.contains_key(path), "{path}");
+        }
+        let commits = |it: &Snapshot| -> Vec<Commit> {
+            let later = it.later.iter();
+            later.map(|it| it.commit.clone()).collect()
+        };
+        assert!(
+            commits(&first)
+                .iter()
+                .all(|it| commits(&second).contains(it))
+        );
         let touches: Vec<&str> = second.touches.iter().map(|it| it.name.as_str()).collect();
-        assert_eq!(touches, ["letters"]);
+        assert_eq!(touches, ["letters", "words"]);
         let criteria: Vec<&str> = second.criteria.iter().map(|it| it.id.as_str()).collect();
         let exit = [1, 2].map(|it| format!("{}:exit:{it}", review.epic.run.epic()));
         assert_eq!(criteria, exit);
         let head = |it: &Snapshot| it.revision(app, "main").expect("main").clone();
-        assert_eq!(head(&second).start, head(&first).head);
+        assert_eq!(head(&second).start, head(&first).start);
         let map = review.judge(2, none());
-        assert_eq!(map.areas[0].interfaces, ["letters"]);
+        assert_eq!(map.areas[0].interfaces, ["letters", "words"]);
+    }
+
+    /// What was decided in a comment stands below the issue's text, and asks for no lines of
+    /// the ledger. What larch wrote there itself is no requirement, and can be a judgment.
+    #[test]
+    fn a_decision_in_a_comment_is_read() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let review = Review::landed(kind);
+            let (app, _) = review.projects();
+            let (epic, child) = (review.epic.run.epic(), format!("{app}#2"));
+            let bare = review.snapshot(1);
+            let says = |body: &str, time: &str| Comment {
+                id: time.to_owned(),
+                author: "operator".to_owned(),
+                author_id: "7".to_owned(),
+                trusted: true,
+                body: body.to_owned(),
+                created_at: time.to_owned(),
+                system: false,
+            };
+            let review = Review::landed(kind);
+            for name in [&epic, &child] {
+                review.issue(name, |it| {
+                    it.comments = vec![
+                        says("Keep two copies.", "2026-01-01"),
+                        says("<!-- implement-epic:x -->\nIt is wrong.", "2026-01-02"),
+                        says("No: keep one copy.", "2026-01-03"),
+                    ];
+                });
+            }
+            let snapshot = review.snapshot(1);
+            assert_eq!(snapshot.criteria, bare.criteria);
+            let items = |it: &Snapshot| inventory(it, "").items().len();
+            assert_eq!(items(&snapshot), items(&bare));
+            for name in [&epic, &child] {
+                let of = |it: &Snapshot| -> Source {
+                    let mut all = it.gathered.sources.iter();
+                    all.find(|it| it.reference == *name)
+                        .expect("a source")
+                        .clone()
+                };
+                let source = of(&snapshot);
+                assert_ne!(source.digest, of(&bare).digest);
+                let file = review.dir(1).join("sources").join(source.file());
+                let text = fs::read_to_string(file).expect("its text");
+                let at = |words: &str| text.find(words);
+                assert!(at(&source.body) < at("Keep two copies."), "{text}");
+                assert!(at("Keep two copies.") < at("No: keep one copy."), "{text}");
+                assert_eq!(at("It is wrong."), None);
+            }
+        }
     }
 
     /// An item that nobody could examine comes back by its own name, also when the

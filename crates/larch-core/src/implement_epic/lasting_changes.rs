@@ -1,5 +1,6 @@
-//! What a change does to what outlasts it, as its author lists it in the pull
-//! request's description (#10762): a test for each failure between two lasting
+//! What a change does to what outlasts it, as its author lists it (#10762).
+//!
+//! The pull request's description has a test for each failure between two lasting
 //! changes, and each lasting record with who writes and who reads it.
 //!
 //! larch can look whether a named test is there. Whether the list is complete it

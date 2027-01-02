@@ -46,8 +46,8 @@ mod divided_child_tests {
         child.machine.panel.answer_by(move |program, stage| {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
             let fails = fails(program, &brief);
-            let mut read = read.lock().expect("the briefs");
-            read.push((program.to_owned(), brief));
+            let called = (program.to_owned(), brief);
+            read.lock().expect("the briefs").push(called);
             Some(if fails {
                 "I can't.".to_owned()
             } else {
@@ -107,7 +107,7 @@ mod divided_child_tests {
         assert_eq!(child.fixed().division.parts.len(), 0);
         let briefs = answers(&child, &head, |_, _| false);
         assert_eq!(child.job().code, 0);
-        let briefs = briefs.lock().expect("the briefs");
+        let briefs = briefs.lock().expect("the briefs").clone();
         assert_eq!(briefs.len(), 2);
         assert!(
             !briefs
@@ -138,7 +138,7 @@ mod divided_child_tests {
         );
         assert!(!child.step_dir().join("review-1/claims.json").exists());
         // Two attempts of the reviewer, and two of its stand-in.
-        let briefs = briefs.lock().expect("the briefs");
+        let briefs = briefs.lock().expect("the briefs").clone();
         let searched = |file| briefs.iter().filter(|it| is_part(&it.1, file)).count();
         assert_eq!((searched("src/one.rs"), searched("src/two.rs")), (1, 4));
         let others = briefs.iter().filter(|it| !of_two(&it.1)).count();

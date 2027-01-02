@@ -39,7 +39,7 @@ use larch_core::{
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
         last_line, read_optional,
-        red_round::End,
+        red_round::{End, is_label},
         remainder_record::{self, Named},
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
@@ -767,11 +767,15 @@ async fn for_readers<'a>(
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
     let settings = forge.settings(project).await;
     let settings = settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
-    Ok(Cow::Borrowed(if settings.public_files {
-        &agreed.shown
+    if !settings.public_files {
+        return Ok(Cow::Borrowed(&agreed.left));
+    }
+    let dir = run.step_dir(&step.name)?;
+    Ok(if confirming::told_in_private(&dir, agreed.place())? {
+        Cow::Owned(agreed.left.without_words())
     } else {
-        &agreed.left
-    }))
+        Cow::Borrowed(&agreed.shown)
+    })
 }
 
 /// Name what the ended review of `step` left again, where a session that broke off
@@ -1163,10 +1167,13 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
     let mut found: Vec<Fault> = Vec::new();
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut runs = BTreeSet::new();
+    let mut jobs: Vec<(String, String)> = Vec::new();
     for number in rounds_in(&names, "red-") {
         let Some(round) = red_round::read(dir, number)? else {
             continue;
         };
+        let own = round.jobs.iter();
+        jobs.extend(own.map(|job| (round.head.clone(), job.name.clone())));
         // A rerun at a head takes the place of the run before.
         if !runs.insert((round.subject.clone(), round.head.clone())) {
             continue;
@@ -1196,8 +1203,12 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             .iter()
             .filter(|_| heads.contains(&red.head.as_str()))
         {
+            // The landing has the name in one word. An answer goes by the red rounds'.
+            let known = { jobs.iter() }
+                .find(|(head, job)| *head == red.head && is_label(name, job))
+                .map(|(_, job)| job.clone());
             found.push(Fault {
-                name: name.clone(),
+                name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
                 told: format!("a landing met it, and `findings-{number}.md` tells of it"),
                 url: String::new(),

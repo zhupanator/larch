@@ -436,6 +436,18 @@ pub fn reference_parts(text: &str, separator: char) -> Option<(&str, u64)> {
     valid.then_some((project, number))
 }
 
+/// `epic` as the people of `project` are told of it: by its name where it is of that
+/// project. Those of another one may not know that it is there.
+#[must_use]
+pub fn epic_for(epic: &str, project: &str) -> String {
+    // A later review of the epic has its number behind the name.
+    if epic.split(',').next().and_then(project_of) == Some(project) {
+        format!("epic {epic}")
+    } else {
+        "an epic".to_owned()
+    }
+}
+
 /// The project path of an issue or change reference.
 #[must_use]
 pub fn project_of(reference: &str) -> Option<&str> {

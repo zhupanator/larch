@@ -8,7 +8,7 @@
 
 use super::{
     child_rounds::{GAPS, folder, keep_checked, names},
-    confirming::keep_confirmed,
+    confirming::{IN_PRIVATE, keep_confirmed},
     discussing::{SETTLEMENT, positions_file},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
@@ -67,7 +67,9 @@ const POSTED: &str = "posted.json";
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 7] = [INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
+const OF_ROUND: [&str; 8] = [
+    INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT, IN_PRIVATE,
+];
 
 /// Which files of a review go to its pull request with their words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

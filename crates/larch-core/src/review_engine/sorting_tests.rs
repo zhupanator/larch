@@ -2,7 +2,7 @@
 mod review_engine_sorting_tests {
     use super::super::{
         call::{CallId, Duty},
-        claims::{Group, Inventory, Outcome, Proposal, Sorting},
+        claims::{Group, Inventory, Outcome, Proposal, Same, Sorting},
         decision::{Decision, Line},
         panel::Panel,
         record::{RecordRef, write},
@@ -278,6 +278,56 @@ mod review_engine_sorting_tests {
             let told = read(3, &answer).expect_err(line);
             assert!(told.contains(why), "{line}: {told}");
         }
+        // #10722: what the judge writes before or behind its lines costs no call.
+        for (before, behind) in [
+            (
+                "<!-- -->BEGIN and END markers aren't defined in the brief, so this is the answer in the line format it specifies.\n\n",
+                "",
+            ),
+            (
+                "<!-- The brief names no markers; it asks for one line per claim. -->\n",
+                "",
+            ),
+            (
+                "I read B001 to B003 for the B2B part.\nKEEP, FILE or DISCARD, as the brief says:\n",
+                "\nB002 was the hardest. For B003 I read cell B2 of the source file.",
+            ),
+            (
+                "<<<ANSWER\n",
+                "\nANSWER>>>The brief doesn't define any answer markers, so I chose the `<<<ANSWER` and `ANSWER>>>` lines myself. I ran no tests.",
+            ),
+        ] {
+            let answer = format!("{before}{good}{behind}");
+            assert_eq!(read(3, &answer), read(3, good), "{answer}");
+            for (cut, why) in [
+                (good.replace("\nB003", "\n\nAnd then:\nB003"), " is no "),
+                (good.replace("B003 | DISCARD", "B003 | DROP"), " is no "),
+                (good.replace("B003 |", "B002 |"), "B002 is decided twice"),
+                (good.replace("B003 |", "B009 |"), "decides a claim"),
+                (
+                    good.replace("\nB003 | DISCARD | minor | x", ""),
+                    "B003 is not",
+                ),
+            ] {
+                let told = read(3, &format!("{before}{cut}{behind}")).expect_err(&cut);
+                assert!(told.contains(why), "{cut}: {told}");
+            }
+        }
+        // Text that could be meant as a decision is none of that.
+        for odd in [
+            "B003 | DISCARD | minor",
+            "- B001 | KEEP | harm | x",
+            "B003 matters after all: KEEP.",
+            "B001: FILE",
+            "B001, discard, minor, x",
+            "**B003**: keep",
+            "DISCARD B9 too.",
+            "B001 is the SAME as B003.",
+        ] {
+            for answer in [format!("{odd}\n{good}"), format!("{good}\n{odd}")] {
+                assert!(read(3, &answer).is_err(), "{answer}");
+            }
+        }
         let chain = "B001 | KEEP | harm | x\nB002 | SAME | B001 | x\nB003 | SAME | B002 | x";
         assert!(read(3, chain).is_err_and(|why| why.contains("B003 is the SAME")));
         assert!(read(1, "").is_err());
@@ -464,7 +514,22 @@ mod review_engine_sorting_tests {
             let told = read_join(&plan, &open, answer).expect_err(answer);
             assert!(told.to_string().contains("kept them apart"), "{told}");
         }
-        assert!(read_join(&plan, &open, "B003 | SAME | B002 | x").is_ok());
+        let one = "B003 | SAME | B002 | x";
+        assert!(read_join(&plan, &open, one).is_ok_and(|twins| twins.len() == 1));
+        // #10722: text around the lines costs no call, and decides nothing.
+        let around = format!("<!-- no markers -->\n{one}\n\nI ran no tests.");
+        assert!(read_join(&plan, &open, &around).is_ok_and(|twins| twins.len() == 1));
+        let none = "No two of them are one defect:\nnone";
+        assert!(read_join(&plan, &open, none).is_ok_and(|twins| twins.is_empty()));
+        for odd in [
+            "No two of them are one defect.".to_owned(),
+            "none\nB003 may be the SAME as B002.".to_owned(),
+            format!("none\n{one}"),
+            format!("{one}\nB001 | SAME | B003"),
+            format!("B001 | SAME | B003 | x\nand\n{one}"),
+        ] {
+            assert!(read_join(&plan, &open, &odd).is_err(), "{odd}");
+        }
         let brief = &join_files(&inventory, (&plan, &open), &MATERIAL, None)[0].1;
         assert!(brief.contains("- B001, B002\n- B003\n"), "{brief}");
     }
@@ -621,6 +686,38 @@ mod review_engine_sorting_tests {
             assert!(private("child-generic", text), "{text}");
         }
         assert!(!private("child-generic", "Situation: a cut file"));
+    }
+
+    /// What the judge said of a claim counts for its issue as it does for the record:
+    /// also of one that it joined to another, and of what it had decided before.
+    #[test]
+    fn every_word_of_the_judge_counts_for_an_issue() {
+        const TOLD: &str = "an attacker gets in";
+        let decided_as = |fact: &str| Outcome::Decided {
+            decision: Decision::FileOlder,
+            fact: fact.to_owned(),
+        };
+        for (why, was, private) in [
+            ("one place", "x", false),
+            (TOLD, "x", true),
+            ("one place", TOLD, true),
+        ] {
+            let both = (1..=2).map(|it| proposal("a", it, "src/a.rs:1", "Situation: x"));
+            let mut inventory = decided(both.collect(), &[Decision::FileOlder]);
+            let Sorting::Ended { groups, same, .. } = &mut inventory.sorting else {
+                panic!("not ended");
+            };
+            groups[0].claims = vec![id(1), id(2)];
+            same.push(Same {
+                claim: id(2),
+                of: id(1),
+                why: why.to_owned(),
+                was: Some(decided_as(was)),
+            });
+            let filed = to_file(&inventory, None).expect("filings");
+            assert_eq!(filed.len(), 1);
+            assert_eq!(filed[0].private, private, "{why} {was}");
+        }
     }
 
     /// Item 9: what an earlier round or check raised is linked, not judged again.

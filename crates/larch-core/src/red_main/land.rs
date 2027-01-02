@@ -55,6 +55,24 @@ pub trait LandForge: Send + Sync {
     /// Merge the pull request if `head` is still its head and nothing is owed.
     /// A right to bypass a rule is never used.
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
+    /// Take the pull request out of the merge queue: done only once the forge says so.
+    fn leave_queue(&self, number: u64) -> RunFuture<'_, ()>;
+}
+
+/// What the owner's run allows now.
+#[derive(Clone, Copy)]
+pub struct May<'a> {
+    pub merge: bool,
+    /// Why nothing may merge any more, as after a cancellation. It is asked at each look,
+    /// and right before the merge.
+    pub stopped: &'a (dyn Fn() -> Result<Option<String>, String> + Sync),
+}
+
+impl May<'_> {
+    /// Nobody knows whether anything may merge when that can't be read, so nothing does.
+    fn stopped(&self) -> Result<Option<String>, Failure> {
+        (self.stopped)().map_err(|why| Failure::new(FailureKind::Other, why))
+    }
 }
 
 /// The owner as it calls.
@@ -85,6 +103,8 @@ pub enum Landing {
     Waiting(&'static str),
     /// The change isn't fit to be merged. Repair it, and have it reviewed again.
     Unfit(String),
+    /// It was closed, or merged at another head: nothing is pushed to it any more.
+    Gone(&'static str),
     /// The change is ready, and somebody else has to merge it.
     Ready(String),
     /// Merged. The run of the default branch decides.
@@ -229,7 +249,7 @@ pub async fn land(
     changes: &dyn LandForge,
     own: Own<'_>,
     agreed: Agreed<'_>,
-    may_merge: bool,
+    may: May<'_>,
     is_last: bool,
 ) -> Result<Landing, Failure> {
     let stored = forge.read_claim().await?;
@@ -242,8 +262,7 @@ pub async fn land(
         });
     }
     if claim.generation != agreed.generation {
-        let why = "nobody has reviewed it since this session has the claim";
-        return Ok(Landing::Unfit(why.to_owned()));
+        return outdated(changes, own, agreed.number).await;
     }
     let Agreed { number, head, .. } = agreed;
     let look = changes.look(number, Some(own.waited)).await?;
@@ -266,13 +285,25 @@ pub async fn land(
         ChangeNow::Open { head: at } => {
             return Ok(Landing::Unfit(format!("nobody has reviewed {at}")));
         }
-        ChangeNow::Merged { .. } | ChangeNow::Closed => {
-            return Ok(Landing::Unfit(
-                "it was closed, or merged elsewhere".to_owned(),
-            ));
+        ChangeNow::Merged { .. } => {
+            return gone(
+                forge,
+                own,
+                agreed.generation,
+                "it was merged at another head",
+            )
+            .await;
+        }
+        ChangeNow::Closed => {
+            return gone(forge, own, agreed.generation, "somebody closed it").await;
         }
     }
+    let stopped = may.stopped()?;
     if is_submitted && look.is_queued {
+        if let Some(why) = stopped {
+            changes.leave_queue(number).await?;
+            return hand_over(forge, own, change, why, agreed.generation).await;
+        }
         return wait(forge, own, &claim, "for the merge queue").await;
     }
     if let Some(why) = look.obstacle {
@@ -280,6 +311,9 @@ pub async fn land(
     }
     if let Checks::Failed(names) = look.checks {
         return Ok(Landing::Unfit(format!("failed: {}", names.join(", "))));
+    }
+    if let Some(why) = stopped {
+        return hand_over(forge, own, change, why, agreed.generation).await;
     }
     // Asking again and again could put it into the queue for ever.
     if is_submitted {
@@ -293,7 +327,7 @@ pub async fn land(
     if look.checks == Checks::Waiting {
         return wait(forge, own, &claim, "for GitHub to allow the merge").await;
     }
-    if !may_merge {
+    if !may.merge {
         let why = "this run may not merge".to_owned();
         return hand_over(forge, own, change, why, agreed.generation).await;
     }
@@ -307,11 +341,42 @@ pub async fn land(
     {
         return Ok(Landing::NotMine);
     }
+    if let Some(why) = may.stopped()? {
+        return hand_over(forge, own, change, why, agreed.generation).await;
+    }
     match changes.merge(number, head).await? {
         Merge::Merged { commit } => merged(forge, own, &change, &commit).await,
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
         Merge::Refused(why) => hand_over(forge, own, change, why, agreed.generation).await,
     }
+}
+
+/// The answer to an agreement of a generation before: of a change that isn't open, as after
+/// [`gone`] whose answer was lost, and of any other.
+async fn outdated(changes: &dyn LandForge, own: Own<'_>, number: u64) -> Result<Landing, Failure> {
+    let look = changes.look(number, Some(own.waited)).await?;
+    if !matches!(look.now, ChangeNow::Open { .. }) {
+        return Ok(Landing::Gone("it was closed or merged before"));
+    }
+    let why = "nobody has reviewed it since this session has the claim";
+    Ok(Landing::Unfit(why.to_owned()))
+}
+
+/// What the change was is over for `why`, so the next one needs a branch of its own. That
+/// of a change which the claim names is renewed where the claim is read next.
+async fn gone(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    generation: u32,
+    why: &'static str,
+) -> Result<Landing, Failure> {
+    change_own(forge, own, &|claim| {
+        if claim.generation == generation && claim.repair == Repair::Working {
+            claim.start_over();
+        }
+    })
+    .await?;
+    Ok(Landing::Gone(why))
 }
 
 /// Leave a ready change to a session that may merge it, or to a person.
@@ -353,7 +418,7 @@ async fn merged(
 }
 
 /// Set how far the repair with `change` is. It is for every failure known when
-/// it became ready; [`Claim`] tells what failed later. With a `generation` nothing is
+/// it became ready that no earlier merge repairs; [`Claim`] tells what failed later. With a `generation` nothing is
 /// set, and nothing returned, once the repair was started over.
 async fn set(
     forge: &dyn RepairForge,
@@ -372,7 +437,8 @@ async fn set(
                 if known == change);
         if !is_known {
             for incident in &mut claim.incidents {
-                incident.in_repair = true;
+                // One with a merge hasn't failed since, and has its own proof.
+                incident.in_repair |= incident.merge_commits.is_empty();
             }
         }
         claim.repair = repair.clone();

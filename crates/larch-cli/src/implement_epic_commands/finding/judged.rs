@@ -24,7 +24,7 @@ use larch_core::{
         found::{FoundKind, labels_for},
         phases::mark_of,
         sorting::record::{Filing, Older, Words, project_read, settled_to_file, to_file},
-        table::{StateTable, project_of},
+        table::{StateTable, epic_for, project_of},
     },
     review_engine::{
         claims::Inventory,
@@ -72,7 +72,35 @@ struct Review {
     /// The epic, as the marks of this review name it.
     epic: String,
     rows: PathBuf,
-    found: String,
+    /// Where it was found.
+    by: By,
+}
+
+/// What found a defect, as its issue says.
+enum By {
+    /// The review of these PRs.
+    Prs(Vec<String>),
+    /// A review of the epic.
+    Epic { what: &'static str, epic: String },
+}
+
+impl By {
+    /// The line for an issue of `project`. It names nothing of another project, whose
+    /// people may not be the same.
+    fn told(&self, project: &str) -> String {
+        let own = |it: &&String| project_of(it) == Some(project);
+        let (by, older) = match self {
+            Self::Prs(prs) => {
+                let pr = prs.iter().find(own);
+                let pr = pr.map_or("a change of another project", String::as_str);
+                (format!("while {pr} was reviewed"), "change")
+            }
+            Self::Epic { what, epic } => {
+                (format!("in {what} of {}", epic_for(epic, project)), "work")
+            }
+        };
+        format!("Found {by}: older than that {older}, so not repaired there. The review says:")
+    }
 }
 
 /// Where the rows of every review are: beside the records of the epic's own, so that
@@ -89,29 +117,28 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
         return Err(format!("the claims are of {place}: nothing was filed"));
     }
     // No step has such a name.
-    let of_epic = |name: &str, what: &str| -> Result<Review, String> {
+    let of_epic = |name: &str, what: &'static str| -> Result<Review, String> {
         Ok(Review {
             name: format!("@{name}"),
             epic: progress::epic_in_review(run)?,
             rows: filed_in(run).join(rows_file(name)),
-            found: format!(
-                "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
-            ),
+            by: By::Epic {
+                what,
+                epic: epic.clone(),
+            },
         })
     };
     match &place.unit {
         Unit::Child { step } => {
             named_step(&run.table()?, step)?;
-            let pr = &(inventory.revisions.first())
-                .ok_or("the round names no PR")?
-                .of;
+            if inventory.revisions.is_empty() {
+                return Err("the round names no PR".to_owned());
+            }
             Ok(Review {
                 name: step.clone(),
                 epic: epic.clone(),
                 rows: filed_in(run).join(rows_file(&format!("step-{step}"))),
-                found: format!(
-                    "Found while {pr} was reviewed: older than that change, so not repaired there. The review says:"
-                ),
+                by: By::Prs(inventory.revisions.iter().map(|it| it.of.clone()).collect()),
             })
         }
         Unit::Epic { cycle } => of_epic(&format!("cycle-{cycle}"), "the final review"),
@@ -195,7 +222,7 @@ pub async fn file_judged(
 ) -> Verb {
     run.protocol()?;
     let review = review(run, due.inventory)?;
-    let projects = projects(&run.table()?, due.inventory);
+    let projects = projects(&run.table()?, due.inventory, &run.epic());
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
@@ -229,10 +256,12 @@ fn withheld(older: &Older, why: &str) -> String {
     format!("private {round} {}: {why}, so not filed", claim.id)
 }
 
-/// Every project that the epic's steps or the review's revisions are of.
-fn projects(table: &StateTable, inventory: &Inventory) -> Vec<String> {
+/// Every project that the `epic`, its steps or the review's revisions are of.
+fn projects(table: &StateTable, inventory: &Inventory, epic: &str) -> Vec<String> {
     let steps = (table.steps.iter()).flat_map(|step| step.issue.iter().chain(&step.mr));
     let all: BTreeSet<String> = steps
+        .map(String::as_str)
+        .chain([epic])
         .filter_map(|it| project_of(it).map(str::to_owned))
         .chain(inventory.revisions.iter().filter_map(project_read))
         .collect();
@@ -308,9 +337,10 @@ async fn file_one(
         record_row(&review.rows, &mut rows, &one.older, PRIVATE)?;
         return Ok(vec![withheld(&one.older, SECURITY)]);
     }
-    let (title, body) = issue(&own.older, &review.found, &marker)?;
+    let found = review.by.told(project);
+    let (title, body) = issue(&own.older, &found, &marker)?;
     // An issue that was shown for the review's title may be told as the same.
-    let (reported, _) = issue(&one.older, &review.found, &marker)?;
+    let (reported, _) = issue(&one.older, &found, &marker)?;
     let titles = [title.as_str(), &reported];
     let candidates = candidates(forge, run, review, (one, &titles, &marker), there).await?;
     let (seen, same) = looked.map_or((&[][..], None), |it| (it.at.as_slice(), it.same.as_ref()));
@@ -335,7 +365,7 @@ async fn file_one(
         let why = if one.shared {
             "its report holds more than this defect"
         } else {
-            "the epic lands in several projects"
+            "the epic is of several projects"
         };
         let mut line =
             format!("word {round} {id}: not filed yet, say it for {project} alone, since {why}");

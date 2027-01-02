@@ -257,6 +257,7 @@ mod review_engine_repair_check_tests {
             let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
             let material = Material {
                 note: "the note",
+                directions: "",
                 repairs: &round.repairs,
                 changes: &round.changes,
                 review: &review,
@@ -536,7 +537,7 @@ mod review_engine_repair_check_tests {
             let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
             let second = stage.starts_with(reviewer.path().join("check-2-1/child-generic-2"));
             assert_eq!(
-                brief.contains("could not be read: not judged: 7b-1"),
+                brief.contains("could not be taken: not judged: 7b-1"),
                 second
             );
             Ok(brought(THREAD, says('c', "new: 0"), 110))

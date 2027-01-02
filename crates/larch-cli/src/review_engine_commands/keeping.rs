@@ -8,7 +8,7 @@
 
 use super::{
     child_rounds::{GAPS, folder, keep_checked, names},
-    confirming::keep_confirmed,
+    confirming::{IN_PRIVATE, keep_confirmed},
     discussing::{SETTLEMENT, positions_file},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
@@ -44,7 +44,7 @@ use larch_core::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -67,7 +67,9 @@ const POSTED: &str = "posted.json";
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 7] = [INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT];
+const OF_ROUND: [&str; 8] = [
+    INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT, IN_PRIVATE,
+];
 
 /// Which files of a review go to its pull request with their words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -333,7 +335,9 @@ impl Keeper<'_> {
         forge: &dyn RunForge,
         target: &str,
     ) -> Result<Vec<(T, RecordRef)>, String> {
-        records_of(&self.read(forge, target).await?)
+        let restored = self.read(forge, target).await?;
+        tell(target, skipped_records(&restored));
+        records_of(&restored)
     }
 
     fn records(&self) -> Result<PathBuf, String> {
@@ -547,12 +551,16 @@ impl Keeper<'_> {
             // Read as if it had been posted there.
             let bodies = bundle_comments(self.unit, &kept)?.into_iter();
             comments.extend(bodies.map(|body| IdComment {
-                id: "kept here".to_owned(),
+                id: HERE.to_owned(),
                 author: account.clone(),
                 body,
             }));
         }
         let restored = restore(self.subject, self.unit, &comments, &[&account]);
+        tell(
+            target,
+            restored.skipped.iter().filter(|it| !it.contains(HERE)),
+        );
         let inputs = format!("review-1/{INPUTS}");
         if !restored.files.contains_key(&inputs) {
             return Ok(Ok(false));
@@ -716,15 +724,35 @@ pub async fn records_of_all<T: Record>(
 ) -> Result<Vec<(T, RecordRef)>, String> {
     let (comments, account) = posts(forge, target).await?;
     let mut all: Vec<(T, RecordRef)> = Vec::new();
+    let mut skipped = BTreeSet::new();
     for unit in units(&comments, &[&account]) {
-        for one in records_of(&restore(subject, &unit, &comments, &[&account]))? {
+        let restored = restore(subject, &unit, &comments, &[&account]);
+        skipped.extend(skipped_records(&restored).cloned());
+        for one in records_of(&restored)? {
             // The check of a cycle's repairs reads the records of the cycle too.
             if !all.iter().any(|(_, name)| *name == one.1) {
                 all.push(one);
             }
         }
     }
+    tell(target, &skipped);
     Ok(all)
+}
+
+/// What stands for the id of a comment where the text is from this machine.
+const HERE: &str = "kept here";
+
+/// What was `restored` without a comment that should hold a record, and why.
+fn skipped_records(restored: &Restored) -> impl Iterator<Item = &String> {
+    let skipped = restored.skipped.iter();
+    skipped.filter(|it| it.starts_with("skipped review-"))
+}
+
+/// Say which comments of `target` were `skipped`.
+fn tell<'a>(target: &str, skipped: impl IntoIterator<Item = &'a String>) {
+    for line in skipped {
+        eprintln!("{target}: {}", line.escape_debug());
+    }
 }
 
 /// Every record of kind `T` that was `restored`, with its name.

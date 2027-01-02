@@ -441,6 +441,7 @@ new: 1";
         let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
         let material = Material {
             note: "the note",
+            directions: "",
             repairs: &repairs,
             changes: &[change],
             review: &review,

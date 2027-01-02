@@ -479,6 +479,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         note: args.note.clone(),
         keeps_note: false,
         is_lost: false,
+        review: 1,
     };
     with_forge(&epic, async |forge, pace| {
         record(forge, pace.now_millis(), &late).await
@@ -527,6 +528,8 @@ pub struct Late {
     pub keeps_note: bool,
     /// Whether it was of a loop whose directory is lost.
     pub is_lost: bool,
+    /// Which final review the epic is in, for the launches of one whose run is gone.
+    pub review: u32,
 }
 
 impl Late {
@@ -623,7 +626,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
     // Those of a run that is there are among its calls.
     let launches = (late.loop_dir.as_deref())
         .filter(|_| run.is_none() && protocol::names_reviewers(protocol))
-        .map_or_default(|dir| launched_by(dir, key));
+        .map_or_default(|dir| launched_by(dir, key, late.review));
     let mut members = match price_session(
         run.iter().chain(&others),
         &steps,

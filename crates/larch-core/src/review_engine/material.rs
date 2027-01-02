@@ -1,6 +1,7 @@
 //! What a checker of repairs gets (#9830), as the files beside its brief.
 
 use super::{
+    call::Duty,
     checked::{form, only_repairs},
     claims::{Claim, Inventory, Outcome, Sorting},
     conversation::{Began, Launch, Launched},
@@ -8,15 +9,30 @@ use super::{
     repairs::{Repairs, asked, inset},
     subject::{Commit, Revision, Unit},
 };
-use crate::implement_epic::brief::shared_text;
+use crate::implement_epic::{
+    brief::shared_text,
+    panel_answer::{CLOSE, OPEN},
+};
 use std::fmt::Write as _;
 
 const CHECK: &str = include_str!("../../../../skills/shared/review/check.md");
 
+/// The heading of what a checker may raise once more, in [`Material::directions`].
+pub const AGAIN: &str = "## What to raise again";
+
+/// [`Material::directions`] of a child's round that a repair was checked before.
+#[must_use]
+pub fn returned() -> String {
+    format!("\n{AGAIN}\n\nA defect of `raised.md` that was repaired and is back.\n")
+}
+
 /// Everything a check is about.
 pub struct Material<'a> {
-    /// The step's note.
+    /// What the change is about, in the words of its author and of the plan: evidence.
     pub note: &'a str,
+    /// What larch itself tells the checker of this round. It stands in the brief, since
+    /// no text beside that can give leave.
+    pub directions: &'a str,
     pub repairs: &'a Repairs,
     /// One for each PR, in the order of the repairs' revisions.
     pub changes: &'a [PrChange],
@@ -114,6 +130,7 @@ fn brief(material: &Material<'_>, launch: &Launch, refused: Option<&str>) -> Str
     if material.repairs.only_repairs {
         text.push_str(&only_repairs());
     }
+    text.push_str(material.directions);
     text.push_str("\n## Your answer\n\nEnd with your answer between the two marker lines, every repair once. Leave out `## new` where you raise nothing, and `older:` where it doesn't apply.\n\n```text\n");
     text.push_str(&form(material.repairs, &revisions(material.changes)));
     text.push_str("```\n");
@@ -130,6 +147,22 @@ pub(super) struct Read<'a> {
 
 /// For a session that finds the review's material in `review/`.
 pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.";
+
+/// The brief of a second call in the conversation that gave the refused answer
+/// to `duty`: `why` it was refused and the form, and nothing of the work again.
+#[must_use]
+pub fn correction(duty: Duty, why: &str) -> String {
+    let form = if duty.has_markers() {
+        format!(
+            ", between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n"
+        )
+    } else {
+        ", with nothing before or behind its lines.\n".to_owned()
+    };
+    format!(
+        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for{form}"
+    )
+}
 
 /// What a reviewer is told of its session and of what it reads, and why its
 /// last answer was `refused`.

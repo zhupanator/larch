@@ -41,7 +41,7 @@ use larch_core::{
         confirmed::{Confirmed, Demands},
         conversation::{ATTEMPTS, Launched, RunsOn},
         left::Gaps,
-        material::{Material as CheckMaterial, PrChange},
+        material::{Material as CheckMaterial, PrChange, returned},
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
         repairs::{Repairs, asked},
@@ -421,9 +421,6 @@ impl Round<'_> {
             told.push_str("\n\nWhat CI showed to be slow, with seconds now and before:\n");
             told.push_str(&slow);
         }
-        if round > 2 {
-            told.push_str("\n\nA defect that was repaired and is back is raised again.\n");
-        }
         keep(&self.dir, &name, told.as_bytes())?;
         Ok(told)
     }
@@ -439,6 +436,7 @@ impl Round<'_> {
         let descriptions = self.described(inputs, round, true)?;
         let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
         note.push_str(&self.told(round)?);
+        let directions = if round > 2 { returned() } else { String::new() };
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
         let dir = self
@@ -464,6 +462,7 @@ impl Round<'_> {
                         runs_on,
                         material: &CheckMaterial {
                             note: &note,
+                            directions: &directions,
                             repairs,
                             changes: &changes,
                             review: &review,

@@ -63,6 +63,7 @@ op	job_log	read
 op	job_steps	read
 op	kind	read
 op	landed_files	read
+op	leave_queue	write
 op	list_audit_items	read
 op	log	read
 op	look	read
@@ -122,7 +123,7 @@ route	larch-adapters/src/github/run_forge.rs	close_change	close_change
 route	larch-adapters/src/github/run_forge.rs	create_change	create_change
 route	larch-adapters/src/github/run_forge.rs	delete_branch	delete_branch
 route	larch-adapters/src/github/run_forge.rs	delete_comment	delete_comment
-route	larch-adapters/src/github/run_forge.rs	dequeue	dequeue
+route	larch-adapters/src/github/run_forge.rs	dequeue	dequeue,leave_queue
 route	larch-adapters/src/github/run_forge.rs	edit_comment	edit_comment
 route	larch-adapters/src/github/run_forge.rs	enqueue_read	enqueue
 route	larch-adapters/src/github/run_forge.rs	mark_ready	mark_ready
@@ -169,10 +170,11 @@ route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_post	merge_lifting_approv
 route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_save_title	save_title
 route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_write_setting	write_approval,recover_approvals
 route	larch-adapters/src/gitlab/run_forge/lift.rs	set_auto_merge	set_auto_merge
-route	larch-adapters/src/gitlab/run_forge/lift.rs	stop_auto_merge	cancel_auto_merge,dequeue
+route	larch-adapters/src/gitlab/run_forge/lift.rs	stop_auto_merge	cancel_auto_merge,dequeue,leave_queue
 route	larch-adapters/src/gitlab/run_forge/red_main.rs	add_to_issue	add_to_issue
 route	larch-adapters/src/gitlab/run_forge/red_main.rs	close_issue	close_issue
 route	larch-adapters/src/gitlab/run_forge/red_main.rs	create_issue	create_issue
+route	larch-adapters/src/gitlab/run_forge/red_main.rs	retry_job	retry_job
 route	larch-adapters/src/gitlab/claim_ref.rs	push	write_claim
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	adopt_all	add_child	larch-cli/src/implement_epic_commands/tests/child_issues.rs::a_plan_issue_the_forge_will_not_make_a_child_is_refused_once
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	clean_parts	delete_comment	larch-cli/src/implement_epic_commands/tests/overflow_parts.rs::a_body_that_fits_again_is_unfolded_and_cleaned_up
@@ -248,6 +250,7 @@ call	larch-core/src/implement_epic/lift/binding.rs	set_again	set_auto_merge	larc
 call	larch-core/src/implement_epic/lift/binding.rs	wait_until_owed_none	save_title	larch-core/tests/implement_epic_lift.rs::a_cached_status_needs_the_title_save_and_a_refused_recheck_lifts_nothing
 call	larch-core/src/implement_epic/lift/binding.rs	write_back	write_approval	larch-core/tests/implement_epic_lift.rs::a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it
 call	larch-core/src/implement_epic/lift/left.rs	end_left_lifted	file_left_behind	larch-core/tests/implement_epic_lift.rs::a_refused_filing_is_not_filed_and_still_blocks
+call	larch-core/src/red_main/enter.rs	read_checks	retry_job	larch-core/src/red_main/enter/tests.rs::a_job_that_the_forge_failed_is_run_again_first
 call	larch-core/src/red_main/enter.rs	read_workflow	retry	larch-core/src/red_main/enter/tests.rs::a_retry_that_somebody_else_made_or_github_refuses
 call	larch-core/src/red_main/enter.rs	write	write_claim	larch-core/src/red_main/enter/tests.rs::whoever_loses_the_race_reads_again_and_files_nothing
 call	larch-core/src/red_main/filing.rs	end	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_close_that_failed_is_done_by_whoever_comes_next
@@ -257,6 +260,7 @@ call	larch-core/src/red_main/filing.rs	give_up	add_to_issue	larch-core/src/red_m
 call	larch-core/src/red_main/filing.rs	name_issues	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_failure_that_the_owner_never_wrote_down_is_named_at_the_end
 call	larch-core/src/red_main/filing.rs	report_one	add_to_issue	larch-core/src/red_main/enter/tests.rs::a_later_failure_is_reported_once_in_every_order_of_events
 call	larch-core/src/red_main/filing.rs	without_twins	close_issue	larch-core/src/red_main/enter/tests.rs::two_issues_that_a_crash_left_become_one_at_the_end
+call	larch-core/src/red_main/land.rs	land	leave_queue	larch-cli/src/implement_epic_commands/tests/red_epic.rs::a_cancelled_run_merges_no_repair
 call	larch-core/src/red_main/land.rs	land	merge	larch-core/src/red_main/land/tests.rs::a_merge_without_an_answer_is_looked_up
 local	larch-cli/src/implement_epic_commands/merge_target.rs	merge	merge
 local	larch-cli/src/implement_epic_commands/merge_target.rs	merge_target_verb	merge

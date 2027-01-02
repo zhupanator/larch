@@ -514,7 +514,7 @@ impl Table<'_> {
         };
         let refutations = fields.refutations(&what, faults);
         let same = self.same(request, &what, fields, faults);
-        let repairs = self.repairs(request, &item, fields, faults);
+        let repairs = self.repairs(request, (&item, &claims), fields, faults);
         let known = fields.one("known", &what, faults).and_then(|id| {
             let read = ItemId::new(&id).ok();
             if read.is_none() {
@@ -543,11 +543,11 @@ impl Table<'_> {
         Some(position)
     }
 
-    /// The repairs named below `item`, each by its text.
+    /// The repairs named below `item`, which is about `claims`, each by its text.
     fn repairs(
         &self,
         request: &Request,
-        item: &ItemId,
+        (item, claims): (&ItemId, &[ClaimRef]),
         fields: &Fields,
         faults: &mut Vec<String>,
     ) -> Vec<Adequate> {
@@ -565,13 +565,13 @@ impl Table<'_> {
             let proposal = text.strip_prefix("as B").filter(|it| !it.contains(' '));
             let repair = match (number(text), proposal) {
                 (Some(number), _) => shown().and_then(|all| Some(all.get(number)?.repair.clone())),
-                (None, Some(proposal)) => self.proposed(proposal),
+                (None, Some(proposal)) => self.proposed(claims, proposal),
                 (None, None) => Some(text.to_owned()).filter(|it| !refers(it)),
             };
             match repair {
                 Some(repair) => repairs.push(Adequate { repair, supported }),
                 None => faults.push(format!(
-                    "{what}: {} is no repair shown to you",
+                    "{what}: {} is no repair shown to you for it",
                     quoted(text)
                 )),
             }
@@ -579,13 +579,16 @@ impl Table<'_> {
         repairs
     }
 
-    /// The repair that a finder proposed, by `001.1`.
-    fn proposed(&self, proposal: &str) -> Option<String> {
+    /// The repair that the finder of one of the item's `claims` proposed, by `001.1`. That
+    /// of another claim would come without what is known of that one, so it is refused, as
+    /// a demand is.
+    fn proposed(&self, claims: &[ClaimRef], proposal: &str) -> Option<String> {
         let (claim, text) = proposal.split_once('.')?;
         let at = text.parse::<usize>().ok()?.checked_sub(1)?;
         let own = |it: &&&Claim| it.id.as_str().strip_prefix('B') == Some(claim);
-        let mut claims = self.kept.iter().flat_map(|it| &it.claims);
-        let text = claims.find(own)?.texts.get(at)?;
+        let of_item = |it: &&&Claim| claims.iter().any(|one| one.claim == it.id);
+        let mut all = self.kept.iter().flat_map(|it| &it.claims);
+        let text = all.find(|it| own(it) && of_item(it))?.texts.get(at)?;
         let mut lines = text.lines().skip_while(|it| !it.starts_with("Repair:"));
         let first = lines.next()?.strip_prefix("Repair:")?;
         let rest = lines.take_while(|line| !BEHIND.iter().any(|label| line.starts_with(label)));
@@ -764,7 +767,7 @@ impl Table<'_> {
         let positions = self.record((by, stands_for), request.exchange, items);
         // A list of names alone. What else is refused can hold the answer's text.
         self.admit_same(&positions.items).map_err(Fault::whole)?;
-        self.admit(&positions).map_err(Fault::new)?;
+        self.admit(&positions).map_err(Fault::of_content)?;
         public(&positions)
     }
 

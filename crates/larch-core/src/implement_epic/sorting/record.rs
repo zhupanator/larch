@@ -10,6 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
+    epic_snapshot::is_kept_private,
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -24,10 +25,11 @@ use crate::{
         claims,
         discussion::{Earlier, Sources},
         localizing::{project_in, projects_in, stays_in},
+        posted::is_sensitive,
         record::{RecordRef, write},
         settled::{Settled, Settlement},
         sorting::places,
-        subject::{ClaimRef, Evidence, FindingRef, Revision, check_evidence, filled},
+        subject::{ClaimId, ClaimRef, Evidence, FindingRef, Revision, check_evidence, filled},
     },
     triage_text_is_security_sensitive,
 };
@@ -422,16 +424,18 @@ impl Older {
         )
     }
 
-    /// The issue's title: the claim's, as a table cell takes it.
-    #[must_use]
-    pub fn title(&self) -> String {
-        let words: Vec<&str> = self
-            .claim
-            .title
+    /// The issue's title: the claim's, as a table cell takes it, redacted.
+    ///
+    /// # Errors
+    /// It can't be redacted.
+    pub fn title(&self) -> Result<String, String> {
+        // Whole first, as in `fitted`.
+        let title = redact_issue_text_outbound(&self.claim.title).map_err(|it| it.to_string())?;
+        let words: Vec<&str> = title
             .split(|c: char| c.is_whitespace() || c == '|')
             .filter(|word| !word.is_empty())
             .collect();
-        words.join(" ").chars().take(TITLE_LIMIT).collect()
+        Ok(words.join(" ").chars().take(TITLE_LIMIT).collect())
     }
 }
 
@@ -669,13 +673,8 @@ fn filing(
             text
         })
         .collect();
-    let titles = all.iter().map(|claim| claim.title.as_str());
-    let whole: Vec<&str> = (titles.chain(texts.iter().map(String::as_str)))
-        .chain(lines.iter().map(String::as_str))
-        .collect();
-    let finders = all.iter().flat_map(|claim| &claim.from);
-    let whole = whole.join("\n");
-    let private = all.iter().any(|claim| claim.kept) || is_private(&whole, finders);
+    let private = told_in_private(inventory, all.iter().map(|claim| &claim.id))
+        || is_private(&lines.join("\n"), []);
     let (mut texts, line) = fitted(texts, lines)?;
     if several {
         let note = "Several reports follow. They may be one defect or several: the check for duplicates among them did not succeed.";
@@ -713,12 +712,32 @@ fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>
     Ok((texts, lines.join("\n")))
 }
 
+/// Whether anything that `inventory` has on one of the `claims` is about security, or may
+/// be, or came of something that is kept on this machine: their finders' words, and all
+/// that the judge said of them, also of a claim that it joined to another and of what it
+/// had decided before. Then nothing of them goes to a forge.
+pub(crate) fn told_in_private<'a>(
+    inventory: &claims::Inventory,
+    claims: impl IntoIterator<Item = &'a ClaimId>,
+) -> bool {
+    let claims: BTreeSet<&ClaimId> = claims.into_iter().collect();
+    let said = (inventory.claims.iter())
+        .filter(|it| claims.contains(&it.id))
+        .any(|it| it.kept || it.carried.iter().any(is_kept_private) || is_sensitive(it));
+    let claims::Sorting::Ended { groups, same, .. } = &inventory.sorting else {
+        return said;
+    };
+    said || (groups.iter())
+        .filter(|group| group.claims.iter().any(|it| claims.contains(it)))
+        .any(|group| is_sensitive(&group.outcome))
+        || (same.iter())
+            .filter(|it| claims.contains(&it.claim) || claims.contains(&it.of))
+            .any(is_sensitive)
+}
+
 /// Whether `text`, what the `finders` said, is about security or may be. Then it
 /// goes to no forge.
-pub(crate) fn is_private<'a>(
-    text: &str,
-    finders: impl IntoIterator<Item = &'a FindingRef>,
-) -> bool {
+pub fn is_private<'a>(text: &str, finders: impl IntoIterator<Item = &'a FindingRef>) -> bool {
     let lowered = text.to_lowercase();
     triage_text_is_security_sensitive(text)
         || ATTACKS.iter().any(|word| lowered.contains(word))

@@ -16,7 +16,7 @@ mod review_engine_sorting_tests {
     };
     use crate::implement_epic::sorting::record::to_file;
 
-    const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\nA \"whole\" part is \"decided\" at once.\n";
+    const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\n";
 
     fn place() -> Place {
         Place {
@@ -240,6 +240,10 @@ mod review_engine_sorting_tests {
     }
 
     fn read(count: usize, answer: &str) -> Result<Vec<Line>, String> {
+        read_as(count, answer, false)
+    }
+
+    fn read_as(count: usize, answer: &str, is_last: bool) -> Result<Vec<Line>, String> {
         let lines = |path: &str| {
             Ok(match path {
                 "src/a.rs" | "a.rs" | "Makefile" => 9,
@@ -253,7 +257,7 @@ mod review_engine_sorting_tests {
             architecture: vec![&rules],
         };
         let part: Vec<ClaimId> = (1..=count).map(id).collect();
-        read_part(&part, &ground, answer).map_err(|fault| fault.correction())
+        read_part(&part, &ground, answer, is_last).map_err(|fault| fault.correction())
     }
 
     /// Acceptance 4 and 10: every invalid line is told, so that a retry knows.
@@ -345,7 +349,6 @@ mod review_engine_sorting_tests {
             "the issue says \"Save one checked result before routing.\"",
             "\u{201c}accept KEEP with requirement, harm ... FILE with older\u{201d}",
             "\"Accept KEEP with \u{2026} DISCARD with false\"",
-            "\"KEEP\" is right: \"A \"whole\" part is \"decided\" at once\", it says",
             "`rules/change-1/ARCHITECTURAL_INVARIANTS.md:2` allows it",
             "/stage/rules/change-1/ARCHITECTURAL_INVARIANTS.md:1 allows it",
         ] {
@@ -365,11 +368,13 @@ mod review_engine_sorting_tests {
             "\"KEEP ... FILE\"",
             "Save one checked result before routing.",
         ] {
-            assert_eq!(false_by(gone), Ok(vec![Line::Open(id(1))]), "{gone}");
+            let why = false_by(gone).expect_err(gone);
+            assert!(why.starts_with("B001: `false` names no file"), "{why}");
         }
-        // Only its own claim stays undecided, with those it holds.
+        // In the last answer only its own claim stays undecided, with those it holds.
         let mixed = "B001 | DISCARD | false | Not run\nB002 | SAME | B001 | one lock\nB003 | KEEP | harm | x";
-        let lines = read(3, mixed).expect("lines");
+        assert!(read(3, mixed).is_err());
+        let lines = read_as(3, mixed, true).expect("lines");
         assert!(matches!(
             &lines[..],
             [Line::Open(_), Line::Same(_), Line::Decided(_)]
@@ -392,7 +397,7 @@ mod review_engine_sorting_tests {
             spec: Vec::new(),
             architecture: Vec::new(),
         };
-        let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1");
+        let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1", true);
         assert!(read.is_err_and(|why| why.to_string().contains("the clone is gone")));
     }
 
@@ -448,7 +453,7 @@ mod review_engine_sorting_tests {
                     architecture: Vec::new(),
                 };
                 let answer = format!("{} | {line}", part[0]);
-                (line != "-").then(|| read_part(part, &ground, &answer).expect("lines"))
+                (line != "-").then(|| read_part(part, &ground, &answer, false).expect("lines"))
             })
             .collect();
         let judged = Judged::new(&plan, &parts).expect("groups");

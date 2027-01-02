@@ -177,7 +177,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
     let ends = at_once(&work, |(call, part)| {
         let bound = bound(&plan, part)?;
         let files = |refused: Option<&str>| part_files(inventory, part, asked.material, refused);
-        let read = |answer: &str| read_part(part, &ground, answer);
+        let read = |answer: &str, is_last| read_part(part, &ground, answer, is_last);
         ask(asked, (judge, call), (&bound, &files, &read), launch)
     });
     let parts = match together(ends)? {
@@ -201,7 +201,7 @@ pub fn sort(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Sorted, String> 
         let bound = bound(&plan, &open)?;
         let files =
             |refused: Option<&str>| join_files(inventory, (&plan, &open), asked.material, refused);
-        let read = |answer: &str| read_join(&plan, &open, answer);
+        let read = |answer: &str, _| read_join(&plan, &open, answer);
         let end = ask(asked, (judge, &last), (&bound, &files, &read), launch)?;
         all.extend(attempted(&(asked.conversation)(&last.assignment), &last)?);
         match end {
@@ -446,11 +446,11 @@ fn together<T>(
 }
 
 /// What a judge is asked: what binds it, the files by why its last answer was
-/// refused, and how its answer is read.
+/// refused, and how its answer is read, the last one of all with `true`.
 type Question<'a, T> = (
     &'a str,
     &'a dyn Fn(Option<&str>) -> Vec<(String, String)>,
-    &'a dyn Fn(&str) -> Result<T, Fault>,
+    &'a dyn Fn(&str, bool) -> Result<T, Fault>,
 );
 
 /// Have one brief answered by the judge in two attempts, else by its substitute
@@ -499,7 +499,7 @@ fn ask<T>(
                 bound,
                 files: &|_, refused| files(refused),
                 read: &|reply| match reply.ran {
-                    Ran::Answered => read(&reply.answer).map(Some),
+                    Ran::Answered => read(&reply.answer, call.stands_for.is_some()).map(Some),
                     _ => Err(Fault::new("the call gave no answer".to_owned())),
                 },
                 lost,

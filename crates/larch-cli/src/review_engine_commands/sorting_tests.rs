@@ -509,27 +509,32 @@ mod review_engine_sorting_tests {
     /// undecided.
     #[test]
     fn the_judge_retries_once_and_its_substitute_never() {
-        // A `false` without evidence leaves its claim undecided, with no second call.
         for bad in ["Not run", "src/gone.rs:1 shows it", "src/a.rs:2 shows it"] {
             let round = Round::child(1);
-            let sorted = round.done(&|_, brief| all(brief, &format!("DISCARD | false | {bad}")));
-            assert_eq!(round.calls(), ["child-judge sort-1-1 new"]);
-            assert_eq!(unfiltered(&sorted), 1);
+            let sorted = round.done(&|_, brief| {
+                if brief.contains("It could not be taken: B001: `false` names no file") {
+                    // #10722: in its conversation it gets the fault, not the work again.
+                    assert!(!brief.contains("# Claims") && !brief.contains("# Subject"));
+                    says("B001 | DISCARD | false | src/a.rs:1 guards it")
+                } else {
+                    all(brief, &format!("DISCARD | false | {bad}"))
+                }
+            });
+            let own = "child-judge sort-1-1";
+            assert_eq!(round.calls(), [format!("{own} new"), format!("{own} s1")]);
+            assert_eq!(unfiltered(&sorted), 0);
         }
 
-        let round = Round::child(1);
-        let sorted = round.done(&|_, brief| {
-            if brief.contains("It could not be taken: ") {
-                // #10722: in its conversation it gets the fault, not the work again.
-                assert!(!brief.contains("# Claims") && !brief.contains("# Subject"));
-                says("B001 | DISCARD | false | src/a.rs:1 guards it")
-            } else {
-                says("I found nothing.")
+        // The substitute's is the last answer: it leaves open only what it shows nothing for.
+        let round = Round::child(2);
+        let sorted = round.done(&|call, _| {
+            if call.stands_for.is_none() {
+                return fails();
             }
+            says("B001 | DISCARD | false | Not run\nB002 | KEEP | harm | x")
         });
-        let own = "child-judge sort-1-1";
-        assert_eq!(round.calls(), [format!("{own} new"), format!("{own} s1")]);
-        assert_eq!(unfiltered(&sorted), 0);
+        assert_eq!(round.calls().len(), 3);
+        assert_eq!(unfiltered(&sorted), 1);
 
         let round = Round::child(2);
         let sorted = round.done(&|call, brief| {

@@ -127,6 +127,12 @@ pub struct RunsOn {
     pub billing: Billing,
 }
 
+impl RunsOn {
+    fn same_account(&self, other: &Self) -> bool {
+        (&self.account, self.billing) == (&other.account, other.billing)
+    }
+}
+
 /// The conversation's record.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -518,7 +524,8 @@ impl Conversation {
     }
 
     /// Choose how `id` is called on `on`, or give the choice made before,
-    /// whatever `on` is now.
+    /// whatever `on` is now. Only without a session it goes by another account,
+    /// since it would be launched on that one and priced by the one before.
     ///
     /// It ends no call. One that may have run is named, and the caller settles
     /// it by [`Self::end`], as superseded where nothing tells how it ended.
@@ -588,10 +595,13 @@ impl Conversation {
         Ok(Next::Launch(launch))
     }
 
-    /// The choice made before for `id`, or a new one when its session is lost.
+    /// The choice made before for `id`, or a new one when its session is lost, or
+    /// when it has none yet and `on` is another account.
     fn again_planned(&mut self, id: &CallId, on: &RunsOn) -> Result<Next, String> {
         let generation = self.call(id)?.generation;
-        if self.generations[generation].lost.is_some() {
+        let chosen = &self.generations[generation];
+        let moved = chosen.session.is_none() && !chosen.runs_on.same_account(on);
+        if chosen.lost.is_some() || moved {
             let generation = self.generation(id, on);
             let session = self.generations[generation].session.clone();
             let call = self.call(id)?;
@@ -634,11 +644,7 @@ impl Conversation {
             None if id.stands_for.is_some() => Began::StandIn,
             None => Began::First,
             Some(last) if last.lost.is_some() => Began::Lost,
-            Some(last)
-                if (&last.runs_on.account, last.runs_on.billing) != (&on.account, on.billing) =>
-            {
-                Began::OtherAccount
-            }
+            Some(last) if !last.runs_on.same_account(on) => Began::OtherAccount,
             Some(_) => Began::OtherSetup,
         };
         self.generations.push(Generation {

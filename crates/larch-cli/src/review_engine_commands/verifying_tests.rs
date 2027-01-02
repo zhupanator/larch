@@ -2,9 +2,9 @@
 pub mod review_engine_verifying_tests {
     use super::super::{
         driving::Brought,
-        grand::{Calls, Held, MAP, Question, Stand, take_judgment},
+        grand::{Calls, Held, MAP, Stand},
         grand_tests::review_engine_grand_tests::{
-            Epic, Says, TREE, alone, brought, finds, nobody, positions, runs_on,
+            Epic, Says, TREE, alone, brought, finds, nobody, runs_on, verdict,
         },
         keeping_tests::review_engine_keeping_tests::ledger,
         records::{Read, Records},
@@ -20,7 +20,6 @@ pub mod review_engine_verifying_tests {
             table::{StateTable, Step, StepKind, StepState},
         },
         review_engine::{
-            asking::REQUEST,
             call::{CallId, Duty},
             conversation::Ran,
             left::Open,
@@ -45,50 +44,29 @@ pub mod review_engine_verifying_tests {
     /// The claim of the first round, in the same words.
     const LOST: &str = "it is lost\nat: a~app@main/src/a.rs:1\nSituation: a stop\nExpected: it is there\nActual: it is gone\nAssumption: none\nRepair: write it first\n";
 
-    /// The one item that a request is about. That of a check names an earlier defect
-    /// too.
-    fn item_of(request: &str) -> &'static str {
-        let own = [
-            "C1-repairs-repairs-R1-B001",
-            "C2-repairs-repairs-R1-B001",
-            "closing-late-1-R1-B001",
-        ];
-        let own = own.into_iter().find(|it| request.contains(it));
-        own.unwrap_or("C1-R1-B001")
+    /// The claims that a brief asks a voice about.
+    fn claims(stage: &Path) -> Vec<String> {
+        let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
+        let heads = brief.lines().filter_map(|line| line.strip_prefix("## B"));
+        heads.map(|line| format!("B{}", &line[..3])).collect()
     }
 
-    /// Everybody's position on the item of a request, with a repair of `way`.
-    pub fn wanted(request: &str, way: &str) -> String {
-        let id = item_of(request);
-        let own = format!(
-            "## {id}. repair blocking\nfailure: a loss\nrequired: refuse it\nproof: cut it\nevidence: code {TREE}/src/a.rs:1: it drops the tail\nrepair: way {way}\n"
-        );
-        positions(request, &own)
-    }
-
-    /// What a negotiator or the judge says of any claim.
+    /// Both voices want every claim repaired.
     pub fn agrees(call: &CallId, stage: &Path) -> Brought {
+        says_of_all(call, stage, "repair | moderate | src/a.rs:1 loses it")
+    }
+
+    /// A reviewer finds something, and the voices say `word` of each claim.
+    fn says_of_all(call: &CallId, stage: &Path, word: &str) -> Brought {
         match call.duty {
             Duty::Search => finds(stage, true),
-            Duty::Sort => brought(
-                Ran::Answered,
-                "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
-            ),
-            Duty::Position | Duty::Discuss => {
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                brought(Ran::Answered, wanted(&request, call.reviewer.as_str()))
+            Duty::Position => {
+                let lines = claims(stage);
+                let lines: Vec<_> = lines.iter().map(|it| format!("{it} | {word}")).collect();
+                verdict(&lines.join("\n"))
             }
-            Duty::Join | Duty::Check | Duty::Confirm => panic!("{call}"),
+            Duty::Discuss | Duty::Check | Duty::Confirm => panic!("{call}"),
         }
-    }
-
-    /// The driver's answer to `question`.
-    fn driver(question: &Question) -> String {
-        let request = fs::read_to_string(&question.file).expect("request");
-        if question.name != "choice" {
-            return wanted(&request, "driver");
-        }
-        positions(&request, &format!("## {}. as 2\n", item_of(&request)))
     }
 
     /// A checker's answer: each repair as `done` says of its name, and the claim
@@ -99,6 +77,7 @@ pub mod review_engine_verifying_tests {
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
             .expect("a form")
             .1;
+        let mut is_done = true;
         let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
         for line in form.lines() {
             if line.starts_with("heads: ") {
@@ -108,6 +87,11 @@ pub mod review_engine_verifying_tests {
             if let Some((name, _)) = name.filter(|(name, _)| !name.starts_with("new")) {
                 let word = if done(name) { "done" } else { "not done" };
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                is_done = done(name);
+            }
+            if let Some((case, _)) = line.split_once(": <holds or fails>") {
+                let word = if is_done { "holds" } else { "fails" };
+                let _ = writeln!(answer, "{case}: {word}: line 1");
             }
         }
         let mut count = 0;
@@ -130,20 +114,11 @@ pub mod review_engine_verifying_tests {
     impl Cycle {
         fn new() -> Self {
             let epic = Epic::mapped();
-            for _ in 0..4 {
-                match epic
-                    .goes((&[], ledger()), &alone, &agrees)
-                    .expect("a stand")
-                {
-                    Stand::Asked(all) => {
-                        for one in all {
-                            epic.answer(&one.name, &driver(&one)).expect("answered");
-                        }
-                    }
-                    Stand::Done(result) => assert_eq!(result.new.blocking, 1),
-                    Stand::Held(held) => panic!("{held:?}"),
-                }
-            }
+            let stand = epic.goes((&[], ledger()), &alone, &agrees);
+            let Ok(Stand::Done(result)) = stand else {
+                panic!("{stand:?}");
+            };
+            assert_eq!(result.new.blocking, 1);
             epic.launched();
             let root = epic.folder.path().join("reviews");
             let map = fs::read_to_string(epic.folder.path().join("cycle-1").join(MAP));
@@ -246,63 +221,18 @@ pub mod review_engine_verifying_tests {
             )
         }
 
-        /// Verify to the end, with the driver's answers.
+        /// Verify to the end.
         fn verified(&self, says: &Says<'_>) -> Verified {
-            self.verified_by(says, &driver)
-        }
-
-        /// The same, with another driver.
-        fn verified_by(&self, says: &Says<'_>, driver: &dyn Fn(&Question) -> String) -> Verified {
             let subject = self.subject(check_place(EPIC, 1));
-            for _ in 0..4 {
-                let stand = self.with(says, |merged, calls| {
-                    let stand = merged.verify(&subject, calls, &|_| Ok(()));
-                    if let Ok(Err(Stand::Asked(all))) = &stand {
-                        for one in all {
-                            let answer = driver(one);
-                            let taken =
-                                take_judgment(merged.records, &subject.place, &one.name, &answer);
-                            taken.expect("answered");
-                        }
-                    }
-                    stand
-                });
-                if let Ok(done) = stand.expect("a stand") {
-                    return done;
-                }
-            }
-            panic!("it never ends");
+            let stand = self.with(says, |merged, calls| merged.verify(&subject, calls));
+            stand.expect("a stand").expect("the end")
         }
 
-        /// Check the late work to the end, with the driver's answers.
+        /// Check the late work to the end.
         fn late_to_the_end(&self, says: &Says<'_>) -> LateChecked {
-            self.late_by(says, &driver)
-        }
-
-        /// The same, with another driver.
-        fn late_by(&self, says: &Says<'_>, driver: &dyn Fn(&Question) -> String) -> LateChecked {
             let subject = self.late();
-            for _ in 0..4 {
-                let stand = self.with(says, |merged, calls| {
-                    let stand = merged.late(&subject, calls, &|_| Ok(()));
-                    if let Ok(Err(Stand::Asked(all))) = &stand {
-                        for one in all {
-                            let taken = take_judgment(
-                                merged.records,
-                                &subject.place,
-                                &one.name,
-                                &driver(one),
-                            );
-                            taken.expect("answered");
-                        }
-                    }
-                    stand
-                });
-                if let Ok(done) = stand.expect("a stand") {
-                    return done;
-                }
-            }
-            panic!("it never ends");
+            let stand = self.with(says, |merged, calls| merged.late(&subject, calls));
+            stand.expect("a stand").expect("the end")
         }
 
         fn read(&self) -> Read {
@@ -329,7 +259,7 @@ pub mod review_engine_verifying_tests {
         }
     }
 
-    /// Behavior 6 of #10626: the check of a repair, its judge and those who discuss have
+    /// Behavior 6 of #10626: the check of a repair and the two voices have
     /// the rules above what the repair alone touched, and the text of its PR.
     #[test]
     fn a_check_reads_the_rules_where_the_repair_went() {
@@ -350,7 +280,7 @@ pub mod review_engine_verifying_tests {
                 .expect("duties")
                 .insert(format!("{:?}", call.duty));
             let review = match call.duty {
-                Duty::Sort => stage.to_path_buf(),
+                Duty::Position => stage.to_path_buf(),
                 _ => stage.join("review"),
             };
             for (file, text) in [
@@ -360,6 +290,10 @@ pub mod review_engine_verifying_tests {
                 let read = fs::read_to_string(review.join(&file));
                 assert_eq!(read.expect("beside the brief"), text, "{call}: {file}");
             }
+            if call.duty == Duty::Position {
+                let repair = fs::read_to_string(stage.join("epic/repairs/own-1.patch"));
+                assert_eq!(repair.expect("what the repairs changed"), "+two\n");
+            }
             match call.duty {
                 Duty::Check => checks(stage, |_| true, LOCK),
                 _ => agrees(call, stage),
@@ -367,12 +301,12 @@ pub mod review_engine_verifying_tests {
         };
         cycle.verified(&says);
         let duties = duties.into_inner().expect("duties");
-        for duty in ["Check", "Sort", "Position"] {
+        for duty in ["Check", "Position"] {
             assert!(duties.contains(duty), "{duties:?}");
         }
     }
 
-    /// #10655: the checkers and the judge of a check of repairs alone are told so by larch
+    /// #10655: the checkers and the voices of a check of repairs alone are told so by larch
     /// itself, whatever a PR says of its own. What an earlier larch froze is asked as then.
     #[test]
     fn a_check_of_repairs_alone_is_told_which_round_it_is() {
@@ -388,12 +322,12 @@ pub mod review_engine_verifying_tests {
                 let brief = fs::read_to_string(stage.join("brief.md")).expect("brief");
                 let told = match call.duty {
                     Duty::Check => "## Which kind of round this is",
-                    Duty::Sort => "only when the code shows that it loses or damages data",
-                    _ => return agrees(call, stage),
+                    Duty::Position => "only repairs and what they changed",
+                    _ => panic!("{call}"),
                 };
                 assert_eq!(brief.contains(told), only, "{call}: {brief}");
                 duties.lock().expect("duties").insert(call.duty);
-                if call.duty == Duty::Sort {
+                if call.duty == Duty::Position {
                     return agrees(call, stage);
                 }
                 let due = fs::read_to_string(stage.join("settled.md")).expect("settled");
@@ -405,28 +339,26 @@ pub mod review_engine_verifying_tests {
                     &LOCK.replacen("\nA stop", &format!("{reach}A stop"), 1),
                 )
             };
-            let stand = cycle.with(&says, |merged, calls| {
-                merged.verify(&subject, calls, &|_| Ok(()))
-            });
-            assert!(matches!(stand, Ok(Err(Stand::Asked(_)))), "{stand:?}");
+            let stand = cycle.with(&says, |merged, calls| merged.verify(&subject, calls));
+            assert!(matches!(stand, Ok(Ok(_))), "{stand:?}");
             assert_eq!(duties.into_inner().expect("duties").len(), 2);
         }
     }
 
     /// Acceptance 7 and 8 of #9567. The peer sees that the repair falls short, the
-    /// generic reviewer doesn't. What it raises anew is judged once, and changes
+    /// generic reviewer doesn't. What it raises anew is settled once, and changes
     /// nothing about the repair.
     #[test]
     fn a_failed_repair_stays_open_beside_a_new_defect() {
         let cycle = Cycle::new();
         let read = cycle.read();
         assert_eq!(cycle.course(&read), [Action::Verify { cycle: 1 }]);
-        let sorted = Mutex::new(0);
+        let settled = Mutex::new(0);
         let says = |call: &CallId, stage: &Path| match call.duty {
             Duty::Check => {
                 let is_peer = call.reviewer.as_str() == "epic-peer";
-                let settled = fs::read_to_string(stage.join("settled.md")).expect("settled");
-                assert!(settled.contains("## repair-1. blocking"), "{settled}");
+                let due = fs::read_to_string(stage.join("settled.md")).expect("settled");
+                assert!(due.contains("## repair-1. blocking"), "{due}");
                 checks(
                     stage,
                     |name| !(is_peer && name == "repair-1"),
@@ -434,12 +366,16 @@ pub mod review_engine_verifying_tests {
                 )
             }
             duty => {
-                *sorted.lock().expect("sorted") += usize::from(duty == Duty::Sort);
+                *settled.lock().expect("settled") += usize::from(duty == Duty::Position);
                 agrees(call, stage)
             }
         };
         let done = cycle.verified(&says);
-        assert_eq!(*sorted.lock().expect("sorted"), 1);
+        assert_eq!(
+            *settled.lock().expect("settled"),
+            2,
+            "one verdict of each voice"
+        );
         let one = &done.conditions[0];
         assert_eq!((one.done, one.why.as_str()), (false, "line 1 of repair-1"));
         assert_eq!(done.repairs[0].boundaries.len(), 0);
@@ -478,9 +414,7 @@ pub mod review_engine_verifying_tests {
         // Something else can't be put in its place.
         let mut other = cycle.subject(check_place(EPIC, 1));
         other.repairs[0].prs.push("a/app!14".to_owned());
-        let why = cycle.with(&nobody, |merged, calls| {
-            merged.verify(&other, calls, &|_| Ok(()))
-        });
+        let why = cycle.with(&nobody, |merged, calls| merged.verify(&other, calls));
         assert!(why.expect_err("another").contains("something else"));
     }
 
@@ -501,7 +435,11 @@ pub mod review_engine_verifying_tests {
         assert_eq!(done.prs, ["a/app!13"]);
         let harm = &done.harms[0];
         assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
-        assert_eq!(harm.why, "a loss\nRequired: refuse it");
+        assert!(
+            harm.why
+                .starts_with("The lock stays (a~app@main/src/a.rs:2)\nA stop leaves the lock")
+        );
+        assert!(harm.why.contains("\nRequired: None of this happens"));
         assert_eq!(cycle.read().late_checked, [done]);
     }
 
@@ -547,7 +485,11 @@ pub mod review_engine_verifying_tests {
         };
         assert_eq!(harm.defect.as_str(), "C1-R1-B001");
         assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
-        assert_eq!(harm.why, "a loss\nRequired: refuse it");
+        assert!(
+            harm.why
+                .starts_with("it is lost (a~app@main/src/a.rs:1)\nSituation: a stop")
+        );
+        assert!(harm.why.contains("\nRequired: None of this happens"));
         assert_eq!(cycle.late_to_the_end(&nobody), done);
     }
 
@@ -558,53 +500,39 @@ pub mod review_engine_verifying_tests {
         let cycle = Cycle::new();
         let holds = |_: &CallId, stage: &Path| checks(stage, |_| true, "");
         cycle.verified(&holds);
-        let no = |request: &str| {
-            let id = item_of(request);
-            positions(
-                request,
-                &format!(
-                    "## {id}. not needed: nobody reads it\nknown: C1-R1-B001\nevidence: code {TREE}/src/a.rs:1: nobody does\n"
-                ),
-            )
-        };
-        let says = |call: &CallId, stage: &Path| match call.duty {
+        let no = format!("leave | slight | {TREE}/src/a.rs:1 heals it");
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
             Duty::Check => checks(stage, |_| true, &format!("{LOST}## new 2. {LOCK}")),
-            Duty::Position | Duty::Discuss => {
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                brought(Ran::Answered, no(&request))
-            }
-            _ => agrees(call, stage),
-        };
-        let done = cycle.late_by(&says, &|question| {
-            no(&fs::read_to_string(&question.file).expect("request"))
+            _ => says_of_all(call, stage, &no),
         });
         let harms: Vec<&str> = done.harms.iter().map(|it| it.defect.as_str()).collect();
         assert_eq!(harms, ["C1-R1-B001"]);
     }
 
-    /// Both checks raise the same, and either can end while the other waits for the
-    /// driver. Neither one notices.
+    /// Both checks raise the same, and either can end while the other is stopped.
+    /// Neither one notices.
     #[test]
     fn two_checks_side_by_side_go_on_as_they_began() {
         let says = |call: &CallId, stage: &Path| match call.duty {
             Duty::Check => checks(stage, |_| true, LOCK),
             _ => agrees(call, stage),
         };
+        let stops = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => brought(Ran::Stopped, String::new()),
+        };
         for late_first in [true, false] {
             let cycle = Cycle::new();
             let verify = cycle.subject(check_place(EPIC, 1));
             let late = cycle.late();
-            let tell = |_: &[Question]| Ok(());
-            let asked = if late_first {
-                cycle.with(&says, |merged, calls| {
-                    merged.late(&late, calls, &tell).map(drop)
-                })
-            } else {
-                cycle.with(&says, |merged, calls| {
-                    merged.verify(&verify, calls, &tell).map(drop)
-                })
-            };
-            assert_eq!(asked, Ok(()));
+            let stopped = cycle.with(&stops, |merged, calls| {
+                if late_first {
+                    merged.late(&late, calls).map(Result::err)
+                } else {
+                    merged.verify(&verify, calls).map(Result::err)
+                }
+            });
+            assert_eq!(stopped, Ok(Some(Stand::Held(Held::Stopped))));
             assert_eq!(
                 cycle.read().late_checked.len() + cycle.read().verified.len(),
                 0
@@ -626,27 +554,11 @@ pub mod review_engine_verifying_tests {
     #[test]
     fn a_claim_settled_as_the_failed_defect_changes_no_condition() {
         let cycle = Cycle::new();
-        let known = |request: &str| {
-            let own = wanted(request, "other").replace("refuse it", "refuse some of it");
-            let id = item_of(request);
-            let head = format!("## {id}. repair blocking\n");
-            own.replace(&head, &format!("{head}known: C1-R1-B001\n"))
-        };
-        let says = |call: &CallId, stage: &Path| match call.duty {
+        let done = cycle.verified(&|call, stage| match call.duty {
             Duty::Check => checks(stage, |name| name != "repair-1", LOCK),
-            Duty::Position | Duty::Discuss => {
-                let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                brought(Ran::Answered, known(&request))
-            }
-            _ => agrees(call, stage),
-        };
-        let done = cycle.verified_by(&says, &|question| {
-            let request = fs::read_to_string(&question.file).expect("request");
-            if question.name == "choice" {
-                driver(question)
-            } else {
-                known(&request)
-            }
+            _ => verdict(&format!(
+                "B001 | repair | moderate | {TREE}/src/a.rs:1 loses it\nB001 | KNOWN | C1-R1-B001 | the same lock"
+            )),
         });
         assert!(!done.conditions[0].done);
         assert_eq!(done.new, New::default());
@@ -678,7 +590,7 @@ pub mod review_engine_verifying_tests {
                 },
                 ..*calls
             };
-            merged.verify(&subject, &calls, &|_| Ok(()))
+            merged.verify(&subject, &calls)
         });
         let held = Held::Refused("the tripwire".to_owned());
         assert_eq!(stand, Ok(Err(Stand::Held(held))));

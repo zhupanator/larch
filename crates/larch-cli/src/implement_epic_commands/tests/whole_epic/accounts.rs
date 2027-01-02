@@ -159,7 +159,7 @@ mod accounts_tests {
             if row["Step"].is_empty() || row["Kind"].is_empty() {
                 continue;
             }
-            let by = ["Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other"];
+            let by = ["Own", "Fix", "Search", "Settle", "Check", "Other"];
             let sum: u64 = by.iter().map(|name| cents(&row[*name])).sum();
             assert_eq!(sum, cents(&row["Dollars"]), "{row:?}");
             for (name, text) in &row {

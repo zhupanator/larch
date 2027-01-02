@@ -31,7 +31,7 @@ use crate::review_engine_commands::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    RepositoryRead as _, Revision as GitRevision,
+    RepositoryRead as _, Revision as GitRevision, balanced_fence_line_indices,
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
         ci::{Check, CheckState as CiState, Conclusion},
@@ -1054,7 +1054,10 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
     let head = output.lines().rev().find_map(|it| it.strip_prefix(&start));
     let head = head.and_then(|it| it.split(' ').next());
     let head = head.ok_or_else(|| format!("the landing names no head of {pr}"))?;
-    let jobs = findings.lines().filter_map(|line| {
+    let lines: Vec<&str> = findings.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let own = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    let jobs = own.filter_map(|(_, line)| {
         let (_, job) = line
             .strip_prefix("## ")?
             .split_once(". blocking: the job ")?;

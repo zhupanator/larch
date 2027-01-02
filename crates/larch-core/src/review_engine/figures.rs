@@ -5,11 +5,11 @@ use super::{
     checked::Checked,
     claims::{Inventory, Sorting},
     conversation::role,
-    decision::Route,
     evidence::Texts,
     left::Cause,
     repairs::{Answer, Because, Repairs},
-    subject::{FindingRef, ItemId, Party, Place},
+    subject::{FindingRef, ItemId, Party, Place, WHOLE},
+    verdict::Side,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,7 +68,8 @@ impl Figures {
 ///
 /// # Errors
 /// A check that [`Record::check`](super::record::Record::check) refuses, and a
-/// claim of a check that is not among `checks`.
+/// claim of a check that is not among `checks`. A claim of the search beside a check
+/// counts for the role that made it.
 pub fn figures(
     repairs: &[Repairs],
     checks: &[Checked],
@@ -103,8 +104,13 @@ pub fn figures(
         .flat_map(kept)
         .collect();
     let texts = Texts::of([], checks)?;
-    for name in &kept {
+    let (of_checks, late): (Vec<_>, Vec<_>) =
+        (kept.iter()).partition(|name| name.assignment.as_str() == WHOLE);
+    for name in of_checks {
         texts.resolve(name)?;
+    }
+    for name in late {
+        (figures.roles.entry(name.finder.clone()).or_default()).regressions += 1;
     }
     let mut last: BTreeMap<(&Party, &ItemId), bool> = BTreeMap::new();
     let mut reopened: BTreeSet<(&Party, &ItemId)> = BTreeSet::new();
@@ -141,7 +147,7 @@ fn kept(inventory: &Inventory) -> Vec<&FindingRef> {
     let Sorting::Ended { groups, .. } = &inventory.sorting else {
         return Vec::new();
     };
-    let taken = (groups.iter()).filter(|group| group.outcome.route() == Route::Keep);
+    let taken = (groups.iter()).filter(|group| group.outcome.side == Side::Repair);
     let first = taken.filter_map(|group| {
         let claim =
             (inventory.claims.iter()).find(|claim| group.claims.first() == Some(&claim.id))?;

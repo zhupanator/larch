@@ -778,12 +778,6 @@ pub mod whole_epic_tests {
                     let (snapshot, id) = snapshot.expect("a snapshot");
                     map(&snapshot, &id)
                 }
-                "choice" => {
-                    let binding = request.lines().next().expect("binding");
-                    let all = items(request).into_iter();
-                    let all: Vec<String> = all.map(|it| format!("## {it}. as 2")).collect();
-                    marked(&format!("{binding}\n{}", all.join("\n")))
-                }
                 name if name.starts_with("repairs") => {
                     let mut text = request.lines().next().expect("binding").to_owned() + "\n";
                     let (_, found) = request.split_once("\n# The findings\n").expect("some");
@@ -806,7 +800,6 @@ pub mod whole_epic_tests {
                     let lines: Vec<String> = items.map(|it| format!("{it}: state")).collect();
                     lines.join("\n") + "\n"
                 }
-                name if name.starts_with("positions") => wants(request, "driver"),
                 _ if request.contains("\n# The harm `") => {
                     weighs(request, &self.plot.lock().expect("the plot").remedies)
                 }
@@ -891,57 +884,46 @@ pub mod whole_epic_tests {
             self.ends_turn(step, (turn, asked), &text);
         }
 
-        /// The owner does what the review asks it: its position, or a repair.
+        /// The owner makes the repairs that the review asks it.
         fn answers(&self, step: &str, change: &Change, (turn, asked): (&[&str], &[String])) {
             let request = said(asked, "review request ");
             let evidence = said(asked, "review evidence ");
             let text = fs::read_to_string(evidence).expect("the request");
             println!("---- owner of {step}\n{text}\n----");
             self.plot.lock().expect("the plot").shows(step, &text);
-            let is_repair = request.starts_with("repair-");
-            let did = if is_repair {
-                "repair"
-            } else {
-                "owner-position"
-            };
-            let did = format!("{did} {step}");
+            let did = format!("repair {step}");
             self.plot.lock().expect("the plot").calls.push(did);
-            let answer = if is_repair {
-                let own = &change.own;
-                let source = format!("lib/{step}.ex");
-                let before = fs::read_to_string(own.join(&source)).expect("source");
-                write(own, &source, &(before + "# It keeps both.\n"));
-                commit(own, "Keep both orders");
-                self.pushed(step, change);
-                let head = git(own, &["rev-parse", "HEAD"]);
-                let mut answer = String::new();
-                for item in items(&text) {
-                    let own = text
-                        .split_once(&format!("\n## {item}. "))
-                        .map_or("", |it| it.1);
-                    let own = own.split("\n## ").next().unwrap_or_default();
-                    let shown = match evidence_of(own, &source) {
-                        it if it.starts_with("contract ") => [it.clone(), it.clone(), it],
-                        _ => [
+            let own = &change.own;
+            let source = format!("lib/{step}.ex");
+            let before = fs::read_to_string(own.join(&source)).expect("source");
+            write(own, &source, &(before + "# It keeps both.\n"));
+            commit(own, "Keep both orders");
+            self.pushed(step, change);
+            let head = git(own, &["rev-parse", "HEAD"]);
+            let mut answer = String::new();
+            for item in items(&text) {
+                let own = text.split_once(&format!("\n## {item}. "));
+                let own = own.map_or("", |it| it.1).split("\n## ").next();
+                let of_words = text_of(own.unwrap_or_default());
+                let (failed, case, nearby, no_test) = of_words.map_or_else(
+                    || {
+                        (
                             "run order twice: one was gone".to_owned(),
                             "test keeps_both: both are there".to_owned(),
                             format!("code {source}:1: nothing else keeps"),
-                        ],
-                    };
-                    let no_test = match &shown[0] {
-                        it if it.starts_with("contract ") => "no test: it is text\n",
-                        _ => "",
-                    };
-                    let [failed, case, nearby] = shown;
-                    let _ = write!(
-                        answer,
-                        "## {item}. fixed in {head}\nchange: it keeps both\nfailed: {failed}\ncase 1: {case}\nnearby: {nearby}\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n{no_test}"
-                    );
-                }
-                answer
-            } else {
-                wants(&text, "owner")
-            };
+                            "",
+                        )
+                    },
+                    |file| {
+                        let said = format!("contract {file}:1: it says it");
+                        (said.clone(), said.clone(), said, "no test: it is text\n")
+                    },
+                );
+                let _ = write!(
+                    answer,
+                    "## {item}. fixed in {head}\nchange: it keeps both\nfailed: {failed}\ncase 1: {case}\nnearby: {nearby}\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n{no_test}"
+                );
+            }
             let file = change.own.with_file_name(format!("{step}-answer.md"));
             fs::write(&file, answer).expect("the answer");
             // The call that the request shows.
@@ -1254,10 +1236,10 @@ pub mod whole_epic_tests {
 
     impl Plot {
         /// A `text` on the review of `place`, for whoever has to answer it, has nothing
-        /// that the judge discarded there.
+        /// that the voices left there.
         fn shows(&self, place: &str, text: &str) {
             let gone = self.finds.iter().filter(|it| it.at == place);
-            let mut gone = gone.filter(|it| it.judged.starts_with("DISCARD"));
+            let mut gone = gone.filter(|it| it.judged.starts_with("leave"));
             assert!(!gone.any(|it| text.contains(it.title)), "{text}");
         }
     }
@@ -1270,7 +1252,7 @@ pub mod whole_epic_tests {
         pub title: &'static str,
         /// Its file and line, below the tree.
         pub file: &'static str,
-        /// What the judge says of it, after the claim's name.
+        /// What both voices say of it, after the claim's name.
         pub judged: &'static str,
         /// The security specialist reports it too, so that nobody else may read it.
         pub private: bool,
@@ -1324,61 +1306,27 @@ pub mod whole_epic_tests {
     /// those words comes after it.
     const OF_WORDS: &str = "The description in ";
 
-    /// The evidence of the finding `title`.
-    fn evidence_of(title: &str, otherwise: &str) -> String {
-        let file = title.split_once(OF_WORDS);
-        let file = file.and_then(|(_, rest)| rest.split_whitespace().next());
+    /// The file of the texts that a finding is about, by its `title` or its whole text.
+    fn text_of(title: &str) -> Option<&str> {
+        let named = title.split_once(OF_WORDS);
+        let file = named.and_then(|(_, rest)| rest.split_whitespace().next());
         let of_pr = title.contains("The description of the pull request");
-        let file = file.or_else(|| of_pr.then_some("description"));
-        file.map_or_else(
-            || format!("code {otherwise}:1: it drops it"),
-            |file| format!("contract {file}:1: it says it"),
-        )
+        file.or_else(|| of_pr.then_some("description"))
     }
 
-    /// The position of `by` on each item of `request`: it is to be repaired.
-    fn wants(request: &str, by: &str) -> String {
-        let binding = request.lines().next().expect("binding");
-        let mut text = format!("{binding}\n");
-        for item in items(request) {
-            let asked = request.split_once("\n# The items\n");
-            let mut lines = asked.map_or(request, |it| it.1).lines();
-            let title = lines.find(|it| it.contains(&format!("{item}. ")));
-            let is_vital = title.is_some_and(|it| it.contains("Every order"));
-            let severity = if is_vital { "critical" } else { "blocking" };
-            if title.is_some_and(|it| it.contains("Nobody could examine")) {
-                let _ = writeln!(
-                    text,
-                    "## {item}. not needed: nobody could examine it\nevidence: code lib/shop.ex:1: that is what it shows"
-                );
-                continue;
-            }
-            if title.is_some_and(|it| it.contains("hardly matters")) {
-                let _ = writeln!(
-                    text,
-                    "## {item}. not needed: smaller\nevidence: code lib/shop.ex:1: nobody loses by it"
-                );
-                continue;
-            }
-            // What the PR says of itself is at fault, and not the code.
-            let of_words = title.and_then(|it| it.split_once("The description"));
-            let failure = of_words.map_or_else(
-                || "the order is lost".to_owned(),
-                |(_, rest)| format!("The description{rest}"),
-            );
-            // In a child's review the owner alone decides how.
-            let way = if item.starts_with('R') {
-                String::new()
-            } else {
-                format!("repair: as {by} says\n")
-            };
-            let _ = write!(
-                text,
-                "## {item}. repair {severity}\nfailure: {failure}\nrequired: it is kept\nproof: order twice\nevidence: {}\n{way}",
-                evidence_of(title.unwrap_or_default(), "lib/shop.ex")
-            );
+    /// What a voice of `plot` says of `claim`, its number and title.
+    fn verdict(plot: &Plot, claim: &str) -> String {
+        let (number, title) = claim.split_once(' ').expect("a title");
+        if title.contains("Nobody could examine") {
+            return format!("B{number} | leave | slight | not seen: lib/shop.ex:1 is all there is");
         }
-        marked(&text)
+        let known = plot.finds.iter().find(|it| title.contains(it.title));
+        let known = known.unwrap_or_else(|| panic!("{claim}"));
+        // What the PR says of itself is at fault, and not the code.
+        text_of(title).map_or_else(
+            || format!("B{number} | {}", known.judged),
+            |file| format!("B{number} | repair | moderate | {file}:1 says what isn't so"),
+        )
     }
 
     /// Each defect of `request` for the projects that its title speaks of: the
@@ -1402,7 +1350,10 @@ pub mod whole_epic_tests {
                 let _ = write!(
                     text,
                     "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: {}\nrepair: keep both\n",
-                    evidence_of(title, &format!("{tree}@main/lib/shop.ex"))
+                    text_of(title).map_or_else(
+                        || format!("code {tree}@main/lib/shop.ex:1: it drops it"),
+                        |file| format!("contract {file}:1: it says it"),
+                    )
                 );
             }
         }
@@ -1540,47 +1491,39 @@ pub mod whole_epic_tests {
             says("position");
             println!("---- {program} {place}\n{request}\n----");
             plot.shows(&place, &request);
-            return if request.contains("\n# The harm `") {
-                weighs(&request, &plot.remedies)
-            } else {
-                wants(&request, program)
-            };
+            return weighs(&request, &plot.remedies);
         }
         let claims = brief.lines().filter_map(|it| it.strip_prefix("## B"));
         let claims: Vec<&str> = claims
             .filter(|it| it.starts_with(|c: char| c.is_ascii_digit()))
             .collect();
-        // The second call of a judge has its fault alone.
+        // The second call of a voice has its fault alone.
         let corrects = brief.starts_with("# Your last answer\n");
         assert!(
             !corrects
                 || (plot.unsorted.contains(&place.as_str())
                     || plot.corrects.is_some_and(|(at, _)| at == place))
-                    && !brief.contains("<<<IMPLEMENT-EPIC"),
+                    && claims.is_empty(),
             "{place}"
         );
         if corrects || !claims.is_empty() {
-            says("sort");
-            if plot.unsorted.contains(&place.as_str()) {
+            says("verdict");
+            // Opus and its stand-in have nothing that can be read.
+            if plot.unsorted.contains(&place.as_str()) && program != "codex" {
                 plot.answers -= 1;
                 return "It depends.".to_owned();
             }
             if let Some((_, words)) = plot.corrects.filter(|(at, _)| *at == place) {
                 if !corrects {
                     plot.answers -= 1;
-                    return format!("B001 | {words} | as {words} says");
+                    return marked(&format!("B001 | {words} | as {words} says"));
                 }
                 // It has one claim, which the second brief doesn't repeat.
                 let own = plot.finds.iter().find(|it| it.at == place);
-                return format!("B001 | {}", own.expect("a claim").judged);
+                return marked(&format!("B001 | {}", own.expect("a claim").judged));
             }
-            let judged = |claim: &&str| {
-                let (number, title) = claim.split_once(' ').expect("a title");
-                let known = plot.finds.iter().find(|it| title.contains(it.title));
-                let known = known.unwrap_or_else(|| panic!("{claim}"));
-                format!("B{number} | {}", known.judged)
-            };
-            return claims.iter().map(judged).collect::<Vec<_>>().join("\n");
+            let all: Vec<String> = claims.iter().map(|it| verdict(plot, it)).collect();
+            return marked(&all.join("\n"));
         }
         let heads = brief
             .lines()
@@ -1723,7 +1666,11 @@ pub mod whole_epic_tests {
             at,
             title,
             file,
-            judged: "KEEP | harm | lib/shop.ex:1 loses it",
+            judged: if title.contains("Every order") {
+                "repair | severe | lib/shop.ex:1 loses it"
+            } else {
+                "repair | moderate | lib/shop.ex:1 loses it"
+            },
             private: false,
             reach: "change: lib/shop.ex:1",
         }
@@ -1756,7 +1703,7 @@ pub mod whole_epic_tests {
         whole.repetitions_are_seen();
         // The generic reviewer reads both areas of its duty, and five specialists do.
         assert_eq!(did(&calls, "search 1-1 "), 7, "{calls:?}");
-        assert_eq!(did(&calls, "sort "), 0);
+        assert_eq!(did(&calls, "verdict "), 0);
         assert_eq!(did(&calls, "land "), 1);
     }
 
@@ -1964,9 +1911,12 @@ pub mod whole_epic_tests {
                     "beside: data: lib/shop.ex:1 drops it",
                 ),
                 beside(SMALLER[0], "beside: smaller"),
-                beside(SMALLER[1], "beside: data: lib/shop.ex:1 drops it"),
                 Find {
-                    judged: "DISCARD | minor | it is a name",
+                    judged: "leave | moderate | lib/shop.ex:1 shows no severe effect",
+                    ..beside(SMALLER[1], "beside: data: lib/shop.ex:1 drops it")
+                },
+                Find {
+                    judged: "leave | moderate | lib/shop.ex:1 has a name",
                     ..beside(SMALLER[2], "beside: unusable: nobody knows it")
                 },
             ],
@@ -2208,11 +2158,11 @@ pub mod whole_epic_tests {
     }
 
     /// The host can't wake an agent, so each owner and driver stays in its turn. One
-    /// child's review leaves nothing after its sorting. The judge of the epic's round
-    /// gives no answer, so that each claim there is a finding.
+    /// child's review leaves nothing after its verdicts. One voice of the epic's round
+    /// gives no answer, nor does its stand-in, so the other one decides alone.
     fn with_a_host_that_waits(kind: ForgeKind) {
         let gone = |at, title| Find {
-            judged: "DISCARD | minor | it is a name",
+            judged: "leave | slight | lib/shop.ex:1 has a name",
             ..found(at, title, "lib/shop.ex:1")
         };
         let plot = Plot {
@@ -2230,13 +2180,13 @@ pub mod whole_epic_tests {
         let app = names(kind).app;
         let (whole, calls) = at_its_end(kind, &[("s1", app, ""), ("s2", app, "s1")], plot);
         // A child's refused answer is told like the epic's, and no word of it.
-        assert_eq!(did(&calls, "sort s2"), 2, "{calls:#?}");
+        // Each of the two voices.
+        assert_eq!(did(&calls, "verdict s2"), 4, "{calls:#?}");
         whole.tells_no_word("private-name");
         let acts = whole.acts.borrow().clone();
         assert!(!acts.iter().any(|it| it.starts_with("wake ")), "{acts:?}");
         for (what, times) in [
             ("repair s1", 1),
-            ("owner-position s2", 0),
             ("repair s2", 0),
             ("check @repairs-1 ", 2),
             ("land ", 3),

@@ -1,14 +1,14 @@
 #[cfg(test)]
 mod review_engine_gate_tests {
     use super::super::{
-        claims::{Outcome, Sorting},
-        decision::Decision,
+        claims::Sorting,
         gate::{Agreed, Permitted},
         landing::Accounted,
         left::Cause,
         record::write,
         rounds_tests::review_engine_rounds_tests::{Child, KEEP, at, commit, due, job, repairs},
         subject::{Digest, Revision},
+        verdict::Side,
     };
 
     fn agreed(child: &Child) -> Result<Agreed, String> {
@@ -36,6 +36,8 @@ mod review_engine_gate_tests {
             child.checked(true, 1);
             child.sorted(&[KEEP]);
             child.settled(true, false);
+            // Only what is severe is checked once more.
+            child.severe();
         }
         child
     }
@@ -46,15 +48,14 @@ mod review_engine_gate_tests {
     fn a_clean_review_rests_on_its_sorting() {
         let clean = Child::searched('a', 0);
         let mut discarded = Child::searched('a', 2);
-        refused(&discarded, "the judge's call is due");
-        discarded.sorted(&[Decision::DiscardMinor, Decision::DiscardFalse]);
-        // A judge that never decided leaves its claims to the negotiators.
+        refused(&discarded, "the two voices are due");
+        discarded.sorted(&[Side::Leave, Side::Leave]);
         let mut exhausted = Child::searched('a', 1);
         exhausted.sorted(&[KEEP]);
         exhausted.settled(false, false);
         let mut unsettled = exhausted.clone();
         unsettled.last().settlement = None;
-        refused(&unsettled, "the discussion is due");
+        refused(&unsettled, "the two voices are due");
         for child in [&clean, &discarded, &exhausted] {
             let evidence = agreed(child).expect("agreed").landing(&[]).expect("lands");
             assert_eq!(evidence.prs[0].lands, commit('a'));
@@ -74,19 +75,6 @@ mod review_engine_gate_tests {
         elsewhere.last().claims.as_mut().expect("claims").revisions = at('b');
         refused(&elsewhere, "of other claims");
         refused(&Child::default(), "nobody has reviewed it");
-    }
-
-    /// The claims of a judge that was out go on as they are, and are settled.
-    #[test]
-    fn an_exhausted_sorter_leaves_every_claim_to_the_discussion() {
-        let mut child = Child::searched('a', 1);
-        child.sorted(&[KEEP]);
-        let claims = child.last().claims.as_mut().expect("claims");
-        let Sorting::Ended { groups, .. } = &mut claims.sorting else {
-            panic!("unsorted");
-        };
-        groups[0].outcome = Outcome::Unfiltered;
-        refused(&child, "the discussion is due");
     }
 
     /// Acceptance 1 and 8: a checked repair, and a last one that is on record.

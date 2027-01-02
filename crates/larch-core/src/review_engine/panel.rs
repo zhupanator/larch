@@ -68,12 +68,10 @@ impl Specialty {
 pub enum Right {
     /// Search, and propose findings.
     Propose,
-    /// Take positions and discuss them.
+    /// Settle claims, by separate verdicts and a discussion of what differs.
     Negotiate,
     /// Check repairs.
     Check,
-    /// Decide what becomes of new claims, as the judge.
-    Sort,
 }
 
 impl Right {
@@ -83,7 +81,6 @@ impl Right {
             Self::Propose => "propose",
             Self::Negotiate => "negotiate",
             Self::Check => "check",
-            Self::Sort => "sort",
         }
     }
 }
@@ -102,7 +99,7 @@ pub enum Level {
 pub struct Role {
     pub id: &'static str,
     pub level: Level,
-    /// `None` for a generic reviewer and for a judge.
+    /// `None` for a generic reviewer and its peer.
     pub specialty: Option<Specialty>,
     pub rights: &'static [Right],
     /// The role this one stands in for, and only when that one is out.
@@ -111,7 +108,7 @@ pub struct Role {
 
 const FRONTIER: &[Right] = &[Right::Propose, Right::Negotiate, Right::Check];
 const PROPOSES: &[Right] = &[Right::Propose];
-const SORTS: &[Right] = &[Right::Sort];
+const SETTLES: &[Right] = &[Right::Negotiate];
 
 const fn role(id: &'static str, level: Level, rights: &'static [Right]) -> Role {
     Role {
@@ -139,31 +136,55 @@ const fn substitute(id: &'static str, of: Role) -> Role {
 }
 
 const CHILD_GENERIC: Role = role("child-generic", Level::Child, FRONTIER);
-const CHILD_JUDGE: Role = role("child-judge", Level::Child, SORTS);
+const CHILD_PEER: Role = role("child-peer", Level::Child, SETTLES);
 const EPIC_GENERIC: Role = role("epic-generic", Level::Epic, FRONTIER);
-const EPIC_JUDGE: Role = role("epic-judge", Level::Epic, SORTS);
+const EPIC_PEER: Role = role("epic-peer", Level::Epic, &[Right::Negotiate, Right::Check]);
 
 /// Every reviewer there is, in the order a table lists them.
 ///
-/// A judge is outside the discovery panel. No other role has a substitute: a
-/// proposer that is out leaves a gap on record.
-pub const ROLES: [Role; 15] = [
+/// The two voices that settle a review's claims, the generic reviewer and its peer,
+/// have a substitute each. No other role has one: a proposer that is out leaves a gap
+/// on record.
+pub const ROLES: [Role; 14] = [
     CHILD_GENERIC,
     role("child-proposer", Level::Child, PROPOSES),
     substitute("child-generic-substitute", CHILD_GENERIC),
-    CHILD_JUDGE,
-    substitute("child-judge-substitute", CHILD_JUDGE),
+    CHILD_PEER,
+    substitute("child-peer-substitute", CHILD_PEER),
     EPIC_GENERIC,
     specialist("epic-requirements", Specialty::Requirements),
     specialist("epic-data", Specialty::Data),
     specialist("epic-state", Specialty::State),
     specialist("epic-security", Specialty::Security),
     specialist("epic-tests", Specialty::Tests),
-    role("epic-peer", Level::Epic, &[Right::Negotiate, Right::Check]),
+    EPIC_PEER,
     substitute("epic-generic-substitute", EPIC_GENERIC),
-    EPIC_JUDGE,
-    substitute("epic-judge-substitute", EPIC_JUDGE),
+    Role {
+        // A check that the peer owes waits for the peer itself.
+        rights: SETTLES,
+        ..substitute("epic-peer-substitute", EPIC_PEER)
+    },
 ];
+
+impl Level {
+    /// The voice of the generic reviewer's model.
+    #[must_use]
+    pub const fn generic(self) -> &'static str {
+        match self {
+            Self::Child => CHILD_GENERIC.id,
+            Self::Epic => EPIC_GENERIC.id,
+        }
+    }
+
+    /// The other voice.
+    #[must_use]
+    pub const fn peer(self) -> &'static str {
+        match self {
+            Self::Child => CHILD_PEER.id,
+            Self::Epic => EPIC_PEER.id,
+        }
+    }
+}
 
 impl Role {
     #[must_use]
@@ -187,7 +208,6 @@ impl Role {
     fn specialty_name(&self) -> &'static str {
         match self.specialty {
             Some(specialty) => specialty.as_str(),
-            None if self.may(Right::Sort) => "-",
             None => "generic",
         }
     }

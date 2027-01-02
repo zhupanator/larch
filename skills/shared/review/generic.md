@@ -2,7 +2,7 @@
 
 **Consumer**: Every reviewer that searches under `/implement-epic`'s protocol 3, for a child and for an epic, on whatever model it runs.
 
-**Contract**: The two searches, what a generic reviewer looks at besides, who answers for the rules, and the form of the answer. The command puts one search into a reviewer's brief by its role. The five focuses are `focus.md`'s: a generic reviewer sweeps all of them after its own search, and a specialist of the final review gets one.
+**Contract**: The searches, what a generic reviewer looks at besides, who answers for the rules, and the form of the answer. The command puts one search into a reviewer's brief by its role. The five focuses are `focus.md`'s: a generic reviewer sweeps all of them after its own search, and a specialist of the final review gets one.
 
 **When to load**: Rendered by the command into a finder's `brief.md`, never read by an owner.
 
@@ -24,6 +24,19 @@ Judge against:
 - whether it stays inside what was asked.
 
 State every place a repair must change in its `Repair:` line itself. Leave taste aside. If you notice an older defect outside this scope, mark it as older and say how you know. If a step remains an assumption, including whether a guard exists, report the defect and name the assumption.
+
+## The late search
+
+You are one reviewer of a change that was reviewed once as a whole. It was repaired since, and you search what changed since, and nothing else. Read-only. The repository is your working directory.
+
+Read what was to be repaired and why, then every line that changed since, then each place that calls it or reads what it writes, in unchanged code too. Ask of each changed place:
+
+- what it brings that is wrong, and what worked before and doesn't now;
+- what happens when it fails, overlaps with another or stops halfway;
+- whether its tests would fail if it were wrong;
+- whether it still fits the requirements, the repository's rules, and the documentation that names it.
+
+What lies in the rest of the change was searched before. Don't go through it again, and report nothing there that the later change neither brings, makes reachable nor makes worse. Don't raise again what `raised.md` has, in other words neither, unless the later change brought it back. State every place a repair must change in its `Repair:` line itself. Leave taste aside. If a step remains an assumption, including whether a guard exists, report the defect and name the assumption.
 
 ## The bug search
 
@@ -63,4 +76,4 @@ A change that breaks an entry of an `ARCHITECTURAL_INVARIANTS.md` is a finding b
 
 Report all you find, the most serious first, with no limit and no summary. Give no severity: an independent judge decides what is taken up. Every finding has a place, a concrete situation and a wrong result.
 
-End with your answer between the two marker lines, in this form. Without a finding write the line `result: none` in place of the findings. An answer with neither is no review. The last line counts the headings, 0 with `result: none`. Leave out `older:` where the change causes the defect.
+End with your answer between the two marker lines, in this form. Without a finding write the line `result: none` in place of the findings. An answer with neither is no review. When you can't open the code or a rule file that you need, don't guess: write only the line `unread: <what, and why>` below `heads:`. That is no review, and the command has it made again. The last line counts the headings, 0 with `result: none`. Leave out `older:` where the change causes the defect.

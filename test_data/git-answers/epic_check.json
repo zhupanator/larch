@@ -174,6 +174,16 @@
         "diff",
         "--no-ext-diff",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "1e032b0ffc13448e143902aa573d2ac557aad506"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex c1d277b..7dfd8ea 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n a\n b\n c\n-e2\n+e5\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "1e032b0ffc13448e143902aa573d2ac557aad506",
         "--",
         ":(top,literal)a.txt"
@@ -186,12 +196,32 @@
         "diff",
         "--no-ext-diff",
         "1520fd3c884eb1679ed843c181cd6389ce81dccc",
+        "56f8e7c863fafd1da01eefefa1934b93a03d9206"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/a.txt b/a.txt\nindex c1d277b..e974158 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1 @@\n-a\n-b\n-c\n-e2\n+later\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1520fd3c884eb1679ed843c181cd6389ce81dccc",
         "56f8e7c863fafd1da01eefefa1934b93a03d9206",
         "--",
         ":(top,literal)a.txt"
       ],
       "code": 0,
       "stdout": "diff --git a/a.txt b/a.txt\nindex c1d277b..e974158 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1 @@\n-a\n-b\n-c\n-e2\n+later\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "7ccaad0c7f131becbc9b6cebe26414ced7a3344b"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..dcfb2c6 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+late\n"
     },
     {
       "arguments": [
@@ -226,6 +256,16 @@
       ],
       "code": 0,
       "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..4c7442b 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "ab1e91c6ccf4eecfe0cf07c72799beb6b1805745"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..a9c7698 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+four\n"
     },
     {
       "arguments": [

@@ -631,24 +631,8 @@ pub fn paths_collide(one: &[u8], other: &[u8]) -> bool {
 /// answer's markers.
 #[must_use]
 pub fn prompt(stage: &str, clone: &str) -> String {
-    asked(
-        stage,
-        clone,
-        "give your answer between the markers the brief gives",
-    )
-}
-
-/// The one-line prompt of a judge, whose brief asks for lines and names no
-/// markers. One that is told of some looks for them, and says so before its
-/// lines (#10722).
-#[must_use]
-pub fn lines_prompt(stage: &str, clone: &str) -> String {
-    asked(stage, clone, "answer with the lines it asks for alone")
-}
-
-fn asked(stage: &str, clone: &str, answer: &str) -> String {
     format!(
-        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and {answer}. {KEY_RULE}"
+        "Read {stage}/brief.md first, and do what it says. What it names is in {stage}/, beside it, and the code is the clone, {clone}: read only those, write no file, run no gh or glab, and give your answer between the markers the brief gives. {KEY_RULE}"
     )
 }
 

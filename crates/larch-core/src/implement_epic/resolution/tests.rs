@@ -9,7 +9,7 @@ mod resolution_tests {
         implement_epic::{
             epic_check::Confirmed,
             epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
-            grand_review::{Finding, Findings, Reference, Repair, Told},
+            grand_review::{Finding, Findings, Reference, Told},
         },
         review_engine::{
             checked::Verdict,
@@ -83,9 +83,7 @@ mod resolution_tests {
                         proof: "a test".to_owned(),
                         evidence: Vec::new(),
                     },
-                    repair: Repair::Agreed {
-                        text: "repair it".to_owned(),
-                    },
+                    repair: "repair it".to_owned(),
                     fell_short: Vec::new(),
                 })),
                 defect,
@@ -1085,6 +1083,7 @@ mod resolution_tests {
             cause: due[at].cause.clone(),
             done,
             why: "seen".to_owned(),
+            cases: Vec::new(),
         };
         // Why a target still fails can tell of what is kept here.
         for kept in [false, true] {
@@ -1119,6 +1118,7 @@ mod resolution_tests {
             cause: it.cause.clone(),
             done,
             why: "seen".to_owned(),
+            cases: Vec::new(),
         };
         let verdicts = [verdict(&due[0], true), verdict(&due[1], false)];
         let confirmed = |name: &str, private| Confirmed {

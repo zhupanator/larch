@@ -16,7 +16,7 @@ mod own_text_tests {
             epic_snapshot::file_name,
             fell_short::FellShort,
             forge::{Account, ChangeText, FailureKind, ForgeKind},
-            grand_review::{Repair, Told},
+            grand_review::Told,
             landed::{How, Landed, Landing, Paths, Sure, digest},
             own_text::{Texts, whole},
             table::StepState,
@@ -96,9 +96,7 @@ mod own_text_tests {
                         })
                         .to_vec(),
                 },
-                repair: Repair::Agreed {
-                    text: "say less".to_owned(),
-                },
+                repair: "say less".to_owned(),
                 // A check found it still open after the last repair.
                 fell_short: vec![FellShort {
                     untold: false,

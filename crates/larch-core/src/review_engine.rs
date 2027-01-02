@@ -5,19 +5,18 @@
 //! state table or forge by itself. This module holds the records its parts
 //! share, one type and one reader each (#9548):
 //!
-//! * [`asking`]: what a negotiator is asked, and how its answer is read (#9554).
+//! * [`asking`]: what the driver of an epic's review is asked, and how its answer is
+//!   read (#9565).
 //! * [`call`]: the identity of one reviewer call.
 //! * [`checks`]: which run of a check counts, and which demanded one is missing
 //!   (#10467), no record of its own.
 //! * [`checked`]: a checker's verdict on each repair, and the claims it raises
 //!   (#9830).
-//! * [`claims`]: a round's claims, their groups and the judge's decisions.
+//! * [`claims`]: a round's claims, and what became of their groups.
 //! * [`conversation`]: one reviewer's conversation in one review, its sessions,
 //!   calls and usage (#9830).
 //! * [`costs`]: what each launch of a reviewer cost (#9551).
-//! * [`decision`]: the lines by which a judge decides claims (#9990).
-//! * [`discussion`]: who takes positions on a round's claims, and what they
-//!   settle (#9554).
+//! * [`decision`]: the lines by which protocol 2's judge decides claims (#9990).
 //! * [`evidence`]: what one reviewer found, and the names of its files and
 //!   findings (#9550).
 //! * [`examined`]: what a finder of an epic says of each thing that it was
@@ -27,11 +26,12 @@
 //!   it (#9557).
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
-//! * [`position`]: one negotiator's positions in one exchange.
 //! * [`localizing`]: what each project of an epic is told of a defect (#9565).
 //! * [`remainder`]: what a child's review left, as the file on its PR (#9556).
 //! * [`rounds`]: which operation a child's review needs next (#9556).
-//! * [`settled`]: what the negotiators settled, item by item.
+//! * [`settled`]: what the two voices settled, item by item.
+//! * [`settling`]: two separate verdicts on a round's claims, and the discussion of
+//!   what differs (#10751).
 //! * [`grouping`]: which findings one child of an epic repairs (#9566).
 //! * [`ledger`]: every line of an epic's sources, what it demands, and what
 //!   shows that it is met (#9710).
@@ -41,8 +41,8 @@
 //! * [`record`]: the form all of them are written in, and its reader.
 //! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
 //! * [`searching`]: what each finder is asked, and its answer (#9553).
-//! * [`sorting`]: the judge's work on new claims (#9553).
 //! * [`subject`]: what was reviewed, and the names the records use.
+//! * [`verdict`]: one voice's verdicts on a round's claims, and how they are read.
 
 pub mod asking;
 pub mod call;
@@ -63,9 +63,6 @@ pub mod costs;
 #[cfg(test)]
 mod costs_tests;
 pub mod decision;
-pub mod discussion;
-#[cfg(test)]
-mod discussion_tests;
 pub mod division;
 pub mod evidence;
 #[cfg(test)]
@@ -87,7 +84,6 @@ pub mod material;
 pub mod panel;
 #[cfg(test)]
 mod panel_tests;
-pub mod position;
 pub mod posted;
 pub mod record;
 pub mod remainder;
@@ -104,10 +100,11 @@ pub mod searching;
 #[cfg(test)]
 mod searching_tests;
 pub mod settled;
-pub mod sorting;
+pub mod settling;
 #[cfg(test)]
-mod sorting_tests;
+mod settling_tests;
 pub mod subject;
+pub mod verdict;
 
 #[cfg(test)]
 mod tests;

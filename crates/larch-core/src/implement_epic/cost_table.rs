@@ -36,8 +36,8 @@ const BY_ROLE: [&str; 6] = [
 ];
 /// The same where reviewers have names (#10705): in all, the owner, the fixer, the
 /// reviewers by what they are called for, any other.
-const BY_DUTY: [&str; 8] = [
-    "Dollars", "Own", "Fix", "Search", "Sort", "Discuss", "Check", "Other",
+const BY_DUTY: [&str; 7] = [
+    "Dollars", "Own", "Fix", "Search", "Settle", "Check", "Other",
 ];
 /// The columns after the dollars.
 const COUNTS: [&str; 9] = [
@@ -158,9 +158,8 @@ impl Layout {
         let duty = costs::right(row).filter(|_| self.by_duty);
         match (row.role.as_str(), duty) {
             (_, Some(Right::Propose)) => 3,
-            (_, Some(Right::Sort)) => 4,
-            (_, Some(Right::Negotiate)) => 5,
-            (_, Some(Right::Check)) => 6,
+            (_, Some(Right::Negotiate)) => 4,
+            (_, Some(Right::Check)) => 5,
             ("own", None) => 1,
             ("fix", None) => 2,
             ("review-opus", None) if !self.by_duty => 3,

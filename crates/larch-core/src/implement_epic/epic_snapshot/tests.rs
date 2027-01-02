@@ -13,17 +13,16 @@ mod epic_snapshot_tests {
             table::StepKind,
         },
         review_engine::{
-            checked::Verdict,
+            checked::Verdict as Checked,
             ledger::{
                 At, Kind as Why, Ledger, Status, Violation,
                 tests::ledger_tests::{covered, each_line, excluded},
             },
-            left,
-            position::{Answer as Reply, Refutation, View},
-            record,
+            left, record,
             repairs::{Due, Fix, Shown},
-            settled::{Disagreement, Settled, Stand},
-            subject::{Assignment, Evidence, EvidenceKind, Obligation, Party, Severity},
+            settled::{Condition, Said, Settled},
+            subject::{Assignment, ClaimId, Evidence, EvidenceKind, Obligation, Party, Severity},
+            verdict::{Grade, Side, Verdict},
         },
     };
 
@@ -1266,60 +1265,59 @@ After the list.
     #[test]
     fn the_facts_name_no_judgment() {
         let item = || ItemId::new("7b-1").expect("an item");
-        let shown = |reference: &str| Evidence {
-            kind: EvidenceKind::Test,
-            reference: reference.to_owned(),
-            shows: "it passes".to_owned(),
-        };
-        let refuted = |reference: &str| Refutation {
-            evidence: shown(reference),
-            grade: false,
-            judgment: "it can't happen".to_owned(),
-        };
-        let view = Stand {
-            by: Party::new("child-generic").expect("a party"),
-            view: View::NoDefect,
-            evidence: vec![Evidence {
-                kind: EvidenceKind::Code,
-                reference: "src/a.rs:1".to_owned(),
-                shows: "it is kept".to_owned(),
-            }],
-            refutations: vec![refuted("a.rs::one")],
-            against: vec![Reply {
-                to: "test a.rs::none".to_owned(),
-                evidence: shown("a.rs::two"),
-            }],
-            changed: Some(shown("a.rs::three")),
-            same: Vec::new(),
+        let said = |by: &str, side, why: &str| Said {
+            by: Party::new(by).expect("a party"),
+            exchange: 2,
+            verdict: Verdict {
+                claim: ClaimId::new("B001").expect("a claim"),
+                side,
+                grade: Grade::Severe,
+                why: why.to_owned(),
+                changed: None,
+            },
         };
         let disagreement = Handed::Disagreement(left::Carried {
             item: item(),
-            about: vec!["the PR body is cut".to_owned()],
-            outcome: Settled::Refuted,
-            disagreement: Disagreement {
-                views: vec![view],
-                decided_by: "a test".to_owned(),
-                refuted_by: vec![refuted("a.rs::one"), refuted("a.rs::four")],
-            },
+            about: vec!["the write is lost".to_owned()],
+            outcome: Settled::Left,
+            said: vec![
+                said("child-generic", Side::Repair, "src/a.rs:1 drops it"),
+                said("child-peer", Side::Leave, "src/a.rs:3 writes it again"),
+            ],
+            decided_by: "a test".to_owned(),
         });
-        assert_eq!(
-            disagreement.facts(),
-            [
-                "the PR body is cut",
-                "code src/a.rs:1: it is kept",
-                "test a.rs::three: it passes",
-                "test a.rs::one: it passes",
-                "test a.rs::two: it passes",
-                "test a.rs::four: it passes",
-            ]
-        );
-        let disagreement = Carried {
+        let facts = disagreement.facts();
+        assert_eq!(facts[0], "the write is lost");
+        for (own, by) in [
+            ("drops it", "child-generic"),
+            ("writes it again", "child-peer"),
+        ] {
+            assert!(facts.iter().any(|it| it.contains(own)), "{facts:?}");
+            assert!(!facts.iter().any(|it| it.contains(by)), "{facts:?}");
+        }
+        let of = |disagreement| Carried {
             id: item(),
             step: None,
             what: disagreement,
             demands: None,
         };
-        assert!(!disagreement.is_about_words());
+        assert!(!of(disagreement).is_about_words());
+        // Nobody showed code for what the PR says of itself.
+        let words = Handed::Disagreement(left::Carried {
+            item: item(),
+            about: vec!["the PR body is cut".to_owned()],
+            outcome: Settled::Left,
+            said: vec![said(
+                "child-peer",
+                Side::Leave,
+                "epic/changes/a~app+1.md:3 has it",
+            )],
+            decided_by: "a test".to_owned(),
+        });
+        let facts = words.facts();
+        let shown = "contract epic/changes/a~app+1.md:3: epic/changes/a~app+1.md:3 has it";
+        assert_eq!(facts, ["the PR body is cut", shown]);
+        assert!(of(words).is_about_words());
         let open = Handed::Open(Open {
             item: item(),
             severity: Severity::Blocking,
@@ -1434,10 +1432,11 @@ After the list.
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
         }
         // A check that finds it unmet hands on what was shown too.
-        let verdict = Verdict {
+        let verdict = Checked {
             cause: Cause::Item(ItemId::new("left-1").expect("an item")),
             done: false,
             why: "it is still wrong".to_owned(),
+            cases: Vec::new(),
         };
         let mut carried = vec![of(code)];
         let harms = left_harms(&carried, &[verdict]).expect("harms");
@@ -1448,6 +1447,16 @@ After the list.
 
     #[test]
     fn what_a_review_left_is_carried_by_name() {
+        let repaired = Settled::Repair {
+            severity: Severity::Critical,
+            condition: Condition {
+                failure: "it fails".to_owned(),
+                required: "it passes".to_owned(),
+                cases: Vec::new(),
+                proof: "a test".to_owned(),
+                ways: Vec::new(),
+            },
+        };
         let left = Left {
             place: Place {
                 unit: Unit::Child {
@@ -1460,16 +1469,15 @@ After the list.
                 repair(Cause::Job("CI/a b".to_owned())),
                 repair(Cause::Job("CI/a/b".to_owned())),
             ],
-            disagreements: vec![left::Carried {
-                item: ItemId::new("7b-1").expect("an item"),
-                about: Vec::new(),
-                outcome: Settled::Refuted,
-                disagreement: Disagreement {
-                    views: Vec::new(),
+            disagreements: [("7b-1", repaired), ("7b-2", Settled::Left)]
+                .map(|(name, outcome)| left::Carried {
+                    item: ItemId::new(name).expect("an item"),
+                    about: Vec::new(),
+                    outcome,
+                    said: Vec::new(),
                     decided_by: "a test".to_owned(),
-                    refuted_by: Vec::new(),
-                },
-            }],
+                })
+                .into(),
             open: Vec::new(),
             gaps: vec![Gap {
                 reviewer: Party::new("epic-generic").expect("a reviewer"),
@@ -1478,6 +1486,7 @@ After the list.
                 why: "it was out".to_owned(),
             }],
         };
+        // What was left apart is settled: the record alone has it.
         // The repair's own evidence is a fact too.
         let facts = Handed::Repair(left.repairs[0].clone()).facts();
         assert!(facts.contains(&"test a test: it passes".to_owned()));

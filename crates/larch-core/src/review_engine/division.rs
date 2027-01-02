@@ -16,6 +16,10 @@ pub const PART: usize = 1_000;
 
 /// The assignment of a reviewer that searches the whole change.
 pub const WHOLE: &str = "whole";
+/// That of one that searches only what changed since the first round.
+pub const SINCE: &str = "since";
+/// How the assignments of the parts of each begin.
+const PARTS: [&str; 2] = ["part-", "since-"];
 
 /// A changed file, in the round's change `change`, counted from 1.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -78,17 +82,19 @@ impl Division {
     }
 
     /// The searches of the reviewer among whom it is divided: one for each part, or the
-    /// whole.
+    /// one that is called `whole`, [`WHOLE`] or [`SINCE`].
     ///
     /// # Errors
     /// None that a test doesn't show to be impossible.
-    pub fn assignments(&self) -> Result<Vec<Assignment>, String> {
+    pub fn assignments(&self, whole: &str) -> Result<Vec<Assignment>, String> {
         if self.parts.is_empty() {
-            return Ok(vec![Assignment::new(WHOLE)?]);
+            return Ok(vec![Assignment::new(whole)?]);
         }
+        let [of_all, of_late] = PARTS;
+        let name = if whole == SINCE { of_late } else { of_all };
         let count = self.parts.len();
         (1..=count)
-            .map(|part| Assignment::new(&format!("part-{part}-of-{count}")))
+            .map(|part| Assignment::new(&format!("{name}{part}-of-{count}")))
             .collect()
     }
 
@@ -100,7 +106,7 @@ impl Division {
             return String::new();
         };
         let mut text = format!(
-            "## Your part\n\nThe change has {} changed lines and is divided by files among {} searches, which are made at the same time. You have the whole change, and search these files of it, every one:\n\n",
+            "## Your part\n\nWhat is searched has {} changed lines and is divided by files among {} searches, which are made at the same time. You have all of it, and search these files of it, every one:\n\n",
             self.lines,
             self.parts.len()
         );
@@ -112,7 +118,7 @@ impl Division {
             }
             text.push('\n');
         }
-        text.push_str("\nFollow their callers, and whatever reads what they write, outside them too: in the rest of the change and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
+        text.push_str("\nFollow their callers, and whatever reads what they write, outside them too: in the other files and in unchanged code. A defect that you find there counts as one in your files. The other searches have the rest of the files, so don't go through those.");
         text
     }
 
@@ -128,7 +134,8 @@ impl Division {
 
 /// Which part `assignment` is, and of how many, `None` where it is no part.
 fn part_of(assignment: &Assignment) -> Option<(usize, usize)> {
-    let (part, count) = (assignment.as_str().strip_prefix("part-")?).split_once("-of-")?;
+    let name = assignment.as_str();
+    let (part, count) = (PARTS.iter().find_map(|it| name.strip_prefix(it))?).split_once("-of-")?;
     Some((part.parse().ok()?, count.parse().ok()?))
 }
 
@@ -226,19 +233,26 @@ mod division_tests {
     #[test]
     fn each_part_is_a_search_with_its_own_files() {
         let whole = Division::default();
-        let all = whole.assignments().expect("assignments");
+        let all = whole.assignments(WHOLE).expect("assignments");
         assert_eq!(all[0].as_str(), WHOLE);
         assert_eq!(whole.told(&all[0]), "");
 
         let mut other = file("b");
         other.change = 2;
         let division = Division::of(vec![(file("a"), 800), (other, 800)]);
-        let all = division.assignments().expect("assignments");
+        let all = division.assignments(WHOLE).expect("assignments");
         let names: Vec<&str> = all.iter().map(Assignment::as_str).collect();
         assert_eq!(names, ["part-1-of-2", "part-2-of-2"]);
         let told = division.told(&all[1]);
         assert!(told.contains("- `b` of change 2\n") && !told.contains("- `a`"));
         assert!(told.contains("1600 changed lines"), "{told}");
+
+        let late = division.assignments(SINCE).expect("assignments");
+        assert_eq!(late[1].as_str(), "since-2-of-2");
+        assert!(division.told(&late[1]).contains("- `b` of change 2\n"));
+        assert_eq!(unsearched(late[1..].iter()), [1]);
+        let late = whole.assignments(SINCE).expect("assignments");
+        assert_eq!((late.len(), late[0].as_str()), (1, SINCE));
 
         assert_eq!(unsearched(all.iter()), [0; 0]);
         assert_eq!(unsearched(all[1..].iter()), [1]);

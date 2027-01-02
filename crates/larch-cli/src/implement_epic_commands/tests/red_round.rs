@@ -752,7 +752,8 @@ mod red_round_tests {
             found.into_iter().map(|one| one.name).collect()
         };
         let output = format!("head {} {RED}\nred {} failed -\n", red.pr, red.pr);
-        let findings = "## 1. blocking: the job ci/Unit_tests failed\n";
+        // A log in a fence can quote such a heading, and names no job.
+        let findings = "## 1. blocking: the job ci/Unit_tests failed\n```\n## 2. blocking: the job quoted failed\n```\n";
         keep_red(&red.dir, 1, &output, findings).expect("kept");
         assert_eq!(names(), ["ci/Unit_tests"]);
         red.at(RED, vec![failed(11, "Unit tests")]);

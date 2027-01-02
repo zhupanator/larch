@@ -39,6 +39,10 @@ const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// nothing: a call that did start it would fail.
 const PROGRAMS: [&str; 2] = ["codex", "claude"];
 
+/// Who searches what changed since a child's first round, at the same time as Codex
+/// checks the repairs: it finds nothing without a script.
+pub const LATE: &str = "late";
+
 /// One review call of a fake program, in the order the scenario scripts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Call<'a> {
@@ -141,7 +145,7 @@ impl FakePanel {
     }
 
     /// `program`'s next review calls, after any still scripted: `codex`,
-    /// `sonnet`, or `claude` for any other Claude model.
+    /// `sonnet`, `claude` for any other Claude model, or [`LATE`].
     pub fn script(&self, program: &str, calls: &[Call<'_>]) {
         let mut told = self.told();
         for call in calls {
@@ -166,7 +170,7 @@ impl FakePanel {
         }
     }
 
-    /// Have `answers` answer each review call that no script is left for.
+    /// Have `answers` answer each review call but [`LATE`]'s that no script is left for.
     pub fn answer_by(&self, answers: impl FnMut(&str, &Path) -> Option<String> + Send + 'static) {
         self.told().answers = Some(Box::new(answers));
     }
@@ -176,10 +180,21 @@ impl FakePanel {
         self.programs.overrun()
     }
 
-    /// Every review call, one `<program> <resumed session or new> <call>
-    /// <staging directory>` line each.
+    /// Every review call but those of [`LATE`], one `<program> <resumed session or new>
+    /// <call> <staging directory>` line each.
     pub fn reads(&self) -> Vec<String> {
-        self.told().reads.clone()
+        self.reads_of(false)
+    }
+
+    /// The calls of [`LATE`], each as in [`Self::reads`].
+    pub fn late_reads(&self) -> Vec<String> {
+        self.reads_of(true)
+    }
+
+    fn reads_of(&self, late: bool) -> Vec<String> {
+        let told = self.told();
+        let of = told.reads.iter().filter(|it| it.starts_with(LATE) == late);
+        of.cloned().collect()
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -361,15 +376,18 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
     let program = if sonnet { "sonnet" } else { program };
     let stage = stage_of(called);
     markers_agree(called, &stage);
+    let brief = fs::read_to_string(Path::new(&stage).join("brief.md")).unwrap_or_default();
+    let is_late = brief.contains("You search only what changed since");
+    let script = if is_late { LATE } else { program };
     let scripted = told
         .scripts
-        .get(program)
+        .get(script)
         .is_some_and(|calls| !calls.is_empty());
-    let answers = told.answers.as_mut().filter(|_| !scripted);
+    let answers = told.answers.as_mut().filter(|_| !scripted && !is_late);
     let whole = answers.and_then(|answers| answers(program, Path::new(&stage)));
     let step = told
         .scripts
-        .get_mut(program)
+        .get_mut(script)
         .and_then(VecDeque::pop_front)
         .unwrap_or_else(|| Scripted {
             name: "answer".to_owned(),
@@ -382,7 +400,7 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
         after(arguments, "--resume")
     };
     told.reads.push(format!(
-        "{program} {} {} {stage}",
+        "{script} {} {} {stage}",
         resumed.unwrap_or("new"),
         step.name
     ));
@@ -396,6 +414,11 @@ fn review(told: &mut Told, program: &str, called: &Called) -> Reply {
         }
         (Does::Answer(Some(body)), _) => body,
         (Does::Answer(None) | Does::Lose, _) if whole.is_some() => String::new(),
+        (Does::Answer(None) | Does::Lose, _) if is_late => {
+            let heads = brief.lines().find(|line| line.starts_with("heads: "));
+            let heads = heads.expect("the heads in the brief");
+            format!("{heads}\nresult: none\nread: src/auth.rs\nfindings: 0")
+        }
         (Does::Answer(None) | Does::Lose, _) => in_form(&stage),
     };
     let id = resumed.map_or_else(
@@ -453,14 +476,8 @@ fn role_of(stage: &str) -> &str {
 
 /// `body` as the staged role gives it back: the judge's as it is, any other's
 /// between the markers, under the staged heads if it names none.
-pub fn marked(stage: &str, mut body: String) -> String {
-    // Protocol 3's negotiator repeats the first line of its request.
-    if let Some(items) = body.strip_prefix("## R") {
-        let asks = fs::read_to_string(Path::new(stage).join("request.md")).unwrap_or_default();
-        body = format!("{}\n## R{items}", asks.lines().next().unwrap_or_default());
-    }
-    // Protocol 3's stages don't name their role, and its judge's lines do.
-    if role_of(stage) == "sort" || body.starts_with("B0") {
+pub fn marked(stage: &str, body: String) -> String {
+    if role_of(stage) == "sort" {
         return body;
     }
     let heads = fs::read_to_string(Path::new(stage).join("heads"))

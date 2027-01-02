@@ -6,7 +6,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, TEXT},
-        child_review::child_review_tests::{ITEM, REPAIR, Request, ours, repaired},
+        child_review::child_review_tests::{ITEM, REPAIR, Request, repaired},
         names,
         recovering::recovering_tests::Says,
         session_command::session_command_tests::{Host, KINDS, parsed, root, verb},
@@ -362,46 +362,40 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let (id, description) = self.owner.get();
             self.host.woken(name, id, description);
             let turn = self.turn();
-            let asks = Request {
-                id: said(&turn, "review request ").to_owned(),
-                evidence: said(&turn, "review evidence ").into(),
-            };
-            if asks.id.starts_with("repair-") {
-                let left = self.refuses.get();
-                let change = if left > 0 {
-                    "fn login() { keep_one() }\n"
-                } else {
-                    "fn login() { keep_both() }\n"
-                };
-                let head = self.child.pushes(pr, change);
-                self.ci(pr, Conclusion::Success);
-                let answer = repaired(ITEM, &head);
-                self.child.answers(&asks.id, &answer).expect("the repair");
-                let end = if left > 0 {
-                    "not done: one is lost"
-                } else {
-                    "done: it is"
-                };
-                let checked = format!("heads: {head}\n## {ITEM}. {end}\nnew: 0");
-                self.child.says("codex", &checked);
-                if left > 0 {
-                    self.refuses.set(left - 1);
-                } else {
-                    self.confirms();
-                }
-            } else {
-                let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-                let again = "against: code src/auth.rs:1: keep() has room for one\nanswers: contract AGENTS.md:1\n";
-                let more = if asks.id.starts_with("position-1-2-") {
-                    again
-                } else {
-                    ""
-                };
-                let text = ours(&asks, &(item + more));
-                self.child.answers(&asks.id, &text).expect("the position");
-            }
+            self.repairs(&turn, pr);
             self.hands_back(pr, "round 1 check");
             turn
+        }
+
+        /// The owner repairs what `turn` asks it, and the reviewer's word on that is
+        /// ready.
+        fn repairs(&self, turn: &[String], pr: &str) {
+            let asks = Request {
+                id: said(turn, "review request ").to_owned(),
+                evidence: said(turn, "review evidence ").into(),
+            };
+            let left = self.refuses.get();
+            let change = if left > 0 {
+                "fn login() { keep_one() }\n"
+            } else {
+                "fn login() { keep_both() }\n"
+            };
+            let head = self.child.pushes(pr, change);
+            self.ci(pr, Conclusion::Success);
+            let answer = repaired(ITEM, &head);
+            self.child.answers(&asks.id, &answer).expect("the repair");
+            let end = if left > 0 {
+                "not done: one is lost"
+            } else {
+                "done: it is"
+            };
+            let checked = format!("heads: {head}\n## {ITEM}. {end}\nnew: 0");
+            self.child.says("codex", &checked);
+            if left > 0 {
+                self.refuses.set(left - 1);
+            } else {
+                self.confirms();
+            }
         }
 
         /// The epic's session breaks off, and the next one goes on.
@@ -433,7 +427,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             assert_eq!(self.state(), StepState::Merged);
             assert_eq!(
                 self.child.machine.panel.reads().len(),
-                usize::try_from(rounds).expect("few") + 5
+                usize::try_from(rounds).expect("few") + 6
             );
             let state = self.child.looped.world.forge.state();
             let merges = state.calls.iter().filter(|call| call.starts_with("merge "));
@@ -487,17 +481,24 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
     }
 
-    /// Where the reviewer first refutes the finding, and then gives it up.
+    /// Where one voice first leaves the finding, and gives way in the first exchange.
     pub fn disputed(child: &Child) {
-        child.found();
-        let refuted = format!(
-            "## {ITEM}. no defect\nrefuted: contract AGENTS.md:1: the second login is dropped\njudgment: it is to be lost\n"
-        );
-        child.says("codex", &refuted);
-        let changed = "changed by: code src/auth.rs:1: keep() has room for one\n";
-        child.says(
+        disputed_as(child, "moderate");
+    }
+
+    /// The same, where the finding is called `grade`.
+    fn disputed_as(child: &Child, grade: &str) {
+        let says = |program: &str, text: &str| child.says(program, &text.replace("GRADE", grade));
+        child.finds();
+        says("codex", "B001 | leave | slight | AGENTS.md:1 wants it lost");
+        says("claude", "B001 | repair | GRADE | src/auth.rs:1 loses it");
+        says(
             "codex",
-            &format!("## {ITEM}. repair blocking\n{REPAIR}{changed}"),
+            "B001 | repair | GRADE | changed: src/auth.rs:1 has room for one | src/auth.rs:1 loses it",
+        );
+        says(
+            "claude",
+            "B001 | repair | GRADE | stays | src/auth.rs:1 loses it",
         );
     }
 
@@ -516,11 +517,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
             assert_eq!(next, "judge s1");
             whole.lands_once(2);
-            // Its two positions and its repair, each with its evidence.
-            assert_eq!(
-                whole.turns(),
-                ["start s1.1", "wake s1.2", "wake s1.3", "wake s1.4"]
-            );
+            // The voices settled it without the owner, which is woken for the repair alone.
+            assert_eq!(whole.turns(), ["start s1.1", "wake s1.2"]);
         }
     }
 
@@ -533,9 +531,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             let whole = Self::new(kind);
             let of = &whole.child;
             of.found();
-            of.says("codex", &format!("## {ITEM}. repair blocking\n{REPAIR}"));
             let pr = whole.opened();
-            whole.owner_answers(&whole.on(), &pr);
             let ends = |end, polls: usize| {
                 let app = names(kind).app;
                 let runs = Check {
@@ -630,9 +626,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     #[test]
     fn a_finding_that_comes_in_a_turn_is_told_in_the_next_one() {
         let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.refuses.set(1);
         whole.child.found();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        whole.child.says("codex", &item);
         let pr = whole.opened();
         let (id, description) = whole.owner.get();
         let adds = |whole: &Whole, found: &str| {
@@ -649,12 +644,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let turn = whole.turn();
         assert!(turn.contains(&format!("step-note changed: new: {early}")));
         adds(&whole, late);
-        let asks = Request {
-            id: said(&turn, "review request ").to_owned(),
-            evidence: said(&turn, "review evidence ").into(),
-        };
-        let text = ours(&asks, &item);
-        whole.child.answers(&asks.id, &text).expect("taken");
+        whole.repairs(&turn, &pr);
         whole.hands_back(&pr, "round 1 check");
         // What it was shown is kept over the end of a session.
         assert!(whole.host.next().starts_with("wait"));
@@ -707,11 +697,10 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         disputed(&whole.child);
         let pr = whole.opened();
         let mut session = 1;
-        // Of its nine turns and jobs: the first position is asked, the second is
-        // given, the repair is asked, it waits for its check, the landing begins,
-        // and the next session settles its merge itself.
-        for turn in 0..9 {
-            if [1, 4, 5, 6, 7, 8].contains(&turn) {
+        // Before each of its turns and jobs: the repair is asked, it waits for its
+        // check, the landing begins, and the next session settles its merge itself.
+        for turn in 0..5 {
+            if turn > 0 {
                 session += 1;
                 whole.breaks(session);
             }
@@ -733,12 +722,12 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     fn a_child_that_was_stopped_in_its_third_round_is_finished() {
         let mut whole = Whole::new(ForgeKind::GitHub);
         whole.refuses.set(1);
-        disputed(&whole.child);
+        disputed_as(&whole.child, "severe");
         let pr = whole.opened();
         let mut session = 1;
         while whole.state() != StepState::Merged {
             // One break in the landing: a session has to read what its job came to.
-            if whole.turns().len() > 3 && session < 6 {
+            if whole.turns().len() > 1 && session < 6 {
                 session += 1;
                 whole.breaks(session);
             }
@@ -764,10 +753,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             whole.counts.set(counts);
             disputed(&whole.child);
             let pr = whole.opened();
-            for _ in 0..3 {
-                let next = whole.on();
-                whole.owner_answers(&next, &pr);
-            }
+            let next = whole.on();
+            whole.owner_answers(&next, &pr);
             whole.host.next();
             let row = whole.host.run.table().expect("table").steps.remove(0);
             (row.state, row.rounds, row.blocking, row.other)
@@ -780,7 +767,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     #[test]
     fn a_successor_finishes_what_a_lost_owner_began() {
         let whole = Whole::new(ForgeKind::GitHub);
-        disputed(&whole.child);
+        whole.refuses.set(1);
+        disputed_as(&whole.child, "severe");
         let pr = whole.opened();
         assert_eq!(whole.on(), "wake s1.2");
         whole.owner_answers("wake s1.2", &pr);
@@ -794,16 +782,10 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             whole.owner_answers(&next, &pr);
             next = whole.on();
         }
-        whole.lands_once(2);
+        whole.lands_once(3);
         assert_eq!(
             whole.turns(),
-            [
-                "start s1.1",
-                "wake s1.2",
-                "wake s1.3",
-                "start s1.4",
-                "wake s1.5"
-            ]
+            ["start s1.1", "wake s1.2", "wake s1.3", "start s1.4"]
         );
     }
 
@@ -917,6 +899,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     /// the third one also gets what the first one's files hold.
     fn rest_over_turns(last: &'static str) -> (usize, String) {
         let mut whole = Whole::new(ForgeKind::GitHub);
+        whole.refuses.set(1);
         disputed(&whole.child);
         whole.left.set("left: the docs\n");
         let pr = whole.opened();
@@ -925,16 +908,16 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let mut first = None;
         while next.starts_with("wake ") {
             turns += 1;
-            whole.left.set(if turns == 3 { last } else { "" });
+            whole.left.set(if turns == 2 { last } else { "" });
             let turn = whole.owner_answers(&next, &pr);
             assert_eq!(said(&turn, "left "), "the docs");
-            if turns == 2 {
+            if turns == 1 {
                 first = Some(Run {
                     dir: whole.host.run.dir.clone(),
                 });
                 whole.breaks(2);
             }
-            if turns == 3 {
+            if turns == 2 {
                 // What it says is recorded, and the review goes on.
                 assert!(whole.host.next().starts_with("wait"));
                 whole.breaks(3);
@@ -943,7 +926,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
             }
             next = whole.on();
         }
-        assert_eq!(turns, 3);
+        assert_eq!(turns, 2);
         landed_with(&whole, next)
     }
 
@@ -1010,7 +993,7 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         let pr = whole.opened();
         let mut next = whole.on();
         while next.starts_with("wake ") {
-            if next == "wake s1.4" {
+            if next == "wake s1.2" {
                 away(&whole, 3);
             }
             whole.owner_answers(&next, &pr);
@@ -1018,8 +1001,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         }
         assert_eq!(next, "judge s1");
         assert_eq!(whole.state(), StepState::Merged);
-        assert_eq!(whole.turns().len(), 4);
-        assert_eq!(whole.child.machine.panel.reads().len(), 2 + 5 + 12);
+        assert_eq!(whole.turns().len(), 2);
+        assert_eq!(whole.child.machine.panel.reads().len(), 2 + 4 + 2 + 12);
         assert_eq!(told(&whole), 1);
     }
 
@@ -1059,8 +1042,8 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         );
         for said in [
             "the review of step s1 can't go on",
-            ") by child-generic and child-generic-substitute (refused: ",
-            "in reviews/s1/child-generic/whole.",
+            " by child-generic and child-generic-substitute (refused: ",
+            "in reviews/s1/child-generic/",
         ] {
             assert!(rows[0].why.contains(said), "{}", rows[0].why);
         }
@@ -1118,29 +1101,29 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
         refused_searches(ForgeKind::GitLab);
     }
 
-    /// #10657: the same at the positions, which the owner has answered meanwhile, and at
-    /// the check of its repair. The owner's answers give nobody new attempts.
-    fn refused_positions_and_checks(kind: ForgeKind) {
+    /// #10657: the same at the verdicts, where each voice has a stand-in, and at the
+    /// check of the owner's repair. The owner's answer gives nobody new attempts.
+    fn refused_verdicts_and_checks(kind: ForgeKind) {
         let whole = Whole::new(kind);
         let reads = || whole.child.machine.panel.reads().len();
-        whole.child.found();
-        mumble(&whole, 4);
+        whole.child.finds();
+        // Opus answers for itself and for Astra.
+        for (program, times) in [("codex", 4), ("claude", 8), ("sonnet", 4)] {
+            let says = vec![Call::Says("perhaps"); times];
+            whole.child.machine.panel.script(program, &says);
+        }
         let pr = whole.opened();
-        let next = whole.on();
-        assert!(next.starts_with("wake "), "{next}");
-        whole.owner_answers(&next, &pr);
         pauses(&whole);
-        let asked = reads();
-        let agrees = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        whole.child.says("codex", &agrees);
+        assert_eq!(reads(), 2 + 16);
+        whole.child.both_say(REPAIR);
         goes_on(&whole);
         let next = whole.on();
-        assert_eq!(reads(), asked + 1);
+        assert_eq!(reads(), 2 + 16 + 2);
         assert!(next.starts_with("wake "), "{next}");
         mumble(&whole, 4);
         whole.owner_answers(&next, &pr);
         pauses(&whole);
-        assert_eq!(reads(), asked + 1 + 8);
+        assert_eq!(reads(), 2 + 16 + 2 + 8);
         goes_on(&whole);
         assert_eq!(whole.on(), "judge s1");
         assert_eq!(whole.state(), StepState::Merged);
@@ -1148,13 +1131,13 @@ pub(in crate::implement_epic_commands) mod whole_child_tests {
     }
 
     #[test]
-    fn refused_positions_and_checks_end_in_a_pause_on_github() {
-        refused_positions_and_checks(ForgeKind::GitHub);
+    fn refused_verdicts_and_checks_end_in_a_pause_on_github() {
+        refused_verdicts_and_checks(ForgeKind::GitHub);
     }
 
     #[test]
-    fn refused_positions_and_checks_end_in_a_pause_on_gitlab() {
-        refused_positions_and_checks(ForgeKind::GitLab);
+    fn refused_verdicts_and_checks_end_in_a_pause_on_gitlab() {
+        refused_verdicts_and_checks(ForgeKind::GitLab);
     }
 
     /// #10608: a job that stopped between the two notices leaves the missing one alone to

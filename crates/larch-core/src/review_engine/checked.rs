@@ -11,8 +11,9 @@ use super::{
     conversation::review_of,
     left::Cause,
     posted::public,
-    record::{Record, RecordRef},
-    repairs::{Answer, Due, Repairs, place_of},
+    record::{Record, RecordRef, write},
+    repairs::{Answer, Due, Repairs, inset, place_of},
+    settled::Contested,
     subject::{FindingRef, Place, Revision, distinct, filled},
 };
 use crate::{
@@ -33,6 +34,20 @@ pub struct Checked {
     /// One for each repair, in the order of [`Repairs::due`].
     pub verdicts: Vec<Verdict>,
     pub raised: Vec<Raised>,
+    /// The author's [`Dispute`] of some of the verdicts, after which these stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispute: Option<RecordRef>,
+}
+
+/// What the author disputes of a check: each repair that it calls not done, with a fact
+/// that shows that it is. The checker looks at the fact once, and its word stands then.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dispute {
+    pub place: Place,
+    /// The [`Checked`] that it is against.
+    pub checked: RecordRef,
+    pub items: Vec<Contested>,
 }
 
 /// Whether one repair meets its agreed condition.
@@ -42,6 +57,18 @@ pub struct Verdict {
     pub cause: Cause,
     pub done: bool,
     /// What shows it, or what is missing.
+    pub why: String,
+    /// Of a repair with several cases, each by itself, in the order of
+    /// [`Due::all_cases`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<CaseShown>,
+}
+
+/// Whether one case can still happen after a repair.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaseShown {
+    pub holds: bool,
     pub why: String,
 }
 
@@ -216,7 +243,7 @@ impl AsRef<CallId> for Checked {
 
 impl Record for Checked {
     const KIND: &'static str = "review-checked";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Id = CallId;
 
     fn id(&self) -> CallId {
@@ -239,7 +266,19 @@ impl Record for Checked {
         distinct("a revision", self.revisions.iter().map(|it| &it.of))?;
         distinct("a verdict", self.verdicts.iter().map(|it| &it.cause))?;
         for verdict in &self.verdicts {
-            filled(&verdict.cause.to_string(), "reason", &verdict.why)?;
+            let what = verdict.cause.to_string();
+            filled(&what, "reason", &verdict.why)?;
+            for (at, case) in (1..).zip(&verdict.cases) {
+                filled(&what, &format!("reason for case {at}"), &case.why)?;
+                if verdict.done && !case.holds {
+                    return Err(format!("{what} is called done, and its case {at} fails"));
+                }
+            }
+        }
+        if let Some(dispute) = &self.dispute
+            && !dispute.is_of::<Dispute>(&self.call.place)
+        {
+            return Err("it names another round's dispute".to_owned());
         }
         for (at, raised) in self.raised.iter().enumerate() {
             let what = format!("new claim {}", at + 1);
@@ -254,7 +293,62 @@ impl Record for Checked {
     }
 }
 
+impl Record for Dispute {
+    const KIND: &'static str = "review-dispute";
+    const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !self.checked.is_of::<Checked>(&self.place) {
+            return Err("the dispute is of another round's check".to_owned());
+        }
+        if self.items.is_empty() {
+            return Err("nothing is disputed".to_owned());
+        }
+        distinct("a disputed repair", self.items.iter().map(|it| &it.item))?;
+        (self.items.iter()).try_for_each(|it| filled(&it.item.to_string(), "fact", &it.fact))
+    }
+}
+
+impl Dispute {
+    /// What the checker is told of it in its brief.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let mut text = "\n## What the author disputes\n\nYou called these repairs not done. Their author says that the code or a test refutes that. Look at each fact yourself. It refutes you only when it shows that the case you named can't happen: a test of that case that passes, a contract's text, or code that makes the case impossible. Otherwise stay with your verdict, and say what the fact leaves open. Give every other verdict again as it was, and raise nothing new.\n\n".to_owned();
+        for one in &self.items {
+            let _ = writeln!(text, "- {}: {}", one.item, inset(&one.fact));
+        }
+        text
+    }
+}
+
 impl Checked {
+    /// This check after `second`, the checker's answer to `dispute`: what it says there of
+    /// a disputed repair stands, and all else is as it was.
+    ///
+    /// # Errors
+    /// What [`Record::check`] refuses.
+    pub fn after(&self, dispute: &Dispute, second: &Self) -> Result<Self, String> {
+        let is_open = |cause: &Cause| {
+            (cause.item()).is_some_and(|id| dispute.items.iter().any(|it| it.item == *id))
+        };
+        let verdicts = self.verdicts.iter().map(|one| {
+            let again = second.verdicts.iter().find(|it| it.cause == one.cause);
+            again.filter(|_| is_open(&one.cause)).unwrap_or(one).clone()
+        });
+        let after = Self {
+            verdicts: verdicts.collect(),
+            dispute: Some(RecordRef::of(dispute, &write(dispute)?)),
+            ..self.clone()
+        };
+        after.check()?;
+        Ok(after)
+    }
+
     /// What is still to be repaired of `repairs`, each with the condition it
     /// was agreed with. A job that was left is neither checked nor done.
     #[must_use]
@@ -342,6 +436,15 @@ fn judged(repairs: &Repairs) -> Vec<Due> {
         .collect()
 }
 
+/// The numbers of the cases of `due` that a checker judges one by one: none of a single
+/// one, which the verdict is about.
+fn cases(due: &Due) -> std::ops::RangeInclusive<usize> {
+    match due.all_cases().len() {
+        ..=1 => 1..=0,
+        count => 1..=count,
+    }
+}
+
 /// The form of the answer to a check of `repairs`, for its brief.
 #[must_use]
 pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
@@ -353,6 +456,12 @@ pub fn form(repairs: &Repairs, revisions: &[Revision]) -> String {
             "## {}. <done or not done>: <what shows it, or what is missing>",
             due.cause
         );
+        for case in cases(&due) {
+            let _ = writeln!(
+                text,
+                "case {case}: <holds or fails>: <what shows that it can't happen any more, or how it still does>"
+            );
+        }
     }
     let reach = if repairs.only_repairs {
         format!(
@@ -447,7 +556,18 @@ pub fn read_answer(
         match part {
             Some(Part::Verdict(of)) => {
                 if let Some(verdict) = &mut verdicts[of] {
-                    push(&mut verdict.why, line);
+                    let case = case_of(line).filter(|_| !fenced.contains(&index));
+                    if let Some((number, rest)) = case.filter(|_| !cases(&due[of]).is_empty()) {
+                        verdict.cases.push(shown(
+                            &verdict.cause,
+                            (number, rest),
+                            verdict.cases.len() + 1,
+                        )?);
+                    } else if let Some(case) = verdict.cases.last_mut() {
+                        push(&mut case.why, line);
+                    } else {
+                        push(&mut verdict.why, line);
+                    }
                 }
             }
             Some(Part::New) => {
@@ -473,7 +593,20 @@ pub fn read_answer(
         return Err(Fault::new(format!("not judged: {}", missing.join(", "))));
     }
     let mut verdicts: Vec<Verdict> = verdicts.into_iter().flatten().collect();
-    let whys = verdicts.iter_mut().map(|verdict| &mut verdict.why);
+    for (due, verdict) in due.iter().zip(&verdicts) {
+        let asked = cases(due).count();
+        if verdict.cases.len() != asked {
+            return Err(Fault::new(format!(
+                "{} has {asked} cases, and {} of them are judged: one line `case <n>: holds: …` or `case <n>: fails: …` for each",
+                due.cause,
+                verdict.cases.len()
+            )));
+        }
+    }
+    let whys = verdicts.iter_mut().flat_map(|verdict| {
+        let cases = verdict.cases.iter_mut().map(|case| &mut case.why);
+        std::iter::once(&mut verdict.why).chain(cases)
+    });
     for text in whys.chain(raised.iter_mut().map(|claim| &mut claim.text)) {
         text.truncate(text.trim_end().len());
     }
@@ -483,6 +616,7 @@ pub fn read_answer(
         revisions: revisions.to_vec(),
         verdicts,
         raised,
+        dispute: None,
     };
     checked.check().map_err(Fault::new)?;
     public(&checked)
@@ -537,6 +671,34 @@ fn verdict(cause: &Cause, text: &str) -> Result<Verdict, Fault> {
     Ok(Verdict {
         cause: cause.clone(),
         done,
+        why: why.trim().to_owned(),
+        cases: Vec::new(),
+    })
+}
+
+/// The number and the rest of a line `case <n>: …`.
+fn case_of(line: &str) -> Option<(usize, &str)> {
+    let (number, rest) = line.strip_prefix("case ")?.split_once(':')?;
+    Some((number.trim().parse().ok()?, rest.trim()))
+}
+
+/// What the line of the case `number` of `cause` says, the case `due` being next.
+fn shown(cause: &Cause, (number, rest): (usize, &str), due: usize) -> Result<CaseShown, Fault> {
+    if number != due {
+        return Err(Fault::new(format!(
+            "{cause} has case {number} where case {due} is next"
+        )));
+    }
+    let (holds, why) = [("holds:", true), ("fails:", false)]
+        .into_iter()
+        .find_map(|(word, holds)| Some((holds, rest.strip_prefix(word)?)))
+        .ok_or_else(|| {
+            Fault::new(format!(
+                "case {number} of {cause} is neither `holds: ` nor `fails: `"
+            ))
+        })?;
+    Ok(CaseShown {
+        holds,
         why: why.trim().to_owned(),
     })
 }

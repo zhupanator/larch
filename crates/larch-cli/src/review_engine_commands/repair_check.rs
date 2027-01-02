@@ -33,6 +33,8 @@ pub struct Asked<'a> {
     pub material: &'a Material<'a>,
     /// The record of the material's repairs.
     pub repairs: &'a RecordRef,
+    /// That of what their author disputes of the first check.
+    pub dispute: Option<&'a RecordRef>,
     /// As in [`Work::holds`].
     pub holds: &'a dyn Fn(&str) -> Result<bool, String>,
     /// As in [`Work::ledger`].
@@ -51,6 +53,8 @@ struct Bound {
     revisions: Vec<Revision>,
     /// Of the claims that it is told not to raise again.
     known: Digest,
+    /// What the author disputes of its last answer.
+    dispute: Option<RecordRef>,
 }
 
 /// Have the repairs checked, as [`drive`] does it.
@@ -68,14 +72,18 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
         repairs: asked.repairs.clone(),
         revisions: revisions.clone(),
         known: Digest::of(&before),
+        dispute: asked.dispute.cloned(),
     };
     let bound = serde_json::to_string_pretty(&now).map_err(json)?;
     let mut call = asked.call.clone();
-    // The same repairs beside another list of claims are a new part of the work.
+    // The same repairs beside another list of claims, or after what their author disputes,
+    // are a new part of the work.
     while let Some(was) = text(&asked.dir.join(begun(&call)))? {
         let was = serde_json::from_str::<Bound>(&was);
         let another = |was: &Bound| {
-            was.repairs == now.repairs && was.revisions == now.revisions && was.known != now.known
+            was.repairs == now.repairs
+                && was.revisions == now.revisions
+                && (was.known != now.known || was.dispute != now.dispute)
         };
         if !was.as_ref().is_ok_and(another) {
             break;
@@ -97,9 +105,13 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                let own = split(&reply.answer).map(|(own, _)| own);
+                // Only who was asked for more can have added it.
+                let own = asked.demands.and_then(|_| split(&reply.answer));
+                let own = own.map(|(own, _)| own);
                 let own = own.as_ref().unwrap_or(&reply.answer);
-                read_answer(&reply.of.call, repairs, &revisions, own)
+                let checked = read_answer(&reply.of.call, repairs, &revisions, own)?;
+                let dispute = asked.dispute.cloned();
+                Ok(Checked { dispute, ..checked })
             },
             lost: asked.lost,
             holds: asked.holds,
@@ -109,7 +121,9 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
                 let Some(checked) = restored::<Checked>(asked.dir, &of.call)? else {
                     return Ok(None);
                 };
-                if (&checked.repairs, &checked.revisions) == (asked.repairs, &revisions) {
+                let is_same = checked.dispute.as_ref() == asked.dispute
+                    && (&checked.repairs, &checked.revisions) == (asked.repairs, &revisions);
+                if is_same {
                     Ok(Some(checked))
                 } else {
                     Err(format!("{of} checked other repairs or commits"))
@@ -139,41 +153,29 @@ pub async fn since(
     let (pushes, goes_on) = history(clone, (reviewed, now), &heads)?;
     let (from, to) = (reviewed.head.as_str(), now.head.as_str());
     let files = moved_files(clone, (reviewed, now)).await?;
-    let own: Vec<&String> = (files.iter())
-        .filter(|(origin, _)| *origin != Origin::Target)
-        .map(|(_, path)| path)
-        .collect();
+    let of = |is_target: bool| -> Vec<String> {
+        let own = (files.iter()).filter(|(origin, _)| (*origin == Origin::Target) == is_target);
+        own.map(|(_, path)| format!(":(top,literal){path}"))
+            .collect()
+    };
     let diff = async |paths: Vec<String>| -> Result<String, String> {
+        if paths.is_empty() {
+            return Ok(String::new());
+        }
+        // Without a path it is the whole, however many files that has.
+        let every = paths.len() == files.len();
+        let paths = if every { Vec::new() } else { paths };
         let diff = clone.diff(from, to, &paths, false).await?;
         Ok(String::from_utf8_lossy(&diff).into_owned())
     };
-    let own_diff = if own.is_empty() {
-        String::new()
-    } else {
-        diff(
-            (own.iter())
-                .map(|path| format!(":(top,literal){path}"))
-                .collect(),
-        )
-        .await?
-    };
-    let target = if own.len() == files.len() {
-        String::new()
-    } else {
-        diff(
-            (own.iter())
-                .map(|path| format!(":(top,exclude,literal){path}"))
-                .collect(),
-        )
-        .await?
-    };
+    let (own, target) = (diff(of(false)).await?, diff(of(true)).await?);
     Ok(PrChange {
         reviewed: reviewed.clone(),
         now: now.clone(),
         goes_on,
         pushes,
         files,
-        own: own_diff,
+        own,
         target,
         resolutions: clone.resolutions(now.base.as_str(), from, to).await?,
     })

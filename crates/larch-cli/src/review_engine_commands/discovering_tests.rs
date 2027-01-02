@@ -704,8 +704,6 @@ mod review_engine_discovering_tests {
         first.sorting = Sorting::Ended {
             calls: Vec::new(),
             groups: Vec::new(),
-            maybe_same: Vec::new(),
-            same: Vec::new(),
         };
         panel.launched();
         let says = |call: &CallId, launch: &Launch, stage: &Path| {
@@ -725,10 +723,10 @@ mod review_engine_discovering_tests {
         assert_eq!(panel.launched().len(), 9);
     }
 
-    /// An agreed repair that still fails is no new claim: no judge sees it, and it
-    /// goes to the discussion. What nobody had reviewed is one.
+    /// An agreed repair that still fails is settled like any other claim, and keeps the
+    /// name of what it is.
     #[test]
-    fn a_failed_repair_goes_to_no_judge() {
+    fn a_failed_repair_keeps_the_name_of_its_defect() {
         let gap = Handed::Gap(Gap {
             reviewer: party("child-generic"),
             assignment: assignment("whole"),
@@ -740,14 +738,14 @@ mod review_engine_discovering_tests {
             severity: Severity::Critical,
             why: "the tail is lost".to_owned(),
         });
-        for (what, is_new, name) in [
-            (open.clone(), false, "s1.F1"),
-            (gap.clone(), true, "s1.F1"),
-            (open.clone(), false, "kept-private.s1.F1"),
-            (gap, true, "kept-private.s1.F1"),
-            (open.clone(), false, "cycle-1.open.C1-R1-B001"),
+        for (what, is_known, name) in [
+            (open.clone(), true, "s1.F1"),
+            (gap.clone(), false, "s1.F1"),
+            (open.clone(), true, "kept-private.s1.F1"),
+            (gap, false, "kept-private.s1.F1"),
+            (open.clone(), true, "cycle-1.open.C1-R1-B001"),
             // Nothing that a lost review agreed on counts.
-            (open, true, "review-1.acme-app-C1-R1-F1"),
+            (open, false, "review-1.acme-app-C1-R1-F1"),
         ] {
             let id = ItemId::new(name).expect("id");
             let named = format!("`{name}`");
@@ -780,12 +778,11 @@ mod review_engine_discovering_tests {
             };
             let found = searched(panel.goes(&says));
             assert_eq!(found.claims.len(), 1);
-            assert_eq!(found.claims[0].is_new(), is_new);
             assert_eq!(found.claims[0].kept, name.starts_with("kept-"), "{name}");
-            assert_eq!(found.sorting == Sorting::Pending, is_new);
-            if !is_new {
+            assert_eq!(found.sorting, Sorting::Pending);
+            assert_eq!(!found.claims[0].carried.is_empty(), is_known);
+            if is_known {
                 assert_eq!(found.claims[0].carried.first(), Some(&id));
-                assert_eq!(found.routed().expect("routed").kept.len(), 1);
                 // It names the answer as it is kept.
                 let from = &found.claims[0].from[0];
                 assert_eq!(from.record, panel.kept(from.assignment.as_str()));

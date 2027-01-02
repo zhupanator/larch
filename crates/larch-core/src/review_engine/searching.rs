@@ -6,7 +6,7 @@
 
 use super::{
     call::CallId,
-    checked::about,
+    checked::{Checked, about},
     claims::{Coverage, Inventory, Proposal},
     conversation::{ConversationId, Launch},
     evidence::{Finding, Findings},
@@ -33,11 +33,13 @@ const ALONE: &str =
 /// What parts a focus from its reminders in the shared text.
 const REMINDERS: &str = " Watch for: ";
 
-/// Which of the two searches a role makes.
+/// Which of the searches a role makes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Search {
     /// The original search of a change, against its requirements and rules.
     Change,
+    /// That of what changed in a child since its first round.
+    Late,
     /// The search for as many bugs as there are.
     Bugs,
 }
@@ -64,10 +66,10 @@ impl Task {
             .ok_or_else(|| format!("{id} makes no search"))?;
         let rules = role.answers_for_rules();
         Ok(Self {
-            search: if rules && role.level == Level::Child {
-                Search::Change
-            } else {
-                Search::Bugs
+            search: match role.level {
+                Level::Child if call.place.round > 1 => Search::Late,
+                Level::Child if rules => Search::Change,
+                _ => Search::Bugs,
             },
             focus: role.specialty,
             rules,
@@ -82,6 +84,7 @@ impl Task {
         let part = |heading| section(GENERIC, heading);
         let mut text = part(match self.search {
             Search::Change => "The change search",
+            Search::Late => "The late search",
             Search::Bugs => "The bug search",
         })?;
         if let Some(focus) = self.focus {
@@ -252,6 +255,8 @@ const RULES: &str = "Rules:";
 const AT: &str = "at:";
 const OLDER: &str = "older:";
 const READ: &str = "read:";
+/// Begins the one line of an answer that is no review.
+const UNREAD: &str = "unread:";
 const NONE: &str = "result: none";
 
 /// The form of a search's answer about `revisions`, with the part on what the
@@ -288,6 +293,15 @@ pub fn read_answer(
 ) -> Result<Findings, Fault> {
     let lines = about(answer, revisions)?;
     let fault = |why: &str| Fault::new(why.to_owned());
+    if lines[1..]
+        .iter()
+        .find(|it| !it.trim().is_empty())
+        .is_some_and(|it| it.starts_with(UNREAD))
+    {
+        return Err(fault(
+            "you could not read what you need to review the change",
+        ));
+    }
     let (count, body) = lines[1..]
         .split_last()
         .ok_or_else(|| fault("the answer holds no finding and no `result: none`"))?;
@@ -301,8 +315,10 @@ pub fn read_answer(
         .ok_or_else(|| fault("no `read:` line names the files you read completely"))?;
     let (body, read) = body.split_at(read_at);
     let read = read_list(read);
-    if read.is_empty() {
-        return Err(fault("the `read:` line names nothing"));
+    if read.iter().all(|it| is_nothing(it)) {
+        return Err(fault(
+            "the `read:` line names no file, and who read nothing reviewed nothing",
+        ));
     }
     let part = (0..body.len())
         .rev()
@@ -372,6 +388,13 @@ pub fn read_answer(
 fn heading(line: &str) -> Option<(usize, &str)> {
     let (number, title) = line.strip_prefix("### ")?.split_once('.')?;
     Some((number.parse().ok()?, title))
+}
+
+/// Whether `name` in a list of files says that there is none.
+fn is_nothing(name: &str) -> bool {
+    let first = name.split_whitespace().next().unwrap_or_default();
+    let first = first.trim_matches(|it: char| !it.is_alphanumeric());
+    ["", "none", "nothing", "n/a", "no"].contains(&&*first.to_lowercase())
 }
 
 /// The files of a `read:` line and of those below it.
@@ -496,6 +519,25 @@ pub fn collect(
     collect_with(of, answers, (coverage, &[]), before)
 }
 
+/// The undecided claims of a child's round that checked repairs and searched what they
+/// changed: those that the check `checked` raised, and what the `answers` found.
+///
+/// # Errors
+/// As [`collect`].
+pub fn collect_late(
+    checked: &Checked,
+    answers: &[Findings],
+    before: &[Inventory],
+) -> Result<Inventory, String> {
+    let mut claims = checked.inventory(before)?;
+    let of = (&claims.place.clone(), claims.revisions.as_slice());
+    let found = proposals(of, answers, &[])?;
+    claims
+        .answered
+        .extend(answers.iter().map(|it| it.call.clone()));
+    claims.with(found, before)
+}
+
 /// A finding on an item that an earlier review handed on: that it still fails, though
 /// that review settled what has to hold of it, or that it is kept on this machine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -515,11 +557,22 @@ pub struct StillFails {
 /// # Errors
 /// As [`collect`].
 pub fn collect_with(
-    (place, revisions): (&Place, &[Revision]),
+    of: (&Place, &[Revision]),
     answers: &[Findings],
     (coverage, carried): (Vec<Coverage>, &[StillFails]),
     before: &[Inventory],
 ) -> Result<Inventory, String> {
+    let found = proposals(of, answers, carried)?;
+    let calls = answers.iter().map(|it| it.call.clone()).collect();
+    Inventory::collect(of, calls, coverage, found, before)
+}
+
+/// What `answers` propose of the round `place`, as [`collect_with`] takes it.
+fn proposals<'a>(
+    (place, revisions): (&Place, &[Revision]),
+    answers: &'a [Findings],
+    carried: &[StillFails],
+) -> Result<Vec<Proposal<'a>>, String> {
     let mut proposals = Vec::new();
     for answer in answers {
         if answer.call.place != *place || answer.revisions != revisions {
@@ -548,6 +601,5 @@ pub fn collect_with(
             });
         }
     }
-    let answered = answers.iter().map(|answer| answer.call.clone()).collect();
-    Inventory::collect((place, revisions), answered, coverage, proposals, before)
+    Ok(proposals)
 }

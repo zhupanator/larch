@@ -25,23 +25,16 @@ use std::fmt;
 /// The attempts one reviewer has at one duty and part of a round.
 pub const ATTEMPTS: u32 = 2;
 
-/// The attempts of the reviewer of `call`: [`ATTEMPTS`], and one for whoever
-/// stands in for a judge (contract 7).
-#[must_use]
-pub const fn attempts(call: &CallId) -> u32 {
-    if matches!(call.duty, Duty::Sort | Duty::Join) && call.stands_for.is_some() {
-        1
-    } else {
-        ATTEMPTS
-    }
-}
-
 /// Why one is [`Missed`] that had no attempt left at a work before it began. Nobody
 /// waits for it: it isn't out.
 pub const SPENT: &str = "it has no attempt left at this";
 
 /// Why one is [`Missed`] that may not stand in. Nobody waits for it either.
 pub const TAKES_PART: &str = "it takes part in this review already";
+
+/// Why nobody waits for a voice that gave no answer: the other one did, and the claims
+/// are settled by it alone (contract 7).
+pub const ALONE: &str = "it gave no answer, and the other voice goes on alone";
 
 /// Which of its [`ATTEMPTS`] the attempt number `attempt` is. The numbers go on
 /// where an outage gave a reviewer new ones.
@@ -619,9 +612,6 @@ impl Conversation {
     }
 
     fn unseen(&self, call: &Call) -> Vec<Launched> {
-        if matches!(call.id.duty, Duty::Sort | Duty::Join) {
-            return Vec::new();
-        }
         let own = |it: &Call| it.answered() && it.generation == call.generation;
         let known = (call.resumes.as_ref())
             .and_then(|_| self.calls.iter().rposition(own))
@@ -814,12 +804,10 @@ impl Conversation {
         Ok(missed)
     }
 
-    /// Who gave no answer to work that still has none. A judge is never waited for: its
-    /// claims go on undecided (contract 7).
+    /// Who gave no answer to work that still has none and waits for one.
     fn unanswered(&self) -> impl Iterator<Item = &Missed> {
         self.missed.iter().filter(|it| {
-            !matches!(it.call.duty, Duty::Sort | Duty::Join)
-                && ![SPENT, TAKES_PART].contains(&it.why.as_str())
+            ![SPENT, TAKES_PART, ALONE].contains(&it.why.as_str())
                 && self.answered_by(&it.call).is_none()
         })
     }
@@ -950,14 +938,14 @@ impl Conversation {
     }
 
     /// The number of the last attempt that the reviewer of `id` has at that work, by
-    /// `most` where fewer than its [`attempts`] are left. Those from before
+    /// `most` where fewer than [`ATTEMPTS`] are left. Those from before
     /// it got new ones don't count.
     #[must_use]
     pub fn limit(&self, id: &CallId, most: u32) -> u32 {
         let before = &self.calls[..self.renewed(id).unwrap_or(0)];
         let own = |it: &&Call| it.id.reviewer == id.reviewer && same_work(&it.id, id);
         let before = before.iter().filter(own).count();
-        attempts(id).min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
+        ATTEMPTS.min(most) + u32::try_from(before).unwrap_or(u32::MAX - ATTEMPTS)
     }
 
     /// Why the answer of the attempt before `id` could not be read, if that is

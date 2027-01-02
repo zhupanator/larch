@@ -14,44 +14,48 @@ use crate::{
         account::EpicAccount,
         advancing::SLOW_FILE,
         binding::with_forge,
-        epic_driver::log_retry,
+        epic_driver::{log_once, log_retry},
         evidence_gate::{demands_at, unconfirmed},
         named_step,
-        programs::programs,
+        programs::{handed_on, programs},
         review_cli::ReviewClone,
     },
     review_engine_commands::{
         child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps},
         confirming::{self, keep_confirmed},
         covering::{Cover, Covered, cover},
-        discussing::{Held, Negotiated, Negotiator, SETTLEMENT, Step},
         driving::{Ledger, Out, Retries, counting, keep, text},
         keeping::DESCRIBED,
         repair_check::{self, since},
-        searching::{Searched, lines as ended, together},
-        sorting::{self, Sorted, Trees},
+        searching::{Ends, Searched, lines as ended, together},
+        settling::{self, Settled, Trees},
     },
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
-    implement_epic::{cost::prices::PriceTable, forge::ChangeState, utc_now},
+    implement_epic::{
+        cost::prices::PriceTable, forge::ChangeState, staging::listed_lines, utc_now,
+    },
     review_engine::{
         call::{CallId, Duty},
-        claims::Inventory,
+        checked::Dispute,
+        claims::{Inventory, Sorting},
         confirmed::{Confirmed, Demands},
-        conversation::{ATTEMPTS, Launched, RunsOn},
-        left::Gaps,
-        material::{Material as CheckMaterial, PrChange, returned},
+        conversation::{ATTEMPTS, Launched, Missed, RunsOn},
+        division::{Division, File, SINCE},
+        evidence::Findings,
+        left::{Gap, Gaps},
+        material::{Material as CheckMaterial, Origin, PrChange, of_child, of_repairs, revisions},
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
         repairs::{Repairs, asked},
-        rounds::Next,
-        searching::{collect, staged},
-        sorting::{Material as SortMaterial, PART_TOKENS},
-        subject::{Commit, Digest, Party, Place, Revision},
+        rounds::{LAST_SEARCH, Next},
+        searching::{collect, collect_late, staged},
+        settling::Material as Settling,
+        subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, thread};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -95,6 +99,32 @@ pub enum Stand {
 pub(super) struct Stood {
     pub request: Option<Request>,
     pub stand: Stand,
+}
+
+impl Stand {
+    /// This one, where another call of the same operation ended as `other`. All that
+    /// nobody knows is told together, and an outage, which is waited for, last.
+    fn beside(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Uncertain(mut all), Self::Uncertain(more)) => {
+                all.extend(more);
+                Self::Uncertain(all)
+            }
+            (own, Self::Uncertain(all)) => {
+                drop(own);
+                Self::Uncertain(all)
+            }
+            (Self::NoReviewer(_), other) => other,
+            (own, _) => own,
+        }
+    }
+}
+
+/// The searches of one round.
+pub(super) struct Searches {
+    pub finders: Vec<(Party, Assignment)>,
+    pub division: Division,
+    pub revisions: Vec<Revision>,
 }
 
 impl From<Stand> for Stood {
@@ -163,7 +193,6 @@ impl Round<'_> {
         hands: &Hands<'_>,
         said: &mut Vec<String>,
     ) -> Result<Stood, String> {
-        let mut worked = false;
         loop {
             // What every call goes by is there before the call.
             if hands.works {
@@ -173,18 +202,8 @@ impl Round<'_> {
             let outside = self.outside(&child)?;
             let went = match child.history(|it| it.next(&outside))? {
                 Next::Search => self.searched(inputs, hands, said)?,
-                Next::Check { round } => self.checked(&child, inputs, round, hands)?,
-                Next::Sort { round } => self.sorted(&child, inputs, round, hands)?,
-                Next::Settle { round } => {
-                    let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
-                    let claims = claims.ok_or("nothing is to be settled")?;
-                    let review = self.texts(&child, inputs, (round, round))?;
-                    let stood = self.settled(claims, &review, hands, worked)?;
-                    if stood.is_some() {
-                        return Ok(stood.unwrap_or_else(|| Stand::Asks.into()));
-                    }
-                    None
-                }
+                Next::Check { round } => self.checked(&child, inputs, round, (hands, said))?,
+                Next::Settle { round } => self.settled(&child, inputs, round, (hands, said))?,
                 Next::Repair { round, due } => {
                     return Ok(Stood {
                         request: Some(self.wanted(&child, round, due)?),
@@ -196,34 +215,32 @@ impl Round<'_> {
             if let Some(stand) = went {
                 return Ok(stand.into());
             }
-            worked = hands.works;
         }
     }
 
-    /// What the owner is asked while a job of the review works, by the records.
-    ///
-    /// # Errors
-    /// As [`Self::go`].
-    pub(super) fn asks_meanwhile(&self) -> Result<Option<Request>, String> {
-        let child = Child::load(&self.dir, &self.place)?;
-        let Next::Settle { round } = child.history(|it| it.next(&[]))? else {
-            return Ok(None);
+    /// Who searches in the first round, and how each search ended.
+    pub(super) fn first_searches(
+        &self,
+        inputs: &Inputs,
+        hands: &Hands<'_>,
+    ) -> Result<(Vec<(Party, Assignment)>, Ends), String> {
+        let first = Searches {
+            finders: self.finders(inputs)?,
+            division: inputs.fixed.division.clone(),
+            revisions: inputs.fixed.revisions(),
         };
-        let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
-        let claims = claims.ok_or("nothing is to be settled")?;
-        match self.discussed(claims, next_step)? {
-            Step::Ask {
-                exchange,
-                lead: Some(file),
-                ..
-            } => Request::of_discussion(round, Some(exchange), file).map(Some),
-            _ => Ok(None),
-        }
+        let texts = inputs.texts()?;
+        let ends = self.search(
+            (&self.place, &first),
+            (&self.scope(WHOLE_FILES)?, &texts),
+            hands,
+        )?;
+        Ok((first.finders, ends))
     }
 
     fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
-        let ends = self.search(inputs, hands)?;
-        let lines = ended(&self.finders(inputs)?, &ends);
+        let (finders, ends) = self.first_searches(inputs, hands)?;
+        let lines = ended(&finders, &ends);
         let found = match together(ends) {
             Ok(found) => found,
             // The line of its reviewer has the reason.
@@ -236,17 +253,9 @@ impl Round<'_> {
         if done || hands.works {
             said.extend(lines);
         }
-        let (answers, gaps) = match found {
-            Searched::Done { answers, gaps, .. } => (answers, gaps),
-            Searched::NoReviewer(_) => {
-                return Ok(Some(Stand::NoReviewer(
-                    "no independent reviewer answered".to_owned(),
-                )));
-            }
-            Searched::NotLaunched(why) => return Ok(Some(Stand::Due(why))),
-            Searched::Stopped => return Ok(Some(Stand::Stopped)),
-            Searched::SignedOut(who) => return Ok(Some(Stand::SignedOut(who))),
-            Searched::Uncertain(open) => return Ok(Some(Stand::Uncertain(open))),
+        let (answers, gaps) = match found_by(found) {
+            Ok(found) => found,
+            Err(stand) => return Ok(Some(stand)),
         };
         let place = self.place.clone();
         if !gaps.is_empty() {
@@ -259,7 +268,26 @@ impl Round<'_> {
         let revisions = inputs.fixed.revisions();
         let claims = collect((&self.place, &revisions), &answers, Vec::new(), &[])?;
         keep_claims(&self.dir, &claims)?;
+        self.log_search(1, &inputs.fixed.division, &answers)?;
         Ok(None)
+    }
+
+    /// Put in the step's log how the search of round `round` was divided, and how much it
+    /// found.
+    fn log_search(
+        &self,
+        round: u8,
+        division: &Division,
+        answers: &[Findings],
+    ) -> Result<(), String> {
+        let found: usize = answers.iter().map(|it| it.findings.len()).sum();
+        let line = format!(
+            "search {round}: {} changed lines, parts {}, searches {}, findings {found}",
+            division.lines,
+            division.parts.len().max(1),
+            answers.len()
+        );
+        log_once(self.run, self.step, &line)
     }
 
     /// The whole material of round `round`, by the paths beside a brief: what the
@@ -425,18 +453,33 @@ impl Round<'_> {
         Ok(told)
     }
 
-    fn checked(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
+    /// Have the repairs of the round before checked and, in the second round, what changed
+    /// since the first searched at the same time. Where the owner disputes the check, the
+    /// same reviewer looks at that once more.
+    fn checked(
+        &self,
+        child: &Child,
+        inputs: &Inputs,
+        round: u8,
+        (hands, said): (&Hands<'_>, &mut Vec<String>),
+    ) -> Went {
+        let records = child.rounds().get(usize::from(round) - 1);
+        let dispute = records.and_then(|it| it.dispute.as_ref());
         let repairs = repairs_before(child, round)?;
         let changes = Self::changed(child, inputs, round)?;
         let mut review = self.texts(child, inputs, (round - 1, round))?;
         add_rules(&mut review, inputs, &changes)?;
-        let before: Vec<Inventory> = (child.rounds().iter())
+        let before: Vec<Inventory> = (child.rounds()[..usize::from(round) - 1].iter())
             .filter_map(|it| it.claims.clone())
             .collect();
         let descriptions = self.described(inputs, round, true)?;
-        let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
+        let mut note: String = descriptions.iter().map(|(_, text)| text.as_str()).collect();
         note.push_str(&self.told(round)?);
-        let directions = if round > 2 { returned() } else { String::new() };
+        let mut directions = of_child(round);
+        directions.push_str(&dispute.map_or_else(String::new, Dispute::told));
+        let disputed = dispute
+            .map(|it| Ok::<_, String>(RecordRef::of(it, &write(it)?)))
+            .transpose()?;
         let call = self.call(round, Duty::Check)?;
         let root = self.root();
         let dir = self
@@ -453,44 +496,129 @@ impl Round<'_> {
             takes_part: &[],
             attempts: [ATTEMPTS; 2],
         };
-        let covered = cover(&call, &with, &mut |call, runs_on| {
-            counting(hands.lost, |lost| {
-                repair_check::check(
-                    &repair_check::Asked {
-                        dir: &dir,
-                        call,
-                        runs_on,
-                        material: &CheckMaterial {
-                            note: &note,
-                            directions: &directions,
-                            repairs,
-                            changes: &changes,
-                            review: &review,
-                            before: &before,
+        let check = || {
+            cover(&call, &with, &mut |call, runs_on| {
+                counting(hands.lost, |lost| {
+                    repair_check::check(
+                        &repair_check::Asked {
+                            dir: &dir,
+                            call,
+                            runs_on,
+                            material: &CheckMaterial {
+                                note: &note,
+                                directions: &directions,
+                                repairs,
+                                changes: &changes,
+                                review: &review,
+                                before: &before,
+                            },
+                            repairs: &RecordRef::of(repairs, &write(repairs)?),
+                            dispute: disputed.as_ref(),
+                            holds: &holds,
+                            ledger: books.ledger(hands.calls),
+                            lost,
+                            demands: demands.as_ref(),
                         },
-                        repairs: &RecordRef::of(repairs, &write(repairs)?),
-                        holds: &holds,
-                        ledger: books.ledger(hands.calls),
-                        lost,
-                        demands: demands.as_ref(),
-                    },
-                    &mut |call, chosen, stage| launch(call, chosen, stage),
-                )
+                        &mut |call, chosen, stage| launch(call, chosen, stage),
+                    )
+                })
             })
-        })?;
-        match over(covered) {
-            Ok(checked) => {
-                self.keeper(&root).keep(&checked)?;
-                keep_checked(&self.dir, &checked)?;
-                Ok(None)
-            }
-            Err(stand) => Ok(Some(stand)),
+        };
+        if round > LAST_SEARCH || dispute.is_some() {
+            let checked = match over(check()?) {
+                Ok(checked) => checked,
+                Err(stand) => return Ok(Some(stand)),
+            };
+            self.keeper(&root).keep(&checked)?;
+            let first = records.and_then(|it| it.checked.as_ref());
+            let stands = match (dispute, first) {
+                (Some(dispute), Some(first)) => first.after(dispute, &checked)?,
+                _ => checked,
+            };
+            keep_checked(&self.dir, &stands)?;
+            return Ok(None);
         }
+        let late = self.late(inputs, &changes)?;
+        let mut files = of_repairs(repairs, &changes, &before);
+        files.extend(descriptions);
+        files.extend(review.iter().filter(|(name, _)| is_ground(name)).cloned());
+        let [_, mut rules] = inputs.texts()?;
+        rules.extend(rules_since(inputs, &changes)?);
+        let texts = [files, rules];
+        let told = self.scope(SINCE_FILES)?;
+        let at = self.at(round);
+        let (checked, ends) = thread::scope(|scope| {
+            let search = || self.search((&at, &late), (&told, &texts), hands);
+            let ends = scope.spawn(handed_on(search));
+            (
+                check(),
+                ends.join()
+                    .unwrap_or_else(|_| Err("the search of the changes failed".to_owned())),
+            )
+        });
+        let (checked, ends) = (checked?, ends?);
+        let lines = ended(&late.finders, &ends);
+        let found = together(ends)?;
+        if hands.works || matches!(found, Searched::Done { .. }) {
+            said.extend(lines);
+        }
+        let (checked, found) = match (over(checked), found_by(found)) {
+            (Ok(checked), Ok((found, _))) => (checked, found),
+            (Err(one), Err(other)) => return Ok(Some(one.beside(other))),
+            (Err(stand), _) | (_, Err(stand)) => return Ok(Some(stand)),
+        };
+        self.keeper(&root).keep(&checked)?;
+        keep_checked(&self.dir, &checked)?;
+        keep_claims(&self.dir, &collect_late(&checked, &found, &before)?)?;
+        self.log_search(round, &late.division, &found)?;
+        Ok(None)
     }
 
-    fn sorted(&self, child: &Child, inputs: &Inputs, round: u8, hands: &Hands<'_>) -> Went {
-        let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
-        let claims = claims.ok_or("nothing is to be sorted")?;
+    /// Who searches `changes`, what changed since the first round, and in which parts.
+    fn late(&self, inputs: &Inputs, changes: &[PrChange]) -> Result<Searches, String> {
+        let runner = programs();
+        let clone = ReviewClone::new(&inputs.commits, &runner);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        let mut sizes = Vec::new();
+        for (number, one) in (1..).zip(changes) {
+            let (from, to) = (one.reviewed.head.as_str(), one.now.head.as_str());
+            let list = runtime.block_on(clone.diff(from, to, &[], true))?;
+            for (path, lines) in listed_lines(&list)? {
+                let path = String::from_utf8_lossy(path).into_owned();
+                // What the target alone changed is no part of the change.
+                let is_own =
+                    |(origin, of): &(Origin, String)| *of == path && *origin != Origin::Target;
+                if one.files.iter().any(is_own) {
+                    sizes.push((
+                        File {
+                            change: number,
+                            path,
+                        },
+                        lines,
+                    ));
+                }
+            }
+        }
+        let division = Division::of(sizes);
+        let finder = self.frontier(Right::Check)?;
+        let all = division.assignments(SINCE)?;
+        Ok(Searches {
+            finders: all.into_iter().map(|it| (finder.clone(), it)).collect(),
+            division,
+            revisions: revisions(changes),
+        })
+    }
+
+    /// Ask `then` something with what the claims of round `round` are settled by: the
+    /// texts beside the brief, and what tells the lines of a reviewed file.
+    pub(super) fn with_ground<T>(
+        &self,
+        child: &Child,
+        inputs: &Inputs,
+        claims: &Inventory,
+        then: impl FnOnce(&Settling<'_>, &settling::Lines<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let round = claims.place.round;
         let files = self.texts(child, inputs, (round, round))?;
         let spec: Vec<&str> = (files.iter())
             .map(|(name, _)| name.as_str())
@@ -500,172 +628,75 @@ impl Round<'_> {
             .map(|it| (inputs.commits.as_path(), it))
             .collect();
         let trees = Trees::new(&trees)?;
-        let judge = self.frontier(Right::Sort)?;
-        let root = self.root();
-        let keeper = self.keeper(&root);
-        let books = Books::of(self)?;
-        let (_, _, launch) = hands.calls;
-        let asked = sorting::Asked {
-            dir: &folder(&self.dir, round),
-            conversation: &|assignment| keeper.conversation(&judge, assignment),
-            inventory: claims,
-            panel: &self.panel,
-            runs_on: hands.runs_on,
-            holds: &|id| books.account.holds(id),
-            ledger: books.ledger(hands.calls),
-            material: &SortMaterial {
-                scope: &self.scope(FILES)?,
-                files: &files,
-                spec: &spec,
-                known_as: &[],
-            },
-            lines: &|name| trees.lines(name),
-            limit: PART_TOKENS,
-            lost: hands.lost,
-            restored: None,
-            begin: None,
+        let material = Settling {
+            scope: &self.scope(FILES)?,
+            files: &files,
+            spec: &spec,
+            known_as: &[],
+            closed: &[],
         };
-        // A plan that came back from the comments goes by the claims, which didn't.
-        keep_claims(&self.dir, claims)?;
-        if hands.works {
-            // The judge's call goes by the claims and the plan, so they are there first.
-            sorting::begin(&asked)?;
-            self.posted(inputs)?;
-        }
-        let sorted = sorting::sort(&asked, launch)?;
-        Ok(Some(match sorted {
-            Sorted::Done(_) => return Ok(None),
-            Sorted::Stopped => Stand::Stopped,
-            Sorted::SignedOut(who) => Stand::SignedOut(who),
-            Sorted::NotLaunched(why) => Stand::Due(why),
-            Sorted::Refused(why) => Stand::Blocked(why),
-            Sorted::Uncertain(open) => Stand::Uncertain(open),
-        }))
+        then(&material, &|name| trees.lines(name))
     }
 
-    /// Settle `claims`, `None` once they are. The owner is asked at the same time
-    /// as the independent negotiator, so a job that `worked` ends before that call:
-    /// the next one makes it once the owner was told.
+    /// Have the claims of round `round` settled, what the owner contests included. Its
+    /// owner has no voice in it.
     fn settled(
         &self,
-        claims: &Inventory,
-        review: &[(String, String)],
-        hands: &Hands<'_>,
-        mut worked: bool,
-    ) -> Result<Option<Stood>, String> {
-        let round = claims.place.round;
-        loop {
-            let (exchange, lead, others) = match self.discussed(claims, next_step)? {
-                Step::Settled(_) => {
-                    self.keep_settled(round)?;
-                    return Ok(None);
-                }
-                Step::Choose(file) => {
-                    return Ok(Some(Stood {
-                        request: Some(Request::of_discussion(round, None, file)?),
-                        stand: Stand::Asks,
-                    }));
-                }
-                Step::Ask {
-                    exchange,
-                    lead,
-                    others,
-                } => (exchange, lead, others),
-            };
-            let request = lead
-                .map(|file| Request::of_discussion(round, Some(exchange), file))
-                .transpose()?;
-            if request.is_some() && (worked || others.is_empty()) {
-                return Ok(Some(Stood {
-                    request,
-                    stand: Stand::Asks,
-                }));
-            }
-            for role in &others {
-                if let Some(stand) = self.negotiated(claims, role, review, hands)? {
-                    return Ok(Some(Stood { request, stand }));
-                }
-            }
-            worked = hands.works;
-        }
-    }
-
-    fn negotiated(
-        &self,
-        claims: &Inventory,
-        role: &Party,
-        review: &[(String, String)],
-        hands: &Hands<'_>,
+        child: &Child,
+        inputs: &Inputs,
+        round: u8,
+        (hands, said): (&Hands<'_>, &mut Vec<String>),
     ) -> Went {
-        let assignment = whole()?;
+        let claims = child.rounds()[usize::from(round) - 1].claims.as_ref();
+        let claims = claims.ok_or("nothing is to be settled")?;
+        let undecided = Inventory {
+            sorting: Sorting::Pending,
+            ..claims.clone()
+        };
         let root = self.root();
-        let conversation = self.keeper(&root).conversation(role, &assignment);
-        let own = (hands.runs_on)(self.panel.reviewer(role)?);
-        let other = self.panel.substitute(role).map(hands.runs_on);
         let books = Books::of(self)?;
         let (_, _, launch) = hands.calls;
-        let holds = |id: &str| books.account.holds(id);
-        let mut lost = None;
-        loop {
-            let ended = self.discussed(claims, |held| {
-                held.negotiate(
-                    &Negotiator {
-                        role,
-                        begin: None,
-                        conversation: &conversation,
-                        assignment: &assignment,
-                        runs_on: own.as_ref(),
-                        stand_in: other.as_ref().map(Result::as_ref),
-                        holds: &holds,
-                        ledger: books.ledger(hands.calls),
-                        review,
-                        lost,
+        let ended = self.with_ground(child, inputs, claims, |material, lines| {
+            settling::settle(
+                &settling::Asked {
+                    dir: &folder(&self.dir, round),
+                    keeper: &self.keeper(&root),
+                    inventory: &undecided,
+                    earlier: &[],
+                    panel: &self.panel,
+                    runs_on: hands.runs_on,
+                    holds: &|id| books.account.holds(id),
+                    ledger: books.ledger(hands.calls),
+                    material,
+                    lines,
+                    lost: hands.lost,
+                    begin: &|_| {
+                        if hands.works {
+                            // The calls go by the claims and the plan, so they are posted.
+                            self.posted(inputs)?;
+                        }
+                        Ok(None)
                     },
-                    &mut |call, chosen, stage| launch(call, chosen, stage),
-                )
-            })?;
-            return Ok(Some(match ended {
-                Negotiated::Answered => return Ok(None),
-                Negotiated::Nobody(why) => Stand::NoReviewer(why),
-                Negotiated::Stopped => Stand::Stopped,
-                Negotiated::SignedOut(who) => Stand::SignedOut(who),
-                Negotiated::NotLaunched(why) => Stand::Due(why),
-                Negotiated::Refused(why) => Stand::Blocked(why),
-                Negotiated::Uncertain(open) => {
-                    let counted = hands.lost.iter().find(|it| **it == *open);
-                    if counted.is_some() && counted != lost {
-                        lost = counted;
-                        continue;
-                    }
-                    Stand::Uncertain(vec![*open])
+                },
+                launch,
+            )
+        })?;
+        Ok(Some(match ended {
+            Settled::Done(held) => {
+                if hands.works {
+                    let line = format!("{}: {}", held.settlement.place, held.line());
+                    log_once(self.run, self.step, &line)?;
+                    said.push(line);
                 }
-            }));
-        }
-    }
-
-    /// Put the positions and the settlement among the round's records, the
-    /// settlement last: with it the round is settled.
-    fn keep_settled(&self, round: u8) -> Result<(), String> {
-        let root = self.root();
-        let from = self.keeper(&root).discussion(round);
-        let to = folder(&self.dir, round);
-        let failed = |error: std::io::Error| format!("{}: {error}", from.display());
-        let mut names = Vec::new();
-        for entry in fs::read_dir(&from).map_err(failed)? {
-            let name = entry.map_err(failed)?.file_name();
-            names.extend(
-                (name.into_string().ok()).filter(|it| {
-                    it.starts_with("positions-") && it.strip_suffix(".json").is_some()
-                }),
-            );
-        }
-        names.push(SETTLEMENT.to_owned());
-        for name in names {
-            let kept = text(&from.join(&name))?;
-            let kept = kept.ok_or_else(|| format!("{}: it is gone", from.join(&name).display()))?;
-            keep(&to, &name, kept.as_bytes())?;
-        }
-        Ok(())
+                return Ok(None);
+            }
+            Settled::Nobody(missed) => Stand::NoReviewer(nobody(&missed)),
+            Settled::Stopped => Stand::Stopped,
+            Settled::SignedOut(who) => Stand::SignedOut(who),
+            Settled::NotLaunched(why) => Stand::Due(why),
+            Settled::Refused(why) => Stand::Blocked(why),
+            Settled::Uncertain(open) => Stand::Uncertain(open),
+        }))
     }
 
     /// The review ended in round `round`: have the reviewer confirm the demanded
@@ -773,8 +804,24 @@ impl Round<'_> {
     }
 }
 
-fn next_step(held: &Held<'_>) -> Result<Step, String> {
-    held.next()
+/// The answers and the gaps of searches, or where they leave the review.
+fn found_by(found: Searched) -> Result<(Vec<Findings>, Vec<Gap>), Stand> {
+    Err(match found {
+        Searched::Done { answers, gaps, .. } => return Ok((answers, gaps)),
+        Searched::NoReviewer(_) => Stand::NoReviewer("no independent reviewer answered".to_owned()),
+        Searched::NotLaunched(why) => Stand::Due(why),
+        Searched::Stopped => Stand::Stopped,
+        Searched::SignedOut(who) => Stand::SignedOut(who),
+        Searched::Uncertain(open) => Stand::Uncertain(open),
+    })
+}
+
+/// Why nobody of `missed` answered.
+fn nobody(missed: &[Missed]) -> String {
+    let each = missed
+        .iter()
+        .map(|it| format!("{}: {}", it.call.reviewer, it.why));
+    each.collect::<Vec<_>>().join("; ")
 }
 
 /// The answer, or where its lack leaves the review.
@@ -782,12 +829,7 @@ fn over<T>(covered: Covered<T>) -> Result<T, Stand> {
     Err(match covered {
         Covered::Answered { answer, .. } => return Ok(answer),
         Covered::Gap(gap) => Stand::NoReviewer(format!("{}: {}", gap.reviewer, gap.why)),
-        Covered::NoReviewer(missed) => Stand::NoReviewer(
-            (missed.iter())
-                .map(|it| format!("{}: {}", it.call.reviewer, it.why))
-                .collect::<Vec<_>>()
-                .join("; "),
-        ),
+        Covered::NoReviewer(missed) => Stand::NoReviewer(nobody(&missed)),
         Covered::SignedOut(who) => Stand::SignedOut(who),
         Covered::Stopped => Stand::Stopped,
         Covered::NotLaunched(why) => Stand::Due(why),
@@ -817,12 +859,25 @@ fn add_rules(
     Ok(())
 }
 
+/// Whether the file `name` of the first round has what the change must meet or fit, and
+/// not the change as it was then.
+fn is_ground(name: &str) -> bool {
+    let is_old = ["pr-", "diff-", "round-"];
+    !is_old.iter().any(|it| name.starts_with(it)) && !name.starts_with("rules/")
+}
+
 /// Whether a sentence of the file `name` can show that a claim is false (contract 7).
 fn is_requirement(name: &str) -> bool {
     matches!(name, "issue.md" | "epic.md")
 }
 
-/// What a judge is told of the texts beside its brief.
+/// What a reviewer of the first round is told of the texts beside its brief.
+const WHOLE_FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
+
+/// What the one that searches what changed since is told of them.
+const SINCE_FILES: &str = "This change was reviewed once as a whole. You search only what changed since. `own-<n>.patch` is that, for each change in the order below, and `resolution-<n>.patch`, where it exists, how a merge in it differs from what git makes of it. `target-<n>.patch` came from the target branch alone: it is no part of what you search. `revisions.md` has the commits. `settled.md` is what was to be repaired, `answers.md` what the author did about it, and `pr-<n>.md` the description of each change as it is now. `raised.md` has every claim that was raised before, and what became of it. Another reviewer judges at this moment whether each repair does what was asked. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
+
+/// What who settles the claims is told of the texts beside its brief.
 const FILES: &str = "The rules are below `rules/`: where they differ, each change has its own in `rules/change-<n>/`. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change as it was first reviewed. Of a later round, `round-<n>/` has what was asked to be repaired, the answers, what the repairs changed, and in its own `pr-<n>.md` each description as it was then: the last one counts.";
 
 #[cfg(test)]

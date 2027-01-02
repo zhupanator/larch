@@ -31,8 +31,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             session_requests, steps,
         },
         review_engine_commands::{
-            child_rounds::{self, Child, folder, keep_checked, keep_claims},
-            child_rounds_tests::review_engine_child_rounds_tests::what_is_left,
+            child_rounds::{self, Child, folder, keep_claims},
+            child_rounds_tests::review_engine_child_rounds_tests::{keep_round, what_is_left},
             confirming::keep_confirmed,
             driving::save,
         },
@@ -265,8 +265,6 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }
@@ -504,11 +502,13 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                         cause: due.cause.clone(),
                         done: true,
                         why: "the test shows it".to_owned(),
+                        cases: Vec::new(),
                     })
                     .collect(),
                 raised: Vec::new(),
+                dispute: None,
             };
-            keep_checked(&self.dir(), &checked).expect("kept");
+            keep_round(&self.dir(), &checked);
         }
 
         /// Two repairs of red CI, each checked: the last round ends at `c`.

@@ -8,7 +8,7 @@ mod asked_tests {
         subject::{ItemId, Party, Severity},
     };
     use crate::implement_epic::{
-        grand_review::{Finding, Repair, Told},
+        grand_review::{Finding, Told},
         panel_answer::{CLOSE, OPEN},
     };
 
@@ -33,9 +33,7 @@ mod asked_tests {
                         proof: "a test".to_owned(),
                         evidence: Vec::new(),
                     },
-                    repair: Repair::Open {
-                        why: "none".to_owned(),
-                    },
+                    repair: "try again".to_owned(),
                     fell_short: Vec::new(),
                 })),
                 defect,

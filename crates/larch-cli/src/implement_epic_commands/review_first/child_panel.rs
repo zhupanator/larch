@@ -10,7 +10,7 @@ use super::{
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
     child_older::{filed, unfiled},
     child_requests::Request,
-    child_review::{Books, Hands, Stand, Stood, repairs_before},
+    child_review::{Books, Hands, Searches, Stand, Stood, repairs_before},
     dispatch::{
         Effects, IN_JOB, LOCK, START_WAIT, go_on_with, newest_job, start, starting, tell,
         under_way, wait_line,
@@ -24,7 +24,7 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
-        epic_driver,
+        epic_driver::{self, log_once},
         evidence_gate::{demands_at, put_on_record},
         lasting,
         ledger::not_cancelled,
@@ -47,7 +47,7 @@ use crate::{
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
-        sorting::Launcher,
+        settling::Launcher,
     },
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -66,6 +66,7 @@ use larch_core::{
         division::WHOLE,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
+        rounds::ROUNDS,
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -117,17 +118,17 @@ pub(super) struct Round<'a> {
 /// Where one look left the review.
 pub struct Looked {
     pub outcome: Outcome,
-    /// What the owner is asked now, beside a job too.
+    /// What the owner is asked now.
     pub request: Option<Request>,
     /// Why the review can't go on by itself, `None` while a job of it works.
     pub stand: Option<Stand>,
 }
 
 impl Looked {
-    const fn works(outcome: Outcome, request: Option<Request>) -> Self {
+    const fn works(outcome: Outcome) -> Self {
         Self {
             outcome,
-            request,
+            request: None,
             stand: None,
         }
     }
@@ -223,12 +224,7 @@ pub fn look(
     let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
         lines.extend(waits);
-        let mut request = None;
-        if let Some(inputs) = &known {
-            request = round.asks_meanwhile()?;
-            lines.extend(request.iter().flat_map(|it| it.lines(args, inputs)));
-        }
-        return Ok(Looked::works(Outcome::ok(lines), request));
+        return Ok(Looked::works(Outcome::ok(lines)));
     }
     let (inputs, told, counts) = round.inputs(args, effects)?;
     lines.extend(round.panel_lines());
@@ -250,10 +246,9 @@ pub fn look(
         return Ok(Looked::over(outcome, Stand::Unopened));
     }
     if begun && child.rounds().len() == 1 {
-        said = ended(
-            &round.finders(&inputs)?,
-            &round.on_record(|hands| round.search(&inputs, hands), (&lost, counts))?,
-        );
+        let searches = |hands: &Hands<'_>| round.first_searches(&inputs, hands);
+        let (finders, ends) = round.on_record(searches, (&lost, counts))?;
+        said = ended(&finders, &ends);
     }
     let mut stood =
         round.on_record(|hands| round.go(&inputs, hands, &mut said), (&lost, counts))?;
@@ -366,7 +361,7 @@ impl<'a> Round<'a> {
         for one in self.panel.finders(Level::Child) {
             let finder = Party::new(one.role.id)?;
             let assignments = if one.role.may(Right::Check) {
-                inputs.fixed.division.assignments()?
+                inputs.fixed.division.assignments(WHOLE)?
             } else {
                 vec![whole()?]
             };
@@ -552,10 +547,18 @@ impl<'a> Round<'a> {
         let rounds = child.rounds();
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
-        let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
+        let checks: Vec<_> = (rounds.iter())
+            .filter_map(|it| it.verdicts().cloned())
+            .collect();
         let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
         let line = figures(&repairs, &checks, &judged)?.line();
-        line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
+        if let Some(line) = line {
+            note_once(self.run, self.step, &line)?;
+        }
+        let third = child.history(|it| it.opened(ROUNDS));
+        third.map_or(Ok(()), |why| {
+            log_once(self.run, self.step, &format!("third check, since {why}"))
+        })
     }
 
     /// Whether the review came back from the comments of one of the step's PRs, on a
@@ -791,15 +794,20 @@ impl<'a> Round<'a> {
         })
     }
 
-    pub(super) fn search(&self, inputs: &Inputs, hands: &Hands<'_>) -> Result<Ends, String> {
-        let [files, rules] = inputs.texts()?;
-        let scope = self.scope(FILES)?;
-        let revisions = inputs.fixed.revisions();
-        let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
+    /// Have the searches `of` the round `place` made, by the `scope` and the texts and
+    /// rules beside their briefs.
+    pub(super) fn search(
+        &self,
+        (place, of): (&Place, &Searches),
+        (scope, [files, rules]): (&str, &[Vec<(String, String)>; 2]),
+        hands: &Hands<'_>,
+    ) -> Result<Ends, String> {
+        let revisions = &of.revisions;
+        let demands = (hands.works).then(|| demands_at(self.run, self.step, revisions));
         // Of several searches none is the one that confirms: it is asked for that alone.
         let demands = demands
             .flatten()
-            .filter(|_| inputs.fixed.division.parts.is_empty());
+            .filter(|_| place.round == 1 && of.division.parts.is_empty());
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;
@@ -809,15 +817,15 @@ impl<'a> Round<'a> {
                 begin: None,
                 demands: demands.as_ref(),
                 keeper: &self.keeper(&root),
-                place: &self.place,
-                finders: &self.finders(inputs)?,
-                division: Some(&inputs.fixed.division),
+                place,
+                finders: &of.finders,
+                division: Some(&of.division),
                 material: &Material {
-                    scope: &scope,
-                    files: &files,
-                    rules: &rules,
+                    scope,
+                    files,
+                    rules,
                     rule_lists: "",
-                    revisions: &revisions,
+                    revisions,
                     holds: A_CLONE,
                     owes: &[],
                 },
@@ -972,7 +980,12 @@ impl<'a> Round<'a> {
         let read = read.unwrap_or_else(|| inputs.fixed.revisions());
         let head = &read.last().ok_or("nothing is to be reviewed")?.head;
         let clones = clones_dir(&self.dir)?;
-        let name = format!("review-{}", call.reviewer);
+        // The searches of the parts run at the same time, and no clone is for two calls.
+        let name = if call.assignment == whole()? {
+            format!("review-{}", call.reviewer)
+        } else {
+            format!("review-{}-{}", call.reviewer, call.assignment)
+        };
         let path = clones.join(&name);
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         runtime.block_on(async {
@@ -987,9 +1000,6 @@ impl<'a> Round<'a> {
         Ok(path)
     }
 }
-
-/// What a reviewer is told of the texts beside its brief.
-const FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
 
 /// The assignment of whoever reads the whole change.
 pub(super) fn whole() -> Result<Assignment, String> {

@@ -36,6 +36,8 @@ Judge each repair by its condition, not by its answer:
 3. Is the evidence real? Open the test or the code it names. A test that would pass without the repair shows nothing.
 4. Is the same mistake elsewhere in the change?
 
+Where several found the defect, each example of theirs is a case of its own, and the form below has a line for each. Try every one against the repaired code: `holds` when it can't happen any more, `fails` when it still can. A repair of one alone is not done.
+
 `done` needs all of it. Otherwise it is `not done`, and you say which case, path or evidence is missing. Don't judge again whether the thing needed a repair, or how bad it is.
 
 For a conflict with the target branch, judge whether the merge keeps both the agreed change and the target's.

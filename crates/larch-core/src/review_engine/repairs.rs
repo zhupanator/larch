@@ -7,11 +7,9 @@
 //! Whether a repair is right is for the reviewer that checks it.
 
 use super::{
-    discussion::Sources,
     left::{Cause, Touched},
-    position::Required,
     record::Record,
-    settled::{Item, Settled},
+    settled::{Contested, Item, Settled},
     subject::{
         Commit, Evidence, EvidenceKind, Place, Revision, Severity, check_evidence, distinct, filled,
     },
@@ -41,37 +39,25 @@ pub struct Due {
 }
 
 impl Due {
-    /// What `item` asks for, `None` when nothing is to be repaired. `sources`
-    /// has the texts that an unchanged condition refers to.
-    ///
-    /// # Errors
-    /// Names the item whose condition can't be resolved.
-    pub fn of(item: &Item, sources: &Sources<'_>) -> Result<Option<Self>, String> {
+    /// What `item` asks for, `None` when nothing is to be repaired.
+    #[must_use]
+    pub fn of(item: &Item) -> Option<Self> {
         let Settled::Repair {
             severity,
             condition,
-            ..
         } = &item.outcome
         else {
-            return Ok(None);
+            return None;
         };
-        let condition = (sources.condition(condition))
-            .map_err(|why| format!("item {}'s condition: {why}", item.id))?;
-        let Required::Text(mut required) = condition.required else {
-            return Err(format!("item {}'s condition has no text", item.id));
-        };
-        if let Some(contract) = condition.contract {
-            let _ = write!(required, "\nIt changes a documented contract: {contract}");
-        }
-        Ok(Some(Self {
+        Some(Self {
             cause: Cause::Item(item.id.clone()),
             severity: *severity,
-            failure: condition.failure,
-            required,
-            cases: condition.cases,
-            proof: condition.proof,
+            failure: condition.failure.clone(),
+            required: condition.required.clone(),
+            cases: condition.cases.clone(),
+            proof: condition.proof.clone(),
             evidence: item.evidence.clone(),
-        }))
+        })
     }
 
     /// The cases an answer has to show, at least one.
@@ -607,6 +593,67 @@ pub fn answered(
     } else {
         Err(faults)
     }
+}
+
+/// What the author's file `text` contests of `due`, `None` when it contests nothing:
+/// `## <item>. contested: <fact>`, and what follows to the next heading.
+///
+/// # Errors
+/// Every fault: an answer about something else beside it, and what nobody settled.
+#[must_use]
+pub fn contested(due: &[Due], text: &str) -> Option<Result<Vec<Contested>, Vec<String>>> {
+    const MARK: &str = "contested:";
+    let lines: Vec<&str> = text.lines().collect();
+    let fenced = balanced_fence_line_indices(&lines);
+    let (mut all, mut faults) = (Vec::<Contested>::new(), Vec::new());
+    let mut is_contest = false;
+    let mut is_open = false;
+    for (index, line) in lines.iter().enumerate() {
+        let heading = (line.strip_prefix("## ")).filter(|_| !fenced.contains(&index));
+        let Some(heading) = heading else {
+            if let Some(last) = all.last_mut().filter(|_| is_open) {
+                last.fact.push('\n');
+                last.fact.push_str(line);
+            }
+            continue;
+        };
+        is_open = false;
+        let found = place_of(due, heading);
+        let Some(fact) = found.and_then(|(_, rest)| rest.strip_prefix(MARK)) else {
+            faults.push(format!(
+                "`{heading}` contests nothing: contest first, and repair what is then asked"
+            ));
+            continue;
+        };
+        is_contest = true;
+        let item = found.and_then(|(at, _)| due[at].cause.item());
+        match item {
+            None => faults.push(format!("`{heading}`: only a settled item can be contested")),
+            Some(item) if all.iter().any(|it| it.item == *item) => {
+                faults.push(format!("{item} is contested twice"));
+            }
+            Some(item) => {
+                is_open = true;
+                all.push(Contested {
+                    item: item.clone(),
+                    fact: fact.to_owned(),
+                });
+            }
+        }
+    }
+    for one in &mut all {
+        one.fact = one.fact.trim().to_owned();
+        if one.fact.is_empty() {
+            faults.push(format!("{} is contested without a fact", one.item));
+        }
+    }
+    is_contest.then(|| {
+        if faults.is_empty() {
+            Ok(all)
+        } else {
+            Err(faults)
+        }
+    })
 }
 
 /// The form of the answers to `due`, as [`answered`] reads them.

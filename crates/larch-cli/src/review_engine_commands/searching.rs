@@ -5,7 +5,7 @@ use super::{
     covering::{Cover, Covered, cover},
     driving::{Ended, Ledger, Out, Work, answered, counting},
     keeping::{Keeper, restored},
-    sorting::{Begin, Launcher, at_once},
+    settling::{Begin, Launcher, at_once},
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
 use larch_adapters::{CommitFiles, EntryKind};
@@ -59,7 +59,7 @@ pub struct Asked<'a> {
     pub demands: Option<&'a Demands>,
 }
 
-/// How a round's searches ended. Only the first goes on to the judge. After the
+/// How a round's searches ended. Only the first goes on to the two voices. After the
 /// others the same command asks again only those that didn't answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Searched {
@@ -265,7 +265,8 @@ pub fn one(
                 },
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
-                    let own = split(&reply.answer).map(|(own, _)| own);
+                    let own = demands.and_then(|_| split(&reply.answer));
+                    let own = own.map(|(own, _)| own);
                     let own = own.as_ref().unwrap_or(&reply.answer);
                     read_answer(of, (revisions, asked.material.owes), before, own)
                 },

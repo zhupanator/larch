@@ -512,19 +512,30 @@ fn files(at: &str) -> impl Iterator<Item = String> {
 #[must_use]
 pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
     let facts = item.what.facts();
-    let mut own: BTreeSet<String> = facts.iter().flat_map(|it| named_files(it)).collect();
-    if let Handed::Repair(repair) = &item.what {
-        own.extend(repair.changes.iter().flat_map(|it| it.paths.clone()));
-    }
+    let told: BTreeSet<String> = facts
+        .iter()
+        .flat_map(|it| words(it))
+        .map(|it| it.0)
+        .collect();
+    let changed: BTreeSet<&String> = match &item.what {
+        Handed::Repair(repair) => repair.changes.iter().flat_map(|it| &it.paths).collect(),
+        _ => BTreeSet::new(),
+    };
+    // A file at the root can have a name like any word: alone it is a place.
+    let mut alone = at.split([',', ';']).map(str::trim);
     at.contains(item.id.as_str())
         || said.iter().any(|it| it.contains(item.id.as_str()))
-        || named_files(at).any(|it| own.contains(&it))
+        || words(at).any(|(it, is_path)| changed.contains(&it) || is_path && told.contains(&it))
+        || alone.any(|it| {
+            !it.contains(char::is_whitespace) && words(it).any(|(it, _)| told.contains(&it))
+        })
 }
 
-/// The files that `text` names, with a line or without, by their paths in a tree.
-fn named_files(text: &str) -> impl Iterator<Item = String> {
+/// The words of `text`, each as the path in a tree that it can be, and whether it looks
+/// like one.
+fn words(text: &str) -> impl Iterator<Item = (String, bool)> {
     let words = text.split(|c: char| c.is_whitespace() || ",;`'\"()[]".contains(c));
-    words.filter_map(|word| {
+    words.filter(|it| !it.is_empty()).filter_map(|word| {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         let path = inside.map_or(word, |(_, path)| path);
         let mut parts = path.split(':');
@@ -533,7 +544,7 @@ fn named_files(text: &str) -> impl Iterator<Item = String> {
         let has_line = parts
             .next()
             .is_some_and(|it| it.starts_with(|c: char| c.is_ascii_digit()));
-        (has_line || path.contains(['/', '.'])).then(|| path.to_owned())
+        Some((path.to_owned(), has_line || path.contains(['/', '.']))).filter(|it| !it.0.is_empty())
     })
 }
 

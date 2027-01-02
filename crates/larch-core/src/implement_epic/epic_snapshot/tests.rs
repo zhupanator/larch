@@ -1307,7 +1307,7 @@ After the list.
         assert!(!of(code.clone()).is_about_words());
         // What lies in a file that it names or that its repair changed is on it.
         let mut changed = code.clone();
-        changed.due.failure = "src/a.rs cuts it".to_owned();
+        changed.due.failure = "src/a.rs cuts it, as Justfile does".to_owned();
         changed.changes = vec![left::Touched {
             change: left::Change {
                 pr: format!("{APP}#12"),
@@ -1325,7 +1325,14 @@ After the list.
             ("src/c.rs:4", "", false),
             ("src/c.rs:4", "as s1.q3 tells", true),
             ("Makefile:8", "", true),
+            ("Makefile", "", true),
+            ("the rule in Makefile", "", true),
+            ("a~app@main/Makefile", "", true),
+            ("src/c.rs:4; Justfile", "", true),
             ("Dockerfile:8", "", false),
+            ("Dockerfile", "", false),
+            ("it", "", true),
+            ("cuts of it", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
         }

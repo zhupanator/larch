@@ -952,12 +952,22 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         assert_eq!(host.next(), "start a.1");
         assert_eq!(host.started("a.1", "id-a", "a own"), "start k.1");
         host.started("k.1", "id-k", "k skill");
-        host.agent("id-k", "k skill", Says::Ended);
         fs::write(host.step_dir("k").join("called"), "k skill\n").expect("called");
+        // No agent of it is at work any more.
+        let list = host.run.dir.join("running");
+        let running = fs::read_to_string(&list).expect("the list");
+        let others: Vec<&str> = running.lines().filter(|it| *it != "k").collect();
+        assert_ne!(others.len(), running.lines().count(), "{running}");
+        fs::write(&list, others.join("\n") + "\n").expect("the list");
+        host.agent("id-k", "k skill", Says::Ended);
         fs::write(host.step_dir("k").join("request-1.json"), "{").expect("damaged");
         host.hand_back("a", "more", "implement the rest", None);
         host.agent("id-a", "a own", Says::Ended);
-        assert_eq!(host.next(), "wake a.2");
+        let next = verb(&["next", "--run", &host.dir()]).expect("next").lines;
+        assert!(next.contains(&"close k".to_owned()), "{next:?}");
+        let lines = host.call(&[]);
+        println!("{}", lines.join("\n"));
+        assert!(lines[0].ends_with(" a.2"), "{lines:?}");
         host.agent("id-a", "a own", Says::Working);
         let lines = host.call(&["--started", "a.2", "--agent", "id-a"]);
         assert_eq!(lines[0], "action judge k", "{lines:?}");

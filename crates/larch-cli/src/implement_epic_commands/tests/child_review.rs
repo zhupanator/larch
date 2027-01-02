@@ -13,10 +13,12 @@ pub mod child_review_tests {
     use crate::implement_epic_commands::{
         Outcome, ReviewFirstArgs, Run, Verb,
         advancing::beside::asks as asks_of,
+        binding::Pace,
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
         finding::judged::of_epic,
+        looping::record_answer,
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
@@ -37,6 +39,7 @@ pub mod child_review_tests {
         implement_epic::{
             blocks::DurableState,
             ci::{Check, CheckState, Conclusion},
+            deciding,
             epic_snapshot::is_kept_private,
             forge::{ChangeState, FailureKind, ForgeKind, RunForge},
             grand_review::Reference,
@@ -1699,6 +1702,74 @@ pub mod child_review_tests {
         assert!(whole.count() > 6 && all > names.len(), "{names:?}");
     }
 
+    /// A file with an ordinary name that looks like a key is in the parts of a large change
+    /// and in its repair. The review ends, also on another machine.
+    #[test]
+    fn a_files_name_that_looks_like_a_key_stops_no_review() {
+        const FILE: &str = "docs/task-background-processing-notes.md";
+        const OTHER: &str = "docs/task-background-processing-caf\u{e9} more.md";
+        let child = Child::new();
+        for file in [FILE, OTHER] {
+            write(&child.own, file, &"1\n".repeat(800));
+        }
+        commit(&child.own, "More of it");
+        let (child, pr) = child.opened(TEXT);
+        assert_eq!(child.fixed().division.parts.len(), 2);
+        let head = child.head();
+        (child.machine.panel).answer_by(move |program, stage| {
+            let brief = fs::read_to_string(stage.join("brief.md")).expect("a brief");
+            Some(if brief.contains("B001") {
+                answer_of(REPAIR)
+            } else if program == "sonnet" {
+                answer_of(&format!("heads: {head}\n{FINDING}"))
+            } else {
+                answer_of(&format!(
+                    "heads: {head}\nresult: none\nread: src/auth.rs, {FILE}, {OTHER}\nfindings: 0"
+                ))
+            })
+        });
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        let asks = request(&child.first());
+        write(&child.own, FILE, "2\n");
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        child
+            .answers(&asks.id, &repaired(ITEM, &head))
+            .expect("taken");
+        (child.machine.panel).answer_by(move |_, _| {
+            Some(answer_of(&format!(
+                "heads: {head}\n## {ITEM}. done: it is\nnew: 0"
+            )))
+        });
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        moves_away(&child);
+        agreed(&child.first(), 2);
+    }
+
+    /// The review came back to a machine where the epic says something else by now, as after
+    /// each checkpoint. The owner can contest an item there, and the voices settle it.
+    #[test]
+    fn a_review_that_came_back_is_settled_after_the_epic_changed() {
+        let (child, _) = Child::begun();
+        let asks = child.asked();
+        moves_away(&child);
+        fs::remove_file(child.step_dir().join("context-1.json")).expect("the texts");
+        let epic = child.run.epic();
+        let forge = &child.looped.world.forge;
+        (forge.state().issues.get_mut(&epic).expect("the epic").body)
+            .push_str("\nAnother step is done.\n");
+        assert_eq!(request(&child.first()).id, asks.id);
+        let fact = "AGENTS.md:1 wants the second one lost";
+        child
+            .answers(&asks.id, &format!("## {ITEM}. contested: {fact}\n"))
+            .expect("taken");
+        child.both_say("B001 | leave | slight | changed: AGENTS.md:1 | AGENTS.md:1 wants it lost");
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        agreed(&child.first(), 1);
+    }
+
     /// A child whose second round was checked, with a new finding, and whose voices were
     /// cut off.
     fn cut_off_after_the_check() -> (Child, String) {
@@ -2746,6 +2817,53 @@ pub mod child_review_tests {
         forge.state().failing.clear();
         file_older(&child, &["--step", "s1"]);
         assert_eq!(unfiled(&child), ["s1 1 B001"]);
+    }
+
+    /// The operator says that the PR was deleted. Then it holds the end no more, in no later
+    /// session either, and the end names what was lost.
+    #[test]
+    fn a_deleted_pr_holds_the_end_only_until_the_operator_says_so() {
+        let (mut child, pr) = done_and_unfiled(ForgeKind::GitHub);
+        fs::remove_dir_all(child.step_dir()).expect("the folder");
+        let answer = |question: &str, words: &str| {
+            let pace = Pace::fake(0);
+            record_answer(&child.looped.dir(), question, words, None, &pace).expect("recorded");
+        };
+        let waits = || child.run.waiting().expect("the questions");
+        child.looped.world.forge.state().changes.remove(&pr);
+        for _ in 0..2 {
+            let told = file_older(&child, &[]);
+            assert!(told[0].contains(" asks the operator"), "{told:?}");
+            assert_eq!(unfiled(&child), LOST_REVIEW);
+            assert!(waits().len() == 1 && waits()[0].why.contains(&pr));
+            assert!(deciding::is_at_wall(&waits()[0].why), "nobody else decides");
+        }
+        let question = waits()[0].reference.clone();
+        answer(&question, "I don't know");
+        file_older(&child, &[]);
+        assert_eq!(unfiled(&child), LOST_REVIEW);
+        let run = child.run.dir.display().to_string();
+        verb(&["waiting-settle", "--run", &run, "--reference", &question]).expect("settled");
+        file_older(&child, &[]);
+        let question = waits()[0].reference.clone();
+        answer(&question, "Deleted.");
+        // Settled first, the answer would be used up and do nothing.
+        let settle = || verb(&["waiting-settle", "--run", &run, "--reference", &question]);
+        let refused = settle().expect_err("not taken yet");
+        assert!(refused.contains("file-older --step s1"), "{refused}");
+        assert_eq!(file_older(&child, &["--step", "s1"]), [""; 0]);
+        settle().expect("settled");
+        for _ in 0..2 {
+            assert_eq!(unfiled(&child), [""; 0]);
+            assert_eq!(older_waiting(&child.step_dir()), Ok(Vec::new()));
+            let told = "what the review of step s1 sent (its pull request was deleted)";
+            assert_eq!(of_epic::withheld(&child.run), Ok(vec![told.to_owned()]));
+            // The test's loop itself is of protocol 2.
+            let protocol = child.looped.dir().join("protocol");
+            fs::write(&protocol, "2\n").expect("protocol");
+            child.next_session();
+            fs::write(&protocol, "3\n").expect("protocol");
+        }
     }
 
     /// A review that ended and is whole nowhere holds nothing up, and the end says so.

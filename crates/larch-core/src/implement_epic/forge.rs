@@ -79,6 +79,9 @@ pub enum FailureKind {
     /// The forge's own answers about a job contradict each other, and went on to when
     /// they were asked again: the job has no result that can be known (#10716).
     Contradicted,
+    /// A commit has several merge bases with its target, so two heads have no comparison,
+    /// however often it is asked for. No forge returns it.
+    SeveralBases,
     Other,
 }
 
@@ -172,7 +175,7 @@ impl fmt::Display for Failure {
             FailureKind::Moved => "moved",
             FailureKind::Elsewhere => "elsewhere",
             FailureKind::Contradicted => "contradicted",
-            FailureKind::Other => "failed",
+            FailureKind::SeveralBases | FailureKind::Other => "failed",
         };
         write!(
             formatter,

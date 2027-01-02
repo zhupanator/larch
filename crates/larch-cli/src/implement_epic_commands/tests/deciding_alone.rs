@@ -709,6 +709,24 @@ pub(super) mod deciding_alone_tests {
         }
     }
 
+    /// A local path in a question of larch's own keeps nobody from deciding it, and stays out
+    /// of what the epic shows.
+    #[test]
+    fn a_question_with_a_path_is_decided() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            let why = "Cannot read /Users/somebody/private/x.json: go on?";
+            let question = asks(&host, "a", why);
+            let said = ["--decision", "go on without it", "--why", "it is derived"];
+            settled(&host, &question, &said).expect("decided");
+            let note = host.run.table().expect("table").steps[0].note.clone();
+            assert!(note.contains("go on without it"), "{note}");
+            assert!(!note.contains("somebody"), "{note}");
+            let before = deciding_alone::earlier(&host.run, &["a".to_owned()], why);
+            assert_eq!(before.expect("read").len(), 1);
+        }
+    }
+
     /// A question of a broken session about an agent of no step held the epic for good,
     /// once the epic's review had added a child. Nothing is asked, and after an hour of
     /// silence the agent counts as ended.

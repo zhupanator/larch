@@ -85,6 +85,19 @@
         "--numstat",
         "-z",
         "-M50%",
+        "5bffc8f1f637b4d58f6bbd802d4422aee3054b1c",
+        "bf99c92e6abb42b7f7ea11566d6b69e0362ef0c1"
+      ],
+      "code": 0,
+      "stdout": "2\t0\tsrc/a.rs\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
         "939f5de7e50016d91afcdc44c0db4f73a73b0d11",
         "5b3512626b064eafee82b432be9957c5b1557bf6"
       ],

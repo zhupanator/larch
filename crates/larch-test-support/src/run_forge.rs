@@ -2076,7 +2076,7 @@ impl RunForge for FakeRunForge {
         if let Some(judge) = judge {
             return boxed(judge(source, pairs));
         }
-        let tree = |head: &String| trees.get(head).ok_or_else(|| not_found(head));
+        let tree = |head: &String| trees.get(head).ok_or_else(|| not_found(head).of_related());
         boxed((|| {
             for (index, (reviewed, head)) in pairs.iter().enumerate() {
                 if tree(reviewed)? == tree(head)? {

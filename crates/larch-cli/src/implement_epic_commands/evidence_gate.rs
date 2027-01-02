@@ -153,7 +153,7 @@ impl<'a> Now<'a> {
 
 /// What the forge answered about commits that the review's records name. The
 /// inner error is one that it doesn't have: that is no failure to try again.
-pub(super) fn there<T>(found: Result<T, Failure>) -> Result<Result<T, String>, String> {
+fn there<T>(found: Result<T, Failure>) -> Result<Result<T, String>, String> {
     match found {
         Ok(found) => Ok(Ok(found)),
         Err(failure)

@@ -987,11 +987,12 @@ pub enum Described {
 }
 
 /// What a description got in place of a change of the code, and which findings it repairs.
+/// The lines are digests: the record goes to one PR, and the text can be of a private one.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stays {
     pub of: Vec<Cause>,
-    pub lines: Vec<String>,
+    pub lines: Vec<Digest>,
 }
 
 impl Described {
@@ -1001,8 +1002,8 @@ impl Described {
         }
     }
 
-    /// What has to stay where `pushes` came after it: a finding that is repaired anew
-    /// has its words anew.
+    /// What has to stay where `pushes` came after it: findings that are all repaired anew
+    /// have their words anew.
     pub fn stays<'a>(&'a self, pushes: &'a [Push]) -> impl Iterator<Item = &'a Stays> {
         let stays = match self {
             Self::Whole(_) => &[][..],
@@ -1012,19 +1013,37 @@ impl Described {
             let mut due = pushes.iter().flat_map(|it| &it.repairs.due);
             due.any(|it| it.cause == *of)
         };
-        stays.iter().filter(move |it| !it.of.iter().any(anew))
+        stays.iter().filter(move |it| !it.of.iter().all(anew))
     }
 }
 
-/// What of `stays` isn't in `text`.
-pub fn lost<'a>(pr: &str, stays: &'a Stays, text: &str) -> Option<String> {
-    let has = |line: &&'a String| text.lines().any(|it| it.trim() == **line);
-    let line = stays.lines.iter().find(|it| !has(it))?;
+/// What of `stays` isn't in `now`, in words: the line itself where `dir`, which has what
+/// the check read, is of this machine.
+///
+/// # Errors
+/// A folder that can't be read.
+pub fn lost(pr: &str, stays: &Stays, (dir, now): (&Path, &str)) -> Result<Option<String>, String> {
+    let has = |text: &str, line: &Digest| text.lines().any(|it| Digest::of(it.trim()) == *line);
+    let Some(line) = stays.lines.iter().find(|it| !has(now, it)) else {
+        return Ok(None);
+    };
+    let mut words = None;
+    for name in all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        if name.starts_with("pr-") && name.ends_with(".md") {
+            let read = text(&dir.join(name))?.unwrap_or_default();
+            let mut read = read.lines().map(str::trim);
+            words = words.or(read.find(|it| Digest::of(it) == *line).map(str::to_owned));
+        }
+    }
     let of: Vec<String> = stays.of.iter().map(ToString::to_string).collect();
-    Some(format!(
-        "{pr}: its title or description lost the repair of {}, which was checked there: put back `{line}`",
+    let back = words.map_or_else(
+        || "its earlier text, which this machine doesn't have".to_owned(),
+        |words| format!("`{words}`"),
+    );
+    Ok(Some(format!(
+        "{pr}: its title or description lost the repair of {}, which was checked there: put back {back}",
         of.join(", ")
-    ))
+    )))
 }
 
 /// What `file` has under each name, nothing where it isn't there.
@@ -1053,8 +1072,8 @@ pub fn unsaid(
     if last.round < 2 {
         return Ok(None);
     }
-    let file = folder(step_dir, last.round - 1).join(DESCRIBED);
-    let read: BTreeMap<String, Described> = by_name(&file)?;
+    let dir = folder(step_dir, last.round - 1);
+    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
     for (pr, now) in now {
         let Some(read) = read.get(*pr) else {
             return Ok(Some(format!(
@@ -1063,8 +1082,10 @@ pub fn unsaid(
                 last.round
             )));
         };
-        if let Some(why) = read.stays(pushes).find_map(|it| lost(pr, it, now)) {
-            return Ok(Some(why));
+        for it in read.stays(pushes) {
+            if let Some(why) = lost(pr, it, (&dir, now))? {
+                return Ok(Some(why));
+            }
         }
     }
     Ok(None)

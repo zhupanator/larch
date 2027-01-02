@@ -279,7 +279,7 @@ impl Round<'_> {
             .map(|it| serde_json::from_str(&it))
             .transpose()
             .map_err(|error| failed(&error))?;
-        if known.is_none() && is_judged && folder(&self.dir, round).is_dir() {
+        if known.is_none() && (!is_judged || folder(&self.dir, round).is_dir()) {
             return Err(failed(&format!(
                 "{DESCRIBED} is gone, so nobody can tell what round {round} read of its PRs"
             )));
@@ -742,7 +742,7 @@ fn staying(
             .get(pr)
             .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
         for it in read.stays(pushes) {
-            if let Some(why) = lost(pr, it, told) {
+            if let Some(why) = lost(pr, it, (&dir, told))? {
                 return Err(why);
             }
             stays.push(it.clone());
@@ -754,8 +754,13 @@ fn staying(
     let commits = Commits::of(&inputs.commits)?;
     let mut of = Vec::new();
     for push in pushes {
+        let mut heads = push.repairs.revisions.iter();
+        let head = heads.find(|it| it.of == pr).map(|it| it.head.as_str());
+        let is_own =
+            |commit: &str| head.is_some_and(|head| head == commit || commits.goes_on(commit, head));
         for (due, answer) in push.repairs.due.iter().zip(&push.repairs.answers) {
             if let (Cause::Item(_), Answer::Fixed(fix)) = (&due.cause, answer)
+                && is_own(fix.commit.as_str())
                 && commits.is_empty(&fix.commit)?
             {
                 of.push(due.cause.clone());
@@ -766,9 +771,9 @@ fn staying(
     let before = before.unwrap_or_default();
     let has = |line: &str| before.lines().any(|it| it.trim() == line);
     let lines = told.lines().map(str::trim);
-    let lines: Vec<String> = lines
+    let lines: Vec<Digest> = lines
         .filter(|it| !it.is_empty() && !has(it))
-        .map(str::to_owned)
+        .map(Digest::of)
         .collect();
     if !of.is_empty() && !lines.is_empty() {
         stays.push(Stays { of, lines });

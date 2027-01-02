@@ -19,6 +19,7 @@ pub mod child_review_tests {
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
+        review_first::child_inputs::Described,
         review_first::{
             child_inputs::{self, AGAIN},
             dispatch::NO_JOB,
@@ -1256,23 +1257,40 @@ pub mod child_review_tests {
         child.checked(&head, ITEM);
         agreed(&child.first(), 2);
         let lost = format!("{pr}: its title or description lost the repair of {ITEM}");
-        let held = || {
+        let stays = |back: &str| {
             child.reword(&pr, TEXT);
             let after = child.first();
             assert!(has(&after, &format!("blocked {lost}")), "{:?}", after.lines);
-            assert!(after.lines.iter().any(|it| it.contains(NAMED)));
+            assert!(after.lines.iter().any(|it| it.contains(back)));
             child.reword(&pr, &format!("Another title\n\n{NAMED}\n\nMore.\n"));
             agreed(&child.first(), 2);
         };
-        held();
+        stays(NAMED);
         moves_away(&child);
-        held();
+        stays("which this machine doesn't have");
         // A later round reads nothing without it, and what came with code stays nowhere.
         red(&child, 1, &head, "build");
         let asks = request(&child.first());
         child.reword(&pr, "Keep\n\n- test `a`: `b`: c\n");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         let fixed = repaired("job build", &head);
+        let read = folder(&child.step_dir(), 1).join("descriptions.json");
+        let told = fs::read_to_string(&read).expect("what was read");
+        assert!(!told.contains("one login"), "{told}");
+        fs::remove_file(&read).expect("lost");
+        let why = child.answers(&asks.id, &fixed).expect_err("gone");
+        assert!(why.contains("descriptions.json is gone"), "{why}");
+        fs::write(&read, &told).expect("back");
+        // A line of two findings is free once both are repaired anew.
+        let push = folder(&child.step_dir(), 1).join("repairs-1.json");
+        let push = [take("push", &fs::read_to_string(push).expect("a push")).expect("the push")];
+        let mut all: serde_json::Value = serde_json::from_str(&told).expect("JSON");
+        for held in [0, 1] {
+            let read: Described = serde_json::from_value(all[&pr].clone()).expect("read");
+            assert_eq!(read.stays(&push).count(), held, "{all}");
+            let of = all[&pr]["stays"][0]["of"].as_array_mut().expect("findings");
+            of.push(serde_json::json!({"job": "another"}));
+        }
         let why = child.answers(&asks.id, &fixed).expect_err("lost");
         assert!(why.contains(&lost), "{why}");
         child.reword(&pr, &format!("Keep\n\n- test `a`: `b`: c\n{NAMED}\n"));

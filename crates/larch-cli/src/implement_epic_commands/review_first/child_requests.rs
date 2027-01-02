@@ -12,7 +12,7 @@ use super::{
 use crate::{
     implement_epic_commands::{
         binding::with_forge,
-        evidence_gate::{Fault, conflicts, failures, heads_on_record, there},
+        evidence_gate::{Fault, conflicts, failures, heads_on_record},
         programs::programs,
         read_file,
         red_round::{answered as answered_reds, ended, save},
@@ -29,7 +29,7 @@ use crate::{
 use larch_adapters::GixRepository;
 use larch_core::{
     RepositoryRead as _, Revision as GitRevision,
-    implement_epic::{identity::same_change, red_round::RedRound},
+    implement_epic::{forge::FailureKind, identity::same_change, red_round::RedRound},
     redact_issue_text_outbound,
     review_engine::{
         checked::Verdict,
@@ -216,10 +216,12 @@ impl Round<'_> {
                         continue;
                     }
                     let same = with_forge(&self.run.epic(), async |forge, _| {
-                        there(same_change(forge, &own.of, own.head.as_str(), &head).await)
+                        match same_change(forge, &own.of, own.head.as_str(), &head).await {
+                            // One that is gone says nothing, as in the landing's gate.
+                            Err(why) if why.kind == FailureKind::RelatedNotFound => Ok(false),
+                            same => same.map_err(|why| why.to_string()),
+                        }
                     })?;
-                    // One that is gone says nothing, as in the landing's gate.
-                    let same = same.unwrap_or(false);
                     known.insert(pair, (same, now));
                     let told = serde_json::to_string(&known).map_err(|error| error.to_string())?;
                     write_atomic(&file, &(told + "\n"))?;

@@ -356,8 +356,15 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
     let handback = run.dir.join("steps").join(step).join("handback.md");
     let handback = fs::read(&handback).map_err(|why| format!("{}: {why}", handback.display()))?;
     let of = Of::act(&format!("{OWNER}{step}:owner {}", digest(&handback)));
+    // The whole call makes it the same one. It may not be public, so its digest stands for it.
+    let whole: Vec<&str> = named.split_whitespace().collect();
+    let whole = digest(whole.join(" ").trim_matches('`').as_bytes());
+    let of = Of {
+        about: format!("{} {whole}", of.about),
+        ..of
+    };
     let mut same = all(run)?;
-    same.retain(|one| one.of.about == of.about && one.call == name);
+    same.retain(|one| one.of.about == of.about);
     if same.iter().any(|one| one.of.key == of.key) {
         return Ok(());
     }
@@ -375,6 +382,22 @@ pub(super) fn of_owner(run: &Run, step: &str, said: &str) -> Result<(), String> 
         holds: &holds,
     };
     keep(run, of, None, &call)
+}
+
+/// The owner of `step` handed back with no declined call: what it was asked to call once
+/// more went through, and a later decline of it is a first one.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn went_through(run: &Run, step: &str) -> Result<(), String> {
+    let mut all = all(run)?;
+    let had = all.len();
+    let own = format!("{OWNER}{step}:owner ");
+    all.retain(|one| one.question != BACK || !one.of.about.starts_with(&own));
+    if all.len() == had {
+        return Ok(());
+    }
+    save(run, &all)
 }
 
 /// The lines of the inbox whose action was declined. An answer among them didn't come too

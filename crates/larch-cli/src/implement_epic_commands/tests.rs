@@ -158,10 +158,18 @@ use super::{
     bindings::{set_test_env, set_test_var},
     scripted::{Compared, Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
 };
-use larch_core::implement_epic::{
-    ci::{Check, CheckState, Conclusion, Optional, Producer},
-    forge::{ChangeState, ForgeKind, RunForge},
-    reformat::Command,
+use crate::review_engine_commands::{child_rounds::folder, driving, keeping::INPUTS};
+use larch_core::{
+    implement_epic::{
+        ci::{Check, CheckState, Conclusion, Optional, Producer},
+        forge::{ChangeState, ForgeKind, RunForge},
+        reformat::Command,
+        table::project_of,
+    },
+    review_engine::{
+        fixed::{Fixed, FixedChange, FixedText},
+        subject::{Commit, Place, Revision, Unit},
+    },
 };
 use larch_test_support::{FakeRunForge, RunFolder};
 use std::{
@@ -468,6 +476,49 @@ pub fn lines(outcome: Result<Outcome, String>) -> Vec<String> {
     let outcome = outcome.expect("verb");
     assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
     outcome.lines
+}
+
+/// A clone `name`, on `branch`, in the step's directory `dir`. Gives its path.
+pub fn left_clone(dir: &Path, name: &str, branch: &str) -> PathBuf {
+    let clone = dir.join("clones").join(name);
+    std::fs::create_dir_all(clone.join(".git")).expect("a clone");
+    let head = format!("ref: refs/heads/{branch}\n");
+    std::fs::write(clone.join(".git/HEAD"), head).expect("HEAD");
+    clone
+}
+
+/// The inputs of round 1 of the review of `step`, which was given the PR `pr`.
+pub fn review_of(run: &Run, step: &str, pr: &str) {
+    let project = project_of(pr).expect("a PR").to_owned();
+    let commit = |digit: &str| Commit::new(&digit.repeat(40)).expect("commit");
+    let change = FixedChange {
+        project: project.clone(),
+        source: project,
+        branch: "2-b".to_owned(),
+        target: "main".to_owned(),
+        pr: Some(pr.to_owned()),
+        revision: Revision {
+            of: pr.to_owned(),
+            base: commit("a"),
+            head: commit("b"),
+        },
+        description: FixedChange::described("b", ""),
+    };
+    let unit = Unit::Child {
+        step: step.to_owned(),
+    };
+    let fixed = Fixed {
+        place: Place {
+            subject: run.epic(),
+            unit,
+            round: 1,
+        },
+        changes: vec![change],
+        texts: vec![FixedText::of("issue.md", "b")],
+        rules: Vec::new(),
+    };
+    let dir = run.step_dir(step).expect("its folder");
+    driving::save(&folder(&dir, 1), INPUTS, &fixed).expect("inputs");
 }
 
 /// References on the given forge: issue, change, and epic forms.

@@ -3296,7 +3296,7 @@ fn more(next: &NextPhase) -> String {
 }
 
 /// Whether `step` is a skill's, under way, whose last agent handed back that
-/// the skill isn't done.
+/// the skill isn't done, or had begun it and ended with no hand-back that counts.
 fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, String> {
     let row = super::named_step(table, step)?;
     if row.kind != StepKind::Skill || row.state != StepState::Doing {
@@ -3307,7 +3307,11 @@ fn unfinished_skill(table: &StateTable, dir: &Path, step: &str) -> Result<bool, 
         let pair = line.split_once(':');
         pair.map(|(key, value)| (key.trim(), value.trim())) == Some(("finished", "no"))
     };
-    Ok(text.lines().any(says))
+    // A start that the host never made tells nothing of the skill.
+    let mut ends = (requests_of(dir)?.into_iter().rev()).filter_map(|request| request.ended);
+    let last = ends.find(|end| matches!(end.how, How::Result | How::NoResult));
+    let is_cut = last.is_some_and(|end| end.how == How::NoResult);
+    Ok(text.lines().any(says) || is_cut && dir.join("called").exists())
 }
 
 /// The number of the next job of `verb` in the step directory `dir`.

@@ -4,7 +4,7 @@
 
 use super::{Act, Driver, Kind, View};
 use crate::implement_epic_commands::{
-    Outcome, Run, deciding_alone,
+    Outcome, Run, deciding_alone, declined,
     outcomes::{self, OUTCOME},
     replying::modified,
     revision::SUPERSEDED,
@@ -83,6 +83,10 @@ impl Driver<'_> {
             Ok(Outcome { lines, code: 0 }) => {
                 let again = lines.iter().any(|line| line.starts_with("replay "));
                 let lines = self.whole(step, &dir, of, again, lines)?;
+                let is_declined = |line: &String| line.starts_with("escalate declined ");
+                if of == Of::Agent && !lines.iter().any(is_declined) {
+                    declined::went_through(self.run, step)?;
+                }
                 self.without_rules((step, &dir), lines)
             }
             Ok(Outcome { lines, .. }) => {

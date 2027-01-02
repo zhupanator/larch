@@ -911,6 +911,33 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         }
     }
 
+    /// B313: one whose skill had begun is followed by a finish agent, and never closed over
+    /// what is still under way, also in the next session.
+    #[test]
+    fn a_skill_that_had_begun_gets_a_finish_agent() {
+        for (kind, is_over) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let host = Host::new(kind, &[]);
+            let mut skill = Step::new("k", StepKind::Skill, None);
+            skill.note = "/refresh".to_owned();
+            let mut table = host.run.table().expect("table");
+            table.steps.push(skill);
+            host.run.save_table(&table).expect("table");
+            host.run.step_dir("k").expect("directory");
+            let mut host = host.begun();
+            assert_eq!(host.next(), "start k.1");
+            host.started("k.1", "id-k", "k skill");
+            fs::write(host.step_dir("k").join("called"), "k skill\n").expect("called");
+            if is_over {
+                host.broken_off_quietly(2);
+                host.read_on();
+            }
+            host.agent("id-k", "k skill", Says::Ended);
+            assert_eq!(host.next(), "start k.2", "{is_over}");
+            let table = host.run.table().expect("table");
+            assert_eq!(table.get("k").expect("k").state, StepState::Doing);
+        }
+    }
+
     /// The host that can start no agent ends the session, and nothing loops.
     #[test]
     fn a_step_whose_starts_fail_twice_gets_no_third() {
@@ -1236,6 +1263,24 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 held.is_some_and(|it| it.ends_with("its steps differ")),
                 "{next:?}"
             );
+        }
+    }
+
+    /// B325: a child whose status the forge refuses has its step, and gets no other one. The
+    /// review goes on once the forge takes it.
+    #[test]
+    fn a_child_whose_status_is_refused_is_no_child_without_a_step() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            host.finish("a");
+            let times = [("set_status".to_owned(), 1)];
+            host.looped.world.forge.state().fail_times.extend(times);
+            let lines = host.call(&[]);
+            assert_eq!(lines[0], "action judge child-status", "{lines:?}");
+            assert!(lines[1].starts_with("why differs a "), "{lines:?}");
+            assert!(lines[1].contains(" not repaired: "), "{lines:?}");
+            assert_eq!(host.next(), "wait -");
+            assert_eq!(host.jobs().len(), 1);
         }
     }
 

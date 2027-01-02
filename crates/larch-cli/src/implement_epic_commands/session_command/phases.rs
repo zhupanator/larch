@@ -233,8 +233,16 @@ impl Driver<'_> {
             };
             self.run.write(APART, &apart.join("\n"))?;
             if !apart.is_empty() {
-                view.acts
-                    .extend(apart.iter().map(|it| Act::judge("children", it)));
+                // A child whose status the forge refuses has its step, and needs no other.
+                let act = |it: &String| {
+                    let name = if it.starts_with("nostep ") {
+                        "children"
+                    } else {
+                        "child-status"
+                    };
+                    Act::judge(name, it)
+                };
+                view.acts.extend(apart.iter().map(act));
                 return Ok(held("the epic's children and its steps differ"));
             }
         }

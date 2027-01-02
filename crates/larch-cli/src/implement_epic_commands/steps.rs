@@ -982,11 +982,14 @@ pub(super) fn at_current_heads(
     if !matches!(step.state, StepState::Doing | StepState::Review) {
         return Ok(step);
     }
-    if step.mr.is_empty() {
+    let is_listed = !step.mr.is_empty();
+    if !is_listed {
         step.mr = super::round_inputs::last_read(dir, &step.name)?;
     }
-    let unready =
-        step.state == StepState::Doing && step.head.is_empty() && round_under_way(&names).is_none();
+    let unready = is_listed
+        && step.state == StepState::Doing
+        && step.head.is_empty()
+        && round_under_way(&names).is_none();
     if step.mr.is_empty() || unready {
         return Ok(step);
     }
@@ -1037,7 +1040,7 @@ fn repair_line(step: &Step, now: &Step, fix: u32) -> String {
 }
 
 /// What an owner with no PR to name is told, after `with `.
-const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
+pub(super) const LOOK: &str = "no PR recorded: look for an open PR and branch of the issue";
 
 /// The start line of the owner of `step`, which [`at_current_heads`] gives as
 /// `now`.

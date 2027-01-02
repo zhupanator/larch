@@ -1065,16 +1065,18 @@ pub const HANDBACK_KEYS: [&str; 22] = [
     "left",
 ];
 
-/// The verbs that write the state tables or the limits of the run's projects,
-/// which only the session agent runs: an owner's brief names none of them.
-pub const STATE_VERBS: [&str; 25] = [
+/// The verbs that write the state tables, the waiting list or the run's limits,
+/// or that file for the epic, which only the session agent runs: an owner's brief names none of them.
+pub const STATE_VERBS: [&str; 31] = [
     "add",
     "checkpoint",
     "continuation",
     "continuation-mark",
     "draft",
+    "epic-snapshot",
     "file-older",
     "finish",
+    "found",
     "grand-check",
     "grand-resolve",
     "grand-review",
@@ -1082,6 +1084,7 @@ pub const STATE_VERBS: [&str; 25] = [
     "move",
     "parallel",
     "record",
+    "recover",
     "reformat-record",
     "reopen",
     "session",
@@ -1091,7 +1094,10 @@ pub const STATE_VERBS: [&str; 25] = [
     "shared-note",
     "skill-record",
     "split",
+    "split-start",
     "step",
+    "tripwire",
+    "waiting-add",
     "waiting-settle",
 ];
 

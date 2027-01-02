@@ -12,16 +12,16 @@ use super::{
     advancing::{beside, note_words},
     all_file_names,
     binding::Pace,
-    fell_short,
+    cleaning, fell_short,
     handles::{self, Holder},
     ledger::ledger,
     named_step, read_file, read_optional_file,
-    recovering::loop_of,
+    recovering::{GIT_LEFT, loop_of},
     red_round,
     review_first::dispatch::EFFECTS,
-    round_inputs::last_read,
+    round_inputs::{self, last_read},
     session_requests::{back, count, last_request, requests_of},
-    steps::{at_current_heads, unanswered_fix_round},
+    steps::{LOOK, at_current_heads, unanswered_fix_round},
     watching::mtime,
     write_atomic,
 };
@@ -31,6 +31,7 @@ use larch_core::{
         advance::{TRANSFER_FILE, Transfer, evidence},
         brief::{NEXT_PHASE, NextPhase, Phase, Role, RoundWork},
         conflict_round::Record,
+        forge::RunForge,
         grand_driver::cycle_of,
         handback::remainder::{Left, NOTHING, REST},
         note_entries::changed,
@@ -570,21 +571,35 @@ pub(super) fn is_over(run: &Run, dir: &Path, request: &Request) -> Result<bool, 
     Ok(over.trim() == request.number.to_string() || waiting(run, dir).is_some())
 }
 
-/// Every PR that `row`, the last transfer or the last round in `dir` names as the
-/// step's: an owner can have opened one that the state doesn't have yet.
+/// Every PR that can be the step's: its [`round_inputs::complete`] set, with what was
+/// reserved for it, and those that its `row`, its last transfer or its review names. An
+/// owner can have opened one that the state doesn't have yet.
 ///
 /// # Errors
-/// Names a record that can't be read.
-pub(super) fn known_prs(row: &Step, dir: &Path) -> Result<Vec<String>, String> {
-    let mut all = row.mr.clone();
+/// Names a record or a PR that can't be read, and one that another step claims too.
+pub(super) async fn known_prs(
+    forge: &dyn RunForge,
+    run: &Run,
+    row: &Step,
+) -> Result<Vec<String>, String> {
+    let dir = run.step_dir(&row.name)?;
+    let files = round_inputs::verified(forge, run, &row.name, &dir, &[]).await?;
+    let mut all = round_inputs::complete(forge, run, &row.name, &dir, &files).await?;
+    let mut named = row.mr.clone();
     if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
-        all.extend(Transfer::parse(&text)?.prs);
+        named.extend(Transfer::parse(&text)?.prs);
     }
-    if row.mr.is_empty() && dir.is_dir() {
-        all.extend(last_read(dir, &row.name)?);
+    // The review has what its call was given, which can be another step's.
+    for pr in round_inputs::reviewed(&dir, &row.name)? {
+        if !round_inputs::is_anothers(run, &row.name, &pr)? {
+            named.push(pr);
+        }
     }
-    let mut seen = std::collections::BTreeSet::new();
-    all.retain(|pr| seen.insert(pr.clone()));
+    for pr in named {
+        if !all.contains(&pr) {
+            all.push(pr);
+        }
+    }
     Ok(all)
 }
 
@@ -616,7 +631,8 @@ pub(super) fn current(run: &Run, row: &Step, dir: &Path) -> Result<(Step, Vec<St
         }
     }
     let own = known.mr.clone();
-    if row.mr.is_empty() {
+    // With none at all, those of a record stand in below.
+    if row.mr.is_empty() && !own.is_empty() {
         let read = last_read(dir, &row.name)?;
         known
             .mr
@@ -667,6 +683,30 @@ pub(super) fn session_over(run: &Run, requests: &[Request]) -> Result<Option<Str
             Some("another session has the step".to_owned())
         }
     }))
+}
+
+/// A line for each clone that the owners of `step` worked in, those of earlier sessions
+/// too: what one that is gone never pushed is only there.
+fn clones(run: &Run, step: &str) -> Vec<String> {
+    let (clones, unread) = cleaning::clones_of_owners(run, step);
+    let clones = clones.iter().map(|clone| {
+        let (path, git) = (clone.path.display(), if clone.is_left { GIT_LEFT } else { ".git" });
+        let head = read_optional_file(&clone.path.join(git).join("HEAD")).unwrap_or_default();
+        let branch = head.trim().strip_prefix("ref: refs/heads/");
+        let on = branch.map_or_else(String::new, |branch| format!(" on {branch}"));
+        if clone.is_left {
+            format!("clone {path}{on}: its agent fell silent, and may still write there. Copy its work from it, with {GIT_LEFT} as its .git")
+        } else {
+            format!("clone {path}{on}")
+        }
+    });
+    let unread = unread.iter().map(|why| {
+        format!(
+            "note a clone of the step may be where nothing can be read: {}",
+            one_line(why)
+        )
+    });
+    clones.chain(unread).collect()
 }
 
 /// The open request as its owner reads it, with everything that came since.
@@ -738,6 +778,12 @@ fn shown(run: &Run, dir: &Path, step: &str, requests: &[Request], open: &Request
         (end.how != How::Result)
             .then(|| format!("before {} {}", request.name(), one_line(&end.why)))
     });
+    if before.is_some() {
+        if heads_known && now.mr.is_empty() {
+            lines.push(format!("note {LOOK}"));
+        }
+        lines.extend(clones(run, step));
+    }
     lines.extend(before);
     if open.asked.is_some() {
         lines.push("stop: you have no more time: hand back `more` now".to_owned());

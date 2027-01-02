@@ -4,7 +4,7 @@
 mod grand_resolution_tests {
     use super::super::{
         Names, block_on, grand_findings::grand_findings_tests::Epic,
-        phases::phases_tests::in_review,
+        phases::phases_tests::in_review, review_of,
     };
     use crate::{
         implement_epic_commands::{
@@ -1002,6 +1002,52 @@ mod grand_resolution_tests {
             let pr = play.own_pr(1, &step);
             let state = play.epic.world.forge.state().changes[&pr].state;
             assert_eq!(state, ChangeState::Closed);
+        }
+    }
+
+    /// B682: a remedy that is taken back leaves none of its PRs open, also none that only a
+    /// reservation or an earlier round tells of, and another step's as it is.
+    #[test]
+    fn a_remedy_is_taken_back_with_every_pr_that_is_its_own() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.lands = Box::new(|number| {
+                if number == 1 {
+                    Lands::Unapproved
+                } else {
+                    Lands::Merged
+                }
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            while !play.land() {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            let (_, step) = play.steps().remove(0);
+            let run = &play.epic.world.run;
+            let forge = &play.epic.world.forge;
+            let issue = step.issue.clone().expect("an issue");
+            let number = issue.rsplit('#').next().expect("a number");
+            let [others, held, read] = [71, 72, 73].map(|it| play.pr(n.app, it));
+            for (pr, name) in [(&others, "theirs"), (&held, "held"), (&read, "read")] {
+                forge.add_change(pr, &format!("{number}-{name}"), &"b".repeat(40));
+                let mut state = forge.state();
+                let change = state.changes.get_mut(pr).expect("a PR");
+                change.description = format!("part of {issue}");
+            }
+            let mut table = run.table().expect("table");
+            table.get_mut("s1").expect("another step").mr = vec![others.clone()];
+            run.save_table(&table).expect("table");
+            let dir = run.step_dir(&step.name).expect("its folder");
+            let reserved = format!("2027-01-01T00:00:00Z\t{others},{held}\n");
+            fs::write(dir.join("round-1"), reserved).expect("a reservation");
+            review_of(run, &step.name, &read);
+            play.job().expect("grand-resolve");
+            let state = |pr: &String| forge.state().changes[pr].state;
+            assert_eq!(state(&others), ChangeState::Open);
+            assert_eq!([&held, &read].map(state), [ChangeState::Closed; 2]);
         }
     }
 

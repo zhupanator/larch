@@ -13,17 +13,21 @@ use super::{
     round_files::{self, check_pr},
     write_atomic,
 };
-use larch_core::implement_epic::{
-    checks::Files,
-    forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
-    inputs::{self, Inputs},
-    landing::holds,
-    read_evidence,
-    reviewed::{list_round, reviewer_file},
-    rounds,
-    staging::is_full_id,
-    step_panel,
-    table::{Step, project_of},
+use crate::review_engine_commands::{child_rounds::folder, driving::written, keeping::INPUTS};
+use larch_core::{
+    implement_epic::{
+        checks::Files,
+        forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
+        inputs::{self, Inputs},
+        landing::holds,
+        read_evidence,
+        reviewed::{list_round, reviewer_file},
+        rounds,
+        staging::is_full_id,
+        step_panel,
+        table::{Step, project_of},
+    },
+    review_engine::{fixed::Fixed, rounds::ROUNDS, subject::Unit},
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -167,8 +171,8 @@ pub(super) fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>,
     Ok(row.mr.iter().cloned().chain(recorded).collect())
 }
 
-/// The PRs of the newest round record of `step` in its directory, none with no
-/// record. One carried from an earlier session counts before it is verified:
+/// The PRs of the newest round record of `step` in its directory, and those that its
+/// review was given (#9552), none with no record. One carried from an earlier session counts before it is verified:
 /// this tells an owner where to look, and shows no PR to be the step's.
 ///
 /// # Errors
@@ -186,9 +190,34 @@ pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
             files.insert(name, text);
         }
     }
-    Ok(inputs::records(step, &files)
+    let mut prs = inputs::records(step, &files)
         .max_by_key(|record| record.round)
-        .map_or_default(|record| record.references()))
+        .map_or_default(|record| record.references());
+    for pr in reviewed(dir, step)? {
+        if !prs.contains(&pr) {
+            prs.push(pr);
+        }
+    }
+    Ok(prs)
+}
+
+/// The PRs that the rounds of the review of `step` in `dir` were given.
+///
+/// # Errors
+/// Inputs that can't be read, or that are of another step.
+pub(super) fn reviewed(dir: &Path, step: &str) -> Result<Vec<String>, String> {
+    let mut prs = Vec::new();
+    for round in 1..=ROUNDS {
+        let path = folder(dir, round).join(INPUTS);
+        let Some(fixed) = written::<Fixed>(&path)? else {
+            continue;
+        };
+        if !matches!(&fixed.place.unit, Unit::Child { step: of } if of == step) {
+            return Err(format!("{}: it is of another step", path.display()));
+        }
+        prs.extend(fixed.prs());
+    }
+    Ok(prs)
 }
 
 /// Refuse a PR nothing but the call says is the step's: neither the table, an
@@ -260,6 +289,14 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
         Some(name) if own_record()? => Owner::Both(name),
         Some(name) => Owner::Other(name),
     })
+}
+
+/// Whether `pr` is another step's than `step`, by the table and the rounds' records.
+///
+/// # Errors
+/// As [`owner`].
+pub(super) fn is_anothers(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
+    Ok(!matches!(owner(run, step, pr)?, Owner::Own))
 }
 
 /// Whether a record of `step`'s rounds names `pr`.

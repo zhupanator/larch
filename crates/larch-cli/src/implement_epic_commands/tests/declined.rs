@@ -479,12 +479,76 @@ mod declined_tests {
         }
     }
 
+    /// The session of `host` ended after the owner of `a` was declined `call`, and the next
+    /// one asks it again. Gives the name of that request.
+    fn asked_again(call: &str) -> (Host, String) {
+        let mut host = Host::new(ForgeKind::GitHub, &[("a", ""), ("b", "")]).begun();
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "start b.1");
+        assert_eq!(host.started("b.1", "id-b", "b own"), "wait -");
+        escalates_call(&host, "a", call);
+        assert_eq!(host.next(), TOLD);
+        assert_eq!(host.after(&DONE), "wait -");
+        works_to_its_end(&host, "b");
+        next_session(&mut host, 2);
+        host.read_on();
+        let next = host.next();
+        let name = next.split_once(' ').expect("an action").1.to_owned();
+        (host, name)
+    }
+
+    fn is_given_up(host: &Host) -> bool {
+        let rows = host.run.waiting().expect("rows");
+        rows.iter().any(|row| row.kind == WaitingKind::Decision)
+    }
+
+    /// B217: only the same call, declined again, gives its step up.
+    #[test]
+    fn another_call_of_the_same_tool_is_asked_about_anew() {
+        for (call, other) in [
+            ("git push origin x", "git tag v1"),
+            ("Bash make it", "Bash make that"),
+        ] {
+            for (said, counts) in [(other, false), (call, true)] {
+                let (host, name) = asked_again(call);
+                host.started(&name, "id-a", "a own");
+                escalates_call(&host, "a", said);
+                host.next();
+                assert_eq!(is_given_up(&host), counts, "{call}, then {said}");
+                let tool = call.split(' ').next().expect("a tool");
+                let rows = host.run.waiting().expect("rows");
+                assert!(rows[0].why.contains(&format!("`{tool}`")), "{rows:?}");
+                assert!(!public(&host).contains(said));
+            }
+        }
+    }
+
+    /// B217: a hand-back without it shows that the call went through meanwhile.
+    #[test]
+    fn a_call_that_went_through_is_asked_about_anew() {
+        let (host, name) = asked_again("git push origin x");
+        host.started(&name, "id-a", "a own");
+        host.hand_back("a", "more", "implement the rest", None);
+        host.agent("id-a", "a own", Says::Ended);
+        let next = host.next();
+        let name = next.split_once(' ').expect("an action").1.to_owned();
+        assert!(name.starts_with("a."), "{next}");
+        host.started(&name, "id-a", "a own");
+        escalates_call(&host, "a", "git push origin x");
+        host.next();
+        assert!(!is_given_up(&host));
+    }
+
     /// The owner of `step` hands back that its push was declined.
     fn escalates(host: &Host, step: &str) {
+        escalates_call(host, step, "git-push origin x");
+    }
+
+    fn escalates_call(host: &Host, step: &str, call: &str) {
         host.hand_back(step, "escalate", "-", None);
         let file = host.step_dir(step).join("handback.md");
         let text = fs::read_to_string(&file).expect("hand-back");
-        let line = format!("escalate: declined git-push origin x: {WHY}");
+        let line = format!("escalate: declined {call}: {WHY}");
         let text = text.replace("end: handback", &format!("{line}\nend: handback"));
         fs::write(&file, text).expect("hand-back");
         host.after_given(step, &file);

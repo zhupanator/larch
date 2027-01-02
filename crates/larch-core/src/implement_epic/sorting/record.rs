@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::is_kept_private,
+    epic_snapshot::{Carried, Handed, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -504,6 +504,52 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     words.flat_map(|word| {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
+    })
+}
+
+/// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
+/// words show: it names it, or lies in a file that the item names.
+#[must_use]
+pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
+    let facts = item.what.facts();
+    let told: BTreeSet<String> = facts
+        .iter()
+        .flat_map(|it| words(it))
+        .map(|it| it.0)
+        .collect();
+    // A path can have any character, so it is looked for whole.
+    let is_changed = match &item.what {
+        Handed::Repair(repair) => {
+            let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
+            paths.any(|it| at.contains(it.as_str()))
+        }
+        _ => false,
+    };
+    // A file at the root can have a name like any word: alone it is a place.
+    let mut alone = at.split([',', ';']).map(str::trim);
+    is_changed
+        || at.contains(item.id.as_str())
+        || said.iter().any(|it| it.contains(item.id.as_str()))
+        || words(at).any(|(it, is_path)| is_path && told.contains(&it))
+        || alone.any(|it| {
+            !it.contains(char::is_whitespace) && words(it).any(|(it, _)| told.contains(&it))
+        })
+}
+
+/// The words of `text`, each as the path in a tree that it can be, and whether it looks
+/// like one.
+fn words(text: &str) -> impl Iterator<Item = (String, bool)> {
+    let words = text.split(|c: char| c.is_whitespace() || ",;`'\"()[]".contains(c));
+    words.filter(|it| !it.is_empty()).filter_map(|word| {
+        let inside = project_in(word).and_then(|_| word.split_once('/'));
+        let path = inside.map_or(word, |(_, path)| path);
+        let mut parts = path.split(':');
+        let path = parts.next()?.trim_start_matches("./");
+        let path = path.trim_end_matches('.');
+        let has_line = parts
+            .next()
+            .is_some_and(|it| it.starts_with(|c: char| c.is_ascii_digit()));
+        Some((path.to_owned(), has_line || path.contains(['/', '.']))).filter(|it| !it.0.is_empty())
     })
 }
 

@@ -22,7 +22,7 @@ use larch_core::{
     OrderedJson,
     implement_epic::{
         epic_snapshot::{
-            Pinned, Role, Snapshot, Source, file_name,
+            Carried, Pinned, Role, Snapshot, Source, file_name,
             map::{Judged, Map},
         },
         grand_result::{GrandResult, with_gaps, with_unseen},
@@ -57,7 +57,7 @@ type Files = Vec<(String, String)>;
 
 /// In every reviewer's material: the map, and what was handed on, whole.
 const MAP_READ: &str = "epic/map.json";
-const CARRIED: &str = "epic/carried.json";
+pub const CARRIED: &str = "epic/carried.json";
 
 /// A cycle's checked map, in the folder of its snapshot.
 pub const MAP: &str = "map.json";
@@ -662,6 +662,7 @@ impl Settling<'_> {
         let claims = RecordRef::of(sorted, &write(sorted)?);
         let discussion = Discussion::new(claims, Party::new(DRIVER)?, seats)?;
         let discussion = discussion.knowing(known(earlier)?)?;
+        let discussion = discussion.beside(&self.snapshot.closed);
         let dir = self.keeper.discussion(self.place.round);
         make(&dir)?;
         keep_evidence(&dir, self.material)?;
@@ -906,7 +907,8 @@ does what they say."
 /// What the files of [`material`] are, for a reviewer's brief.
 const SCOPE: &str = scope!(
     "`epic/carried.json` has what the children's reviews and the last cycle handed on, whole: last \
-repairs that nobody checked, disagreements, serious defects that are open and gaps."
+repairs that nobody checked, disagreements, serious defects that are open and gaps. One that is kept \
+private is there only for a reviewer that has to examine it."
 );
 
 /// The same for the judge, who may know no earlier judgment.
@@ -951,6 +953,15 @@ fn judges(
     Ok((material, known_as.collect()))
 }
 
+/// The file [`CARRIED`] with `items`.
+///
+/// # Errors
+/// Items that can't be written.
+pub fn handed_on(items: &[&Carried]) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(items).map_err(|error| error.to_string())?;
+    Ok(format!("{text}\n"))
+}
+
 /// What every reviewer of the epic reads: paths beside its brief, and texts.
 /// `described` has the titles and descriptions that were read since the snapshot.
 ///
@@ -968,9 +979,8 @@ pub fn material(
         })
         .collect();
     files.push((MAP_READ.to_owned(), write(map)?));
-    let carried = serde_json::to_string_pretty(&snapshot.gathered.carried);
-    let carried = carried.map_err(|error| error.to_string())?;
-    files.push((CARRIED.to_owned(), format!("{carried}\n")));
+    let carried: Vec<&Carried> = snapshot.gathered.carried.iter().collect();
+    files.push((CARRIED.to_owned(), handed_on(&carried)?));
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();

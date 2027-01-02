@@ -32,6 +32,7 @@ use super::{
 use crate::{
     gitlab::GitLabHost,
     review_engine::{
+        examined::NONE,
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
         localizing::{MARK, as_name},
@@ -848,14 +849,6 @@ impl Handed {
     /// earlier judgment: without a grade, an outcome, a side or a reviewer.
     #[must_use]
     pub fn facts(&self) -> Vec<String> {
-        let shown = |one: &Evidence| {
-            let Evidence {
-                kind,
-                reference,
-                shows,
-            } = one;
-            format!("{} {reference}: {shows}", kind.word())
-        };
         match self {
             Self::Named(name) => vec![name.clone()],
             Self::Repair(repair) => {
@@ -903,6 +896,16 @@ impl Handed {
     }
 }
 
+/// `one` as the line that [`Handed::facts`] has of it.
+pub(super) fn shown(one: &Evidence) -> String {
+    let Evidence {
+        kind,
+        reference,
+        shows,
+    } = one;
+    format!("{} {reference}: {shows}", kind.word())
+}
+
 /// One carried item.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -930,10 +933,20 @@ static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 
 impl Carried {
     /// Whether it asks about what a pull request or a commit says of itself. Only the
-    /// failure tells that, as the earlier review put it: not the evidence, nor what the
-    /// author says of a repair.
+    /// failure tells that, as the earlier review put it, and no code or test was shown
+    /// for it or for its repair: code can handle such words too.
     #[must_use]
     pub fn is_about_words(&self) -> bool {
+        let evidence = self.what.facts();
+        let is_of_code = |line: &str| {
+            ["code ", "test "].iter().any(|kind| {
+                let rest = line.strip_prefix(kind);
+                rest.is_some_and(|it| it.split(": ").next() != Some(NONE))
+            })
+        };
+        if evidence.iter().flat_map(|it| it.lines()).any(is_of_code) {
+            return false;
+        }
         let asks = match &self.what {
             Handed::Named(name) => name.clone(),
             Handed::Repair(repair) => repair.due.failure.clone(),
@@ -1156,7 +1169,7 @@ const BEFORE: &str = "review-";
 /// Whether `item` is one of [`shown_before`]: nothing that a lost review agreed on counts.
 #[must_use]
 pub fn is_shown_before(item: &Carried) -> bool {
-    let review = item.id.as_str().strip_prefix(BEFORE);
+    let review = bare_name(&item.id).strip_prefix(BEFORE);
     let review = review.and_then(|it| it.split_once('.'));
     item.step.is_none() && review.is_some_and(|(number, _)| number.parse::<u32>().is_ok())
 }
@@ -1166,7 +1179,8 @@ pub fn is_shown_before(item: &Carried) -> bool {
 /// What the operator `moved` out of the epic isn't among it, and what a later round found
 /// again counts as it was found last.
 /// Nothing tells whether it still holds, so the new review is handed it. What is private
-/// was posted without its text, and nobody has that.
+/// was posted without its text, and nobody has that. What was told before it became private
+/// is handed on as private.
 ///
 /// # Errors
 /// As [`ItemId::new`].
@@ -1203,14 +1217,25 @@ pub fn shown_before(
             if is_over {
                 continue;
             }
-            let id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
+            let mut id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
+            // It can have become private later, in any project.
+            let of_review = records.iter().filter(|it| of(it) == review);
+            let mut alike = of_review.flat_map(|it| &it.findings);
+            if alike.any(|it| it.private && it.known_as() == finding.known_as()) {
+                id = kept_private(&id)?;
+            }
+            let mut why = format!("{}\n\n{}", told.due.failure, told.due.required);
+            for one in &told.due.evidence {
+                why.push('\n');
+                why.push_str(&shown(one));
+            }
             all.push(Carried {
                 id,
                 step: None,
                 what: Handed::Open(Open {
                     item: finding.known_as().clone(),
                     severity: finding.severity,
-                    why: format!("{}\n\n{}", told.due.failure, told.due.required),
+                    why,
                 }),
                 demands: None,
             });
@@ -1538,6 +1563,10 @@ pub struct Snapshot {
     /// In a later cycle, the interfaces that the last one's map has and that
     /// the changes since touch.
     pub touches: Vec<Interface>,
+    /// The sources that not everyone can read in each project that the epic lands in, by
+    /// their references: one whose readers nobody knows is among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     pub missing: Vec<Missing>,
 }
 

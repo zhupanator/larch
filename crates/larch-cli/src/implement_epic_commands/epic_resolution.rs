@@ -64,7 +64,7 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
-        localizing::as_name,
+        localizing::{Audience, as_name},
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
         subject::{Digest, Party, Place, Revision, Unit},
@@ -614,6 +614,13 @@ impl Job<'_> {
         }))
     }
 
+    fn audience<'p>(&'p self, projects: &'p [String]) -> Audience<'p> {
+        Audience {
+            projects,
+            closed: &self.snapshot.closed,
+        }
+    }
+
     /// What of `left` each project was told.
     fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
         let read = self.records().read()?;
@@ -627,7 +634,7 @@ impl Job<'_> {
                 let repairs = repairs.into_iter().flat_map(|it| &it.repairs);
                 let mut prs: Vec<String> = repairs.flat_map(|it| it.prs.clone()).collect();
                 prs.extend(late.into_iter().flat_map(|it| it.prs.clone()));
-                all.extend(found_late(harm, &prs, &projects));
+                all.extend(found_late(harm, &prs, self.audience(&projects)));
                 continue;
             }
             for reference in &harm.findings {
@@ -652,7 +659,7 @@ impl Job<'_> {
         let all = late(self.run)?;
         for (at, one) in all.iter().enumerate().skip(taken_late(self.run)?) {
             for harm in &one.harms {
-                let open = found_late(harm, &one.prs, &self.projects());
+                let open = found_late(harm, &one.prs, self.audience(&self.projects()));
                 let open = ledger.state()?.news(open);
                 if open.is_empty() {
                     continue;
@@ -1152,7 +1159,12 @@ impl Job<'_> {
             let before = past(&self.records().before(Some(&place))?)?;
             let before: Vec<_> = before.into_iter().flat_map(|it| it.findings).collect();
             let owing = renamed(owing, since)?;
-            let events = owing.events(number, told, &before, (state, &self.projects()))?;
+            let events = owing.events(
+                number,
+                told,
+                &before,
+                (state, self.audience(&self.projects())),
+            )?;
             return Ok(Said::Events(events));
         }
     }
@@ -1181,7 +1193,7 @@ impl Job<'_> {
                     self.documented(forge, series, operation, &mut carried)
                         .await
                 } else {
-                    self.remedied(forge, operation, &mut carried).await
+                    self.remedied(forge, series, operation, &mut carried).await
                 };
                 // The others go on.
                 if let Err(why) = done {
@@ -1203,11 +1215,11 @@ impl Job<'_> {
     async fn children(
         &self,
         forge: &dyn RunForge,
-        operation: &Operation,
+        (series, operation): (&Series, &Operation),
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
         let steps = steps_of(self.run, operation.number)?;
-        let Some(handed) = operation.children(&self.epic, &self.reviewed())? else {
+        let Some(handed) = operation.children(series, &self.epic, &self.reviewed())? else {
             return Ok(Some(steps));
         };
         if steps.len() > handed.findings.len() {
@@ -1240,6 +1252,7 @@ impl Job<'_> {
     async fn remedied(
         &self,
         forge: &dyn RunForge,
+        series: &Series,
         operation: &Operation,
         carried: &mut Carried,
     ) -> Result<(), String> {
@@ -1250,7 +1263,7 @@ impl Job<'_> {
             carried.ready.push((operation.number, Vec::new()));
             return Ok(());
         }
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let merged = self.taken_back(forge, (&steps, false), carried).await?;
@@ -1377,7 +1390,7 @@ impl Job<'_> {
             Some(Ended::Documented(writes)) => &writes[..],
             _ => &[],
         };
-        let Some(steps) = self.children(forge, operation, carried).await? else {
+        let Some(steps) = self.children(forge, (series, operation), carried).await? else {
             return Ok(());
         };
         let mut writes: Vec<Write> = Vec::new();
@@ -1517,7 +1530,8 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
+        let alone = !self.audience(&self.projects()).has_others();
+        let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),

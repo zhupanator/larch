@@ -212,7 +212,8 @@ mod review_engine_confirming_tests {
         let refused = hold().expect_err("nobody demands it");
         assert!(refused.contains("no record of job make lint"), "{refused}");
         step.list("demanded.json", &[&LINT]);
-        assert_eq!(hold(), Ok(()));
+        let seen = hold().expect("on record");
+        assert_eq!(seen[0].names, ["make lint"]);
     }
 
     fn call() -> CallId {

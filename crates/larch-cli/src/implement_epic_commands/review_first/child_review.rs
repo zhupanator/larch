@@ -5,7 +5,7 @@
 //! operation follows the other here: nobody is woken to collect or to sort.
 
 use super::{
-    child_inputs::{Inputs, description, rules_since},
+    child_inputs::{Described, Inputs, Stays, by_name, description, lost, rules_since},
     child_panel::{Calls, Round, third},
     child_requests::{Commits, Request, stands},
 };
@@ -25,7 +25,7 @@ use crate::{
         confirming::{self, keep_confirmed},
         covering::{Cover, Covered, cover},
         driving::{Ledger, Out, Retries, counting, keep, text},
-        keeping::DESCRIBED,
+        keeping::{DESCRIBED, DESCRIBED_LAST},
         repair_check::{self, since},
         searching::{Ends, Searched, lines as ended, nobody, together},
         settling::{self, PLAN, Settled, Trees},
@@ -36,6 +36,7 @@ use larch_core::{
     implement_epic::{
         cost::prices::PriceTable, forge::ChangeState, staging::listed_lines, utc_now,
     },
+    redact_issue_text_outbound,
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, DISPUTED, Dispute},
@@ -44,18 +45,18 @@ use larch_core::{
         conversation::{ATTEMPTS, Launched, RunsOn},
         division::{Division, File, Scope},
         evidence::Findings,
-        left::{Gap, Gaps},
+        left::{Cause, Gap, Gaps},
         material::{Material as CheckMaterial, Origin, PrChange, of_child, of_repairs, revisions},
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
-        repairs::{Repairs, asked},
+        repairs::{Answer, Repairs, asked},
         rounds::{LAST_SEARCH, Next, ROUNDS, Round as Records},
         searching::{collect, collect_late, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{collections::BTreeMap, thread};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path, thread};
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -216,6 +217,7 @@ impl Round<'_> {
                         stand: Stand::Asks,
                     });
                 }
+                Next::Agree { round } if self.kept_last(&child, inputs, round)? => None,
                 Next::Agree { round } => Some(self.agreed(&child, inputs, round, hands)?),
             };
             if let Some(stand) = went {
@@ -313,7 +315,8 @@ impl Round<'_> {
             let repairs = repairs_before(child, of)?;
             files.push((format!("round-{of}/asked.md"), asked(&repairs.due)));
             files.push((format!("round-{of}/answers.md"), repairs.text()));
-            let told = self.described(inputs, of, of == judged)?.into_iter();
+            let told = self.described(child, inputs, (of, of == judged))?;
+            let told = told.into_iter();
             files.extend(told.map(|(name, text)| (format!("round-{of}/{name}"), text)));
             let changes = Self::changed(child, inputs, of)?;
             add_rules(&mut files, inputs, &changes)?;
@@ -324,27 +327,62 @@ impl Round<'_> {
         Ok(files)
     }
 
+    /// Keep what the PRs say of themselves after a repair that nobody reads any more, as
+    /// for a check: what other repairs have there stays. False where nothing is new. It has
+    /// a file of its own, since a later push can still open a round.
+    fn kept_last(&self, child: &Child, inputs: &Inputs, round: u8) -> Result<bool, String> {
+        let last = child.rounds().last();
+        let dir = folder(&self.dir, round);
+        if last.is_none_or(|it| it.repairs.is_empty())
+            || round < LAST_SEARCH
+            || text(&dir.join(DESCRIBED_LAST))?.is_some()
+        {
+            return Ok(false);
+        }
+        let mut now = BTreeMap::new();
+        for (number, change) in (1..).zip(&inputs.fixed.changes) {
+            if let Some(pr) = &change.pr {
+                let told = self.says_now(pr)?;
+                keep(&dir, &format!("pr-{number}.md"), told.as_bytes())?;
+                let stays = staying((&self.dir, child, inputs), (round + 1, number), &told)?;
+                now.insert(pr.clone(), Described::new(&told, stays));
+            }
+        }
+        let now = serde_json::to_string_pretty(&now).map_err(|error| error.to_string())?;
+        keep(&dir, DESCRIBED_LAST, format!("{now}\n").as_bytes())?;
+        Ok(true)
+    }
+
+    /// The title and description that `pr` has now.
+    fn says_now(&self, pr: &str) -> Result<String, String> {
+        let read = with_forge(&self.run.epic(), async |forge, _| {
+            let now = forge.read_change(pr).await;
+            now.map_err(|error| format!("cannot read {pr}: {error}"))
+        })?;
+        Ok(description(&read.title, &read.description))
+    }
+
     /// The title and description of each PR as they stood when the check of round
     /// `round` began: a repair can change them too. They are among the review's records,
     /// whose digests go with them to another machine: there the PRs are read again.
     ///
     /// # Errors
     /// One that `is_judged` now and that nobody has as it was. Of an earlier round it is
-    /// left out.
+    /// left out. And one that lost what an earlier check read there as a repair.
     fn described(
         &self,
+        child: &Child,
         inputs: &Inputs,
-        round: u8,
-        is_judged: bool,
+        (round, is_judged): (u8, bool),
     ) -> Result<Vec<(String, String)>, String> {
         // Beside the repairs that open the round: its own folder says that it was read.
         let dir = folder(&self.dir, round - 1);
         let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", dir.display());
-        let known: Option<BTreeMap<String, Digest>> = text(&dir.join(DESCRIBED))?
+        let known: Option<BTreeMap<String, Described>> = text(&dir.join(DESCRIBED))?
             .map(|it| serde_json::from_str(&it))
             .transpose()
             .map_err(|error| failed(&error))?;
-        if known.is_none() && is_judged && folder(&self.dir, round).is_dir() {
+        if known.is_none() && (!is_judged || folder(&self.dir, round).is_dir()) {
             return Err(failed(&format!(
                 "{DESCRIBED} is gone, so nobody can tell what round {round} read of its PRs"
             )));
@@ -357,16 +395,13 @@ impl Round<'_> {
             };
             let name = format!("pr-{number}.md");
             let was = known.as_ref().and_then(|it| it.get(pr));
+            let was = was.map(Described::digest);
             let is_same = |it: &String| was.is_none_or(|was| Digest::of(it) == *was);
             let kept = text(&dir.join(&name))?.filter(|_| was.is_some());
             let told = if let Some(told) = kept.filter(is_same) {
                 told
             } else {
-                let read = with_forge(&self.run.epic(), async |forge, _| {
-                    let now = forge.read_change(pr).await;
-                    now.map_err(|error| format!("cannot read {pr}: {error}"))
-                })?;
-                let told = description(&read.title, &read.description);
+                let told = self.says_now(pr)?;
                 if !is_same(&told) {
                     if is_judged {
                         return Err(format!(
@@ -378,7 +413,10 @@ impl Round<'_> {
                 keep(&dir, &name, told.as_bytes())?;
                 told
             };
-            now.insert(pr.clone(), Digest::of(&told));
+            if known.is_none() {
+                let stays = staying((&self.dir, child, inputs), (round, number), &told)?;
+                now.insert(pr.clone(), Described::new(&told, stays));
+            }
             all.push((name, told));
         }
         if known.is_none() {
@@ -486,10 +524,11 @@ impl Round<'_> {
         let before: Vec<Inventory> = (child.rounds()[..usize::from(round) - 1].iter())
             .filter_map(Records::as_settled)
             .collect();
-        let descriptions = self.described(inputs, round, true)?;
+        let descriptions = self.described(child, inputs, (round, true))?;
         let mut note: String = descriptions.iter().map(|(_, text)| text.as_str()).collect();
         note.push_str(&self.told(round)?);
         let mut directions = of_child(round);
+        directions.push_str(&loosened((&self.dir, child, inputs), round, &descriptions)?);
         if let Some(dispute) = dispute {
             directions.push_str(Dispute::directions());
             review.push((DISPUTED.to_owned(), dispute.facts()));
@@ -919,6 +958,115 @@ pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, Strin
     let before = usize::from(round).checked_sub(2);
     let before = before.and_then(|it| child.rounds().get(it)?.repairs.last());
     (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
+}
+
+/// What has to stay in `told`, the text of the PR `number` as the check of round `round`
+/// reads it: what stayed until now, and what it got for the findings that the round's
+/// pushes repair without a change of the code.
+fn staying(
+    (dir, child, inputs): (&Path, &Child, &Inputs),
+    (round, number): (u8, u32),
+    told: &str,
+) -> Result<Vec<Stays>, String> {
+    let change = &inputs.fixed.changes[number as usize - 1];
+    let pr = change.pr.as_deref().unwrap_or_default();
+    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let mut stays = Vec::new();
+    let before = if round > 2 {
+        let dir = folder(dir, round - 2);
+        let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+        let read = read
+            .get(pr)
+            .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
+        for it in read.stays() {
+            let (is_anew, of) = it.anew(pushes);
+            if !is_anew && let Some(why) = lost(pr, it, (&dir, told))? {
+                return Err(why);
+            }
+            // Of lines that repaired several findings the others keep what is left: the
+            // check is told of the rest, as `loosened` says.
+            let it = it.part(told, true);
+            if !of.is_empty() && !it.lines.is_empty() {
+                stays.push(Stays { of, ..it });
+            }
+        }
+        text(&dir.join(format!("pr-{number}.md")))?.filter(|it| Digest::of(it) == *read.digest())
+    } else {
+        inputs.first_text(number)?
+    };
+    let commits = Commits::of(&inputs.commits)?;
+    let mut of = Vec::new();
+    for push in pushes {
+        let mut heads = push.repairs.revisions.iter();
+        let head = heads.find(|it| it.of == pr).map(|it| it.head.as_str());
+        let is_own =
+            |commit: &str| head.is_some_and(|head| head == commit || commits.goes_on(commit, head));
+        for (due, answer) in push.repairs.due.iter().zip(&push.repairs.answers) {
+            if let (Cause::Item(_), Answer::Fixed(fix)) = (&due.cause, answer)
+                && is_own(fix.commit.as_str())
+                && commits.is_empty(&fix.commit)?
+            {
+                of.push(due.cause.clone());
+            }
+        }
+    }
+    // Where nobody has the text of before, all of it stays.
+    let before = before.unwrap_or_default();
+    let has = |line: &str| before.lines().any(|it| it.trim() == line);
+    let lines = told.lines().map(str::trim);
+    let words: Vec<String> = lines
+        .filter(|it| !it.is_empty() && !has(it))
+        .map(str::to_owned)
+        .collect();
+    if !of.is_empty() && !words.is_empty() {
+        let mut all = inputs.fixed.changes.iter();
+        // What looks like a secret keeps a record from being posted.
+        let in_one = all.all(|it| it.project == change.project)
+            && words
+                .iter()
+                .all(|it| redact_issue_text_outbound(it).is_ok_and(|said| said == *it));
+        stays.push(Stays::new(of, words, in_one));
+    }
+    Ok(stays)
+}
+
+/// What the check of round `round` is told where a PR's text, one of `descriptions`, lost
+/// lines that repaired one finding that is repaired anew and another that isn't: it may be
+/// open again.
+fn loosened(
+    (dir, child, inputs): (&Path, &Child, &Inputs),
+    round: u8,
+    descriptions: &[(String, String)],
+) -> Result<String, String> {
+    let mut told = String::new();
+    if round < 3 {
+        return Ok(told);
+    }
+    let dir = folder(dir, round - 2);
+    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    for (number, change) in (1..).zip(&inputs.fixed.changes) {
+        let name = format!("pr-{number}.md");
+        let text = descriptions.iter().find(|it| it.0 == name);
+        let (Some(pr), Some((_, text))) = (&change.pr, text) else {
+            continue;
+        };
+        for it in read.get(pr).map_or(&[][..], Described::stays) {
+            let (is_anew, of) = it.anew(pushes);
+            let gone = it.part(text, false);
+            if !is_anew || of.is_empty() || gone.lines.is_empty() {
+                continue;
+            }
+            let of: Vec<String> = of.iter().map(ToString::to_string).collect();
+            let _ = write!(
+                told,
+                "\nThe description of {pr} lost {} of the lines that repaired {} too. If that repair no longer holds, raise the defect again.\n",
+                gone.lines.len(),
+                of.join(", ")
+            );
+        }
+    }
+    Ok(told)
 }
 
 /// Add to `files` the rule files above what `changes` touched that they lack.

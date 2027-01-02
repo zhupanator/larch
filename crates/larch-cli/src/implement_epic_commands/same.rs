@@ -22,6 +22,7 @@ use larch_adapters::{
 use larch_core::{
     RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
+        forge::{Failure, FailureKind},
         identity::{ObjectSource, Target},
         same::{self, SameGit},
         timeline::is_full_sha,
@@ -91,6 +92,15 @@ impl LocalGit {
             .resolve_revision(&Revision::new(format!("{revision}^{{{kind}}}")))
             .map(|id| id.to_hex())
             .map_err(text)
+    }
+
+    /// Whether the two commits have one that both come from.
+    pub(super) fn are_related(&self, left: &str, right: &str) -> Result<bool, String> {
+        let bases = self
+            .repository
+            .merge_bases(&id(&self.repository, left)?, &id(&self.repository, right)?)
+            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))?;
+        Ok(!bases.is_empty())
     }
 
     /// A commit of the clone, as a full id.
@@ -280,37 +290,43 @@ pub fn same(args: &SameArgs) -> Verb {
 ///
 /// # Errors
 /// The comparison could not be made: a name that is no full commit id, a
-/// failed fetch, a commit the project can't give, or an ambiguous merge base.
+/// failed fetch, a commit the project hasn't got, which is not found, or an ambiguous
+/// merge base.
 pub(super) fn first_same(
     source: &ObjectSource,
     pairs: &[(String, String)],
-) -> Result<Option<usize>, String> {
+) -> Result<Option<usize>, Failure> {
+    let other = |why| Failure::new(FailureKind::Other, why);
     let recorded = match &source.target {
         Target::Branch(_) => None,
         Target::Commit(commit) => Some(commit),
     };
     let named = pairs.iter().flat_map(|(reviewed, head)| [reviewed, head]);
     if let Some(name) = named.chain(recorded).find(|name| !is_full_sha(name)) {
-        return Err(format!("`{name}` is no full commit id"));
+        return Err(other(format!("`{name}` is no full commit id")));
     }
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the forge call's.
     let result = std::thread::scope(|scope| {
         scope
             .spawn(programs::handed_on(|| {
-                let bare = Bare::fetch(source)?;
+                let bare = Bare::fetch(source).map_err(other)?;
                 let read = |commit: &str| {
-                    bare.read(commit)
-                        .ok_or_else(|| format!("{commit} can't be read from {}", source.head_ref))
+                    let gone = || {
+                        let why = format!("{commit} can't be read from {}", source.head_ref);
+                        Failure::new(FailureKind::RelatedNotFound, why)
+                    };
+                    bare.find(commit).map_err(other)?.ok_or_else(gone)
                 };
-                let target = bare.target(source)?;
+                let target = bare.target(source).map_err(other)?;
                 let mut commits = Vec::with_capacity(pairs.len());
                 for (reviewed, head) in pairs {
                     commits.push((read(reviewed)?, read(head)?));
                 }
-                let git = LocalGit::open(bare.dir())?;
+                let git = LocalGit::open(bare.dir()).map_err(other)?;
                 for (index, (reviewed, head)) in commits.iter().enumerate() {
-                    if same::judge(&git, &target, reviewed, head)? == same::Verdict::Same {
+                    let judged = same::judge(&git, &target, reviewed, head).map_err(other)?;
+                    if judged == same::Verdict::Same {
                         return Ok(Some(index));
                     }
                 }
@@ -318,5 +334,5 @@ pub(super) fn first_same(
             }))
             .join()
     });
-    programs::joined(result, "the tree comparison's Git work")?
+    programs::joined(result, "the tree comparison's Git work").map_err(other)?
 }

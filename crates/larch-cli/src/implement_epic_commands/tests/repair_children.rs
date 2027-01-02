@@ -1275,6 +1275,38 @@ mod repair_children_tests {
         }
     }
 
+    /// Another defect of the same review is none of what was moved, whatever the driver says.
+    #[test]
+    fn a_new_finding_stays_when_it_is_likened_to_a_moved_child() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let before = rounds.table();
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let step = rounds.step(1, 1);
+            let issue = step.issue.expect("issue");
+            let run = &rounds.epic.world.run;
+            run.save_table(&before).expect("table");
+            let row = MovedRow {
+                issue: issue.clone(),
+                to: None,
+                repairs: entries(&step.note),
+            };
+            run.save_moved(std::slice::from_ref(&row)).expect("moved");
+            rounds.again(2, some(2, 1, &[]));
+            let number = issue.split_once('#').expect("number").1;
+            let same = format!("same as: #{number}: it asks for this");
+            let more = ["changes: a.rs", &same];
+            let one = group(&format!("1 in {}", n.app), 2, &[1], &more);
+            assert_eq!(rounds.answer(&[one]).expect("filed").0, Next::Filed);
+            assert_eq!(rounds.created().len(), 2);
+            assert_ne!(rounds.step(2, 1).issue, Some(issue));
+            let moved = rounds.epic.world.run.moved().expect("moved");
+            assert_eq!(moved, [row]);
+        }
+    }
+
     /// The first refusal of a child has the rest of the round put together.
     #[test]
     fn a_limit_met_on_the_way_has_the_rest_grouped_again() {

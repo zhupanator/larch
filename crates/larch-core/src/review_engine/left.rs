@@ -46,6 +46,21 @@ pub struct LastRepair {
     pub changes: Vec<Touched>,
 }
 
+impl LastRepair {
+    /// Of each PR the commit that a reviewer read last, and that of the repair.
+    pub fn commits(&self) -> impl Iterator<Item = String> + '_ {
+        self.changes.iter().map(|it| {
+            let change = &it.change;
+            let read = self.reviewed.iter().find(|it| it.of == change.pr);
+            let read = read.map_or("no commit", |it| it.head.as_str());
+            format!(
+                "{}: read last at {read}, repaired at {}",
+                change.pr, change.to
+            )
+        })
+    }
+}
+
 /// What a push changed in one PR.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -176,12 +191,19 @@ impl Carried {
     #[must_use]
     pub fn left(item: ItemId, group: &Group, inventory: &Inventory) -> Self {
         let claims = group.claims.iter().filter_map(|it| inventory.claim(it));
+        let said = &group.outcome.said;
+        let end = said.last().map(|it| it.exchange);
+        let is_alone = said.iter().filter(|it| Some(it.exchange) == end).count() == 1;
         Self {
             item,
             about: (claims.map(|it| format!("{}: {}", it.at, it.title))).collect(),
             outcome: Settled::Left,
             said: group.outcome.last_words().cloned().collect(),
-            decided_by: "what each voice said last".to_owned(),
+            decided_by: if is_alone {
+                "one voice alone answered to the end, and what each said last".to_owned()
+            } else {
+                "what each voice said last".to_owned()
+            },
         }
     }
 }

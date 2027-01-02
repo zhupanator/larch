@@ -825,12 +825,26 @@ pub fn handed_on(items: &[&Carried]) -> Result<String, String> {
     Ok(format!("{text}\n"))
 }
 
+/// Put into `material` what the children's reviews left without a repair: of those that
+/// `snapshot` has, and `more` that landed after it.
+pub fn add_leaves(material: &mut Files, snapshot: &Snapshot, more: &[Carried]) {
+    let known = &snapshot.gathered.leaves;
+    let is_new = |it: &&Carried| !known.iter().any(|one| one.id == it.id);
+    let all: Vec<&Carried> = (known.iter()).chain(more.iter().filter(is_new)).collect();
+    material.retain(|(name, _)| name != LEFT_ALONE);
+    if !all.is_empty() {
+        material.push((LEFT_ALONE.to_owned(), left_alone(&all)));
+    }
+}
+
+/// Where [`left_alone`] stands beside a brief.
+const LEFT_ALONE: &str = "epic/left.md";
+
 /// The file `epic/left.md`: what the children's reviews left without a repair, and why. Of a
 /// review that told of something about security it has the number alone.
-fn left_alone(snapshot: &Snapshot) -> String {
+fn left_alone(leaves: &[&Carried]) -> String {
     let mut text = String::from("# Left without a repair\n");
-    let (private, shown): (Vec<_>, Vec<_>) =
-        (snapshot.gathered.leaves.iter()).partition(|it| is_kept_private(&it.id));
+    let (private, shown): (Vec<_>, Vec<_>) = leaves.iter().partition(|it| is_kept_private(&it.id));
     for one in shown {
         let Handed::Disagreement(left) = &one.what else {
             continue;
@@ -840,9 +854,15 @@ fn left_alone(snapshot: &Snapshot) -> String {
         for about in &left.about {
             let _ = writeln!(text, "- {}", about.replace('\n', "\n  "));
         }
+        let end = left.said.last().map(|it| it.exchange);
         for said in &left.said {
             let why = word(&said.verdict).replace('\n', "\n  ");
-            let _ = writeln!(text, "- {why}");
+            let gone = if Some(said.exchange) == end {
+                ""
+            } else {
+                " (no answer after this one)"
+            };
+            let _ = writeln!(text, "- {why}{gone}");
         }
     }
     if !private.is_empty() {
@@ -871,9 +891,7 @@ pub fn material(
     files.push((MAP_READ.to_owned(), write(map)?));
     let carried: Vec<&Carried> = snapshot.gathered.carried.iter().collect();
     files.push((CARRIED.to_owned(), handed_on(&carried)?));
-    if !snapshot.gathered.leaves.is_empty() {
-        files.push(("epic/left.md".to_owned(), left_alone(snapshot)));
-    }
+    add_leaves(&mut files, snapshot, &[]);
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();

@@ -114,12 +114,16 @@ mod divided_child_tests {
         }
     }
 
-    /// The search after the others gets what they found, also where the large change is one
-    /// file. Without its answer there is no review, as without a part's.
+    /// The search after the others gets what they found. Without its answer there is no
+    /// review, as without a part's. Asked again, it gets the list that it had.
     #[test]
     fn what_the_parts_missed_is_searched_for_with_their_findings() {
-        for files in [&LARGE[..], &[("src/one.rs", 1_600)]] {
-            let (child, _, head) = of(files);
+        for had in [None, Some("# The list that it was asked with first\n")] {
+            let (child, _, head) = of(&LARGE);
+            let kept = child.step_dir().join("review-1/known.md");
+            if let Some(had) = had {
+                fs::write(&kept, had).expect("the list");
+            }
             let known = Arc::new(Mutex::new(Vec::new()));
             let read = known.clone();
             child.machine.panel.answer_by(move |program, stage| {
@@ -141,10 +145,9 @@ mod divided_child_tests {
             let lists = known.lock().expect("the lists").clone();
             // Two attempts of the reviewer and two of its stand-in, each asked twice.
             assert_eq!(lists.len(), 8);
-            assert!(
-                lists.iter().all(|it| it.contains("The login is dropped")),
-                "{lists:?}"
-            );
+            let first = had.unwrap_or("The login is dropped");
+            assert!(lists.iter().all(|it| it.contains(first)), "{lists:?}");
+            assert_eq!(fs::read_to_string(&kept).expect("the list"), lists[0]);
         }
     }
 

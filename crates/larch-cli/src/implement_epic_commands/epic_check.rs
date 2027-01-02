@@ -40,7 +40,7 @@ use larch_core::{
     implement_epic::{
         epic_check::{Owed, Subject},
         epic_snapshot::{
-            Carried, Change, Pinned, Snapshot, TreePath, kept_private,
+            Carried, Change, Handed, Pinned, Snapshot, TreePath, kept_private,
             map::{Interface, Map},
             renamed, tree_name,
         },
@@ -802,6 +802,7 @@ impl Known {
             owed: Vec::new(),
             prs: late.to_vec(),
             left: Vec::new(),
+            leaves: Vec::new(),
             paths: BTreeMap::new(),
             described: BTreeMap::new(),
             kept: false,
@@ -827,7 +828,7 @@ impl Known {
                 // What nobody knows of one can lie in any file.
                 subject.paths.clear();
             }
-            subject.left = left(run, &self.table, &landed, &works)?;
+            (subject.left, subject.leaves) = left(run, &self.table, &landed, &works)?;
             subject.kept = is_any_kept(run, works.iter().map(|(step, _)| *step))?;
             subject.described = described(run, &subject.prs)?;
             with_messages(
@@ -881,7 +882,8 @@ impl Known {
             });
         }
         let works = works.iter().map(|(it, pr)| (it.name.as_str(), pr.as_str()));
-        subject.left = left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
+        (subject.left, subject.leaves) =
+            left(run, &self.table, &landed, &works.collect::<Vec<_>>())?;
         // A repair can lie in what another PR says of itself.
         subject.described = described(run, landed.landings.iter().map(|it| &it.pr))?;
         with_messages(
@@ -916,13 +918,14 @@ pub(super) fn is_any_kept<'a>(
     })
 }
 
-/// What the reviews left of the steps in `works`, each with its PRs.
+/// What the reviews left of the steps in `works`, each with its PRs, the repairs that
+/// nobody checked first. Then what they left without a repair, which is settled.
 pub(super) fn left(
     run: &Run,
     table: &StateTable,
     landed: &Landed,
     works: &[(&str, &str)],
-) -> Result<Vec<Carried>, String> {
+) -> Result<(Vec<Carried>, Vec<Carried>), String> {
     let steps: BTreeSet<&str> = works.iter().map(|(step, _)| *step).collect();
     let rest = with_forge(&run.epic(), async |forge, _| {
         let mut rest = Vec::new();
@@ -944,9 +947,9 @@ pub(super) fn left(
     }
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
-    // What a review left without a repair is settled.
-    all.retain(|it| !it.is_leave() && seen.insert(it.id.clone()));
-    Ok(all)
+    all.retain(|it| seen.insert(it.id.clone()));
+    all.sort_by_key(|it| !matches!(it.what, Handed::Repair(_)));
+    Ok(all.into_iter().partition(|it| !it.is_leave()))
 }
 
 /// Add to each of `described` the messages of its commits, as the trees in `frozen`

@@ -359,6 +359,21 @@ mod review_engine_settling_tests {
         assert_eq!(done(&left).items[0].outcome, Settled::Left);
     }
 
+    /// #10762: what goes on of a leave has the last answer of each voice, also of one that
+    /// fell silent after it.
+    #[test]
+    fn a_leave_keeps_the_word_of_a_voice_that_fell_silent() {
+        let course = course(&place(), &[[REPAIR, LEAVE], ["-", STILL_LEFT]]);
+        let settled = done(&course);
+        let [group] = &settled.groups[..] else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(group.outcome.side, Side::Leave);
+        let last = group.outcome.last_words();
+        let last: Vec<_> = last.map(|it| (it.exchange, it.verdict.side)).collect();
+        assert_eq!(last, [(0, Side::Repair), (1, Side::Leave)]);
+    }
+
     /// The same: with one voice left to the end, what it wants repaired and what it calls
     /// severe is repaired, and the record says so. Without both there is no review.
     #[test]

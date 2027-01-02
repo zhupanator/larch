@@ -7,6 +7,7 @@
 
 use super::{
     call::{CallId, Duty},
+    panel::ROLES,
     record::Record,
     settled::{Said, Settlement},
     settling::word,
@@ -205,10 +206,20 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// Each voice's last word.
+    /// Each voice's last word, also of one that gave no answer to the end. A stand-in
+    /// speaks for its voice.
     pub fn last_words(&self) -> impl Iterator<Item = &Said> {
-        let exchange = self.said.last().map(|it| it.exchange);
-        (self.said.iter()).filter(move |it| Some(it.exchange) == exchange)
+        let voice = |it: &Said| {
+            let own = ROLES.iter().find(|role| role.id == it.by.as_str());
+            let covers = own.and_then(|role| role.covers);
+            covers.map_or_else(|| it.by.to_string(), str::to_owned)
+        };
+        let is_last = move |at: usize, it: &Said| {
+            let mut later = self.said.iter().skip(at + 1);
+            !later.any(|later| voice(later) == voice(it))
+        };
+        let said = self.said.iter().enumerate();
+        said.filter_map(move |(at, it)| is_last(at, it).then_some(it))
     }
 
     /// Each voice's last word in one line, without a name.

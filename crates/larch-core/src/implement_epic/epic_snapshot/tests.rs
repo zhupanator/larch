@@ -7,7 +7,7 @@ mod epic_snapshot_tests {
     use crate::{
         AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
         implement_epic::{
-            epic_check::left_harms,
+            epic_check::{left_due, left_harms},
             landed::{How, Paths},
             sorting::record::is_on,
             table::StepKind,
@@ -1513,7 +1513,8 @@ After the list.
             paths: Vec::new(),
             equivalent: false,
         }];
-        let facts = Handed::Repair(Box::new(first)).facts();
+        let handed = Handed::Repair(Box::new(first));
+        let facts = handed.facts();
         // Whoever looks first at what nobody checked has both commits.
         let both = format!(
             "a/app!7: read last at {}, repaired at {}",
@@ -1521,6 +1522,19 @@ After the list.
             commit(2)
         );
         assert_eq!(facts[0], both);
+        // A check of this alone has them too, and the test that its author names.
+        let one = Carried {
+            id: ItemId::new("s1.last-repair.7b-1").expect("an id"),
+            step: Some("s1".to_owned()),
+            prs: Vec::new(),
+            what: handed,
+            demands: None,
+        };
+        let (_, told) = left_due(&one, 1).expect("a condition");
+        assert!(told.contains(&both), "{told}");
+        for shown in &facts[facts.len() - 4..] {
+            assert!(told.contains(shown), "{shown}: {told}");
+        }
         assert!(facts.contains(&"test a test: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");

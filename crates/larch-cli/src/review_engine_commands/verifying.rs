@@ -9,7 +9,7 @@ use super::{
     covering::{Cover, Covered, cover},
     discovering::add_architecture,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, make, material},
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, add_leaves, make, material},
     keeping::Keeper,
     local_findings::{Before, known as known_defects, past, repeated},
     records::{OUTCOME, Records},
@@ -21,7 +21,7 @@ use larch_core::{
         epic_check::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
-        epic_snapshot::{Snapshot, is_kept_private, map::Map},
+        epic_snapshot::{Carried, Snapshot, is_kept_private, map::Map},
         going_on::{LateChecked, Verified},
         grand_review::Findings,
         sorting::record::is_on,
@@ -71,6 +71,8 @@ pub struct Check<'a> {
     /// Whether it reads something that is kept on this machine. Nobody can tell then
     /// which of the new claims came of that, so all of them stay here.
     pub kept: bool,
+    /// What the reviews of the work that is checked left without a repair.
+    pub leaves: &'a [Carried],
 }
 
 /// What a check came to.
@@ -254,6 +256,7 @@ impl Merged<'_> {
             unit: &of.place.unit,
         };
         let mut material = material(self.snapshot, self.map, self.described)?;
+        add_leaves(&mut material, self.snapshot, of.leaves);
         add_architecture(&mut material, (self.snapshot, self.trees), self.changes)?;
         let checked = match self.checked(of, &keeper, (&material, &known, &directions), calls)? {
             Ok(checked) => checked,
@@ -411,6 +414,7 @@ impl Merged<'_> {
             repairs: &repairs,
             note: &subject.note(),
             kept: subject.is_kept(),
+            leaves: &subject.leaves,
         };
         let outcome = match self.settled(&of, true, calls)? {
             Ok((outcome, _)) => outcome,
@@ -446,6 +450,7 @@ impl Merged<'_> {
             repairs: &subject.repairs(&[])?,
             note: &subject.note(),
             kept: subject.is_kept(),
+            leaves: &subject.leaves,
         };
         let outcome = match self.check(&of, calls)? {
             Ok(outcome) => outcome,

@@ -1133,6 +1133,7 @@ mod resolution_tests {
         };
         let head = Commit::new(&"a".repeat(40)).expect("commit");
         Owing {
+            leaves: Vec::new(),
             described: std::collections::BTreeMap::new(),
             place: operation("acme/app#7", number),
             revisions: vec![Revision {

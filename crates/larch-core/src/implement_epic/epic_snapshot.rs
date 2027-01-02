@@ -902,18 +902,7 @@ impl Handed {
             Self::Named(name) => vec![name.clone()],
             Self::Repair(repair) => {
                 let due = &repair.due;
-                let mut facts: Vec<String> = (repair.changes.iter())
-                    .map(|it| {
-                        let change = &it.change;
-                        let own = |it: &&Revision| it.of == change.pr;
-                        let read = repair.reviewed.iter().find(own);
-                        let read = read.map_or("no commit", |it| it.head.as_str());
-                        format!(
-                            "{}: read last at {read}, repaired at {}",
-                            change.pr, change.to
-                        )
-                    })
-                    .collect();
+                let mut facts: Vec<String> = repair.commits().collect();
                 facts.extend([
                     format!("failure: {}", due.failure),
                     format!("required: {}", due.required),

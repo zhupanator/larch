@@ -1090,7 +1090,7 @@ impl Job<'_> {
         let landed = landed::of_run(self.run)?.unwrap_or_default();
         let works: Vec<(&str, &str)> = works.collect();
         let kept = epic_check::is_any_kept(self.run, steps.iter().map(|it| it.name.as_str()))?;
-        let left = epic_check::left(self.run, &self.run.table()?, &landed, &works)?;
+        let (left, leaves) = epic_check::left(self.run, &self.run.table()?, &landed, &works)?;
         let commits = |pr: String| {
             let own = landed.landings.iter().find(|it| it.pr == pr);
             match own.and_then(|it| it.range()) {
@@ -1109,6 +1109,7 @@ impl Job<'_> {
             targets: own.targets.clone(),
             criteria: self.criteria(),
             left,
+            leaves,
             beside,
             kept,
             disputed: self.disputed(&steps)?,
@@ -1179,6 +1180,7 @@ impl Job<'_> {
             repairs: &repairs,
             note: &note,
             kept: owing.is_kept(),
+            leaves: &owing.leaves,
         };
         let name = |one: &str| format!("x{number}-{one}");
         loop {

@@ -275,6 +275,15 @@ mod division_tests {
     fn a_huge_file_is_never_cut() {
         assert_eq!(divided(&[("only", 9_000)]), [[""; 0]; 0]);
         assert_eq!(divided(&[("a", 9_000), ("b", 0)]), [[""; 0]; 0]);
+        // It is searched once more all the same, and a smaller change isn't.
+        for (lines, more) in [(1_499, None), (1_500, Some(MISSED))] {
+            let change = Division {
+                lines,
+                parts: Vec::new(),
+            };
+            let informed = change.informed().expect("an assignment");
+            assert_eq!(informed.as_ref().map(Assignment::as_str), more);
+        }
         let parts = divided(&[("a", 300), ("b", 9_000), ("c", 200)]);
         assert_eq!(parts, [vec!["a"], vec!["b", "c"]]);
     }

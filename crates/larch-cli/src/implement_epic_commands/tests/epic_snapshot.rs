@@ -898,7 +898,10 @@ pub(super) mod epic_snapshot_tests {
         // What a child's review left without a repair stays known in the next cycle.
         first.gathered.leaves = vec![leave("s1.leave.R1-B002", "An empty name passes")];
         let text = record::write(&first).expect("a record");
-        fs::write(review.dir(1).join("snapshot.json"), text).expect("the snapshot");
+        let dir = review.dir(1);
+        fs::write(dir.join("snapshot.json"), &text).expect("the snapshot");
+        fs::write(dir.join("snapshot.id"), Digest::of(&text).as_str()).expect("its id");
+        fs::remove_file(dir.join("to-judge.json")).expect("the questions");
         review.everyone_reads(&apart, true);
         review.judge(1, Answer::Found(both));
 

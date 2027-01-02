@@ -61,6 +61,9 @@ pub struct Subject {
     /// has read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Carried>,
+    /// What those reviews left without a repair, which is settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Carried>,
     /// The paths that each late PR changed, where a check reads more than one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paths: BTreeMap<String, BTreeSet<TreePath>>,
@@ -184,7 +187,12 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
             ..repair.due.clone()
         };
         let what = "This is the last repair of its review, and no reviewer checked it";
-        return Ok((due, format!("{what}\n{}", repair.fix.change.trim())));
+        let mut text = format!("{what}\n{}", repair.fix.change.trim());
+        let tests = repair.fix.evidence().iter().map(shown).collect::<Vec<_>>();
+        for line in repair.commits().chain(tests) {
+            let _ = write!(text, "\n- {}", line.replace('\n', "\n  "));
+        }
+        return Ok((due, text));
     }
     let severity = match &one.what {
         Handed::Open(open) => open.severity,
@@ -235,7 +243,7 @@ pub(super) fn landed_as(head: &Commit, reference: &str, cases: usize, change: &s
         nearby: not(unsaid),
         recovery: not(unsaid),
         elsewhere: unsaid.to_owned(),
-        no_test: Some("look for the test in the change".to_owned()),
+        no_test: Some("look for the test in the change, which may name it".to_owned()),
         left: None,
     }))
 }
@@ -248,6 +256,12 @@ pub(super) fn note_left(left: &[Carried], text: &mut String) {
     for (number, one) in (1..).zip(left) {
         let step = one.step.as_deref().unwrap_or("the epic");
         let _ = writeln!(text, "- `{LEFT}-{number}`: {}, of {step}", one.id);
+    }
+}
+
+pub(super) fn note_leaves(leaves: &[Carried], text: &mut String) {
+    if !leaves.is_empty() {
+        text.push_str("\nWhat those reviews left without a repair is in `review/epic/left.md`, with the reasons. It is settled: raise none of it again without new evidence, which is another way to the effect, a file that changed since, or a severity that nobody weighed.\n");
     }
 }
 
@@ -446,6 +460,7 @@ impl Subject {
                 self.prs.join(", ")
             );
             note_left(&self.left, &mut text);
+            note_leaves(&self.leaves, &mut text);
             return text;
         }
         text.push_str("The final review of an epic confirmed defects, and child issues repaired them. The code is that of the target branches after all of them landed. Judge each condition there, whatever the review of a child said of it. Other work can have landed as well: in `revisions.md`, `own` is what the epic landed since the last look, and `target` what others did.\n\n");
@@ -460,6 +475,7 @@ impl Subject {
             );
         }
         note_left(&self.left, &mut text);
+        note_leaves(&self.leaves, &mut text);
         text
     }
 

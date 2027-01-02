@@ -256,6 +256,15 @@ impl Round<'_> {
         let mut finders = first.finders.clone();
         if let Some(answers) = answers {
             let (told, known) = informed(&answers)?;
+            // The list that it was first asked with stays: its answer is to that one.
+            let known = match text(&self.dir.join(KNOWN))? {
+                Some(asked) => asked,
+                None if hands.works => {
+                    keep(&self.dir, KNOWN, known.as_bytes())?;
+                    known
+                }
+                None => known,
+            };
             scope = [scope, told].join("\n\n");
             texts[0].push((KNOWN.to_owned(), known));
             first.finders = vec![last.clone()];

@@ -233,7 +233,7 @@ fn work_of(call: &CallId) -> String {
 
 /// What is wrong with the refused answers, by the checks' `reasons`. Each can have a name that
 /// the reviewer wrote, and the epic shows the question, so no word of them is in it.
-fn causes(reasons: &[&str]) -> String {
+pub(super) fn causes(reasons: &[&str]) -> String {
     const FORM: [&str; 4] = [
         "no markers: ",
         "an empty answer between the markers",

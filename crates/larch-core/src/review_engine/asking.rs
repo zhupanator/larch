@@ -807,6 +807,20 @@ pub(super) fn sections<'a>(
     labelled(request, answer, &known)
 }
 
+/// Refuse an answer whose `lines` say, above every heading, that something needed could
+/// not be read.
+pub(super) fn was_read(lines: &[&str]) -> Result<(), Fault> {
+    let fenced = balanced_fence_line_indices(lines);
+    let plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    let mut above = plain.take_while(|(_, line)| !line.starts_with("## "));
+    if above.any(|(_, line)| line.starts_with("unread:")) {
+        return Err(Fault::new(
+            "you could not read what you need to judge".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// As [`sections`], for a form whose labels are those `known`.
 pub(super) fn labelled<'a>(
     request: &Request,
@@ -821,6 +835,7 @@ pub(super) fn labelled<'a>(
         )));
     }
     let body = &lines[1..];
+    was_read(body)?;
     let fenced = balanced_fence_line_indices(body);
     let mut faults = Vec::new();
     let mut sections: Vec<Section<'_>> = Vec::new();

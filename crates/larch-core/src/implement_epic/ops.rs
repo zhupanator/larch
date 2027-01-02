@@ -419,8 +419,12 @@ fn child_effect(table: &StateTable, name: &str, op: &Op) -> Effect {
 /// Add a step: at the end, or as row 1 with `first`.
 ///
 /// # Errors
-/// Refuses a step that would break the table.
+/// Refuses a step that would break the table, and one with the name that the session's own
+/// log has among those of the steps.
 pub fn add_step(table: &mut StateTable, step: Step, first: bool) -> Result<(), String> {
+    if step.name == "run" {
+        return Err("`run` stands for the session itself: give the step another name".to_owned());
+    }
     let mut copy = table.clone();
     if first {
         copy.steps.insert(0, step);
@@ -977,6 +981,9 @@ mod tests {
         assert!(write_heads(&mut step, &[("o/r#10".to_owned(), "zz".to_owned())]).is_err());
         let mut table = table();
         add_step(&mut table, Step::new("f", StepKind::Issue, None), true).expect("first");
+        let of_session = Step::new("run", StepKind::Issue, None);
+        let refused = add_step(&mut table, of_session, false).expect_err("the session's");
+        assert!(refused.contains("another name"), "{refused}");
         assert_eq!(table.steps[0].name, "f");
         assert!(add_step(&mut table, Step::new("f", StepKind::Issue, None), false).is_err());
     }

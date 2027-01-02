@@ -281,7 +281,7 @@ pub fn summary(said: Option<&str>, review: &Review, figures: Figures<'_>) -> Str
             counted(kept, "private record")
         );
     }
-    text += &spent(figures);
+    text += &spent(figures, said.is_some());
     text.trim_end().to_owned()
 }
 
@@ -374,7 +374,8 @@ const fn title(phase: Phase) -> &'static str {
     }
 }
 
-fn spent(Figures { times, spent }: Figures<'_>) -> String {
+/// What a fault says may name files here, so only `ours`, the operator's copy, has it.
+fn spent(Figures { times, spent }: Figures<'_>, ours: bool) -> String {
     let mut text = "\nTime and dollars by phase, up to the closing:\n".to_owned();
     for (at, phase) in Phase::ALL.into_iter().enumerate() {
         let time = times.map_or_else(
@@ -387,7 +388,12 @@ fn spent(Figures { times, spent }: Figures<'_>) -> String {
     let spent = match spent {
         Ok(spent) => spent,
         Err(why) => {
-            let _ = writeln!(text, "- the cost can't be read: {why}");
+            let why = if ours {
+                format!(": {why}")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(text, "- the cost can't be read{why}");
             return text;
         }
     };

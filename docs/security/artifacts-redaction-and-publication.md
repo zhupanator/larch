@@ -834,7 +834,14 @@ directory, and of a sibling run's whose name begins with its name, relative to
 it. It names the file paths of a step's merges and conflicts only when every
 project of the step is the epic's own, or the forge says that anyone can read
 its files. Elsewhere, or when that can't be established, it gives their count,
-and withholds the cause of a landing's conflict whole (#9971).
+and withholds the cause of a landing's conflict whole (#9971). Of a reviewer's
+refused answer it says what kind of fault it had, and no word of it. A `missing` line
+of the costs names a file of this machine without its directories.
+
+An entry that only the operator may read isn't an `anomaly`. The session writes it to
+`steps/@session/private-<n>.md` in the run directory. `finish` names that file in the
+operator's copy of the summary, and the epic's copy counts it. `loop-end` prints the
+epic's copy, and names the file that has the operator's.
 
 The same test decides over words. The epic shows a step's free words only when
 its readers can read every project that the step's issue and PRs name: its
@@ -854,7 +861,8 @@ be read, so it tells nobody which of the two it is.
 A withheld text of the state or the continuation leaves a mark with an id. The
 id is a digest keyed by the run's `words.key`, a random key with mode `0600`
 that never leaves the run directory, so the id can't be used to test a guess at
-the text. The words stay in files of this machine's user alone. One of them,
+the text. Only a text that is exactly a mark as larch writes it counts as one; any
+other is words, and is withheld. The words stay in files of this machine's user alone. One of them,
 `as-published.json` (mode `0600`), holds the state and the continuation without
 marks as the run last published them, and those of a write under way. It is
 written durably before the epic is, is replaced by the next checkpoint, and is in

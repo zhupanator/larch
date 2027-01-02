@@ -601,7 +601,8 @@ pub(super) async fn approved_at(forge: &dyn RunForge, pr: &str, head: &str) -> b
 
 /// An approval row: merged or closed settles it; an open PR that is clean,
 /// behind or conflicted and owes no approval releases the held steps agreed
-/// with it, at the head it has, in their `mr` and `head`.
+/// with it, at the head it has, in their `mr` and `head`. A row that holds no step, as
+/// of the repair of a red default branch, is settled by the approval itself.
 async fn check_approval(
     forge: &dyn RunForge,
     table: &StateTable,
@@ -628,7 +629,7 @@ async fn check_approval(
         })
         .cloned()
         .collect();
-    if released.is_empty() {
+    if released.is_empty() && !row.holds.is_empty() {
         return Ok(Checked::Keep);
     }
     let approved = match change.mergeable {

@@ -9,8 +9,11 @@ use crate::checked_run::{
     CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState, NAME_CHARS, Subject, UNREAD,
     Verdict, WHY_CHARS, one_line, startable,
 };
-use serde::Deserialize;
-use std::{fmt::Write as _, path::Path};
+use serde::{Deserialize, Deserializer, de::Error as _};
+use std::{
+    fmt::Write as _,
+    path::{Component, Path},
+};
 
 /// `checks owed`: nothing is missing, and a check rests on the owner's word or on CI.
 pub const EXIT_VOUCHED: u8 = 7;
@@ -223,8 +226,9 @@ pub struct Demanded {
 pub struct Demand {
     pub rule: String,
     pub words: Vec<String>,
-    /// Where in the checkout it runs, empty for its top.
-    #[serde(default)]
+    /// Where in the checkout it runs, empty for its top. Spelled as the records of
+    /// the runs have it.
+    #[serde(default, deserialize_with = "below_the_top")]
     pub directory: String,
     /// The repository's word that CI may judge it when the machine has no room.
     #[serde(default)]
@@ -238,6 +242,25 @@ pub struct Demand {
 pub struct LeftTo {
     pub rule: String,
     pub check: String,
+}
+
+/// Read a directory of the checkout without the spellings that no record has, such as
+/// `api/` or `./api`.
+fn below_the_top<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let written = String::deserialize(from)?;
+    let mut parts = Vec::new();
+    for part in Path::new(&written).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => parts.extend(name.to_str()),
+            _ => {
+                return Err(D::Error::custom(format!(
+                    "the directory {written} isn't spelled as a path from the top of the checkout down"
+                )));
+            }
+        }
+    }
+    Ok(parts.join("/"))
 }
 
 impl Demanded {
@@ -343,7 +366,7 @@ fn no_run(demand: &Demand, subject: &Subject, launches: &[Launch]) -> String {
     } else if CheckCommand::parse_in(&demand.words, demand.directory.is_empty()).is_err()
         && startable(&demand.words, demand.directory.is_empty()).is_err()
     {
-        "larch can't run it, and nobody vouched for a run by hand on this tree".to_owned()
+        "larch can't run it, and nobody vouched for a run by hand on this tree, as `checks vouch --repo-root <clone> --tmpdir <step dir> --text <seen> -- <words>` does".to_owned()
     } else {
         "no run of it on this tree is on record".to_owned()
     }

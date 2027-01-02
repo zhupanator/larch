@@ -124,6 +124,13 @@ impl Hidden {
         self.any && !self.shown.contains(step)
     }
 
+    /// Whether those of the log `label` are: a step's, or the session's own, `run`, also
+    /// where an older state has a step of that name.
+    #[must_use]
+    pub fn hides_log(&self, label: &str) -> bool {
+        self.any && label == "run" || self.is(label)
+    }
+
     /// What the plan says in place of the words of `step`, and why.
     #[must_use]
     pub fn why(&self, step: &str) -> &'static str {
@@ -307,16 +314,29 @@ fn are_steps(text: &str) -> bool {
     text.split(',').all(|step| is_token(step.trim()))
 }
 
+/// Whether `text` is a number from 1 on, as it is written.
+fn is_count(text: &str) -> bool {
+    (text.parse::<usize>()).is_ok_and(|count| count > 0 && count.to_string() == text)
+}
+
 /// The length and the id of the mark that `text` begins with.
 fn mark_at(text: &str) -> Option<(usize, &str)> {
     let inner = &text[..text.find(']')?];
     let (what, rest) = inner.strip_prefix('[')?.split_once(" withheld ")?;
-    let counted = |what: &str| {
-        what.strip_suffix(" paths")
-            .is_some_and(|count| count.parse::<usize>().is_ok())
-    };
-    let id = rest.split(": ").next()?;
-    ((what == "words" || counted(what)) && is_id(id)).then_some((inner.len() + 1, id))
+    let counted = |what: &str| what.strip_suffix(" paths").is_some_and(is_count);
+    let (id, acted) = rest
+        .split_once(": ")
+        .map_or((rest, None), |(id, acted)| (id, Some(acted)));
+    // Nobody but larch writes a mark, so one that says anything else is words like others.
+    let is_ours = acted.map_or_else(
+        || what == "words" || counted(what),
+        |acted| {
+            let named = |it: &&str| acted.split(", ").any(|one| one == *it);
+            let as_written: Vec<&str> = ACTED_ON.into_iter().filter(named).collect();
+            what == "words" && !acted.is_empty() && acted == as_written.join(", ")
+        },
+    );
+    (is_ours && is_id(id)).then_some((inner.len() + 1, id))
 }
 
 fn is_id(text: &str) -> bool {
@@ -1005,6 +1025,43 @@ mod tests {
         let text = marks().note("Its commits kept, check After the merge");
         assert!(text.ends_with(": commits kept, after the merge]"), "{text}");
         assert!(marks_in("[words withheld it] [2 paths withheld]").is_empty());
+    }
+
+    /// The log named `run` is the session's, whatever step has the name.
+    #[test]
+    fn a_step_named_as_the_session_shows_no_log_of_it() {
+        let of = |s1| Hidden::of([("run", Some(true)), ("s1", Some(s1))], BTreeSet::new());
+        let (some, none) = (of(false), of(true));
+        assert!(some.hides_log("run") && some.hides_log("s1"));
+        assert!(!some.is("run") && !none.hides_log("run"));
+    }
+
+    /// Words in the shape of a mark are words like others.
+    #[test]
+    fn only_what_larch_writes_is_a_mark() {
+        let id = "0123456789abcdef";
+        for mark in [
+            format!("[words withheld {id}]"),
+            format!("[2 paths withheld {id}]"),
+            format!("[words withheld {id}: commits kept, after the merge]"),
+        ] {
+            assert!(is_mark(&mark) && marks().note(&mark) == mark, "{mark}");
+        }
+        for words in [
+            format!("[words withheld {id}: secret plan]"),
+            format!("[words withheld {id}: commits kept, secret plan]"),
+            format!("[words withheld {id}: commits kept: secret plan]"),
+            format!("[words withheld {id}: after the merge, commits kept]"),
+            format!("[words withheld {id}: ]"),
+            format!("[02 paths withheld {id}]"),
+            format!("[2 paths withheld {id}: commits kept]"),
+        ] {
+            assert!(marks_in(&words).is_empty(), "{words}");
+            assert_eq!(told(&words, "a run"), words);
+            for kept in [marks().note(&words), marks().paths(&words)] {
+                assert!(!kept.contains("secret"), "{kept}");
+            }
+        }
     }
 
     /// A mark says nothing to who reads it, so it is told whose the words are.

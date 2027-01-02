@@ -335,6 +335,28 @@ pub(super) mod deciding_alone_tests {
         }
     }
 
+    /// So does one that the host never showed, though it said it had started it.
+    #[test]
+    fn an_owner_that_the_host_does_not_show_ends_with_its_session() {
+        for kind in KINDS {
+            let host = Host::new(kind, &[("a", "")]).begun();
+            assert_eq!(host.next(), "start a.1");
+            assert_eq!(
+                host.after(&["--started", "a.1", "--agent", "id-a"]),
+                "wait -"
+            );
+            let at = |minutes: i64| {
+                let pace = Pace::fake(Host::now() + minutes * 60);
+                host.call_at(&pace, &[]).expect("session").lines
+            };
+            assert_eq!(at(31)[0], "action stop a.1");
+            assert_eq!(at(60)[0], "action judge a");
+            at(80);
+            let lines = at(100);
+            assert_eq!(lines[0], "action end host", "{lines:?}");
+        }
+    }
+
     /// Another account is never tried: a login that is gone waits for a person.
     #[test]
     fn a_login_that_is_gone_is_a_wall() {
@@ -702,7 +724,11 @@ pub(super) mod deciding_alone_tests {
         host.agent("id-r", &format!("red-main {app}"), Says::Quiet);
         host.broken_off_quietly(2);
         host.read_on();
-        assert_eq!(host.next(), "wait -");
+        // The agent of the repair holds no step.
+        assert_eq!(host.next(), "wake b.2");
+        host.agent("id-b", "b own", Says::Working);
+        let waits = host.after(&["--started", "b.2", "--agent", "id-b"]);
+        assert_eq!(waits, "wait -");
         assert_eq!(questions(&host), 0);
         assert!(clone.is_dir());
         // An hour later.
@@ -710,11 +736,7 @@ pub(super) mod deciding_alone_tests {
         let done = verb(&["recover", "--run", &host.dir()])
             .expect("recovered")
             .lines;
-        let mut next = host.next();
-        if next == "wake b.2" {
-            host.agent("id-b", "b own", Says::Working);
-            next = host.after(&["--started", "b.2", "--agent", "id-b"]);
-        }
+        let next = host.next();
         assert!(next.starts_with("start a."), "{next}");
         // Its job was stopped before.
         let at = |part: &str| done.iter().position(|line| line.starts_with(part));

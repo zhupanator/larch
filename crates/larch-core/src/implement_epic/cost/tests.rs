@@ -1680,6 +1680,31 @@ mod known_cost_tests {
     }
 
     #[test]
+    fn a_gap_names_a_file_without_its_directories() {
+        for (what, kept) in [
+            (
+                "calls: of a review, /Users/Ann Lee/client/r/conversation.json: No such file (os 2)",
+                "calls: of a review, conversation.json: No such file (os 2)",
+            ),
+            (
+                "the transcript /home/ann/client/a.jsonl is no regular file",
+                "the transcript a.jsonl is no regular file",
+            ),
+            (
+                "calls: '/home/ann/client/reviews/': denied",
+                "calls: 'reviews/': denied",
+            ),
+            (
+                "calls: s1/generic/conversation.json: cut",
+                "calls: s1/generic/conversation.json: cut",
+            ),
+            ("o/app#2: 3/4 of its lines", "o/app#2: 3/4 of its lines"),
+        ] {
+            assert_eq!(missing_line("-", what), format!("missing - {kept}"));
+        }
+    }
+
+    #[test]
     fn unread_usage_is_a_named_gap_never_zero() {
         // #9472: the only line of usage is broken.
         let broken = read(&[file("agent-a", "a own", None, &["{\"type\":".to_owned()])]);

@@ -432,6 +432,42 @@ fn checks_commit_route_leaves_the_check_for_later_on_request() {
 }
 
 #[test]
+fn a_check_of_step_6_passes_for_the_commit_before_the_rebase() {
+    let stub = dispatch_stub(&[
+        (
+            "checks run-relevant",
+            "    printf 'RELEVANT_CHECKS_OK=true SITE=step6 COVERAGE=full PHASE=p1\\n'\n    exit 0",
+        ),
+        (
+            "implement commit-route",
+            "    git commit --allow-empty -qm checked\n    printf 'COMMIT_ROUTE_OUTCOME=continue\\n'\n    exit 0",
+        ),
+        (
+            "push checkpoint-probe",
+            "    git commit --allow-empty -qm rebased\n    exit 0",
+        ),
+    ]);
+    let fixture = fixture(&stub);
+    let due = fixture.tmpdir.join(".step6-check-due");
+    fs::write(&due, "").expect("due");
+    #[rustfmt::skip]
+    let arguments = ["--checks-site", "step6", "--commit-site", "step7", "--rebase-checkpoint-7r"];
+    let (code, _, stderr) = run(&fixture, "checks-commit-route", &arguments, true);
+    assert_eq!(code, 0, "{stderr}");
+    let log = std::process::Command::new("git")
+        .args(["log", "-2", "--format=%H %s"])
+        .current_dir(&fixture.repo)
+        .output()
+        .expect("log");
+    let log = String::from_utf8_lossy(&log.stdout).into_owned();
+    let passed = fs::read_to_string(due).expect("still there");
+    assert_eq!(
+        log.lines().nth(1),
+        Some(format!("{} checked", passed.trim()).as_str())
+    );
+}
+
+#[test]
 fn checks_commit_route_fails_closed_on_an_unresolvable_repo_root() {
     let fixture = fixture(NOOP_STUB);
     // Corrupt the persisted session repo root so resolution fails closed before

@@ -389,9 +389,11 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
             fs::remove_file(run.join("state.tsv")).expect("no state");
             looped.hand_back(2, "limit", &run, &file, "none");
             let ended = looped.end();
+            // Of the run's place it has the name alone, since it may be posted.
+            let name = run.file_name().expect("a name").to_string_lossy();
             assert_eq!(
                 ended[2],
-                format!("Each step's cost: none, {} has no state", run.display())
+                format!("Each step's cost: none, {name} has no state")
             );
 
             // `limit` in a loop with none.

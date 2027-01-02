@@ -1808,6 +1808,23 @@ fn the_owners_brief_leaves_no_way_round_a_missing_check() {
     assert_eq!(owner.owed().0, Some(8));
 }
 
+/// A check that larch can't run passes by the word for a run by hand, as the brief gives it.
+#[test]
+fn the_owners_brief_vouches_for_a_check_that_larch_cant_run() {
+    let owner = ScriptedOwner::new("Before each push run `shellcheck scripts/*.sh`.\n");
+    let words = ["shellcheck", "scripts/*.sh"];
+    let list = serde_json::json!({"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": words}]});
+    fs::write(owner.sandbox.path("step/demanded.json"), list.to_string()).expect("demanded.json");
+    let (code, answer) = owner.brief.call(&owner.sandbox, "checks run", &[("<name>", "sh")], &words);
+    assert_ne!(code, Some(0), "{answer}");
+    assert!(answer.contains("unsupported"), "{answer}");
+    let seen = [("<seen>", "no finding")];
+    let (code, answer) = owner.brief.call(&owner.sandbox, "checks vouch --repo-root", &seen, &words);
+    assert_eq!(code, Some(0), "{answer}");
+    let (code, answer) = owner.owed();
+    assert_eq!(code, Some(7), "{answer}");
+}
+
 /// The brief's own example of a list: a check at the top, and one below it with a
 /// variable. larch can't read either output, so each passes by the word for its own run.
 #[test]

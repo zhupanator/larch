@@ -7,6 +7,7 @@
 //! what was reviewed.
 
 use super::{
+    division::Division,
     record::Record,
     subject::{Digest, Place, Revision, Unit, distinct, filled},
 };
@@ -24,6 +25,9 @@ pub struct Fixed {
     /// The rule files of the destinations as accepted there, at the commit that
     /// each change starts at.
     pub rules: Vec<FixedText>,
+    /// How large the changes are together, and how they are divided among the searches.
+    /// The review goes on by it, whatever a later larch would do.
+    pub division: Division,
 }
 
 /// One change of the step.
@@ -184,7 +188,8 @@ impl Fixed {
 
 impl Record for Fixed {
     const KIND: &'static str = "review-inputs";
-    const VERSION: u32 = 1;
+    /// Version 1 had no [`Fixed::division`]: that review was never to be divided.
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -192,11 +197,11 @@ impl Record for Fixed {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Child { .. }) {
-            return Err("only a child's round has them".to_owned());
-        }
         if self.changes.is_empty() {
             return Err("nothing is to be reviewed".to_owned());
+        }
+        if !matches!(self.place.unit, Unit::Child { .. }) {
+            return Err("only a child's round has them".to_owned());
         }
         for change in &self.changes {
             for (part, text) in [
@@ -219,7 +224,7 @@ impl Record for Fixed {
         for texts in [&self.texts, &self.rules] {
             distinct("a text", texts.iter().map(|it| &it.name))?;
         }
-        Ok(())
+        self.division.check()
     }
 }
 
@@ -263,6 +268,7 @@ mod fixed_tests {
             changes,
             texts: vec![FixedText::of("issue.md", "Keep it.")],
             rules: Vec::new(),
+            division: Division::default(),
         }
     }
 

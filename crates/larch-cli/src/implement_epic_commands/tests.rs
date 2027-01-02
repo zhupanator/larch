@@ -36,6 +36,7 @@ mod cost_table;
 mod deadlines;
 mod deciding_alone;
 mod declined;
+mod divided_child;
 mod dry_run;
 mod elsewhere;
 mod epic_check;

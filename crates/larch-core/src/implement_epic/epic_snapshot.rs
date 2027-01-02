@@ -299,7 +299,7 @@ impl Criterion {
 
 /// The items of the lists beneath the headings that `wanted` takes, each with
 /// its first and last line, counted from 1.
-fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)> {
+pub(super) fn items(body: &str, wanted: impl Fn(&str) -> bool) -> Vec<([usize; 2], String)> {
     let lines: Vec<&str> = body.lines().collect();
     let fenced = balanced_fence_line_indices(&lines);
     // The level of the wanted heading that the line is beneath.

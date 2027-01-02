@@ -375,6 +375,7 @@ impl Brief {
             keeper: given.keeper,
             place: given.place,
             finders: std::slice::from_ref(&finder),
+            division: None,
             material: &Material {
                 scope: &self.scope,
                 files: &self.files,

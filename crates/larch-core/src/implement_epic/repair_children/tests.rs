@@ -8,6 +8,7 @@ mod repair_children_tests {
     use crate::{
         implement_epic::{
             epic_snapshot::shown_before,
+            fell_short::FellShort,
             forge::Issue,
             going_on::{Condition, Verified},
             grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
@@ -269,6 +270,37 @@ mod repair_children_tests {
             Some([first.changes, second.changes].concat())
         );
         assert_eq!(unmerged(EPIC, &table, &[])[0].changes, None);
+    }
+
+    /// The reason of a check can quote a file by its path on this machine.
+    #[test]
+    fn an_issue_names_no_path_of_this_machine() {
+        let at = place(1, 1);
+        let all = names(&["C1-R1-F1"]);
+        let own = group(all.clone());
+        for path in [
+            "/tmp/implement-epic/acme-app-5-20270101T105424Z-7074",
+            "/private/tmp/work/implement-epic/loop-acme-app-5",
+            "/var/folders/5_/abc/T/implement-epic/trees",
+            "/data/scratch/implement-epic/acme-app-5-20270101T105424Z-7074",
+            "/home/someone/app",
+        ] {
+            let mut one = finding(&at, 1);
+            let why = format!("It fails in `{path}/steps/b2/a.rs`, line 4, see /tmp/app.sock.");
+            (one.told.as_mut().expect("told").fell_short).push(FellShort { cycle: 1, why });
+            let repaired = Repaired {
+                epic: EPIC,
+                waits: Waits::default(),
+                outlived: BTreeMap::new(),
+                group: &own,
+                findings: vec![(all[0].clone(), &one)],
+            };
+            let (_, body) = repaired.issue(&Beside::default()).expect("issue");
+            assert!(!body.contains(path), "{body}");
+            for kept in ["steps/b2/a.rs`, line 4", "/tmp/app.sock"] {
+                assert!(body.contains(kept), "{kept}: {body}");
+            }
+        }
     }
 
     #[test]

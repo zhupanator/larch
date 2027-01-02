@@ -107,6 +107,18 @@ pub(super) struct Progress {
     reported: Option<String>,
 }
 
+/// Have the check of `commit` of `project` red with `lines`, which the session judges.
+#[cfg(test)]
+pub(super) fn keep_red(run: &Run, (project, commit): (&str, &str), lines: &[&str]) {
+    let place = Place::of(run, project, commit);
+    let mut progress = place.read().expect("the check");
+    progress.settled = Some(Settled {
+        lines: lines.iter().map(|&line| line.to_owned()).collect(),
+        ends: Ends::Judged,
+    });
+    place.keep(&progress).expect("kept");
+}
+
 /// Saves the [`Progress`] of a wait under way.
 pub(super) type Keep<'a> = &'a (dyn Fn(&Progress) -> Result<(), String> + Sync);
 
@@ -144,6 +156,7 @@ impl Drop for Hold {
 
 impl<'a> Place<'a> {
     fn of(run: &Run, project: &'a str, commit: &'a str) -> Self {
+        // Projects that share these digits share the file, which costs a check made again.
         let mut name = hex_lower(&Sha256::digest(project.as_bytes()));
         name.truncate(8);
         let name = format!("{}-{name}.json", commit.to_ascii_lowercase());
@@ -153,15 +166,21 @@ impl<'a> Place<'a> {
         }
     }
 
+    /// The check's progress. The record of another commit, or one that names none,
+    /// says nothing of this one: its check begins.
     fn read(&self) -> Result<Progress, String> {
-        let Some(text) = read_optional_text(&self.file)? else {
-            return Ok(Progress {
-                project: self.at.0.to_owned(),
-                commit: self.at.1.to_owned(),
-                ..Progress::default()
-            });
-        };
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", self.file.display()))
+        let (project, commit) = self.at;
+        let had: Option<Progress> = read_optional_text(&self.file)?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| format!("{}: {error}", self.file.display()))?;
+        let own =
+            had.filter(|had| had.project == project && had.commit.eq_ignore_ascii_case(commit));
+        Ok(own.unwrap_or_else(|| Progress {
+            project: project.to_owned(),
+            commit: commit.to_owned(),
+            ..Progress::default()
+        }))
     }
 
     fn keep(&self, progress: &Progress) -> Result<(), String> {
@@ -513,12 +532,33 @@ fn state(run: &Run, check: &OwedCheck) -> Result<(&'static str, Progress), Strin
         "note"
     } else if place.is_held() {
         "running"
-    } else if judged(&progress, place.at).is_ok() {
+    } else if progress.reported.is_none() && judged(&progress, place.at).is_ok() {
         "red"
     } else {
         "owed"
     };
     Ok((word, progress))
+}
+
+/// Write the kept result of the red `commit` of `project` into `dir`, a step's, whose
+/// session judges by it, whichever session's job found it. The file.
+///
+/// # Errors
+/// It has no red to judge, or the file can't be written.
+pub(super) fn diagnosis(
+    run: &Run,
+    dir: &Path,
+    (project, commit): (&str, &str),
+) -> Result<PathBuf, String> {
+    let place = Place::of(run, project, commit);
+    let progress = place.read()?;
+    judged(&progress, place.at)?;
+    let lines = progress.settled.map_or_else(Vec::new, |it| it.lines);
+    let name = place.file.with_extension("txt");
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    let path = dir.join(format!("post-merge-{name}"));
+    write_atomic(&path, &(lines.join("\n") + "\n"))?;
+    Ok(path)
 }
 
 /// The scheduler's `post-merge <step> <project> <commit> <state>` lines beside

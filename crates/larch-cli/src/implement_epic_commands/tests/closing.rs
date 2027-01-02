@@ -340,7 +340,7 @@ mod closing_tests {
                 let mut table = ended.run.table().expect("table");
                 table.steps[0].issue = Some(format!("{lib}#2"));
                 table.steps[0].note = format!("post-merge unknown {app} {} hush", "a".repeat(40));
-                ended.run.save_table(&table).expect("table");
+                ended.run.save_accepting(&table).expect("table");
                 ended.looped.world.forge.add_project(app);
                 ended.looped.world.forge.add_project(lib);
                 let mut state = ended.looped.world.forge.state();

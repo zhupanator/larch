@@ -570,7 +570,7 @@ mod review_engine_discovering_tests {
         let raised = inventory.claims.iter().flat_map(|it| &it.from);
         let raised = raised.filter(|it| it.finder == party("epic-state"));
         assert_eq!(raised.count(), 6);
-        let costs = |own: &str| rows(&panel.conversation("epic-state", own), "s-1");
+        let costs = |own: &str| rows(&panel.conversation("epic-state", own), "s-1", 1);
         let parts = [costs("area-2-part-1"), costs("area-2-part-2")];
         assert!(parts.iter().all(|it| it.len() == 1), "{parts:?}");
         assert_ne!(parts[0][0].cli_key, parts[1][0].cli_key);

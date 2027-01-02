@@ -317,7 +317,7 @@ Regression coverage for this dispatcher surface lives in the inline tests in `cr
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh implement run-dispatch --coder "$coder"
 ```
 
-**Do NOT poll or print sidecar output while dispatching.** The Rust adapter starts or reattaches `implement-step2-dispatch`; its only launcher output is `BGJOB_STATUS=STARTED STEP=implement-step2-dispatch PGID=<n>`. Wait with the shared bgjob contract below. On `BGJOB_STATUS=WAIT`, repeat the exact wait fence with no intervening prose or tools. On `DONE`, read `$IMPLEMENT_TMPDIR/bgjob/implement-step2-dispatch.result.env`; continue only with `BGJOB_RC=0` and the complete dispatcher envelope from that file. Do not use sidecars, daemon stdout, or launcher stdout as completion evidence.
+**Do NOT poll or print sidecar output while dispatching.** The Rust adapter starts or reattaches `implement-step2-dispatch`; its only fresh-launch output is `BGJOB_STATUS=STARTED STEP=implement-step2-dispatch PGID=<n>`. Wait with the shared bgjob contract below. On `BGJOB_STATUS=WAIT`, repeat the exact wait fence with no intervening prose or tools. On `DONE`, read `$IMPLEMENT_TMPDIR/bgjob/implement-step2-dispatch.result.env`; continue only with `BGJOB_RC=0` and the complete dispatcher envelope from that file. Do not use sidecars, daemon stdout, or launcher stdout as completion evidence.
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh bgjob wait --step implement-step2-dispatch --tmpdir "$IMPLEMENT_TMPDIR" --max-wait-s 270
@@ -449,7 +449,7 @@ Print: `> **🔶 /implement 3: checks (1)**`
 
 > **Continue after bgjob `DONE`.** Follow `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md`. On `DONE` with `BGJOB_RC=0` and required Step 3 composite KVs in `$IMPLEMENT_TMPDIR/bgjob/implement-step3-checks.result.env`: if the folded rebase probe emits `CHECKPOINT_NEXT=load-routing` with a non-zero child rc, branch through the rebase macro before judging the rc. On `NEXT_ACTION=checks-failed`, apply **Checks Failure Entry Macro** with pinned `--site step3`. On `NEXT_ACTION=stall`, bail through Step 12d with the composite Step 4 stall state. On `NEXT_ACTION=continue`, parse `CHECKPOINT_NEXT=continue|load-routing` for folded `4.r` routing before Step 5. Failure path stays inside Step 3. Do NOT end the turn, summarize, or hand off.
 
-**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected launcher stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step3-checks PGID=<n>`.**
+**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected fresh-launch stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step3-checks PGID=<n>`.**
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" skills/implement/scripts/run-step-checks.sh --site step3 --commit-site step4 --rebase-checkpoint-4r --forked-target "${forked_target:-false}" # lint-consecutive-bash: ok step3 checks bgjob launch precedes the repeated wait fence
@@ -527,7 +527,7 @@ Branch on `STEP5_REVIEW_STATUS` (only when present — preflight failures withou
 
 > **Continue after bgjob `DONE`.** Follow `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md`. On `DONE` with `BGJOB_RC=0` and required resume KVs in `$IMPLEMENT_TMPDIR/bgjob/implement-step5-resume.result.env`: on composite `NEXT_ACTION=checks-failed`, apply **Checks Failure Entry Macro** with pinned `--site step5-mav --checks-site step5-review-fixes`. On checks pass, apply the composite stdout parsing slice and full resume envelope contract below. On `NEXT_ACTION=main-agent-edit`, delegate through the macro/reference. Only explicit structural failures use this route. Named pre-ship lint-fix exhaustion reasons stall with `FAILURE_REASON` and `LINT_FIX_TIER_LEDGER_PATH`; never repair them inline. Terminal `NEXT_ACTION=stall` from the repair loop is a routing summary only: do not skip to Step 18 here. First run the main-agent handoff terminal-stall timing capture and durable bail, then skip to Step 18. Do **not** re-invoke the Step 5 loop wrapper.
 
-**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected launcher stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step5-resume PGID=<n>`.**
+**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected fresh-launch stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step5-resume PGID=<n>`.**
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" skills/implement/scripts/step-5-resume.sh --checks-site step5-review-fixes --final-round-num "$FINAL_ROUND_NUM" # lint-consecutive-bash: ok step5 resume bgjob launch precedes the repeated wait fence
@@ -579,7 +579,7 @@ Step 8 checks beside CI; only `--force-checks true` checks here. The thin wrappe
 
 > **Continue after bgjob `DONE`.** Follow `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md`. On `DONE` with `BGJOB_RC=0` and required Step 6 composite KVs in `$IMPLEMENT_TMPDIR/bgjob/implement-step6-checks.result.env`: if `CHECKPOINT_NEXT=load-routing` arrives with a non-zero child rc, treat the probe as a routed conflict and continue through the rebase macro instead of failing closed on rc alone. On `NEXT_ACTION=skip-to-7a`, print `⏩ 6: checks (2) status=skip reason=no-review-changes elapsed=<elapsed>` and proceed to Step 7a immediately. Do NOT end the turn, summarize, or hand off. On `NEXT_ACTION=checks-failed`, apply **Checks Failure Entry Macro** with pinned `--site step6`. On `NEXT_ACTION=stall`, bail through Step 12d. On `NEXT_ACTION=continue`, parse `CHECKPOINT_NEXT=continue|load-routing` for folded `7.r` routing before Step 7a.
 
-**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected launcher stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step6-checks PGID=<n>`.**
+**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected fresh-launch stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step6-checks PGID=<n>`.**
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" skills/implement/scripts/step-6-entry.sh --forked-target "${forked_target:-false}" # lint-consecutive-bash: ok step6 checks bgjob launch precedes the repeated wait fence
@@ -612,7 +612,7 @@ Step 7a composes no prompt-side public summary and never emits diagram fences. T
 `scripts/larch.sh implement step-7a` consolidates small/non-runtime classification, the Rust `implement code-flow-diagram` owner, Code Flow section composition, shared `larch:diagrams` upsert, the 7a.r checkpoint, and a local execution-issues checkpoint. It emits a KV tail; do not duplicate those calls prompt-side.
 The helper upserts the stable issue-scoped `<!-- larch:diagrams v1 -->` comment only when `$IMPLEMENT_TMPDIR/code-flow-section.md` exists after successful generation. Contract: `skills/implement/scripts/step-7a.md`; `skills/implement/scripts/test-step-7a.sh` (`skills/implement/scripts/test-step-7a.md`).
 
-**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected launcher stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step7a PGID=<n>`.**
+**⚠ Bgjob foreground launch required — do not use Claude background mode. Expected fresh-launch stdout is exactly `BGJOB_STATUS=STARTED STEP=implement-step7a PGID=<n>`.**
 
 ```bash
 "$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh implement step-7a --bgjob-launch true --implement-tmpdir "$IMPLEMENT_TMPDIR" --issue-number "${ISSUE_NUMBER:-}" --run-id "$RUN_ID" --no-logs-commit "${no_logs_commit:-false}" --forked-target "${forked_target:-false}" # lint-consecutive-bash: ok step7a bgjob launch precedes the repeated wait fence

@@ -7,11 +7,16 @@
 //! the recorded hand-back.
 
 use super::{
-    Run, Verb, read_file, read_optional_file, session_requests::last_request, waitlist::ask_once,
+    Run, Verb, binding::with_forge, named_step, read_file, read_optional_file,
+    repair_children::is_kept_private, session_requests::last_request, waitlist::ask_once,
     write_atomic,
 };
-use larch_core::implement_epic::{
-    brief::span_words, found::AGAINST_NONE, landed::digest, table::one_line,
+use larch_core::{
+    implement_epic::{
+        brief::span_words, found::AGAINST_NONE, landed::digest, sorting::record::is_private,
+        table::one_line,
+    },
+    redact_issue_text_outbound,
 };
 use std::{fmt::Write as _, path::Path};
 
@@ -21,6 +26,18 @@ const SETTLED: &str = "rule-changes.tsv";
 
 /// How much of the owner's reason a question quotes. The file has the rest.
 const QUOTED: usize = 600;
+
+/// How the name begins of a file with a change that no question tells.
+pub(super) const RULE: &str = "rule-kept-";
+
+/// Whether what is said of `step` stays on this machine.
+fn is_kept(run: &Run, step: &str) -> Result<bool, String> {
+    with_forge(&run.epic(), async |forge, _| {
+        let table = run.table()?;
+        let step = named_step(&table, step)?;
+        is_kept_private(forge, (&run.epic(), Some(run)), (&table, step)).await
+    })
+}
 
 /// Whether `why` asks for a change of a rule.
 pub(super) fn is_question(why: &str) -> bool {
@@ -106,14 +123,25 @@ pub(super) fn settle(
         ])?;
         done.lines.join(" ")
     } else {
-        let quoted: String = one_line(body).chars().take(QUOTED).collect();
-        ask_once(
-            run,
-            &[step.to_owned()],
-            &format!(
+        // The epic shows a question to all its readers. Whole first: a part of a token
+        // isn't known as one.
+        let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
+        let question = if is_private(&text, []) || is_kept(run, step)? {
+            // The owner's name for the file may tell of it too, and another change may
+            // have the same one.
+            let name = format!("{RULE}{}.md", digest(&text));
+            write_atomic(&dir.join(&name), &text)?;
+            format!(
+                "May step {step} change a rule of its repository? Its owner says that nothing within the rule meets the step's purpose, and why is only on the run's machine: {name} of the step's directory"
+            )
+        } else {
+            let title = one_line(&redacted(title)?);
+            let quoted: String = one_line(&redacted(body)?).chars().take(QUOTED).collect();
+            format!(
                 "May step {step} change a rule of its repository? {title}. Its owner says that nothing within the rule meets the step's purpose: {quoted}"
-            ),
-        )?
+            )
+        };
+        ask_once(run, &[step.to_owned()], &question)?
     };
     let _ = writeln!(settled, "{key}{}", one_line(&end));
     write_atomic(&dir.join(SETTLED), &settled)?;

@@ -123,6 +123,9 @@ impl NotChild {
     }
 }
 
+/// How the epic's comment on a changed plan begins.
+pub const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
+
 /// The comment a sync posts once on the epic for an issue the forge will
 /// not make a child (`why`): a found issue (`found`) or a plan's. The
 /// marker line comes first.

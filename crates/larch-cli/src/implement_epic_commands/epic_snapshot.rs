@@ -30,11 +30,12 @@ use crate::review_engine_commands::{
 use clap::Args;
 use larch_core::{
     implement_epic::{
+        authority::check_writers,
         blocks::without_blocks,
         epic_snapshot::{
-            Carried, Change, Child, Collected, Criterion, Gathered, Grown, Handed, LaterEdit,
-            LeftOut, Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from,
-            criteria, found_wrong, is_elsewhere, is_group_epic, is_source, kept_private,
+            Carried, Change, Child, Collected, Gathered, Grown, Handed, LaterEdit, LeftOut,
+            Missing, Pinned, Role, Snapshot, Source, Told, carried_by, carried_from, criteria,
+            found_wrong, is_elsewhere, is_group_epic, is_larchs, is_source, kept_private,
             later_edits,
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, shown_before, tree_name, unknown_rest,
@@ -322,14 +323,25 @@ fn of_epic(role: Role, reference: &str, view: &EpicView) -> Source {
     Source::new(role, reference, &view.url, &view.title, body)
 }
 
-/// `source` with its comments as they are now.
+/// `source` with its comments as they are now, and a line for those that don't count
+/// because their authors can't write there.
 ///
 /// # Errors
-/// They can't be read.
-async fn commented(forge: &dyn RunForge, source: Source) -> Result<Source, String> {
+/// They can't be read, or what an author may do there.
+async fn commented(
+    forge: &dyn RunForge,
+    source: Source,
+) -> Result<(Source, Option<String>), String> {
     let comments = forge.comments(&source.reference).await;
-    let comments = comments.map_err(|error| format!("its comments: {error}"))?;
-    Ok(source.commented(&comments))
+    let mut comments = comments.map_err(|error| format!("its comments: {error}"))?;
+    comments.retain(|it| !is_larchs(it));
+    check_writers(forge, &source.reference, &mut comments, |_| true).await?;
+    let others = comments.iter().filter(|it| !it.trusted).count();
+    let line = (others > 0).then(|| {
+        let name = &source.reference;
+        format!("outside {name}: {others} comment(s) of accounts that aren't known to write there don't count")
+    });
+    Ok((source.commented(comments), line))
 }
 
 /// The group whose epics a text of `reference` names by their number alone, on
@@ -370,7 +382,7 @@ pub(super) async fn grow(
                 Err(error) => Err(error.to_string()),
             };
             match read {
-                Ok(source) => brought.sources.push(source),
+                Ok((source, _)) => brought.sources.push(source),
                 Err(why) => unread(&name, why),
             }
         }
@@ -381,7 +393,7 @@ pub(super) async fn grow(
         Err(error) => Err(error.to_string()),
     };
     match read {
-        Ok(source) => brought.sources.push(source),
+        Ok((source, _)) => brought.sources.push(source),
         Err(why) => unread(&epic, why),
     }
 
@@ -704,7 +716,7 @@ fn patches(
 fn texts(dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
     for source in &snapshot.gathered.sources {
         let (url, title) = (&source.url, &source.title);
-        let text = format!("{url}\n\n# {title}\n\n{}\n{}", source.body, source.comments);
+        let text = format!("{url}\n\n# {title}\n\n{}\n{}", source.body, source.said());
         write_atomic(&dir.join("sources").join(source.file()), &text)?;
     }
     let inventory = inventory(snapshot, "");
@@ -734,12 +746,6 @@ pub(super) fn messages(landing: &Landing, bare: Option<&Bare>) -> String {
         }
         Err(why) => format!("\n\n# Its commits can't be read: {why}\n"),
     }
-}
-
-pub(super) fn lines_of(body: &str, criterion: &Criterion) -> String {
-    let [first, last] = criterion.lines;
-    let lines = body.lines().skip(first - 1).take(last + 1 - first);
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Add to `carried` what the last cycle `left`. An item of it can be there already:
@@ -793,19 +799,40 @@ struct Read {
     lines: Vec<String>,
 }
 
+/// The commits of others on what the epic landed. The changes in `all` take their landing order.
+fn later(read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<Vec<LaterEdit>, String> {
+    let mut later = Vec::new();
+    for pinned in &read.revisions {
+        let name = pinned.tree();
+        let Some(bare) = trees.get(&name) else {
+            continue;
+        };
+        let git = BareGit::open(bare)?;
+        match git.line(pinned.start.as_str(), pinned.head.as_str()) {
+            Ok(line) => all.order(&name, &line),
+            Err(why) => read.missing.push(missing(target_name(pinned), why)),
+        }
+        match later_edits(&git, &read.look.landed, pinned, &all.changes) {
+            Ok(edits) => later.extend(edits),
+            Err(why) => read.missing.push(missing(target_name(pinned), why)),
+        }
+    }
+    Ok(later)
+}
+
 impl Freeze<'_> {
-    /// Whether an earlier cycle read `child` with the text that it has now.
-    fn was_read(&self, child: &Source) -> bool {
+    /// Whether an earlier cycle read `source`, as what it is now, with the text that it has
+    /// now.
+    fn was_read(&self, source: &Source) -> bool {
+        let is_child = |it: &Source| matches!(it.role, Role::Child | Role::Earlier);
         let mut all = self
             .earlier
             .iter()
             .rev()
             .flat_map(|it| &it.gathered.sources);
         // The newest look counts.
-        all.find(|it| {
-            it.reference == child.reference && matches!(it.role, Role::Child | Role::Earlier)
-        })
-        .is_some_and(|it| it.digest == child.digest)
+        all.find(|it| it.reference == source.reference && is_child(it) == is_child(source))
+            .is_some_and(|it| it.digest == source.digest)
     }
 
     /// Read the forge: the issues, how each PR stands, and the target branches.
@@ -888,16 +915,21 @@ impl Freeze<'_> {
         read.sources.extend(children);
     }
 
-    /// The comments of each source after the first `known` ones. With them a child's text is whole, and shows whether
-    /// an earlier cycle read it.
+    /// The comments of each source after the first `known` ones. With them a text is whole,
+    /// and shows whether an earlier cycle read it.
     async fn comments(&self, forge: &dyn RunForge, read: &mut Read, known: usize) {
         for source in read.sources.iter_mut().skip(known) {
             match commented(forge, source.clone()).await {
-                Ok(whole) => *source = whole,
+                Ok((whole, line)) => {
+                    *source = whole;
+                    read.lines.extend(line);
+                }
                 Err(why) => read.missing.push(missing(&source.reference, why)),
             }
-            if source.role == Role::Child && self.was_read(source) {
-                source.role = Role::Earlier;
+            match source.role {
+                Role::Child if self.was_read(source) => source.role = Role::Earlier,
+                Role::Control | Role::Reference => source.is_settled = self.was_read(source),
+                _ => {}
             }
         }
     }
@@ -909,12 +941,12 @@ impl Freeze<'_> {
         let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
         let mut names: Vec<String> = Vec::new();
         for source in &read.sources {
-            if source.role == Role::Earlier {
-                continue;
-            }
             let own = project_of(&source.reference).into_iter();
             let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
-            let text = format!("{}\n\n{}", source.title, source.body);
+            let mut text = format!("{}\n\n{}", source.title, source.body);
+            for comment in &source.comments {
+                text = format!("{text}\n\n{}", comment.body);
+            }
             let group = group_of(forge, &source.reference);
             for name in named_in(&text, &projects, group, &read.host) {
                 let there = read.sources.iter().map(|it| &it.reference).chain(&names);
@@ -934,7 +966,9 @@ impl Freeze<'_> {
             }
         }
         for name in names {
-            let mut without = self.without.iter();
+            // What an earlier cycle left out stays out.
+            let before = self.earlier.iter().flat_map(|it| &it.left_out);
+            let mut without = self.without.iter().chain(before);
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
                 read.left_out.push(one.clone());
                 continue;
@@ -1118,7 +1152,7 @@ impl Freeze<'_> {
                 earlier.push(child(&self.table, &name.name));
             }
         }
-        let later = self.later(&mut read, &trees, &mut all)?;
+        let later = later(&mut read, &trees, &mut all)?;
         let mut snapshot = Snapshot {
             place: self.at.clone(),
             forge: read.forge.to_owned(),
@@ -1238,32 +1272,6 @@ impl Freeze<'_> {
             });
         }
         Ok(said)
-    }
-
-    /// The commits of others on what the epic landed. The changes in `all` take their landing order.
-    fn later(
-        &self,
-        read: &mut Read,
-        trees: &Trees,
-        all: &mut Gathered,
-    ) -> Result<Vec<LaterEdit>, String> {
-        let mut later = Vec::new();
-        for pinned in &read.revisions {
-            let name = pinned.tree();
-            let Some(bare) = trees.get(&name) else {
-                continue;
-            };
-            let git = BareGit::open(bare)?;
-            match git.line(pinned.start.as_str(), pinned.head.as_str()) {
-                Ok(line) => all.order(&name, &line),
-                Err(why) => read.missing.push(missing(target_name(pinned), why)),
-            }
-            match later_edits(&git, &read.look.landed, pinned, &all.changes) {
-                Ok(edits) => later.extend(edits),
-                Err(why) => read.missing.push(missing(target_name(pinned), why)),
-            }
-        }
-        Ok(later)
     }
 
     /// The PRs that landed after the commits that the cycle has already.

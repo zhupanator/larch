@@ -965,7 +965,7 @@ pub fn material(
     let mut files: Vec<(String, String)> = (snapshot.gathered.sources.iter())
         .map(|it| {
             let (name, title) = (&it.reference, &it.title);
-            let text = format!("# {name}: {title}\n\n{}\n{}", it.body, it.comments);
+            let text = format!("# {name}: {title}\n\n{}\n{}", it.body, it.said());
             (source_file(it), text)
         })
         .collect();

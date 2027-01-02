@@ -25,7 +25,7 @@ pub(super) mod epic_snapshot_tests {
                 map::{Answer, Interface, Judged, Kind, Map, inventory},
                 place, renamed, tree_name,
             },
-            forge::{Branch, Comment, ForgeKind},
+            forge::{AccessTier, Branch, Comment, ForgeKind},
             going_on::{Harm, Repaired, Verified, check_place},
             grand_review::{Findings, New},
             landed::Landed,
@@ -725,9 +725,8 @@ pub(super) mod epic_snapshot_tests {
     /// Acceptance 3, as #10655 changed it: the second cycle searches the whole epic again,
     /// each landing and interface of it, and asks every criterion of the epic's end. What
     /// the first one settled already is not asked again.
-    #[test]
-    fn a_second_cycle_reads_the_whole_epic() {
-        let mut review = Review::landed(ForgeKind::GitHub);
+    fn a_second_cycle(kind: ForgeKind) {
+        let mut review = Review::landed(kind);
         let (app, lib) = review.projects();
         let why = review
             .epic
@@ -837,18 +836,39 @@ pub(super) mod epic_snapshot_tests {
         assert_eq!(criteria, exit);
         let head = |it: &Snapshot| it.revision(app, "main").expect("main").clone();
         assert_eq!(head(&second).start, head(&first).start);
+        // What an unchanged child names is read again, and no map accounts for it twice.
+        let sources = |it: &Snapshot| -> BTreeSet<String> {
+            let sources = it.gathered.sources.iter();
+            sources.map(|it| it.reference.clone()).collect()
+        };
+        assert_eq!(sources(&second), sources(&first));
+        let other = format!("{app}#9:title");
+        let asks = |it: &Snapshot| inventory(it, "").items().iter().any(|it| it.id == other);
+        assert_eq!([asks(&first), asks(&second)], [true, false]);
         let map = review.judge(2, none());
         assert_eq!(map.areas[0].interfaces, ["letters", "words"]);
     }
 
-    /// What was decided in a comment stands below the issue's text, and asks for no lines of
-    /// the ledger. What larch wrote there itself is no requirement, and can be a judgment.
+    #[test]
+    fn a_second_cycle_reads_the_whole_epic_on_github() {
+        a_second_cycle(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_second_cycle_reads_the_whole_epic_on_gitlab() {
+        a_second_cycle(ForgeKind::GitLab);
+    }
+
+    /// What was decided in a comment stands below the issue's text, and the map accounts for
+    /// it. What larch wrote there itself is no requirement, and can be a judgment. What
+    /// somebody wrote who can't write to the project decides nothing.
     #[test]
     fn a_decision_in_a_comment_is_read() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let review = Review::landed(kind);
             let (app, _) = review.projects();
             let (epic, child) = (review.epic.run.epic(), format!("{app}#2"));
+            let other = format!("{app}#40");
             let bare = review.snapshot(1);
             let says = |body: &str, time: &str| Comment {
                 id: time.to_owned(),
@@ -860,22 +880,43 @@ pub(super) mod epic_snapshot_tests {
                 system: false,
             };
             let review = Review::landed(kind);
+            let forge = &review.epic.looped.world.forge;
+            forge.set_tier(app, "operator", AccessTier::Write);
+            forge.add_issue(&other, "The format", "One line.\n");
+            let outside = Comment {
+                author: "reader".to_owned(),
+                author_id: "8".to_owned(),
+                trusted: false,
+                ..says("It is wrong.", "2026-01-02")
+            };
             for name in [&epic, &child] {
                 review.issue(name, |it| {
                     it.comments = vec![
                         says("Keep two copies.", "2026-01-01"),
                         says("<!-- implement-epic:x -->\nIt is wrong.", "2026-01-02"),
                         says(
-                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy.",
+                            "The /implement-epic plan changed:\n\nIt is wrong.",
+                            "2026-01-02",
+                        ),
+                        says("It is wrong. (/implement-epic)", "2026-01-02"),
+                        says("It is wrong.\n\n<!-- implement-epic:y -->", "2026-01-02"),
+                        says(
+                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy, as in #40.",
                             "2026-01-03",
                         ),
+                        outside.clone(),
                     ];
                 });
             }
+            let lines = review.freeze(1, "");
+            let told = lines.iter().filter(|it| it.starts_with("outside ")).count();
+            assert_eq!(told, 2, "{lines:?}");
             let snapshot = review.snapshot(1);
             assert_eq!(snapshot.criteria, bare.criteria);
-            let items = |it: &Snapshot| inventory(it, "").items().len();
-            assert_eq!(items(&snapshot), items(&bare));
+            let mut sources = snapshot.gathered.sources.iter();
+            assert!(sources.any(|it| it.reference == other), "{lines:?}");
+            let inventory = inventory(&snapshot, "");
+            let items: Vec<&str> = inventory.items().iter().map(|it| it.id.as_str()).collect();
             for name in [&epic, &child] {
                 let of = |it: &Snapshot| -> Source {
                     let mut all = it.gathered.sources.iter();
@@ -889,8 +930,12 @@ pub(super) mod epic_snapshot_tests {
                 let text = fs::read_to_string(file).expect("its text");
                 let at = |words: &str| text.find(words);
                 assert!(at(&source.body) < at("Keep two copies."), "{text}");
-                assert!(at("Keep two copies.") < at("No: keep one copy."), "{text}");
+                assert!(at("Keep two copies.") < at("No: keep one copy, "), "{text}");
                 assert_eq!(at("It is wrong."), None);
+                for item in ["1:body:1", "2:body:2"] {
+                    let item = format!("{name}:comment:{item}");
+                    assert!(items.contains(&item.as_str()), "{item}");
+                }
             }
         }
     }

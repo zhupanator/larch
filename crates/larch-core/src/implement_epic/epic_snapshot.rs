@@ -27,6 +27,7 @@ use super::{
     relocation::rename_project,
     repair_children::repaired_before,
     staging::{comments_text, issues_named},
+    sync::PLAN_CHANGED,
     table::{StateTable, Step},
 };
 use crate::{
@@ -166,10 +167,14 @@ pub struct Source {
     /// Its text as written, without the blocks that larch keeps in an epic's.
     /// The lines that a criterion names are counted in it from 1.
     pub body: String,
-    /// Its comments, the oldest first, without those that larch wrote: an operator can
-    /// decide there what the text doesn't say. None in a snapshot of an older build.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub comments: String,
+    /// Its comments of accounts that can write to its project, the oldest first, without
+    /// those that larch wrote: an operator can decide there what the text doesn't say. None
+    /// in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+    /// Whether an earlier cycle's map accounts for this text. A child's role says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_settled: bool,
     /// Of the title and the body, and of the comments where there are any.
     pub digest: Digest,
 }
@@ -190,20 +195,24 @@ impl Source {
             digest: Self::digest_of(title, &body, ""),
             title: title.to_owned(),
             body,
-            comments: String::new(),
+            comments: Vec::new(),
+            is_settled: false,
         }
     }
 
-    /// The same with its `comments`.
+    /// The same with those of its `comments` that count.
     #[must_use]
-    pub fn commented(self, comments: &[Comment]) -> Self {
-        let theirs = comments.iter().filter(|it| !is_larchs(&it.body));
-        let comments = comments_text(theirs);
-        Self {
-            digest: Self::digest_of(&self.title, &self.body, &comments),
-            comments,
-            ..self
-        }
+    pub fn commented(mut self, comments: Vec<Comment>) -> Self {
+        let counts = |it: &Comment| it.trusted && !is_larchs(it);
+        self.comments = comments.into_iter().filter(counts).collect();
+        self.digest = Self::digest_of(&self.title, &self.body, &self.said());
+        self
+    }
+
+    /// Its comments as a reader has them below its text.
+    #[must_use]
+    pub fn said(&self) -> String {
+        comments_text(self.comments.iter())
     }
 
     fn digest_of(title: &str, body: &str, comments: &str) -> Digest {
@@ -211,13 +220,19 @@ impl Source {
     }
 }
 
-/// Whether larch wrote the comment `body`: its records of a run, of a round and of its
-/// findings begin so. None of them is a requirement, and a reviewer may not see them. The
+/// Whether larch wrote `comment`: its records of a run, of a round and of its
+/// findings have a mark on a line of their own, and its notes on the plan and on a step say
+/// whose they are. None of them is a requirement, and a reviewer may not see them. The
 /// questions and answers of a clarification are kept: an operator decided there.
-fn is_larchs(body: &str) -> bool {
-    let body = body.trim_start_matches('\u{feff}').trim_start();
-    let larchs = body.starts_with("<!-- larch:") || body.starts_with("<!-- implement-epic:");
-    larchs && !body.starts_with("<!-- larch:clarify-")
+#[must_use]
+pub fn is_larchs(comment: &Comment) -> bool {
+    let body = comment.body.trim_start_matches('\u{feff}').trim();
+    let has_mark = body.starts_with("<!-- larch:") && !body.starts_with("<!-- larch:clarify-");
+    let is_marked = |line: &str| line.starts_with("<!-- implement-epic:");
+    has_mark
+        || body.lines().any(is_marked)
+        || body.starts_with(PLAN_CHANGED.trim_end())
+        || body.ends_with("(/implement-epic)")
 }
 
 /// How many sources each listing gave: a source that is lost later shows.
@@ -1665,7 +1680,7 @@ impl Record for Snapshot {
             if !is_source(&source.reference) && source.role != Role::Epic {
                 return Err(format!("`{}` is no issue", source.reference));
             }
-            if source.digest != Source::digest_of(&source.title, &source.body, &source.comments) {
+            if source.digest != Source::digest_of(&source.title, &source.body, &source.said()) {
                 return Err(format!(
                     "{}: its text is not the one read",
                     source.reference

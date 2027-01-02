@@ -1923,16 +1923,13 @@ pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Resul
     append_in_place(path, line.as_bytes())
 }
 
-/// How a comment about the plan begins.
-const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
-
 /// The end of `queued` that no comment on `epic` tells: a comment whose answer
 /// was lost may be there, and what was queued behind it since is not in it.
 async fn untold(forge: &dyn RunForge, epic: &str, queued: &str) -> Result<String, String> {
     let account = (forge.current_user().await).map_err(|error| error.to_string())?;
     let comments = (forge.comments(epic).await).map_err(|error| error.to_string())?;
     let is_told = |lines: &str| {
-        let body = format!("{PLAN_CHANGED}{lines}");
+        let body = format!("{}{lines}", sync::PLAN_CHANGED);
         (comments.iter())
             .any(|own| own.author == account.login && is_public_comment_of(&own.body, &body))
     };
@@ -1978,7 +1975,7 @@ async fn plan_note(
         let _ = std::fs::remove_file(&path);
         return Ok(format!("plan {rows} unchanged"));
     }
-    let body = format!("{PLAN_CHANGED}{note}");
+    let body = format!("{}{note}", sync::PLAN_CHANGED);
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
             let _ = std::fs::remove_file(&path);

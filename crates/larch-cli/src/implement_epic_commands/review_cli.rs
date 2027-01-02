@@ -152,7 +152,7 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
 fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>) -> Verb) -> Verb {
     let lookup = |name: &str| bindings::env(name);
     let limits = cli_limits(lookup)?;
-    let pins = read_pins(reviewers_setting(lookup))?;
+    let pins = pins_of(run.protocol()?, lookup)?;
     let given = call_environment();
     signed_in(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
@@ -164,6 +164,20 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
             codex_route: given.codex_route,
             account: Some(account),
         })
+    })
+}
+
+/// The models for a run of `protocol`. Protocol 3's calls are priced by its own table, which
+/// has each shipped model, and no setting replaces either.
+pub(super) fn pins_of(
+    protocol: u8,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<PanelPins, String> {
+    let is_own = larch_core::implement_epic::protocol::names_reviewers(protocol);
+    read_pins(if is_own {
+        None
+    } else {
+        reviewers_setting(lookup)
     })
 }
 

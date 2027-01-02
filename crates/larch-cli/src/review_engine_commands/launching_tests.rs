@@ -15,9 +15,12 @@ mod review_engine_launching_tests {
     };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessFuture, ProcessRequest, VendorProgram,
-        implement_epic::{cost::prices::Billing, settings::cli_limits},
+        implement_epic::{
+            cost::prices::Billing,
+            settings::{cli_limits, search_limits},
+        },
         review_engine::{
-            call::CallId,
+            call::{CallId, Duty},
             conversation::{ATTEMPTS, RunsOn},
             panel::{Level, Panel},
             searching::{A_CLONE, Material},
@@ -43,11 +46,16 @@ mod review_engine_launching_tests {
     /// The run's file with the path that ends the session once it is there.
     const OVER_AT: &str = "over-at";
 
+    /// The child whose searches have the limit of an epic's review.
+    const WHOLE: &str = "whole";
+
     /// A Codex that answers each call after a moment, without a finding.
     #[derive(Default)]
     struct Codex {
         /// The clones of the calls that run, and of all in the order they began.
         runs: Mutex<(usize, usize, Vec<PathBuf>)>,
+        /// How long each call may take.
+        limits: Mutex<Vec<Duration>>,
         /// The answers that still come out empty.
         silent: AtomicUsize,
     }
@@ -60,6 +68,8 @@ mod review_engine_launching_tests {
         ) -> ProcessFuture<'a> {
             Box::pin(async move {
                 assert_eq!(request.program().executable(), "codex");
+                let limit = request.timeout();
+                self.limits.lock().expect("limits").push(limit);
                 {
                     let mut runs = self.runs.lock().expect("runs");
                     runs.0 += 1;
@@ -147,6 +157,12 @@ mod review_engine_launching_tests {
         };
         let mut launching = Launching::new((run, child), clone, (&limits, &given), stop);
         launching.over = Some(&over);
+        let searches = search_limits(|_| None).expect("limits");
+        if child == WHOLE {
+            launching.searches = Some(&searches);
+            let checks = launching.limits_of(Duty::Check).probe.duration;
+            assert_eq!(checks, Duration::from_mins(15));
+        }
         let asked = Asked {
             demands: None,
             attempts: [ATTEMPTS; 2],
@@ -343,6 +359,22 @@ mod review_engine_launching_tests {
         let empty = ["child-generic", "child-proposer"].map(|it| format!("reviewer {it} empty"));
         assert_eq!(lines, empty);
         assert_eq!((codex.runs.lock().expect("runs").2.len(), calls()), (3, 0));
+    }
+
+    /// #10748: the searches of an epic's review have an hour, and no other call has.
+    #[test]
+    fn a_search_of_an_epic_may_take_longer() {
+        let root = RunFolder::new();
+        let (run, codex) = run(root.path());
+        let (_stop, stopped) = watch::channel(false);
+        let clone = root.path().join("clone");
+        fs::create_dir_all(clone.join(".git")).expect("clone");
+        for (child, seconds) in [("a", 900), (WHOLE, 3_600)] {
+            let (_, searched) = review(&run, child, &|_| Ok(clone.clone()), stopped.clone());
+            assert!(searched.is_ok(), "{searched:?}");
+            let limits = std::mem::take(&mut *codex.limits.lock().expect("limits"));
+            assert_eq!(limits, [Duration::from_secs(seconds); 2], "{child}");
+        }
     }
 
     /// A call that can't be put on record after it got its place frees it for

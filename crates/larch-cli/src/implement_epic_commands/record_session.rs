@@ -38,7 +38,7 @@ use larch_core::implement_epic::{
     records::{Costs, gather, is_session_key, parse_costs},
     utc_now,
     version::{parse_patch_line, parse_skill_line, patch_line},
-    withheld_words::{self, Hidden},
+    withheld_words::{self, Hidden, WITHHELD},
 };
 use larch_core::review_engine::costs::{ExecutionKey, tells_as_much};
 use std::{
@@ -377,7 +377,7 @@ fn price_session<'a>(
     files: &[AgentFile],
     pricing: &Pricing,
     (session, recorded, earlier): (u32, &[String], Option<&Costs>),
-    (launches, run_gone): (CliCosts, bool),
+    (launches, run_gone): (Option<CliCosts>, bool),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
     let runs: Vec<&Run> = runs.collect();
@@ -405,7 +405,8 @@ fn price_session<'a>(
         Ok(cli) => cli,
         Err(why) => return Ok(Err(why)),
     };
-    cli.add(launches);
+    let review_read = launches.is_some();
+    cli.add(launches.unwrap_or_default());
     members.gaps.extend(cli.gaps);
     // The session is over: what the call spends is not in it yet.
     let running = |call| format!("{CALLS_GAP}: under way {call}");
@@ -422,8 +423,11 @@ fn price_session<'a>(
         let missing = earlier.into_iter().flat_map(|costs| &costs.missing);
         members.gaps.extend(
             missing
-                .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
-                .filter(|(_, what)| !is_review_gap(what))
+                .filter(|(item, _)| item == "-")
+                // One whose words were withheld whole may be of the calls.
+                .filter(|(_, what)| what.starts_with(CALLS_GAP) || what == WITHHELD)
+                // One of the epic's review stands until its records are read again.
+                .filter(|(_, what)| !(review_read && is_review_gap(what)))
                 .map(|(_, what)| what.clone()),
         );
     }
@@ -479,6 +483,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         note: args.note.clone(),
         keeps_note: false,
         is_lost: false,
+        review: 1,
     };
     with_forge(&epic, async |forge, pace| {
         record(forge, pace.now_millis(), &late).await
@@ -527,6 +532,8 @@ pub struct Late {
     pub keeps_note: bool,
     /// Whether it was of a loop whose directory is lost.
     pub is_lost: bool,
+    /// Which final review the epic is in, for the launches of one whose run is gone.
+    pub review: u32,
 }
 
 impl Late {
@@ -623,7 +630,7 @@ pub async fn record(forge: &dyn RunForge, now: i64, late: &Late) -> Verb {
     // Those of a run that is there are among its calls.
     let launches = (late.loop_dir.as_deref())
         .filter(|_| run.is_none() && protocol::names_reviewers(protocol))
-        .map_or_default(|dir| launched_by(dir, key));
+        .and_then(|dir| launched_by(dir, key, late.review));
     let mut members = match price_session(
         run.iter().chain(&others),
         &steps,

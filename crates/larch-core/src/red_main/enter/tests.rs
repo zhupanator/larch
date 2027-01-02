@@ -61,6 +61,11 @@ pub(in crate::red_main) mod enter_tests {
         partial: BTreeSet<u64>,
         /// Whether the checks can't be read.
         no_checks: bool,
+        /// Why the logs can't.
+        log_error: Option<&'static str>,
+        /// The jobs that the forge itself failed, and those run again.
+        broken: Vec<String>,
+        jobs_retried: Vec<String>,
         issues: Vec<(String, KnownIssue)>,
         comments: Vec<(u64, String)>,
         retries: Vec<Seen>,
@@ -192,6 +197,7 @@ pub(in crate::red_main) mod enter_tests {
                         state: own.checks.clone(),
                         unread: own.unread.clone(),
                         names: own.names.clone(),
+                        broken: own.broken.clone(),
                     })
                 }
             });
@@ -199,6 +205,10 @@ pub(in crate::red_main) mod enter_tests {
         }
 
         fn check_log<'a>(&'a self, check: &'a Check) -> RunFuture<'a, Option<String>> {
+            if let Some(why) = self.state(|state| state.log_error) {
+                let why = Failure::new(FailureKind::Other, why);
+                return Box::pin(std::future::ready(Err(why)));
+            }
             done((check.name == "job").then(|| "make: *** [unit] Error 2".to_owned()))
         }
 
@@ -219,7 +229,18 @@ pub(in crate::red_main) mod enter_tests {
             })
         }
 
+        fn retry_job<'a>(&'a self, job: &'a str) -> RunFuture<'a, Retry> {
+            done(self.state(|state| {
+                state.jobs_retried.push(job.to_owned());
+                state.retry.unwrap_or(Retry::Started)
+            }))
+        }
+
         fn log<'a>(&'a self, seen: Seen, jobs: &'a [String]) -> RunFuture<'a, Option<String>> {
+            if let Some(why) = self.state(|state| state.log_error) {
+                let why = Failure::new(FailureKind::Other, why);
+                return Box::pin(std::future::ready(Err(why)));
+            }
             done(self.state(|state| {
                 state.log_reads += 1;
                 state.logged.extend_from_slice(jobs);
@@ -853,6 +874,159 @@ pub(in crate::red_main) mod enter_tests {
         for (title, issue) in fake.issues() {
             assert_eq!(issue.open, title.contains("docs"), "{title}");
         }
+    }
+
+    /// Two failures of checks that `a` claims: `docs` at commit 3, whose repair is
+    /// commit 4, and `build` at commit 5, whose repair is commit 6.
+    fn two_repairs(fake: &Fake, a: &Session) {
+        for (at, name) in [(3, "docs"), (5, "build")] {
+            fake.state(|state| state.checks = checks(at, at * 100, &[name]));
+            let incident = claim::short_hash(name);
+            let me = Me {
+                incident: &incident,
+                ..a.at(0)
+            };
+            assert_eq!(fake.enter(&me).entry, Entry::Mine);
+        }
+        fake.change_claim(|claim| {
+            claim.incidents[0].merge_commits = vec![commit(4)];
+            claim.incidents[1].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(6),
+            };
+        });
+    }
+
+    /// `docs` ran last before `build` failed, and a filter by path keeps it from
+    /// the later commits.
+    #[test]
+    fn each_check_is_proven_by_its_own_result() {
+        let (fake, a) = (Fake::default(), session("a"));
+        two_repairs(&fake, &a);
+        // Its own result has to hold the repair.
+        let early = vec![passed("build", 5, 650), passed("docs", 4, 450)];
+        fake.state(|state| state.checks = BranchState::Open(early));
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        let good = vec![passed("build", 6, 700), passed("docs", 4, 450)];
+        fake.state(|state| state.checks = BranchState::Open(good));
+        let end = fake.enter(&a.at(120));
+        assert_eq!((end.entry, end.claim), (Entry::Green, None));
+        assert!(fake.issues().iter().all(|(_, issue)| !issue.open));
+    }
+
+    /// Nobody can prove the repair of a check that is gone, also where the branch
+    /// has no good check and none at all.
+    #[test]
+    fn the_claim_on_the_last_check_ends_when_it_is_free() {
+        let names = BTreeSet::from(["check required/lint".to_owned()]);
+        for (state, names) in [
+            (BranchState::Nothing, BTreeSet::new()),
+            (BranchState::Open(Vec::new()), names),
+        ] {
+            let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+            two_repairs(&fake, &a);
+            fake.state(|own| (own.checks, own.names) = (state.clone(), names));
+            fake.state(|own| own.unread = Some("no".to_owned()));
+            assert_eq!(fake.enter(&b.at(3700)).entry, Entry::Unknown);
+            fake.state(|own| own.unread = None);
+            assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+            let free = fake.enter(&b.at(3700));
+            assert_eq!((free.entry, free.commit), (Entry::Green, None));
+            assert_eq!(free.claim, None);
+            assert!(fake.issues().iter().all(|(_, issue)| issue.open));
+        }
+    }
+
+    #[test]
+    fn a_failure_whose_log_cannot_be_read_goes_by_the_name_of_its_job() {
+        let fake = Fake::default();
+        fake.red(2, "a::b");
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        let mine = fake.enter(&session("a").at(0));
+        assert_eq!(mine.entry, Entry::Mine);
+        assert!(mine.unread.expect("told").contains("HTTP 503"));
+        assert!(fake.issues()[0].0.contains("tests"));
+    }
+
+    /// Its job is known, so nothing new failed and the repair goes on.
+    #[test]
+    fn a_log_that_cannot_be_read_starts_no_repair_over() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        let before = fake.claim().expect("a claim").incidents;
+        assert!(before[0].failures[0].display().contains("::"));
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        // Nobody can tell now that the other job only repeats the first.
+        fake.fail(2, 1, &[("tests", false, "x::bin one"), ("gate", false, "")]);
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        assert_eq!(fake.claim().expect("a claim").incidents, before);
+        fake.state(|state| state.log_error = None);
+        fake.green(3);
+        let end = fake.enter(&a.at(120));
+        assert_eq!((end.entry, end.claim), (Entry::Green, None));
+    }
+
+    /// Another workflow's job has no more than its name in common with a known one.
+    #[test]
+    fn an_unread_failure_of_another_workflow_is_new() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE, 2, 1, "completed", Some("failure"));
+        fake.fail(BESIDE, 1, &[("tests", false, "y::bin two")]);
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        fake.enter(&a.at(60));
+        let claim = fake.claim().expect("a claim");
+        assert_eq!(claim.incidents.len(), 1);
+        assert_eq!(claim.incidents[0].failures.len(), 2);
+        assert!(!claim.incidents[0].in_repair);
+    }
+
+    /// Where the checks of the commits decide, as on GitLab, it is the same.
+    #[test]
+    fn a_log_of_a_check_that_cannot_be_read_starts_no_repair_over() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.state(|state| state.checks = checks(3, 100, &["job"]));
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(5),
+            };
+        });
+        let before = fake.claim().expect("a claim").incidents;
+        assert!(before[0].failures[0].display().contains("unit"));
+        fake.state(|state| state.log_error = Some("HTTP 503"));
+        assert_eq!(fake.enter(&a.at(60)).entry, Entry::Verifying);
+        assert_eq!(fake.claim().expect("a claim").incidents, before);
+    }
+
+    #[test]
+    fn a_job_that_the_forge_failed_is_run_again_first() {
+        let fake = Fake::default();
+        let green = checks(3, 100, &[]);
+        fake.state(|state| (state.checks, state.broken) = (green, vec!["7".to_owned()]));
+        let a = session("a");
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Unknown);
+        assert_eq!(fake.state(|state| state.jobs_retried.clone()), ["7"]);
+        // It says nothing of the code, so the others decide.
+        fake.state(|state| state.retry = Some(Retry::Refused));
+        let refused = fake.enter(&a.at(60));
+        assert_eq!(refused.entry, Entry::Green);
+        assert!(refused.unread.expect("told").contains("the job 7"));
     }
 
     #[test]

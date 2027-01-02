@@ -918,7 +918,7 @@ that others can read.
   No text of an issue, a PR or a file.
 - **Whose instructions it holds.** None. The texts are other people's, and a
   reviewer reads them as material.
-- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. As with all
+- **Who may read it.** The lasting folder has mode `0700`, and a link in its place is refused. So has the folder `implement-epic` under the scratch root, and each loop's and run's folder in it: a start sets that, and refuses one that is another user's. As with all
   session-private state, another process of the same user can read it.
 - **How long it stays.** The clones go when the scratch root is cleared. The rest
   stays for 30 days after the epic is done, and then the next `loop-end` of any epic
@@ -986,7 +986,9 @@ The text stays in the review's directory on the machine of the run.
 
 Everything else goes through the shared redaction, and a text with a private
 key's BEGIN mark is refused. Only the run's own account counts when a record is
-read, and a posted record is never changed.
+read, and only under a name as larch writes it: lowercase letters, digits and
+hyphens, then `.md`. Any other is skipped, and the command says so. A posted
+record is never changed.
 
 ## Repair children of a final review
 

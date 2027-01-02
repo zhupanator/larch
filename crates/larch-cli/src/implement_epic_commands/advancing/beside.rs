@@ -81,15 +81,6 @@ fn review_args(run: &Run, step: &str, prs: &[String]) -> ReviewFirstArgs {
     }
 }
 
-/// The id and the page of each job that a wait's `lines` call failed.
-fn failed_in(lines: &[String]) -> Vec<(String, String)> {
-    let failed = lines.iter().filter_map(|line| line.strip_prefix("failed "));
-    let parts = failed.filter_map(|line| Some((line.split_once(' ')?.0, line.rsplit_once(' ')?.1)));
-    parts
-        .map(|(id, url)| (id.to_owned(), url.to_owned()))
-        .collect()
-}
-
 /// Keep the jobs that CI showed to be slow for the review's next check. No search
 /// starts again for them.
 fn keep_slow(dir: &Path, lines: &[String]) -> Result<(), String> {
@@ -110,7 +101,11 @@ fn keep_slow(dir: &Path, lines: &[String]) -> Result<(), String> {
 /// The wait for the CI of one PR, and how it ended.
 type Heard = (String, String, Result<Result<CiResult, CiStop>, String>);
 
-/// Wait for the CI of `pr` at `head`, a red one until no job of it runs.
+/// How often a red that is gone at once has CI asked again in one operation.
+const RED_LOOKS: u32 = 3;
+
+/// Wait for the CI of `pr` at `head`, a red one until no job of it runs. Where a rerun
+/// began since, only what it shows counts.
 async fn ended(
     run: &Run,
     step: &str,
@@ -118,10 +113,20 @@ async fn ended(
     (forge, pace): (&dyn RunForge, &Pace),
 ) -> Result<Result<CiResult, CiStop>, String> {
     let words = ci_words(run, step, (pr, head));
-    let waited = ci_waited(run, &words, forge, pace).await?;
-    match to_the_end(&words, &waited) {
-        Some(words) => ci_waited(run, &words, forge, pace).await,
-        None => Ok(waited),
+    let mut looks = 0;
+    loop {
+        let mut waited = ci_waited(run, &words, forge, pace).await?;
+        if let Some(words) = to_the_end(&words, &waited) {
+            waited = ci_waited(run, &words, forge, pace).await?;
+        }
+        looks += 1;
+        let is_red = matches!(&waited, Ok(result) if result.verdict == CiVerdict::Red);
+        let red = Red::waited(pr, head, false);
+        // One that can't be read is told of where its round is made.
+        if !is_red || looks == RED_LOOKS || !red.is_gone(forge, pace).await.unwrap_or(false) {
+            return Ok(waited);
+        }
+        pace.sleep(LOOK_SECONDS).await;
     }
 }
 
@@ -238,17 +243,21 @@ impl Operation<'_> {
             },
             CiVerdict::Red => {
                 let step = self.kept.transfer.step.clone();
-                let round = red_round::reserved(
-                    self.run,
-                    &step,
-                    (&pr, &head),
-                    (&failed_in(&result.lines), false),
-                )?;
-                let dir = self.dir;
+                let (run, dir) = (self.run, self.dir);
                 let red = Red::waited(&pr, &head, result.waited_out);
-                let outcome = with_forge(&self.run.epic(), async |forge, pace| {
-                    red_round::red(forge, pace, dir, round, &red).await
+                let found = with_forge(&run.epic(), async |forge, pace| {
+                    let at = (forge, pace);
+                    let round = match red_round::reserved(at, (run, &step), &red).await? {
+                        Ok(round) => round,
+                        Err(why) => return Ok(Err(why)),
+                    };
+                    let outcome = red_round::red(forge, pace, dir, round, &red).await?;
+                    Ok(Ok((round, outcome)))
                 })?;
+                let (round, outcome) = match found {
+                    Ok(found) => found,
+                    Err(why) => return Ok(Some(Halt::Ends(again(&why)))),
+                };
                 let last = outcome.lines.first().map_or("", String::as_str);
                 match (outcome.code, last.strip_prefix("infra ")) {
                     (0, Some(url)) => {
@@ -588,29 +597,41 @@ fn ci_now(
                 .await
             })?;
             if let Ok(result) = ended {
+                if result.verdict == CiVerdict::Green {
+                    red_round::keep_passed(dir, pr, head)?;
+                }
                 keep_slow(dir, &result.lines)?;
             }
         }
         return Ok(None);
     }
-    let jobs = with_forge(&run.epic(), async |forge, _| {
-        red_round::own_failures(forge, (pr, head), &checks).await
+    let is_own = with_forge(&run.epic(), async |forge, _| {
+        red_round::has_own_failure(forge, (pr, head), &checks).await
     })?;
     let failed = failed
         .iter()
         .map(|it| it.label())
         .collect::<Vec<_>>()
         .join(", ");
-    if jobs.is_empty() {
+    if !is_own {
         // `advance` has them run again, and only what they show then counts.
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed for the infrastructure, which is no repair of yours"
         )));
     }
-    let round = red_round::reserved(run, step, (pr, head), (&jobs, running > 0))?;
-    let outcome = with_forge(&run.epic(), async |forge, pace| {
-        red_round::red(forge, pace, dir, round, &Red::waited(pr, head, false)).await
+    let found = with_forge(&run.epic(), async |forge, pace| {
+        let red = Red::waited(pr, head, false);
+        let round = match red_round::reserved((forge, pace), (run, step), &red).await? {
+            Ok(round) => round,
+            Err(why) => return Ok(Err(why)),
+        };
+        let outcome = red_round::red(forge, pace, dir, round, &red).await?;
+        Ok(Ok((round, outcome)))
     })?;
+    let (round, outcome) = match found {
+        Ok(found) => found,
+        Err(why) => return Ok(Some(format!("ci {pr} {head}: {why}"))),
+    };
     if running > 0 {
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"

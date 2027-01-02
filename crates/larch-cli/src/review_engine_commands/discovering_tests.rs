@@ -461,6 +461,50 @@ mod review_engine_discovering_tests {
         assert_eq!(of, [("area-1", false), ("gap-1", true)]);
     }
 
+    /// #10748: what a specialist leaves out goes to nobody again, and the round is
+    /// complete, since the generic reviewer examined it.
+    #[test]
+    fn what_a_specialist_leaves_out_is_asked_of_nobody() {
+        let panel = Panel::new(200, Vec::new());
+        let says = |call: &CallId, _: &Launch, stage: &Path| {
+            let skips = call.reviewer == party("epic-data");
+            finds(stage, 0, &|line| !skips || !line.contains("`run`"))
+        };
+        let found = searched(panel.goes(&says));
+        assert_eq!(panel.launched().len(), 9);
+        let own = found.coverage.iter().filter(|it| it.what == interface());
+        let own = own.map(|it| {
+            (
+                it.reviewer.as_str(),
+                matches!(it.result, Examined::Yes { .. }),
+            )
+        });
+        assert_eq!(
+            own.collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([("epic-data", false), ("epic-generic", true)])
+        );
+    }
+
+    /// #10748: assignments by the rule of an earlier larch are refused before any call.
+    #[test]
+    fn assignments_of_an_earlier_rule_are_refused() {
+        let panel = Panel::new(200, Vec::new());
+        searched(panel.goes(&all_well));
+        let plan = panel
+            .epic
+            .folder
+            .path()
+            .join("cycle-1/round-1/assignments.json");
+        let text = fs::read_to_string(&plan).expect("the assignments");
+        let old = text.replacen("\"version\": 2", "\"version\": 1", 1);
+        assert_ne!(old, text);
+        fs::write(&plan, old).expect("written");
+        let why = panel.round((&[], ledger()), &runs_on, &nobody);
+        let why = why.expect_err("refused");
+        assert!(why.contains("assignments.json"), "{why}");
+        assert!(why.contains("an earlier larch wrote it"), "{why}");
+    }
+
     /// Left out again and again it is on record as unseen by name, after two attempts of
     /// the reviewer and two of its stand-in. The specialist that examined it fills
     /// nothing, and the search goes on. So does a restart, which launches nobody.
@@ -524,10 +568,8 @@ mod review_engine_discovering_tests {
                 let is_no = matches!(&one.result, Examined::No { why } if why.contains(bad));
                 assert!(is_no, "{one:?}");
             }
-            // Two answers, and a specialist has no stand-in.
-            let mut own = panel.launched();
-            own.retain(|it| it.starts_with("epic-data "));
-            assert_eq!(own.len(), 2);
+            // The generic reviewer owes it, so nobody is asked again (#10748).
+            assert_eq!(panel.launched().len(), 9);
         }
     }
 
@@ -553,24 +595,23 @@ mod review_engine_discovering_tests {
             "{end:?}"
         );
         let first = panel.launched();
-        assert_eq!(first.len(), 1 + 3 * 6);
-        assert!(
-            first
-                .iter()
-                .any(|it| it.starts_with("epic-state area-2-part-1 "))
-        );
+        // A specialist has one conversation, whatever the size (#10748).
+        assert_eq!(first.len(), 1 + 3 + 5);
+        for own in ["epic-generic area-2-part-1 ", "epic-state areas "] {
+            assert!(first.iter().any(|it| it.starts_with(own)), "{first:?}");
+        }
 
         let inventory = searched(panel.goes(&one));
         let second = panel.launched();
-        assert_eq!(second.len(), 3 * 6);
+        assert_eq!(second.len(), 3);
         assert!(
             second.iter().all(|it| it.contains("-part-2 ")),
             "{second:?}"
         );
         let raised = inventory.claims.iter().flat_map(|it| &it.from);
-        let raised = raised.filter(|it| it.finder == party("epic-state"));
-        assert_eq!(raised.count(), 6);
-        let costs = |own: &str| rows(&panel.conversation("epic-state", own), "s-1");
+        let raised = raised.filter(|it| it.finder == party("epic-generic"));
+        assert_eq!(raised.count(), 1 + 6);
+        let costs = |own: &str| rows(&panel.conversation("epic-generic", own), "s-1", 1);
         let parts = [costs("area-2-part-1"), costs("area-2-part-2")];
         assert!(parts.iter().all(|it| it.len() == 1), "{parts:?}");
         assert_ne!(parts[0][0].cli_key, parts[1][0].cli_key);

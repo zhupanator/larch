@@ -15,10 +15,11 @@ use super::{
     panel::{ROLES, Role},
     position::Positions,
     record::{Record, RecordRef, read, take, write},
-    subject::{Assignment, Digest, Party, Place, Revision, Unit, WHOLE},
+    subject::{Assignment, Digest, ItemId, Party, Place, Revision, Unit, WHOLE},
 };
 use crate::{
     implement_epic::{
+        epic_snapshot::is_kept_private,
         panel_answer::{Fault, no_key_mark},
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
@@ -627,7 +628,7 @@ fn said_in(value: &Value, said: &mut Vec<String>) {
 }
 
 /// Whether what `record` says is about security, or may be.
-pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
+pub(crate) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     // One that can't be read is told to nobody.
     serde_json::to_value(record).map_or(true, |value| {
         let mut said = Vec::new();
@@ -636,9 +637,10 @@ pub(super) fn is_sensitive(record: &impl serde::Serialize) -> bool {
     })
 }
 
-/// Whether what `record` says of a claim, an item or a finding is about security, or
-/// may be.
-pub(super) fn tells_private(record: &impl serde::Serialize) -> bool {
+/// Whether what `record` says of a claim, an item or a finding, or in a reviewer's
+/// judgment without one, is about security, or may be.
+#[must_use]
+pub fn tells_private(record: &impl serde::Serialize) -> bool {
     let mut claims = BTreeSet::new();
     serde_json::to_value(record).map_or(true, |value| {
         private_in(&value, &mut claims);
@@ -664,15 +666,42 @@ fn told_of(value: &serde_json::Map<String, Value>) -> Option<String> {
     ))
 }
 
-/// The claims, items and findings in `value` that are about security.
+/// Whether `value` is a claim that came of what is kept on this machine.
+fn is_kept(value: &serde_json::Map<String, Value>) -> bool {
+    let carried = value.get("carried").and_then(Value::as_array);
+    let mut carried = carried.into_iter().flatten().filter_map(Value::as_str);
+    value.get("kept") == Some(&Value::Bool(true))
+        || carried.any(|it| ItemId::new(it).is_ok_and(|it| is_kept_private(&it)))
+}
+
+/// Whether `value` is a reviewer's judgment on what has no name among the claims, and
+/// about security: on a failed job, a conflict, a demanded check or an obligation. What
+/// was judged is named by others, so only the reviewer's own words count.
+fn judged_in_private(value: &serde_json::Map<String, Value>) -> bool {
+    let unseen = value.get("result").and_then(|it| it.get("no"));
+    let own = ["done", "holds"].iter().any(|it| value.contains_key(*it));
+    (own.then(|| value.get("why")).flatten())
+        .or(unseen)
+        .is_some_and(is_sensitive)
+}
+
+/// The claims, items and findings in `value` that are about security, and `a check` for
+/// a judgment that names none.
 fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
     match value {
         Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
         Value::Object(all) => {
-            if let Some(name) = told_of(all)
-                && is_sensitive(value)
-            {
-                claims.insert(name);
+            if let Some(name) = told_of(all) {
+                if is_sensitive(value) || is_kept(all) {
+                    claims.insert(name);
+                }
+            } else if is_kept(all) {
+                // What said a known claim again has that claim's reference alone.
+                let of = all.get("claim").and_then(|it| it.get("claim"));
+                let name = of.and_then(Value::as_str).unwrap_or("a claim");
+                claims.insert(name.to_owned());
+            } else if judged_in_private(all) {
+                claims.insert("a check".to_owned());
             }
             // The judge's word on a group, and the owner's on what was due, name nothing
             // themselves.
@@ -1107,8 +1136,14 @@ impl Restored {
         self.records.get(&name.file()).is_some_and(digest) || positions.any(|text| digest(&text))
     }
 
-    /// Take one that is no answer. Its name has its digest.
+    /// Take one that is no answer. Its name is one that [`RecordRef::file`] can give, and
+    /// has its digest.
     fn record(&mut self, one: &Held<'_>) -> Result<(), String> {
+        let is_own = |it: u8| it.is_ascii_lowercase() || it.is_ascii_digit() || it == b'-';
+        let stem = one.name.strip_suffix(".md").unwrap_or_default();
+        if stem.is_empty() || !stem.bytes().all(is_own) {
+            return Err("larch writes no such name".to_owned());
+        }
         let text = one.text.clone()?;
         if !one.name.ends_with(&format!("-{}.md", short(&text))) {
             return Err("its text is not the one that its name tells".to_owned());

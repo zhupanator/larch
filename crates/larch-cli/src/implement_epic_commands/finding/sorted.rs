@@ -161,7 +161,7 @@ pub(super) fn issue(older: &Older, found: &str, marker: &str) -> Result<(String,
         judged.join("\n\n"),
     );
     let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
-    let title = redacted(&older.title())?.trim().to_owned();
+    let title = redacted(&older.title()?)?.trim().to_owned();
     Ok((title, redacted(&text)?))
 }
 

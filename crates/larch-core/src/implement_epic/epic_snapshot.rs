@@ -828,7 +828,8 @@ fn lines_of(files: &[FileChange], sign: char) -> BTreeSet<(String, String)> {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Handed {
-    /// Named in the landing record, as `unread:q3`.
+    /// Named in the landing record, as `unread:q3`, and told in neutral words where its name
+    /// says too little.
     Named(String),
     /// A last repair that nobody checked.
     Repair(LastRepair),
@@ -1010,10 +1011,29 @@ pub fn bare_name(id: &ItemId) -> &str {
 /// A step without a name.
 pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
     let one = |name: &String| {
+        // The name alone tells nobody what to look at.
+        let is_unread = name.starts_with("unread:");
+        // Each PR of the step has an item of its own then: one can hold where another doesn't.
+        let id = if is_unread {
+            item_id(&[&landing.step, name, &landing.pr])?
+        } else {
+            item_id(&[&landing.step, name])?
+        };
+        let told = if is_unread {
+            let at = |commit: &Option<String>| commit.clone().unwrap_or_else(|| "-".to_owned());
+            format!(
+                "{name}: {} merged at {}, landed as {}, and nobody is on record as having read it. Read its change: this item holds unless something serious is wrong there",
+                landing.pr,
+                at(&landing.head),
+                at(&landing.last)
+            )
+        } else {
+            name.clone()
+        };
         Ok(Carried {
-            id: item_id(&[&landing.step, name])?,
+            id,
             step: Some(landing.step.clone()),
-            what: Handed::Named(name.clone()),
+            what: Handed::Named(told),
             demands: None,
         })
     };

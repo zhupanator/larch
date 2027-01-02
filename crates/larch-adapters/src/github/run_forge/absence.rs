@@ -215,9 +215,7 @@ impl GitHubRunForge<'_> {
             let target = &evidence.target;
             match allowed(self.on_target(&repository, target, &others_of(&here)).await)? {
                 Some(None) => {}
-                Some(Some(name)) => {
-                    evidence.expected = Expected::shown(&format!("{target} has the check {name}"));
-                }
+                Some(Some(shown)) => evidence.expected = shown,
                 None => {
                     evidence.expected = Expected::Unread(format!("the checks of {target}"));
                 }
@@ -228,14 +226,17 @@ impl GitHubRunForge<'_> {
 
     /// A check of another provider still to come: one of the newest commits of
     /// `target` has such a check, and the head merged there had one that is not
-    /// among those `here`. A provider that no head has a check of reports on
-    /// pushes to the target alone. Its names there and at a head can differ.
+    /// among those `here`. A provider that no head has a check of may report late
+    /// (#10537), or on pushes to the target alone. Its names there and at a head
+    /// can differ.
     async fn on_target(
         &self,
         repository: &GitHubRepositoryRef,
         target: &str,
         here: &BTreeSet<String>,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Option<Expected>, Failure> {
+        let what = |name: &str| format!("{target} has the check {name}");
+        let mut on_target_alone = None;
         let sha = encode_path_segment(target);
         let list = format!("commits?sha={sha}&per_page={TARGET_COMMITS}");
         let commits = self.get(&route(repository, &list)).await?;
@@ -258,12 +259,17 @@ impl GitHubRunForge<'_> {
                     had.extend(self.ran(repository, head).await?.others);
                 }
             }
+            if had.as_ref().is_some_and(BTreeSet::is_empty) {
+                let name = on_target.difference(here).next();
+                on_target_alone = on_target_alone.or_else(|| name.cloned());
+                continue;
+            }
             let had = had.unwrap_or(on_target);
             if let Some(name) = had.difference(here).next() {
-                return Ok(Some(name.clone()));
+                return Ok(Some(Expected::shown(&what(name))));
             }
         }
-        Ok(None)
+        Ok(on_target_alone.map(|name| Expected::on_target(&what(&name))))
     }
 
     /// The workflow files at `tree`.

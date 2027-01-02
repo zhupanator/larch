@@ -452,6 +452,7 @@ mod tests {
         let moved = vec![MovedRow {
             issue: "o/r#9".to_owned(),
             to: None,
+            repairs: None,
         }];
         let plan = plan(&table, &children, &found, &moved);
         assert_eq!(

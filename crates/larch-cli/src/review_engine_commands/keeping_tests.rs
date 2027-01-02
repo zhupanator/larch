@@ -28,7 +28,7 @@ pub mod review_engine_keeping_tests {
             panel::Setup,
             posted::{Answer as _, answer_comments, bundle_comments, public},
             record::write,
-            subject::{Assignment, Commit, Party, Place, Revision, Unit},
+            subject::{Assignment, Commit, Digest, Party, Place, Revision, Unit},
         },
         reviewer_panel::PanelUsage,
     };
@@ -169,6 +169,37 @@ pub mod review_engine_keeping_tests {
         for body in bundle_comments(&CYCLE, &files).expect("comments") {
             (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
         }
+    }
+
+    /// A record counts by a name as larch writes it, and any other is told.
+    #[test]
+    fn a_record_has_a_name_as_larch_writes_it() {
+        on_both(|forge, runtime| {
+            let text = "a note\n";
+            let digest = Digest::of(text).as_str()[..16].to_owned();
+            let own = format!("review-note-1-{digest}.md");
+            let others = ["/note", "\\note", "..note", "\u{7}note", "Note"]
+                .map(|it| format!("review-{it}-{digest}.md"));
+            for name in others.iter().chain([&own]) {
+                let body = format!(
+                    "<!-- implement-epic:@cycle-1:{name} -->\nA note\n\n```text\n{text}```\n"
+                );
+                (runtime.block_on(forge.post_comment(TARGET, &body))).expect("posted");
+            }
+            let there = tempfile::tempdir().expect("directory");
+            let lines = runtime.block_on(keeper(there.path()).fetch(forge, TARGET));
+            let lines = lines.expect("fetched");
+            let records = fs::read_dir(there.path().join("@cycle-1/records")).expect("records");
+            let only: Vec<_> = records
+                .map(|it| it.expect("entry").file_name().into_string().expect("name"))
+                .collect();
+            assert_eq!(only, [own], "{lines:?}");
+            for name in &others {
+                let told = format!("skipped {name} comment ");
+                let told = lines.iter().filter(|it| it.starts_with(&told));
+                assert_eq!(told.count(), 1, "{name:?}: {lines:?}");
+            }
+        });
     }
 
     type Launcher<'a> = &'a mut dyn FnMut(&Launch, &Path) -> Result<Brought, String>;

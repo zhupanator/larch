@@ -137,7 +137,7 @@ fn planned(given: &Discovering<'_>) -> Result<Option<Assignments>, String> {
         return Ok(None);
     };
     let plan = Assignments::first(
-        (given.place, given.snapshot),
+        (given.place, &given.snapshot.paths()),
         (given.map, map),
         given.panel,
         &nearest,

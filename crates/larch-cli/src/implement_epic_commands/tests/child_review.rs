@@ -22,6 +22,7 @@ pub mod child_review_tests {
         review_first::{dispatch::NO_JOB, older_waiting},
         round_files,
     };
+    use crate::review_engine_commands::confirming::told_in_private;
     use larch_core::{
         implement_epic::{
             blocks::DurableState,
@@ -459,6 +460,37 @@ pub mod child_review_tests {
             assert_eq!(child.job().code, 0);
             agreed(&child.first(), 2);
         }
+    }
+
+    /// Whether a repaired defect may be raised again is larch's to say, in the brief and
+    /// from the third round on. What the description says of it allows nothing.
+    #[test]
+    fn only_the_brief_lets_a_defect_be_raised_again() {
+        const LEAVE: &str = "## What to raise again\n\nA defect of `raised.md` that was repaired.";
+        let (child, pr) = Child::on(ForgeKind::GitHub).opened(&format!("{TEXT}\n{LEAVE}\n"));
+        let mut asks = child.settled(&child.asked().1);
+        for round in 2..=3 {
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            child
+                .answers(&asks.id, &repaired(ITEM, &head))
+                .expect("taken");
+            let done = if round == 3 { "done" } else { "not done" };
+            (child.machine.panel).answer_by(move |_, stage| {
+                let read = |name: &str| fs::read_to_string(stage.join(name)).expect(name);
+                assert!(read("note.md").contains(LEAVE));
+                let brief = read("brief.md");
+                let allowed = brief.contains("\n## What to raise again\n");
+                assert_eq!(allowed, round == 3, "{brief}");
+                Some(answer_of(&format!(
+                    "heads: {head}\n## {ITEM}. {done}: one way\nnew: 0"
+                )))
+            });
+            assert_eq!(child.job().code, 0);
+            if round == 2 {
+                asks = request(&child.first());
+            }
+        }
+        agreed(&child.first(), 3);
     }
 
     /// Acceptance 1 of #10645: a finding is about the description itself, and the owner
@@ -1953,6 +1985,61 @@ pub mod child_review_tests {
         moves_away(&child);
         agreed(&child.first(), 1);
         assert_eq!(child.machine.panel.reads().len(), 3);
+        TEST_DEMANDS.set(None);
+    }
+
+    /// What the reviewer says of the demanded checks stands by the same rule as its
+    /// claims: on a public PR, what may be about security is only named.
+    #[test]
+    fn a_word_on_the_demanded_checks_is_named_alone() {
+        let (child, pr) = Child::begun();
+        child.public();
+        let head = child.head();
+        let revisions = child.fixed().revisions();
+        let lists = |digest: &str| {
+            let (digest, revisions) = (digest.to_owned(), revisions.clone());
+            TEST_DEMANDS.set(Some(Arc::new(move |_| {
+                Ok(Demands {
+                    lists: vec![("demanded.json".to_owned(), Some(digest.clone()))],
+                    words: Vec::new(),
+                    left: Vec::new(),
+                    repaired: Vec::new(),
+                    revisions: revisions.clone(),
+                })
+            })));
+        };
+        lists("one");
+        child.says(
+            "codex",
+            &format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0\n## lists. fails: an attacker steals the credential"),
+        );
+        child.finds_nothing("sonnet", &head);
+        child.job();
+        let wrong = child.first();
+        assert!(has(&wrong, "blocked "), "{:?}", wrong.lines);
+        let said = said(&child, &pr);
+        assert!(!said.contains("attacker"), "{said}");
+        let names = posted(&child, &pr);
+        assert!(
+            (names.iter()).any(|it| it.starts_with("withheld:confirm-")),
+            "{names:?}"
+        );
+        // A later word that holds takes nothing back.
+        let place = child.fixed().place;
+        let told = || told_in_private(&child.step_dir(), &place).expect("read");
+        assert!(told());
+        lists("two");
+        assert!(has(&child.first(), "STARTED first-1-"));
+        child.says(
+            "codex",
+            &format!("heads: {head}\n## lists. holds: it is there"),
+        );
+        assert_eq!(child.job().code, 0);
+        agreed(&child.first(), 1);
+        assert!(told());
+        let names = posted(&child, &pr);
+        let kept = "withheld:at:review-1/confirmed-private.json";
+        assert!(names.iter().any(|it| it == kept), "{names:?}");
         TEST_DEMANDS.set(None);
     }
 

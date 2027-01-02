@@ -14,7 +14,7 @@ mod review_engine_discussion_tests {
             Place, Revision, Severity, Unit,
         },
     };
-    use crate::implement_epic::sorting::Decision;
+    use crate::implement_epic::{grand_review::private_item, sorting::Decision};
     use Severity::{Blocking, Critical};
     use std::fmt::Write as _;
 
@@ -901,6 +901,42 @@ mod review_engine_discussion_tests {
         assert!(talk.table().verify(&altered).is_err());
     }
 
+    /// A position on the whole item knew each claim of it, so a part that one of them
+    /// is none of is kept as they are.
+    #[test]
+    fn each_part_of_a_kept_item_is_kept() {
+        for kept in [false, true] {
+            let mut inventory = sorted(&[(&[1, 2], KEEP)], &[]);
+            inventory.claims[1].kept = kept;
+            let mut talk = Talk::new(inventory);
+            let part = |claim: u8| {
+                let name = ["R1-B001a", "R1-B001b"][usize::from(claim) - 1];
+                repair(name, "blocking", name) + &format!("split: two causes\nclaims: B00{claim}\n")
+            };
+            talk.say("owner", 1, &(part(1) + &part(2)));
+            talk.say(ASTRA, 1, &repair(ONE, "blocking", "theirs"));
+            let last: String = ["R1-B001a", "R1-B001b"]
+                .map(|item| repair(item, "blocking", "last"))
+                .concat();
+            talk.say("owner", 2, &last);
+            talk.say(ASTRA, 2, &last);
+            let settled = talk.settle();
+            let positions = |record: &RecordRef| {
+                let found = talk.given.iter().find(|it| it.record == *record);
+                Ok(found.expect("known").positions.clone())
+            };
+            let sources = Sources {
+                inventory: &talk.inventory,
+                positions: &positions,
+            };
+            assert_eq!(settled.items.len(), 2);
+            for item in &settled.items {
+                let private = private_item(item, (&settled, &sources), &[]);
+                assert_eq!(private, Ok(kept), "{}", item.id);
+            }
+        }
+    }
+
     #[test]
     fn a_split_and_a_join_keep_every_claim_and_finder() {
         let mut talk = Talk::new(sorted(
@@ -1670,6 +1706,26 @@ mod review_engine_discussion_tests {
         let talk = named([&cut, &without, &cut]);
         let settled = talk.chosen(&format!("{DEFECT}. written\nrepair: way d"));
         assert_eq!(choice(&settled.expect("written")).repair(), Some("way d"));
+    }
+
+    /// A repair goes with its claim: one that was proposed for another item has to be
+    /// written out, as a demand has.
+    #[test]
+    fn a_repair_is_named_from_the_items_own_claims() {
+        let mut talk = Talk::grand_of(2);
+        let other = simple("C1-R1-B002", "no defect");
+        for label in ["repair", "adequate"] {
+            let named = |claim: u8| {
+                let line = format!("{label}: as B00{claim}.1\n");
+                wants("blocking", &line) + &other
+            };
+            talk.refused(PEER, 1, &named(2), "no repair shown");
+        }
+        talk.say(
+            PEER,
+            1,
+            &(wants("blocking", "repair: as B001.1\n") + &other),
+        );
     }
 
     #[test]

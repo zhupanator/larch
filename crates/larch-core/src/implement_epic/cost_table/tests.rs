@@ -543,6 +543,14 @@ mod cost_table_tests {
         for label in labels {
             assert_eq!(shown(&inputs, label), "≥ 2.00", "{label}");
         }
+        // What an earlier session charged the step stays known in the sums.
+        let earlier = vec![row("A.1", "s1", "own", 10_000, &[])];
+        inputs.sessions.push(charged("A2", earlier, &[]));
+        let sums = spent(&inputs, |_| Phase::Children);
+        let at_least = Amount::AtLeast(10_000);
+        assert_eq!(sums.phases[Phase::Children as usize], at_least);
+        assert!(sums.issues.iter().all(|(_, it)| *it == at_least));
+        assert_eq!(sums.since.as_deref(), Some("B"));
     }
 
     #[test]

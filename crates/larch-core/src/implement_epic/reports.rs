@@ -25,8 +25,14 @@ pub const BOOK: &str = "reports.md";
 pub const REPORT_LEDGER: &str = "reports.tsv";
 /// The rows of the skill step's recorded hand-backs (protocol 2).
 pub const HANDBACK_LEDGER: &str = "handbacks.tsv";
-/// Each `waiting` line a `reports --wait` ended with, one per line.
+/// A [`waiting_line`] for each `reports --wait` whose time passed, and an
+/// [`answered_line`] for each `--answered`.
 pub const WAITS_LOG: &str = "waits.log";
+const WAITED: &str = "waiting";
+const REPLIED: &str = "answered";
+/// How long the waits for a target's report may come to, in seconds, before larch
+/// records that there is none.
+pub const NO_REPORT_AFTER_S: u64 = 7200;
 /// The one line after its first of a report that says a target never reported.
 pub const NO_REPORT: &str = "state: stopped: no report";
 /// The timeline comment's section that holds the two tables.
@@ -186,8 +192,8 @@ impl Report {
         fields
     }
 
-    /// Whether this report is the one a finish agent writes for a target that
-    /// never reported.
+    /// Whether this report is the one that stands for a target that never
+    /// reported.
     #[must_use]
     pub fn is_no_report(&self) -> bool {
         normalized(&self.body) == [NO_REPORT]
@@ -202,6 +208,32 @@ impl Report {
             format!("target: {}\n{}\n", self.target, self.body)
         }
     }
+}
+
+/// The line of `waits.log` for a wait whose time passed without a report of `targets`.
+#[must_use]
+pub fn waiting_line(targets: &[String]) -> String {
+    format!("{WAITED}\t{}", targets.join(" "))
+}
+
+/// The line of `waits.log` for a report of `target` that is answered.
+#[must_use]
+pub fn answered_line(target: &str) -> String {
+    format!("{REPLIED}\t{target}")
+}
+
+/// How many waits in `log` ended without a report of `target` since it was answered last.
+#[must_use]
+pub fn waits_for(log: &str, target: &str) -> u64 {
+    let mut waits = 0;
+    for line in log.lines() {
+        match line.split_once('\t') {
+            Some((WAITED, targets)) if targets.split(' ').any(|one| one == target) => waits += 1,
+            Some((REPLIED, one)) if one == target => waits = 0,
+            _ => {}
+        }
+    }
+    waits
 }
 
 /// `text` without its leading and trailing blank lines or its final newline.
@@ -301,7 +333,7 @@ pub enum Source {
     Gathered,
     /// A report relayed through the loop driver and the session agent.
     Relayed,
-    /// The finish agent's record of a target that never reported.
+    /// The record of a target that never reported.
     None,
 }
 

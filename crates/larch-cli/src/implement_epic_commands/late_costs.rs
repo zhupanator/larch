@@ -6,14 +6,15 @@
 
 use super::{
     Run,
-    checkpoint::carry_costs,
+    checkpoint::{CARRYING, carry_costs},
     lasting::is_folder,
     ledger::{ledger, session_runs},
     lifting::loop_dir,
     open_costs::{self, Open},
+    progress,
     record_session::{Late, loops_of, never_began, record},
     recovering::{COSTS, settle, still_acting, uncounted},
-    watching::{launched_by, unsettled},
+    watching::awaited_of,
 };
 use larch_core::implement_epic::{
     cost::CARRIED_PARTIAL_FILE, forge::RunForge, ledger::LedgerRow, protocol::names_reviewers,
@@ -39,7 +40,7 @@ const NOTE_LOST: &str = "its directory was lost: recorded by a later session";
 const UNREAD: &str = "carried unread session ";
 
 /// What follows the id in [`WAITING`] of a session that is recorded, but for a launch or a
-/// conversation that [`unsettled`] names.
+/// conversation that [`awaited_of`] names.
 const UNSETTLED: &str = " unsettled";
 
 /// The line that the costs of `session` are carried in part, and why.
@@ -203,6 +204,7 @@ async fn record_one(
         note: NOTE.to_owned(),
         keeps_note: true,
         is_lost: false,
+        review: progress::review(run)?,
     };
     let one = record_late(forge, dir, &late, at_work).await?;
     settle(dir, &row.id, COSTS, "recorded")?;
@@ -229,6 +231,7 @@ async fn record_lost(
         note: NOTE_LOST.to_owned(),
         keeps_note: true,
         is_lost: true,
+        review: progress::review(run)?,
     };
     record_late(forge, dir, &late, None).await
 }
@@ -242,7 +245,7 @@ async fn record_late(
     at_work: Option<String>,
 ) -> Result<One, String> {
     // Before the launches are priced: one that is settled meanwhile is priced again.
-    let open = unsettled(&launched_by(dir, &late.key));
+    let open = awaited_of(dir, &late.key);
     let now = jiff::Timestamp::now().as_millisecond();
     let outcome = record(forge, now, late).await?;
     if outcome.code != 0 {
@@ -270,9 +273,19 @@ pub(super) fn first_gap(run: &Run) -> Result<Option<(String, String)>, String> {
     Ok(first_unread(&run.read_kept(CARRIED_PARTIAL_FILE)?))
 }
 
+/// Whether the costs that `run` carries have to be carried again.
+fn is_pending(run: &Run) -> bool {
+    let mark = run.read_kept(CARRIED_PARTIAL_FILE);
+    mark.map_or(true, |mark| mark.starts_with(CARRYING))
+}
+
 /// Whether a session that `run` waits for has no work under way, or has by now settled
-/// what was open when it was recorded.
+/// what was open when it was recorded. Also whether the last carry was cut short or failed:
+/// what it recorded is in no total of `run` yet. A mark that can't be read may say so.
 pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
+    if is_pending(run) {
+        return Ok(true);
+    }
     let waiting = run.read_kept(WAITING)?;
     let Some(dir) = loop_dir(run).filter(|_| !waiting.trim().is_empty()) else {
         return Ok(false);
@@ -286,28 +299,25 @@ pub(super) fn any_ended(run: &Run) -> Result<bool, String> {
         }
     }
     let mut recorded = (waiting.lines()).filter_map(|line| line.strip_suffix(UNSETTLED));
-    Ok(recorded.any(|key| unsettled(&launched_by(&dir, key)).is_none()))
+    Ok(recorded.any(|key| awaited_of(&dir, key).is_none()))
 }
 
 /// Carry the costs again once the work of a session that `run` waits for has
 /// ended, and again after a recording that failed: the carry's lines, none
-/// while there is no such session or when nothing came of it.
+/// while there is no such session or when nothing came of it. A carry that failed is told
+/// each time.
 ///
 /// # Errors
-/// Names a file of the loop or of a run that can't be read.
+/// Names a file of the loop or of a run that can't be read, or a mark that can't be written.
 pub(super) async fn carry_ended(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
     if !any_ended(run)? {
         return Ok(Vec::new());
     }
     let (_, key) = run.session();
-    // One that can't be read is written anew.
     let before = run.read_kept(CARRIED_PARTIAL_FILE).ok();
-    if before.is_none() {
-        // Where it can't be, nothing is recorded that couldn't be carried.
-        run.write(CARRIED_PARTIAL_FILE, "carrying\n")?;
-    }
-    let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await;
-    let nothing_new = run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
+    let lines = carry_costs(forge, &run.epic(), run, &key, loop_dir(run).as_deref()).await?;
+    let nothing_new = !is_pending(run)
+        && run.read_kept(CARRIED_PARTIAL_FILE).ok() == before
         && !lines.iter().any(|line| line.starts_with("recorded "));
     Ok(if nothing_new { Vec::new() } else { lines })
 }

@@ -1450,11 +1450,16 @@ pub mod whole_epic_tests {
         let mut text = format!("heads: {heads}\n");
         let is_done = !plot.fails.contains(&place);
         let done = if is_done { "done" } else { "not done" };
-        let names = form
-            .lines()
-            .filter_map(|it| it.strip_prefix("## ")?.split_once(". "));
-        for (name, _) in names.filter(|it| !it.0.starts_with("new")) {
-            let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
+        for line in form.lines() {
+            let name = (line.strip_prefix("## ")).and_then(|it| it.split_once(". "));
+            if let Some((name, _)) = name.filter(|it| !it.0.starts_with("new")) {
+                let _ = writeln!(text, "## {name}. {done}: line 1 of {name}");
+            } else if let Some((case, _)) =
+                (line.strip_prefix("case ")).and_then(|it| it.split_once(':'))
+            {
+                let holds = if is_done { "holds" } else { "fails" };
+                let _ = writeln!(text, "case {case}: {holds}: line 1");
+            }
         }
         let is_epics = place.starts_with('@');
         let parts = ["brief.md", "settled.md", "own-1.patch", "own-2.patch"];

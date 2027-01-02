@@ -760,6 +760,50 @@ mod red_round_tests {
         }
     }
 
+    /// B228: wherever the reason of a stopped job is cut, a file name that stays whole is
+    /// one that the caller can open.
+    #[test]
+    fn a_stopped_jobs_file_is_named_by_its_whole_path_or_not_at_all() {
+        let found = Found {
+            log: Log::Read(JobFaults {
+                faults: Vec::new(),
+                unread: vec![ci_faults::UnreadStep {
+                    step: String::new(),
+                    why: "odd".to_owned(),
+                    end: Vec::new(),
+                    whole: "odd\n".to_owned(),
+                    cut: false,
+                }],
+            }),
+            whole: vec![Whole::File {
+                name: "red-1-2-1.log".to_owned(),
+                kept: KeptOutput {
+                    lines: 1,
+                    left_out: 0,
+                    cut: false,
+                },
+            }],
+            steps: Vec::new(),
+        };
+        let logs = [("2".to_owned(), found)].into();
+        let named: BTreeSet<bool> = (1..SHOWN_CHARS)
+            .map(|long| {
+                let lost = Check {
+                    infra: Some("x".repeat(long)),
+                    ..check("2", FAILED)
+                };
+                let red = round((1, HEAD), &[check("1", FAILED), lost], &logs, &[]);
+                let short = red.short("/run/red-1.md");
+                let names = short.matches("red-1-2-1.log").count();
+                let paths = short.matches(" /run/red-1-2-1.log").count();
+                assert_eq!(names, paths, "{short}");
+                assert!(!red.full().contains("/run/"));
+                names > 0
+            })
+            .collect();
+        assert_eq!(named.len(), 2, "one is cut, and one is not");
+    }
+
     #[test]
     fn an_output_that_was_not_kept_is_asked_for_again() {
         let checks = [check("1", FAILED)];

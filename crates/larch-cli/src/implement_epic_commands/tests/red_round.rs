@@ -21,7 +21,11 @@ mod red_round_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::FakePipeline;
-    use std::{fmt::Write as _, fs, path::PathBuf};
+    use std::{
+        fmt::Write as _,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const RED: &str = "0123456789abcdef0123456789abcdef01234567";
     const NEXT: &str = "1111111111111111111111111111111111111111";
@@ -252,6 +256,12 @@ mod red_round_tests {
         red.log(13, &one("slow::late", "came late"));
     }
 
+    /// The first line of a call that read the red run of `round` in `dir`.
+    fn at(word: &str, dir: &Path, round: u32) -> String {
+        let list = dir.join(format!("findings-{round}.md"));
+        format!("{word} {}", list.display())
+    }
+
     #[test]
     fn a_red_run_reaches_the_owner_once_and_whole() {
         for kind in FORGES {
@@ -267,12 +277,14 @@ mod red_round_tests {
             several(&red, CheckState::Done(Conclusion::Failure));
             let done = red.red(4, RED);
             assert_eq!(done.code, 0);
+            // Its caller works elsewhere, and opens them from there (B228).
+            let [list, whole] = ["findings-4.md", "red-4.md"].map(|name| red.dir.join(name));
             assert_eq!(
                 done.lines,
                 [
-                    "wrote findings-4.md",
+                    &format!("wrote {}", list.display()),
                     "blocking: 4   not blocking: 0",
-                    "all that was read: red-4.md",
+                    &format!("all that was read: {}", whole.display()),
                     "not complete: 1 not read in full"
                 ]
             );
@@ -431,7 +443,7 @@ mod red_round_tests {
                 "heads: {RED}\n## 1. blocking: the job ci/unit failed\nfailed 11 ci/unit failure https://ci/unit\n"
             );
             fs::write(red.dir.join("findings-4.md"), landed).expect("findings");
-            assert_eq!(red.red(4, RED).lines[0], "wrote findings-4.md");
+            assert_eq!(red.red(4, RED).lines[0], at("wrote", &red.dir, 4));
             let text = red.text("findings-4.md");
             assert!(text.starts_with(&format!(
                 "heads: {RED}\n## 1. blocking: the red group r4-g1: "
@@ -439,7 +451,7 @@ mod red_round_tests {
             assert!(text.contains("40 test faults"), "{text}");
             // Between the reading and the push the forge need not answer.
             red.world.forge.state().checks.clear();
-            assert_eq!(red.red(4, RED).lines[0], "kept findings-4.md");
+            assert_eq!(red.red(4, RED).lines[0], at("kept", &red.dir, 4));
             assert_eq!(red.text("findings-4.md"), text);
         }
     }
@@ -489,12 +501,12 @@ mod red_round_tests {
                 .expect_err("no such place");
             assert!(why.contains("is no step directory of a run"), "{why}");
             let lines = call(dir.clone()).expect("read").lines;
-            assert_eq!(lines[0], "wrote findings-1.md", "{lines:?}");
+            assert_eq!(lines[0], at("wrote", &dir, 1), "{lines:?}");
             let text = fs::read_to_string(dir.join("red-1.md")).expect("all of it");
             assert!(text.contains("main::broken"), "{text}");
             // The command finds the round by the run.
             let lines = call(dir.clone()).expect("read again").lines;
-            assert_eq!(lines[0], "kept findings-1.md", "{lines:?}");
+            assert_eq!(lines[0], at("kept", &dir, 1), "{lines:?}");
             // Nothing is written anywhere else.
             let strange = run.join("red-main");
             std::os::unix::fs::symlink(&dir, strange.join("2")).expect("a link");
@@ -535,12 +547,12 @@ mod red_round_tests {
 
             shows(RED, vec![failed(11, "unit")]);
             shows(NEXT, vec![failed(12, "unit")]);
-            assert_eq!(first(RED), "wrote findings-1.md");
-            assert_eq!(first(NEXT), "wrote findings-2.md");
-            assert_eq!(first(RED), "kept findings-1.md");
+            assert_eq!(first(RED), at("wrote", &dir, 1));
+            assert_eq!(first(NEXT), at("wrote", &dir, 2));
+            assert_eq!(first(RED), at("kept", &dir, 1));
             // A rerun at the same commit failed in another job.
             shows(RED, vec![failed(13, "lint")]);
-            assert_eq!(first(RED), "wrote findings-3.md");
+            assert_eq!(first(RED), at("wrote", &dir, 3));
             let text = fs::read_to_string(dir.join("red-3.md")).expect("all of it");
             assert!(
                 text.contains("main::c") && !text.contains("main::a"),
@@ -822,7 +834,7 @@ mod red_round_tests {
             let mut change = Change::default();
             change.insert(".gitmodules".to_owned(), FileChange::default());
             red.world.forge.state().diffs.insert(RED.to_owned(), change);
-            assert_eq!(red.red(3, RED).lines[0], "wrote findings-3.md");
+            assert_eq!(red.red(3, RED).lines[0], at("wrote", &red.dir, 3));
             assert!(red.text("findings-3.md").contains("the log of ci/unit"));
         }
     }
@@ -947,6 +959,54 @@ mod red_round_tests {
         outputs
     }
 
+    /// B228: what is printed while other jobs still run names whole paths too.
+    #[test]
+    fn an_open_red_round_names_files_that_its_caller_can_open() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            others(&red, "none");
+            let slow = job(20, "slow", CheckState::Running);
+            red.at(RED, vec![failed(13, "go"), failed(14, "jest"), slow]);
+            let open = red.red(3, RED);
+            assert_eq!(open.code, 3, "{:?}", open.lines);
+            let named = open.lines.iter();
+            let named = named.filter_map(|it| it.split_once(" lines of the output in "));
+            let files: Vec<&str> = named
+                .map(|(_, rest)| rest.split_once(": ").expect("its end").0)
+                .collect();
+            assert!(!files.is_empty(), "{:?}", open.lines);
+            for file in files {
+                assert!(
+                    Path::new(file).is_absolute() && Path::new(file).is_file(),
+                    "{file}"
+                );
+            }
+        }
+    }
+
+    /// B228: a log that quotes such a line is shown as it is.
+    #[test]
+    fn an_open_red_round_leaves_what_a_log_says() {
+        let more = "    more output\n".repeat(50);
+        let start = "--- FAIL: TestParse (0.00s)\n    parse_test.go:12: got 1\n";
+        let shows = |last: &str| {
+            let red = Red::new(ForgeKind::GitHub);
+            red.log(13, &format!("{start}{more}FAIL\n{last}\n"));
+            let slow = job(20, "slow", CheckState::Running);
+            red.at(RED, vec![failed(13, "go"), slow]);
+            let lines = red.red(3, RED).lines;
+            let is_own = |line: &&String| line.starts_with("- read all ");
+            let own = lines.iter().find(is_own).expect("its line");
+            let bare = own.replace(&format!("{}/", red.dir.display()), "");
+            assert_ne!(&bare, own);
+            (bare, lines)
+        };
+        let (quoted, _) = shows("x");
+        let (bare, lines) = shows(&quoted);
+        assert_eq!(bare, quoted);
+        assert!(lines.contains(&format!("| {quoted}")), "{lines:?}");
+    }
+
     #[test]
     fn the_tests_of_other_languages_are_all_in_files_that_the_findings_name() {
         for kind in FORGES {
@@ -1061,7 +1121,15 @@ mod red_round_tests {
             red.at(RED, jobs(CheckState::Running));
             let blocked = red.dir.join("red-3-11-1.log");
             fs::create_dir(&blocked).expect("in the way");
-            assert_eq!(red.red(3, RED).code, 3);
+            let open = red.red(3, RED);
+            assert_eq!(open.code, 3);
+            let stopped = red.dir.join("red-3-12-1.log").display().to_string();
+            let stopped = format!(" lines of the output in {stopped}: ");
+            assert!(
+                open.lines.iter().any(|it| it.contains(&stopped)),
+                "{:?}",
+                open.lines
+            );
             fs::remove_dir(&blocked).expect("free");
             red.at(RED, jobs(CheckState::Done(Conclusion::Success)));
             assert_eq!(red.red(3, RED).code, 0);
@@ -1276,7 +1344,7 @@ mod red_round_tests {
                 .expect_err("protocol 3")
                 .contains("reads the red run itself")
         );
-        assert_eq!(call(&new).expect("protocol 3")[0], "wrote findings-3.md");
+        assert_eq!(call(&new).expect("protocol 3")[0], at("wrote", &red.dir, 3));
         fs::remove_file(red.dir.join("findings-3.md")).expect("remove");
         red.world.run.write("protocol", "2\n").expect("protocol");
         assert!(call(&new).expect_err("protocol 2").contains("--ci"));

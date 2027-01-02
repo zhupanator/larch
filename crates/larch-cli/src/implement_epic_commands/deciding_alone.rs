@@ -690,7 +690,7 @@ pub(super) fn takes(run: &Run, step: &str, line: &str) -> Result<bool, String> {
         let (pr, what) = line.split_once(": ").unwrap_or((line, ""));
         return tell_of(run, &format!("{pr}: "), Some(what)).map(|()| true);
     }
-    if let Some(said) = line.strip_prefix("escalate declined ") {
+    if let Some(said) = line.strip_prefix(declined::SAID) {
         return declined::of_owner(run, step, said).map(|()| true);
     }
     let passing = if let Some(why) = line.strip_prefix("escalate infra ") {

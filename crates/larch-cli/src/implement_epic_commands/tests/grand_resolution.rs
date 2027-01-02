@@ -4,7 +4,7 @@
 mod grand_resolution_tests {
     use super::super::{
         Names, block_on, grand_findings::grand_findings_tests::Epic,
-        phases::phases_tests::in_review,
+        phases::phases_tests::in_review, review_of,
     };
     use crate::{
         implement_epic_commands::{
@@ -18,6 +18,7 @@ mod grand_resolution_tests {
             progress,
         },
         review_engine_commands::{
+            child_rounds,
             driving::Brought,
             grand::{Calls, MAP, judged_map},
             grand_tests::review_engine_grand_tests::{
@@ -1008,6 +1009,10 @@ mod grand_resolution_tests {
             let play = Play::new(kind, script);
             let n = play.names();
             let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            // The row has the remedy's PR, so another step's transfer isn't asked.
+            let other = play.epic.world.run.step_dir("s1").expect("its folder");
+            fs::create_dir_all(&other).expect("folder");
+            fs::write(other.join(TRANSFER_FILE), "{").expect("a damaged transfer");
             // The forge closes the PR, and its answer is lost.
             let lost = "close_change".to_owned();
             play.epic.world.forge.state().lost_answers.insert(lost);
@@ -1020,6 +1025,89 @@ mod grand_resolution_tests {
             let pr = play.own_pr(1, &step);
             let state = play.epic.world.forge.state().changes[&pr].state;
             assert_eq!(state, ChangeState::Closed);
+        }
+    }
+
+    /// B682: a remedy that is taken back leaves none of its PRs open, also none that only a
+    /// reservation or an earlier round tells of, and another step's as it is.
+    #[test]
+    fn a_remedy_is_taken_back_with_every_pr_that_is_its_own() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.lands = Box::new(|number| {
+                if number == 1 {
+                    Lands::Unapproved
+                } else {
+                    Lands::Merged
+                }
+            });
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            while !play.land() {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            let (_, step) = play.steps().remove(0);
+            let run = &play.epic.world.run;
+            let forge = &play.epic.world.forge;
+            let issue = step.issue.clone().expect("an issue");
+            let number = issue.rsplit('#').next().expect("a number");
+            let [others, held, read, given, sent] =
+                [71, 72, 73, 74, 75].map(|it| play.pr(n.app, it));
+            for (pr, name) in [(&others, "theirs"), (&held, "held"), (&read, "read")] {
+                forge.add_change(pr, &format!("{number}-{name}"), &"b".repeat(40));
+                let mut state = forge.state();
+                let change = state.changes.get_mut(pr).expect("a PR");
+                change.description = format!("part of {issue}");
+                drop(state);
+            }
+            for pr in [&given, &sent] {
+                forge.add_change(pr, "x", &"b".repeat(40));
+            }
+            let mut table = run.table().expect("table");
+            table.get_mut("s1").expect("another step").mr = vec![others.clone()];
+            run.save_table(&table).expect("table");
+            let dir = run.step_dir(&step.name).expect("its folder");
+            let reserved = format!("2027-01-01T00:00:00Z\t{others},{held}\n");
+            fs::write(dir.join("round-1"), reserved).expect("a reservation");
+            review_of(run, &step.name, &[&others, &read, &given]);
+            let state = |pr: &String| forge.state().changes[pr].state;
+            let headings = HEADINGS.map(|it| format!("## {it}\nnone\n")).concat();
+            let hands_over = |step: &str| {
+                let made = Transfer::new(
+                    ("run", step, "an owner"),
+                    vec![(sent.clone(), "b".repeat(40), "main".to_owned())],
+                    Vec::new(),
+                    "",
+                    &headings,
+                );
+                let made = serde_json::to_string(&made.expect("transfer")).expect("text");
+                let dir = run.step_dir(step).expect("its folder");
+                fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
+            };
+            hands_over(&step.name);
+            // While another step's review or owner has one too, nobody can tell whose it is.
+            for (both, is_sent) in [(&read, false), (&sent, false), (&sent, true)] {
+                let s1 = run.step_dir("s1").expect("its folder");
+                if is_sent {
+                    fs::remove_dir_all(child_rounds::folder(&s1, 1)).expect("gone");
+                    hands_over("s1");
+                } else {
+                    review_of(run, "s1", &[both]);
+                }
+                let waits = play.job().expect("grand-resolve");
+                let why = &waits.lines[0];
+                assert_eq!(waits.code, 1);
+                assert!(why.contains(both) && why.contains("step s1's"), "{why}");
+                assert_eq!([&held, &read, &sent].map(state), [ChangeState::Open; 3]);
+            }
+            let theirs = run.step_dir("s1").expect("its folder").join(TRANSFER_FILE);
+            fs::remove_file(theirs).expect("gone");
+            play.job().expect("grand-resolve");
+            // The review was given another step's PR, and one that nothing shows to be its own.
+            assert_eq!([&others, &given].map(state), [ChangeState::Open; 2]);
+            assert_eq!([&held, &read, &sent].map(state), [ChangeState::Closed; 3]);
         }
     }
 

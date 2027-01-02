@@ -527,4 +527,15 @@ mod handback_v2_tests {
             refused(&handback("agreed", &[("step", "8")])).starts_with("the hand-back is for step")
         );
     }
+
+    /// B217: another call may differ only in what reads as a copied annotation.
+    #[test]
+    fn a_declined_call_is_kept_whole() {
+        let said = "declined `git add \"a   (1)\"`: denied";
+        let text = format!(
+            "handback: 3\nrequest: a.1\nstep: a\nverdict: escalate\nescalate: {said}\nend: handback\n"
+        );
+        let read = parse_owner_v2(&text, "a");
+        assert_eq!(read.expect("a hand-back").owner.escalate, [said]);
+    }
 }

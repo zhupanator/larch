@@ -3,16 +3,20 @@
 #[cfg(test)]
 mod one_owner_tests {
     use super::super::{
+        block_on,
         deciding_alone::deciding_alone_tests::an_hour_later,
+        left_clone,
         left_jobs::left_jobs_tests::leave,
         names,
         recovering::recovering_tests::{Says, first},
+        review_of,
         session_command::session_command_tests::{Host, verb},
     };
     use crate::implement_epic_commands::{
         OwnerTurnArgs, Verb,
         binding::Pace,
         bindings::set_test_var,
+        landing::record_landing,
         one_owner::{current, owe, owner_turn_at},
         session_requests::{requests_of, save},
     };
@@ -28,7 +32,7 @@ mod one_owner_tests {
     use serde_json::json;
     use std::{
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         time::{Duration, SystemTime},
     };
 
@@ -749,6 +753,129 @@ mod one_owner_tests {
         save(&dir, &request).expect("request");
         let lines = told(&host);
         assert!(!has(&lines, "due red") && !has(&lines, "due conflict"));
+    }
+
+    /// B247, B280: an owner opened its PR and was lost before a hand-back named it. Its
+    /// successor is shown the PR that the review was given and the clone, and is told to
+    /// look for the PR where no review was asked for yet.
+    #[test]
+    fn a_successor_is_shown_the_pr_and_the_clone_of_the_last_owner() {
+        for (kind, is_reviewed) in KINDS.into_iter().flat_map(|it| [(it, true), (it, false)]) {
+            let (n, head) = (names(kind), "b".repeat(40));
+            let host = begun(kind, "wakes");
+            let pr = format!("{}{}7", n.app, n.change);
+            host.looped.world.forge.add_change(&pr, "2-b", &head);
+            let dir = host.step_dir("a");
+            let clone = left_clone(&dir, "a-1", "2-b");
+            left_clone(&dir, "review-astra-1", "2-b");
+            if is_reviewed {
+                review_of(&host.run, "a", &[&pr]);
+            }
+            assert!(!has(&told(&host), "clone "), "it has its own");
+            answer(&host, "wakes", "implement the rest");
+            assert_eq!(host.next(), "wake a.2");
+            let why = ["--failed", "a.2", "--why", "no such agent"];
+            assert_eq!(host.after(&why), "confirm host");
+            assert_eq!(host.after(&["--host", "waits"]), "start a.3");
+            assert_eq!(host.started("a.3", "id-a2", "a own 2"), "wait -");
+            let lines = told(&host);
+            let shown = lines.contains(&format!("pr {pr} {head}"));
+            assert_eq!(shown, is_reviewed, "{lines:?}");
+            let looks = has(&lines, "note no PR recorded: look for an open PR");
+            assert_eq!(looks, !is_reviewed, "{lines:?}");
+            let clones: Vec<&String> = lines.iter().filter(|it| it.starts_with("clone ")).collect();
+            assert_eq!(clones, [&format!("clone {} on 2-b", clone.display())]);
+        }
+    }
+
+    /// B247: a PR that only the review was given is shown beside those of the state, unless
+    /// it is another step's.
+    #[test]
+    fn an_owner_is_shown_each_pr_that_the_review_was_given() {
+        for (kind, has_head) in KINDS.into_iter().flat_map(|it| [(it, true), (it, false)]) {
+            let (n, head) = (names(kind), "b".repeat(40));
+            let host = begun(kind, "wakes");
+            let [listed, read, others] = [7, 8, 9].map(|it| format!("{}{}{it}", n.app, n.change));
+            for pr in [&listed, &read, &others] {
+                host.looped.world.forge.add_change(pr, "2-b", &head);
+            }
+            host.row("a", |row| {
+                row.mr = vec![listed.clone()];
+                row.head = Vec::from_iter(has_head.then(|| head.clone()));
+            });
+            let mut table = host.run.table().expect("table");
+            let mut b = Step::new("b", StepKind::Issue, Some(&format!("{}#3", n.app)));
+            b.mr = vec![others.clone()];
+            table.steps.push(b);
+            host.run.save_table(&table).expect("table");
+            review_of(&host.run, "a", &[&listed, &read, &others]);
+            let lines = told(&host);
+            let shown = [&listed, &read, &others].map(|pr| {
+                lines
+                    .iter()
+                    .filter(|it| it.starts_with(&format!("pr {pr} ")))
+                    .count()
+            });
+            assert_eq!(shown, [1, 1, 0], "{lines:?}");
+        }
+    }
+
+    /// B247: the same in a new session. The clone is put aside there, since its silent agent
+    /// may still write in it.
+    #[test]
+    fn a_successor_in_a_new_session_is_shown_the_clone_that_was_put_aside() {
+        for kind in KINDS {
+            let mut host = begun(kind, "wakes");
+            left_clone(&host.step_dir("a"), "a-1", "2-b");
+            host.broken_off_quietly(2);
+            host.read_on();
+            host.agent("id-a", "a own", Says::Quiet);
+            host.next();
+            an_hour_later(&host);
+            assert_eq!(host.next(), "start a.2");
+            assert_eq!(host.started("a.2", "id-a2", "a own 2"), "wait -");
+            let lines = told(&host);
+            let clones: Vec<_> = lines.iter().filter(|it| it.starts_with("clone ")).collect();
+            assert_eq!(clones.len(), 1, "{lines:?}");
+            assert!(
+                clones[0].contains(" on 2-b: its agent fell silent"),
+                "{clones:?}"
+            );
+            let path = clones[0].split(' ').nth(1).expect("a path");
+            assert!(Path::new(path).join("git-left").is_dir(), "{clones:?}");
+        }
+    }
+
+    /// B143: CI that never started goes to the owner with what it can do, once.
+    #[test]
+    fn an_owner_is_told_that_ci_never_started() {
+        for kind in KINDS {
+            let host = begun(kind, "wakes");
+            let head = "b".repeat(40);
+            let pr = pushed(&host, kind, &head, &head);
+            answer(&host, "wakes", "first review");
+            host.record("a");
+            host.row("a", |row| row.state = StepState::Agreed);
+            let output = format!(
+                "head {pr} {head} -\nunstarted {pr} {head} main x\nblocked CI never started {pr}"
+            );
+            let forge = host.looped.world.dyn_forge();
+            let record = || block_on(record_landing(forge, &host.run, "a", &output));
+            record().expect("recorded");
+            assert_eq!(host.next(), "wake a.2");
+            assert_eq!(host.woken("a.2", "id-a", "a own"), "wait -");
+            let lines = told(&host);
+            let due = lines
+                .iter()
+                .find_map(|it| it.strip_prefix(&format!("due repair at {head} ")));
+            let text = fs::read_to_string(due.unwrap_or_else(|| panic!("{lines:?}")));
+            let text = text.expect("the evidence");
+            assert!(
+                text.contains(&format!("blocked CI never started {pr}")),
+                "{text}"
+            );
+            assert!(text.contains("escalate: stuck CI never started"), "{text}");
+        }
     }
 
     /// Acceptance 1: what held the step is the evidence that it can go on.

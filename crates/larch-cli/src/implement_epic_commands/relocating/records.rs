@@ -7,7 +7,9 @@
 
 use super::{Change, names_in, text_of, unfinished::RECORDING, write_atomic, wrote};
 use crate::{
-    implement_epic_commands::{lasting, red_round::PASSED},
+    implement_epic_commands::{
+        lasting, red_round::PASSED, review_first::child_panel::WHOLE_REVIEW,
+    },
     review_engine_commands::{
         child_rounds::folders,
         confirming::{DEMANDED, DEMANDED_MERGE},
@@ -31,7 +33,7 @@ use larch_core::{
     },
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -39,6 +41,8 @@ use std::{
 /// One record.
 struct File {
     path: PathBuf,
+    /// Its name in the whole review at `path`, which holds several.
+    part: Option<String>,
     was: String,
     now: String,
     /// The pass that changed it last: one that names another is changed after it.
@@ -107,6 +111,7 @@ impl Change {
                 wrote()?;
             }
         }
+        let mut files = together(files)?;
         // One that names another is written before it. So after a break the other still
         // has the text whose digest tells what its name becomes.
         files.sort_by_key(|file| std::cmp::Reverse(file.pass));
@@ -159,18 +164,65 @@ fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
     let Some(was) = text_of(path)? else {
         return Ok(());
     };
+    if path.ends_with(WHOLE_REVIEW) {
+        let parts: Vec<(String, String)> =
+            serde_json::from_str(&was).map_err(|why| format!("{}: {why}", path.display()))?;
+        files.extend(parts.into_iter().map(|(name, was)| File {
+            path: path.to_owned(),
+            part: Some(name),
+            now: was.clone(),
+            was,
+            pass: 0,
+        }));
+        return Ok(());
+    }
     let is_text = [ASKED, ASKED_BESIDE, MATERIAL]
         .iter()
         .any(|name| path.ends_with(name));
     if was.starts_with(['{', '[']) || is_text {
         files.push(File {
             path: path.to_owned(),
+            part: None,
             now: was.clone(),
             was,
             pass: 0,
         });
     }
     Ok(())
+}
+
+/// `files` with the parts of each whole review as one again. It is written as early as its
+/// part that is first. One that changed says that what its change shows is from before.
+fn together(files: Vec<File>) -> Result<Vec<File>, String> {
+    let mut wholes: BTreeMap<PathBuf, Vec<File>> = BTreeMap::new();
+    let mut all = Vec::new();
+    for file in files {
+        if file.part.is_some() {
+            wholes.entry(file.path.clone()).or_default().push(file);
+        } else {
+            all.push(file);
+        }
+    }
+    for (path, files) in wholes {
+        let pass = files.iter().map(|it| it.pass).max().unwrap_or_default();
+        let is_changed = files.iter().any(|it| it.was != it.now);
+        let parts = (files.into_iter()).filter_map(|it| it.part.map(|name| (name, it.now)));
+        let mut parts: Vec<(String, String)> = parts.collect();
+        if is_changed {
+            let cut = serde_json::to_string(&Cut::default()).map_err(|error| error.to_string())?;
+            parts.retain(|(name, _)| name != CUT);
+            parts.push((CUT.to_owned(), cut));
+        }
+        let now = serde_json::to_string(&parts).map_err(|error| error.to_string())?;
+        all.push(File {
+            path,
+            part: None,
+            was: String::new(),
+            now,
+            pass,
+        });
+    }
+    Ok(all)
 }
 
 /// Change each digest of a file whose text became another, until none is left: that

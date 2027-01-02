@@ -11,7 +11,7 @@ pub mod grand_findings_tests {
         implement_epic::{
             forge::{Comment, FailureKind, ForgeKind},
             grand_review::{Finding, Findings, FindingsId, Reference, Told, named},
-            table::{StateTable, Step, StepKind},
+            table::{StateTable, Step, StepKind, epic_mark},
         },
         review_engine::{
             left::Cause,
@@ -165,6 +165,8 @@ pub mod grand_findings_tests {
                         ("the lib is late", "the app forgets")
                     };
                     let body = comment.body;
+                    let is_own = home.split('#').next() == n.epic.split('#').next();
+                    assert_eq!(body.contains(n.epic), is_own, "{body}");
                     assert!(body.contains(own) || body.contains("a second round"));
                     assert!(!body.contains(other));
                 }
@@ -229,6 +231,37 @@ pub mod grand_findings_tests {
             let first = epic.publish(&other).expect("published");
             assert_eq!(epic.publish(&other), Ok(first));
             assert_eq!(shown(), Ok(vec![one.public().expect("public")]));
+        }
+    }
+
+    /// A record is read and not posted again when an earlier larch wrote it, and after the
+    /// epic's repository moved.
+    #[test]
+    fn a_record_counts_as_it_was_written() {
+        let (epic, n) = (Epic::new(ForgeKind::GitHub), names(ForgeKind::GitHub));
+        let (run, forge) = (&epic.world.run, &epic.world.forge);
+        let one = epic.findings(1, n.lib, vec![finding(1, "C1-R1-B001", "it is late")]);
+        let (home, _) = epic.publish(&one).expect("published");
+        let public = one.public().expect("public");
+        let new = forge.state().issues[&home].comments[0].body.clone();
+        let old = new.replace(&epic_mark(n.epic, n.lib), n.epic);
+        assert_ne!(old, new);
+        let dir = epic.folder.path().join("loop");
+        fs::create_dir_all(&dir).expect("folder");
+        fs::write(run.path("run.tsv"), format!("loop\t{}\n", dir.display())).expect("run");
+        for (moved, body) in [(false, &old), (true, &old), (true, &new)] {
+            (forge.state().issues.get_mut(&home).expect("home").comments[0].body).clone_from(body);
+            if moved {
+                fs::write(run.path("epic"), "new/home#1\n").expect("epic");
+                let line = format!("/loops/old\t{}\tnew/home\t7\tdone\n", n.app);
+                fs::write(dir.join("relocations.tsv"), line).expect("a move");
+            }
+            let now = epic.findings(1, n.lib, one.findings.clone());
+            let mut shown = public.clone();
+            shown.place.subject = run.epic();
+            assert_eq!(epic.read(&now.id()), Ok(Some(shown)), "{moved} {body}");
+            epic.publish(&now).expect("there");
+            assert_eq!(forge.state().issues[&home].comments.len(), 1);
         }
     }
 

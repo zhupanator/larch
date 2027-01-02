@@ -16,7 +16,7 @@ use crate::implement_epic::{
     panel_pins::Cli,
     reviewed::reviewer_file,
     rounds,
-    table::project_of,
+    table::{epic_mark, project_of},
 };
 use crate::{
     redact_issue_text_outbound,
@@ -413,12 +413,14 @@ pub struct Older {
 }
 
 impl Older {
-    /// The line a filing carries, so that a run again knows it.
+    /// The line a filing in `project` carries, so that a run again knows it.
     #[must_use]
-    pub fn marker(&self, epic: &str, step: &str) -> String {
+    pub fn marker(&self, (epic, project): (&str, &str), step: &str) -> String {
         format!(
-            "<!-- implement-epic:sorted:{step}:round-{} {} in {epic} -->",
-            self.round, self.claim.id
+            "<!-- implement-epic:sorted:{step}:round-{} {} in {} -->",
+            self.round,
+            self.claim.id,
+            epic_mark(epic, project)
         )
     }
 

@@ -55,7 +55,7 @@ use larch_core::implement_epic::{
     },
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
-    table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of},
+    table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of, same_mark},
     timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
     withheld_words::{self, Hidden},
@@ -2219,7 +2219,7 @@ pub(super) async fn marked_by_run(
 ) -> Result<bool, larch_core::implement_epic::forge::Failure> {
     let account = forge.current_user().await?;
     Ok(forge.comments(target).await?.iter().any(|comment| {
-        comment.author == account.login && comment.body.lines().any(|line| line == marker)
+        comment.author == account.login && comment.body.lines().any(|line| same_mark(line, marker))
     }))
 }
 

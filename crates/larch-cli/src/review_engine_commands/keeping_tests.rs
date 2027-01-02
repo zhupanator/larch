@@ -3,7 +3,7 @@
 pub mod review_engine_keeping_tests {
     use super::super::{
         driving::{Brought, CONVERSATION, Ended, Ledger, Work},
-        keeping::{Keeper, REVIEWS, Shown, restored},
+        keeping::{CUT, Keeper, REVIEWS, Shown, restored},
     };
     use crate::implement_epic_commands::{
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
@@ -19,6 +19,7 @@ pub mod review_engine_keeping_tests {
             },
             forge::{FailureKind, ForgeKind, RunForge as _},
             panel_answer::no_key_mark,
+            table::epic_digest,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -546,6 +547,100 @@ pub mod review_engine_keeping_tests {
             assert_eq!(back(Some(&whole)), Ok(Ok(true)));
             let back = answered(ask(there.path(), &call, "one", None, &mut nobody));
             assert_eq!(back, answer);
+        });
+    }
+
+    /// In another project the comments have the digest of what is reviewed, and come back
+    /// with its name. So do those of an earlier larch, which have the name.
+    #[test]
+    fn a_review_comes_back_from_another_project() {
+        on_both(|forge, runtime| {
+            let target = "a/lib#7";
+            forge.add_project("a/lib");
+            forge.add_issue(target, "The change", "");
+            let here = tempfile::tempdir().expect("directory");
+            let asked = call("epic-data", "one", 1);
+            let answer = answered(ask(here.path(), &asked, "one", None, &mut |_, _| {
+                Ok(brought(Ran::Answered, "a page is lost", "thread"))
+            }));
+            let (step, keep) = (here.path().join("step"), |_: &str| Ok(()));
+            let keeping = keeper(here.path());
+            let posted = keeping.post_all(forge, target, &step, Shown::ToReaders, &keep);
+            runtime.block_on(posted).expect("posted");
+            let bodies = || {
+                let comments = forge.state().issues[target].comments.clone();
+                comments
+                    .iter()
+                    .map(|it| it.body.clone())
+                    .collect::<String>()
+            };
+            assert!(!bodies().contains(SUBJECT), "{}", bodies());
+            assert!(bodies().contains(&epic_digest(SUBJECT)));
+            for is_old in [false, true] {
+                if is_old {
+                    forge
+                        .state()
+                        .issues
+                        .get_mut(target)
+                        .expect("issue")
+                        .comments
+                        .clear();
+                    let files = keeping.files(&step).expect("files");
+                    for body in bundle_comments(&CYCLE, &files).expect("comments") {
+                        runtime
+                            .block_on(forge.post_comment(target, &body))
+                            .expect("posted");
+                    }
+                }
+                assert_eq!(bodies().contains(SUBJECT), is_old);
+                let there = tempfile::tempdir().expect("directory");
+                let lines = runtime.block_on(keeper(there.path()).fetch(forge, target));
+                assert_eq!(lines.expect("fetched").len(), 3);
+                let back = answered(ask(there.path(), &asked, "one", None, &mut nobody));
+                assert_eq!(back, answer);
+            }
+        });
+    }
+
+    /// What is kept of a review after its repository was renamed counts alone: the comments
+    /// have the old name. Then it goes on and is posted anew.
+    #[test]
+    fn a_kept_review_goes_on_after_a_move() {
+        on_both(|forge, runtime| {
+            let here = tempfile::tempdir().expect("directory");
+            let asked = call("epic-data", "one", 1);
+            answered(ask(here.path(), &asked, "one", None, &mut |_, _| {
+                Ok(brought(Ran::Answered, "a page is lost", "thread"))
+            }));
+            let step = here.path().join("step");
+            fs::create_dir_all(step.join("review-1")).expect("a round");
+            // More than one comment holds.
+            let inputs = format!(
+                "{{\"of\":\"a/app\",\"text\":\"{}\"}}\n",
+                "page ".repeat(20_000)
+            );
+            fs::write(step.join("review-1/inputs.json"), &inputs).expect("inputs");
+            post(forge, runtime, here.path()).expect("posted");
+            let files = keeper(here.path()).files(&step).expect("files");
+            let now = |text: &str| text.replace("\"a/app\"", "\"new/r\"");
+            let mut whole: Vec<_> = (files.into_iter())
+                .map(|it| (it.name, now(&it.text)))
+                .collect();
+            whole.push((CUT.to_owned(), "{\"last\":null}".to_owned()));
+            let whole = serde_json::to_string(&whole).expect("text");
+
+            let there = tempfile::tempdir().expect("directory");
+            let (theirs, step) = (keeper(there.path()), there.path().join("step"));
+            // Another PR of the step is asked first, which has nothing.
+            forge.add_issue("a/app#8", "The other change", "");
+            let back = theirs.bring_back(forge, "a/app#8", &step, Some(&whole));
+            assert_eq!(runtime.block_on(back), Ok(Ok(true)));
+            let back = fs::read_to_string(step.join("review-1/inputs.json"));
+            assert_eq!(back.expect("inputs"), now(&inputs));
+            let back = theirs.files(&step).expect("files");
+            assert!(back.iter().all(|it| !it.text.contains("\"a/app\"")));
+            assert!(back.iter().any(|it| it.text.contains("a page is lost")));
+            post(forge, runtime, there.path()).expect("posted");
         });
     }
 

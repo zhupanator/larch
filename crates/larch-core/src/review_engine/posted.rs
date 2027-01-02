@@ -23,6 +23,7 @@ use crate::{
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
         sorting::record::is_private,
+        table::{epic_digest, epic_mark},
     },
     redact_issue_text_outbound,
 };
@@ -502,15 +503,30 @@ pub fn conversation_comments(conversation: &Conversation) -> Result<Vec<String>,
     )
 }
 
-/// The comments that hold `record`, one that answers refer to, such as a round's
-/// claims or its repairs, and its name.
+/// `text`, a record's of a review of the epic `subject`, as a comment in `project` holds it:
+/// there [`epic_mark`] names the epic. Names and digests are those of `text`, which
+/// [`restore`] gives back.
+#[must_use]
+pub fn told_in(text: &str, subject: &str, project: &str) -> String {
+    text.replace(
+        &format!("\"{subject}\""),
+        &format!("\"{}\"", epic_mark(subject, project)),
+    )
+}
+
+/// The comments in `project` that hold `record`, one that answers refer to, such as a
+/// round's claims or its repairs, and its name.
 ///
 /// # Errors
 /// As [`answer_comments`].
-pub fn record_comments<T: Record>(record: &T) -> Result<(RecordRef, Vec<String>), String> {
+pub fn record_comments<T: Record>(
+    record: &T,
+    project: &str,
+) -> Result<(RecordRef, Vec<String>), String> {
     let text = write(record)?;
     let name = RecordRef::of(record, &text);
     let what = format!("Record {} of round {}", name.record, name.place.round);
+    let text = told_in(&text, &name.place.subject, project);
     let comments = comments(&name.place.unit, &name.file(), &what, &text)?;
     Ok((name, comments))
 }
@@ -968,7 +984,14 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
         round: 1,
     };
     let review = review_of(&place);
-    let held = held(comments, accounts);
+    let mut held = held(comments, accounts);
+    // Each has the name that this machine's records have: see `told_in`.
+    let (marked, own) = (epic_digest(subject), format!("\"{subject}\""));
+    for one in &mut held {
+        if let Ok(text) = &mut one.text {
+            *text = text.replace(&format!("\"{marked}\""), &own);
+        }
+    }
     // Which attempts were replaced, the conversations say.
     for one in held.iter().filter(|one| one.unit == review.unit) {
         let Some(file) = ConversationFile::parse(&one.name) else {

@@ -14,6 +14,7 @@ use larch_core::{
         forge::RunForge,
         grand_review::{Findings, FindingsId},
         protocol,
+        relocation::names_before,
         table::{StateTable, project_of},
     },
     review_engine::record::{Record as _, RecordRef},
@@ -132,13 +133,15 @@ pub async fn before(forge: &dyn RunForge, run: &Run) -> Result<Vec<Findings>, St
     let projects: BTreeSet<&str> = projects.filter_map(|it| project_of(it)).collect();
     for project in projects {
         for home in homes(&table, &epic, project) {
-            for (one, _) in records_of_all::<Findings>(forge, &epic, &home).await? {
-                let one = renamed(&one, &moves)?;
-                if one.place.subject == epic
-                    && one.review.unwrap_or(1) < review
-                    && !all.contains(&one)
-                {
-                    all.push(one);
+            for named in names(&epic, &moves) {
+                for (one, _) in records_of_all::<Findings>(forge, &named, &home).await? {
+                    let one = renamed(&one, &moves)?;
+                    if one.place.subject == epic
+                        && one.review.unwrap_or(1) < review
+                        && !all.contains(&one)
+                    {
+                        all.push(one);
+                    }
                 }
             }
         }
@@ -154,12 +157,23 @@ async fn there(
     home: &str,
     id: &FindingsId,
 ) -> Result<Vec<(Findings, RecordRef)>, String> {
-    let mut all = Vec::new();
-    for (one, name) in keeper.records_on::<Findings>(forge, home).await? {
-        let one = renamed(&one, moves)?;
-        if one.id() == *id {
-            all.push((one, name));
+    let mut all: Vec<(Findings, RecordRef)> = Vec::new();
+    for subject in &names(keeper.subject, moves) {
+        let keeper = Keeper { subject, ..*keeper };
+        for (one, name) in keeper.records_on::<Findings>(forge, home).await? {
+            let one = renamed(&one, moves)?;
+            if one.id() == *id && !all.iter().any(|(_, it)| *it == name) {
+                all.push((one, name));
+            }
         }
     }
     Ok(all)
+}
+
+/// `epic` and the names that it had before `moves`: another project's record has only a
+/// digest of the one it was written under.
+fn names(epic: &str, moves: &[(String, String)]) -> Vec<String> {
+    let mut all = vec![epic.to_owned()];
+    all.extend(names_before(epic, moves));
+    all
 }

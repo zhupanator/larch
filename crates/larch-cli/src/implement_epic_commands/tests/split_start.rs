@@ -10,7 +10,7 @@ mod split_start_tests {
     use crate::implement_epic_commands::{Outcome, StepArgs, StepOnlyArgs, splitting, steps};
     use larch_core::implement_epic::{
         forge::{Account, FailureKind, ForgeKind},
-        table::{StateTable, Step, StepKind, StepState},
+        table::{StateTable, Step, StepKind, StepState, epic_mark},
     };
     use larch_test_support::CallHook;
 
@@ -136,7 +136,7 @@ mod split_start_tests {
             assert!(
                 filed
                     .body
-                    .ends_with(&format!("\n{}\n", marker(names(kind).epic, &four, part)))
+                    .ends_with(&format!("\n{}\n", own_marker(kind, &four, part)))
             );
         }
         assert_eq!(state.issues[&parts[0]].title, "The verb");
@@ -356,6 +356,12 @@ mod split_start_tests {
         format!("<!-- implement-epic:split:s4:part-{part} of {source} in {epic} -->")
     }
 
+    /// As it is written for the epic of this run.
+    fn own_marker(kind: ForgeKind, source: &str, part: u32) -> String {
+        let n = names(kind);
+        marker(&epic_mark(n.epic, n.app), source, part)
+    }
+
     fn old_marker(part: u32) -> String {
         format!("<!-- implement-epic:split:s4:part-{part} -->")
     }
@@ -399,7 +405,7 @@ mod split_start_tests {
                 stopped.lines
             );
         }
-        assert!(stopped.lines[0].contains(&marker(names(kind).epic, &issue(kind, 4), 2)));
+        assert!(stopped.lines[0].contains(&own_marker(kind, &issue(kind, 4), 2)));
         assert_eq!(world.forge.state().calls.len(), calls);
         assert_eq!(
             ["state.tsv", "found.tsv", "steps/s4/split.tsv"].map(|file| world.run.read(file)),

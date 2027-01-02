@@ -1605,7 +1605,7 @@ impl Job<'_> {
         project: &str,
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
-        let marker = one.marker(&progress::epic_in_review(self.run)?);
+        let marker = one.marker(&progress::epic_in_review(self.run)?, project);
         let alone = !self.audience(&self.projects()?).has_others();
         let (title, body) = one.issue(series, own, alone, &marker)?;
         let open = match forge.open_issues(project).await {

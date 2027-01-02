@@ -46,7 +46,7 @@ pub mod child_review_tests {
             landed::{How, Landed, Landing, Paths, Sure},
             landing::FileChange,
             repair_children::{marker, noted},
-            table::{StateTable, StepState},
+            table::{StateTable, StepState, epic_mark},
             withheld_words::{Marks, published},
         },
         review_engine::{
@@ -2510,6 +2510,28 @@ pub mod child_review_tests {
             }
             assert_eq!(child.machine.panel.reads().len(), asked);
         }
+    }
+
+    /// The epic is another project's: the PR names it by a digest, and the review goes on
+    /// from there as it was.
+    #[test]
+    fn a_pr_elsewhere_names_the_epic_by_a_digest() {
+        let (child, pr) = Child::begun_on(ForgeKind::GitLab);
+        let n = names(ForgeKind::GitLab);
+        outlasts(&child.run);
+        let repair = child.asked();
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        (child.answers(&repair.id, &repaired(ITEM, &head))).expect("taken");
+        child.checked(&head, ITEM);
+        agreed(&child.first(), 2);
+        let posted = said(&child, &pr);
+        assert!(posted.contains(&epic_mark(n.epic, n.app)), "{posted}");
+        assert!(!posted.contains(n.epic), "{posted}");
+        moves_away(&child);
+        let asked = child.machine.panel.reads().len();
+        agreed(&child.first(), 2);
+        assert_eq!(child.machine.panel.reads().len(), asked);
+        assert_eq!(said(&child, &pr), posted);
     }
 
     /// The step's file says that the review stays here, also when the note names no finding.

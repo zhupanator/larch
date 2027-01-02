@@ -34,7 +34,7 @@ use larch_core::{
         evidence::{AnswerFile, Findings, unit_name},
         posted::{
             Answer, ConversationFile, Posted, Restored, bundle_comments, for_everyone, named_alone,
-            public, read_answer, record_comments, restore, shown, units,
+            public, read_answer, record_comments, restore, shown, told_in, units,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -316,7 +316,8 @@ impl Keeper<'_> {
         target: &str,
         record: &T,
     ) -> Result<RecordRef, String> {
-        let (name, bodies) = record_comments(record)?;
+        let project = project_of(target).ok_or_else(|| format!("`{target}` is no reference"))?;
+        let (name, bodies) = record_comments(record, project)?;
         self.refers(&name.place)?;
         keep(&self.records()?, &name.file(), write(record)?.as_bytes())?;
         if !self.read(forge, target).await?.holds(&name) {
@@ -472,7 +473,9 @@ impl Keeper<'_> {
             whole.clone()
         };
         if files != whole {
-            let all: Vec<_> = whole.iter().map(|it| (&it.name, &it.text)).collect();
+            let all = whole.iter().map(|it| (it.name.clone(), it.text.clone()));
+            let cut = text(&self.answers().join(CUT))?.map(|it| (CUT.to_owned(), it));
+            let all: Vec<_> = all.chain(cut).collect();
             keep_whole(&serde_json::to_string(&all).map_err(|error| error.to_string())?)?;
         }
         let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
@@ -493,7 +496,11 @@ impl Keeper<'_> {
         let there = self.restored(self.unit, &comments, &account)?;
         let due = left(&there)?;
         if !due.is_empty() {
-            let mut bodies = bundle_comments(self.unit, &due)?;
+            let told = due.into_iter().map(|it| Posted {
+                text: told_in(&it.text, self.subject, project),
+                ..it
+            });
+            let mut bodies = bundle_comments(self.unit, &told.collect::<Vec<_>>())?;
             // A part that is there already was posted before a stop.
             bodies.retain(|body| {
                 let same =
@@ -531,9 +538,21 @@ impl Keeper<'_> {
         let kept: Vec<(String, String)> = (whole.map(serde_json::from_str).transpose())
             .map_err(|why| format!("what this machine kept of the review: {why}"))?
             .unwrap_or_default();
+        let (cut, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(name, _)| name == CUT);
         let kept: Vec<Posted> = (kept.into_iter())
             .map(|(name, text)| Posted { name, text })
             .collect();
+        // What the PRs have from before a move doesn't count beside this. The next post, which
+        // may go to another one than `target`, notes what that is.
+        if let Some((_, cut)) = cut.first() {
+            let answers = self.answers();
+            fs::create_dir_all(&answers)
+                .map_err(|error| format!("{}: {error}", answers.display()))?;
+            keep(&answers, CUT, cut.as_bytes())?;
+            if self.cut()?.is_some_and(|cut| cut.last.is_none()) {
+                comments.clear();
+            }
+        }
         if !kept.is_empty() {
             // Read as if it had been posted there.
             let bodies = bundle_comments(self.unit, &kept)?.into_iter();

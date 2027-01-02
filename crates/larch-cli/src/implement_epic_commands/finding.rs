@@ -29,7 +29,8 @@ use larch_core::implement_epic::{
     sorting::record::is_private,
     sync::NotChild,
     table::{
-        ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, epic_for, list, project_of,
+        ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, epic_for, epic_mark, list,
+        project_of, same_mark,
     },
     utc_now,
     waiting::note_holding,
@@ -188,7 +189,7 @@ async fn file_outside(
     let marker = format!(
         "<!-- implement-epic:outside {} of {} {} -->",
         args.step,
-        run.epic(),
+        epic_mark(&run.epic(), &args.project),
         digest(body)
     );
     let told = format!("{}\n{body}", args.title);
@@ -480,7 +481,7 @@ pub(super) async fn marked_issue(
     open: &[Issue],
     marker: &str,
 ) -> Result<Option<String>, String> {
-    let bears = |issue: &&Issue| issue.body.lines().any(|line| line == marker);
+    let bears = |issue: &&Issue| issue.body.lines().any(|line| same_mark(line, marker));
     let mut bearing = open.iter().filter(bears).peekable();
     if bearing.peek().is_none() {
         return Ok(None);
@@ -506,7 +507,7 @@ async fn filed_as(
     let is_it = |text: &str| {
         marker.map_or_else(
             || is_public_comment_of(text, body),
-            |marker| text.lines().any(|line| line == marker),
+            |marker| text.lines().any(|line| same_mark(line, marker)),
         )
     };
     let own = async {

@@ -11,7 +11,8 @@ use super::is_token;
 use super::lift::{NOTE_SEPARATOR, note_without};
 use super::repair_children::ever_repaired_by;
 use super::table::{
-    AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
+    AGREED_SUFFIX, StateTable, Step, StepKind, StepState, epic_digest, epic_mark, project_of,
+    reference_parts,
 };
 use crate::{DONE_PREFIX, IMPLEMENTING_PREFIX};
 use std::borrow::Cow;
@@ -242,6 +243,8 @@ impl PartId<'_> {
             step,
             part,
         } = self;
+        // A part is filed in the project of the issue that it is split from.
+        let epic = epic_mark(epic, project_of(source).unwrap_or_default());
         format!("<!-- implement-epic:split:{step}:part-{part} of {source} in {epic} -->")
     }
 
@@ -258,7 +261,7 @@ impl PartId<'_> {
                 // Both forges take a path in any case.
                 let here = same
                     && source.eq_ignore_ascii_case(self.source)
-                    && epic.eq_ignore_ascii_case(self.epic);
+                    && (epic.eq_ignore_ascii_case(self.epic) || epic == epic_digest(self.epic));
                 ours |= here;
                 other |= !here;
             } else {

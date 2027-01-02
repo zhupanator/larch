@@ -50,7 +50,7 @@ use larch_core::{
         requests::{Cause as Owed, Due},
         reviewed::Verdict,
         same::{self, SameGit as _},
-        table::{Step, one_line, project_of},
+        table::{Step, epic_digest, one_line, project_of},
         timeline::is_full_sha,
     },
     review_engine::{
@@ -503,9 +503,16 @@ fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
 
 /// Whether `named` is the file of `left`.
 fn is_of(named: &Named, left: &Left) -> Result<bool, String> {
-    let texts = remainder(left)?;
-    let digests = texts.iter().map(|text| Digest::of(text).to_string());
-    Ok(digests.eq(named.digests.iter().cloned()))
+    let mut elsewhere = left.clone();
+    elsewhere.place.subject = epic_digest(&left.place.subject);
+    for left in [left, &elsewhere] {
+        let texts = remainder(left)?;
+        let digests = texts.iter().map(|text| Digest::of(text).to_string());
+        if digests.eq(named.digests.iter().cloned()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `named` is the file of what `agreed` left, as any reader may see it. One put
@@ -566,10 +573,8 @@ pub(super) async fn with_words(
             return Ok(agreed.left);
         }
     }
-    // Where the folder of those runs is lost, the machine may still have the review. Its
-    // records name the epic as it was: after a move they aren't this one's.
-    if moves.is_empty()
-        && child_panel::restored(forge, run, &step.name).await?.is_ok()
+    // Where the folder of those runs is lost, the machine may still have the review.
+    if child_panel::restored(forge, run, &step.name).await?.is_ok()
         && let Ok(agreed) = agreed(run, step)?
         && is_any_of(&named, &agreed, &moves)?
     {

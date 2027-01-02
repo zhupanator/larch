@@ -5,6 +5,7 @@
 //! above the tables. [`Position::may_become`] lists every legal move.
 
 use super::is_token;
+use super::table::epic_digest;
 use std::fmt;
 
 /// The most cycles of an epic's review, and rounds of a cycle.
@@ -207,17 +208,23 @@ pub fn in_review(epic: &str, review: u32) -> String {
     }
 }
 
+/// [`in_review`] read back.
+#[must_use]
+pub fn review_of(named: &str) -> (&str, u32) {
+    let (epic, review) = named.split_once(", review ").unwrap_or((named, "1"));
+    (epic, review.parse().unwrap_or(1))
+}
+
 /// What the line `mark` says before the name of `epic`, and of which of its final reviews
-/// it is: [`in_review`] read back. `None` for a line of anything else.
+/// it is: [`in_review`] read back, with the epic's name or by [`epic_digest`]. `None` for a line of anything else.
 #[must_use]
 pub fn mark_of<'m>(mark: &'m str, epic: &str) -> Option<(&'m str, u32)> {
-    let (mark, own) = (mark.strip_suffix(" -->")?, format!(" in {epic}"));
-    if let Some(what) = mark.strip_suffix(&own) {
-        return Some((what, 1));
-    }
-    let (what, review) = mark.rsplit_once(", review ")?;
-    let review = review.parse().ok().filter(|it| *it > 1)?;
-    Some((what.strip_suffix(&own)?, review))
+    let (what, named) = mark.strip_suffix(" -->")?.rsplit_once(" in ")?;
+    let (own, review) = match named.split_once(", review ") {
+        Some((own, review)) => (own, review.parse().ok().filter(|it| *it > 1)?),
+        None => (named, 1),
+    };
+    (own == epic || own == epic_digest(epic)).then_some((what, review))
 }
 
 /// What the epic and a hand-back are told of `review`, whose records are lost. It has

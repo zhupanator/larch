@@ -44,7 +44,7 @@ mod grand_resolution_tests {
             repair_children::{repaired_by, traced},
             resolution::{Event, Means, Outcome, Series, State, Write, carrying::Owing},
             settings::Settings,
-            table::{Step, StepKind, StepState, WaitingKind, WaitingRow},
+            table::{Step, StepKind, StepState, WaitingKind, WaitingRow, epic_mark},
         },
         review_engine::{
             asking::REQUEST,
@@ -1405,19 +1405,32 @@ mod grand_resolution_tests {
     #[test]
     fn a_harm_left_in_another_project_names_no_epic() {
         for kind in KINDS {
-            let mut script = Script::new();
-            script.wants = Box::new(|_, _| "");
-            let play = Play::new(kind, script);
-            let n = play.names();
-            assert!(!n.epic.starts_with(n.lib), "{}", n.epic);
-            let play = play.harm("late-1-R1-B001", &[n.lib], LOST);
+            let begun = || {
+                let mut script = Script::new();
+                script.wants = Box::new(|_, _| "");
+                let play = Play::new(kind, script);
+                let n = play.names();
+                assert!(!n.epic.starts_with(n.lib), "{}", n.epic);
+                (play.harm("late-1-R1-B001", &[n.lib], LOST), n)
+            };
+            let (play, n) = begun();
             play.play();
             let issue = play.told("h1")[0].there.clone().expect("an issue");
             let all = play.issues();
             let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
             assert!(body.contains("\n- `exit:1`\n"), "{body}");
-            let mut text = body.lines().filter(|it| !it.starts_with("<!--"));
-            assert!(!text.any(|it| it.contains(n.epic)), "{body}");
+            assert!(!body.contains(n.epic), "{body}");
+            // One that an earlier larch made, whose answer was lost, is that issue too.
+            let old = body.replace(&epic_mark(n.epic, n.lib), n.epic);
+            assert_ne!(old, *body);
+            let (play, _) = begun();
+            let there = format!("{}#70", n.lib);
+            play.epic
+                .world
+                .forge
+                .add_issue(&there, "The page stops", &old);
+            play.play();
+            assert_eq!(play.told("h1")[0].there, Ok(there));
         }
     }
 

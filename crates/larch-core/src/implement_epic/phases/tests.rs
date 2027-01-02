@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub mod phases_tests {
     use super::super::*;
+    use crate::implement_epic::table::{epic_mark, same_mark};
 
     fn every() -> Vec<Position> {
         let mut all = Vec::new();
@@ -206,6 +207,29 @@ pub mod phases_tests {
         }
         assert_eq!(mark_of("<!-- it in a/b#1, review x -->", "a/b#1"), None);
         assert!(!tells_of_loss(&lost(2).replace("its", "secret")));
+    }
+
+    /// In another project a mark has the epic's digest.
+    #[test]
+    fn a_mark_counts_in_both_forms() {
+        for epic in ["a/b#1", "a&1"] {
+            for review in [1, 2] {
+                let named = in_review(epic, review);
+                assert_eq!(epic_mark("a/b#1", "a/b"), "a/b#1");
+                let short = epic_mark(&named, "c/d");
+                assert!(!short.contains(epic), "{short}");
+                let [old, new] = [&named, &short]
+                    .map(|it| format!("<!-- implement-epic:repairs C1-R1-F1 in {it} -->"));
+                let (what, of) = mark_of(&new, epic).expect("its mark");
+                assert!(what.ends_with(" C1-R1-F1") && of == review);
+                assert_eq!(mark_of(&new, "a/b#2"), None);
+                assert!(same_mark(&old, &new) && same_mark(&new, &old));
+                let other = |it: &str| it.replace("implement-epic:", "larch:epic-left ");
+                assert!(same_mark(&other(&old), &other(&new)));
+                assert!(!same_mark(&old.replace("F1", "F2"), &new));
+                assert!(!same_mark(&old.replace('1', "3"), &new));
+            }
+        }
     }
 
     #[test]

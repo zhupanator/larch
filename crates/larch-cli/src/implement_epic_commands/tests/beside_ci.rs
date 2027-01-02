@@ -6,17 +6,17 @@ mod beside_ci_tests {
         check,
         child_panel::child_panel_tests::{Child, TEXT, has},
         child_review::child_review_tests::{
-            ITEM, Told, moves_away, repaired, repairs, request, second,
+            ITEM, Told, agreed, moves_away, repaired, repairs, request, second,
         },
         names,
     };
     use crate::implement_epic_commands::{
         AdvanceArgs, LoopRelocateArgs, Outcome, ReviewedArgs,
         advancing::{Ports, advance_at, asked, beside},
-        binding::Pace,
+        binding::{Pace, epic_host},
         bindings::env,
         evidence_gate::TEST_DEMANDS,
-        looping,
+        lasting, looping,
         posting::Unposted,
         recovering::RECOVERED,
         red_round,
@@ -32,6 +32,7 @@ mod beside_ci_tests {
             ci_absence::{Evidence, Expected, Unshown},
             forge::{Branch, ChangeState, ForgeKind, Mergeability, Moved},
             handback::recording::{RecordLine, digest},
+            ledger::loop_key,
             red_round::End,
         },
         review_engine::{
@@ -747,6 +748,10 @@ mod beside_ci_tests {
                 sources
             );
             renamed!(merge_bases, contents, parents);
+            for change in state.changes.values_mut() {
+                change.project = now(&change.project);
+                change.source_project = change.source_project.as_ref().map(now);
+            }
         }
         // Its driver is gone. The relocation ends the session.
         let locks = looping::epic_locks(looped.epic, &env).expect("locks");
@@ -904,6 +909,42 @@ mod beside_ci_tests {
         assert!(!pending.exists(), "it came back too");
         relocated(&mut child);
         request(&child.first());
+    }
+
+    /// As above, of an agreed review that only this machine has whole, and whose folder is
+    /// lost after the move.
+    #[test]
+    fn a_kept_review_comes_back_under_the_new_name() {
+        for (kind, is_late) in [
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, false),
+        ] {
+            let (mut child, pr) = Child::begun_on(kind);
+            let epic = child.looped.epic;
+            let key = loop_key(&epic_host(epic).expect("its host"), epic);
+            lasting::begin(&child.looped.dir(), &key).expect("a lasting place");
+            assert!(lasting::of(&child.run).is_some_and(|it| it.is_dir()));
+            if !is_late {
+                repairs(&child, Told::File);
+            }
+            child.found();
+            assert_eq!(child.job().code, 0);
+            let repair = request(&child.first());
+            if is_late {
+                // Its PR has the whole of what came before, by the old name.
+                repairs(&child, Told::File);
+            }
+            let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+            (child.answers(&repair.id, &repaired(ITEM, &now))).expect("taken");
+            child.checked(&now, ITEM);
+            agreed(&child.first(), 2);
+            relocated(&mut child);
+            moves_away(&child);
+            let asked = child.machine.panel.reads().len();
+            agreed(&child.first(), 2);
+            assert_eq!(child.machine.panel.reads().len(), asked);
+        }
     }
 
     /// As above, of a review that isn't at its end: the repair is checked under the new

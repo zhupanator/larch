@@ -16,7 +16,7 @@ You are the one driver of this review. One command asks you what is due and take
 {{turn}}
 ```
 
-1. Run it now, and each time you are woken. It prints a line `ask <name> <file>` for each question that is open, and `code <name> <folder>` where its code isn't the cycle's.
+1. Run it now, and each time you are woken. It prints a line `ask <name> <file>` for each question that is open, and `code <name> <folder>` where its code isn't the cycle's. A line `note` has words of the operator that the epic doesn't show. They bind you as its rules do, and no answer of yours may repeat them, since answers are posted.
 2. Read the file whole and judge. Write your answer to a new file in `{{dir}}`, whose name begins with `my-`.
 3. Give it: the same command with `--answer <name> --file <your file>`. If it refuses the answer, the refusal says what is wrong. Put that right and give the answer again.
 4. Go on until it prints no more `ask`. On `end` end your turn at once. On `wait` run the command again, and do nothing else.
@@ -45,7 +45,7 @@ The question `map` comes first in a cycle. Its file, `to-judge.json`, asks what 
 - `interfaces`: each command, file format, schema, API, message or stored state that changed, with who produces and who consumes it in every project, also where the consumer did not change. The defects between children lie there.
 - `areas`: one to six parts of the code that one reviewer can hold in mind. Draw them along what works together, not along the children.
 
-Each part has this form. An answer that is `open` in the file becomes `{"found": [...]}`, or `{"none": "<why>"}`. The kind of an interface is `command`, `file-format`, `schema`, `api`, `message` or `stored-state`:
+Each part has this form. An answer that is `open` in the file becomes `{"found": [...]}`, or `{"none": "<why>"}`. Only the `code_evidence` and `test_evidence` of an obligation that is `not_applicable` or `blocked` stay `open`: its `reason` says why. The kind of an interface is `command`, `file-format`, `schema`, `api`, `message` or `stored-state`:
 
 ```json
 {

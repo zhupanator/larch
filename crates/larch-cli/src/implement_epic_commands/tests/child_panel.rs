@@ -883,6 +883,28 @@ pub mod child_panel_tests {
 
     /// A PR from a fork is its clone's, and no branch of the same name in the
     /// project that it goes to.
+    /// A project of another step that can't be read holds no review of this one.
+    #[test]
+    fn another_steps_project_that_is_away_holds_no_review() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let child = Child::on(kind);
+            let mut table = child.run.table().expect("table");
+            let steps = &mut table.steps;
+            steps.push(Step::new("s2", StepKind::Issue, Some("0/away#1")));
+            child.run.save_table(&table).expect("table");
+            assert_eq!(child.first().code, 0);
+            // The clone's own project that can't be read is named.
+            let child = Child::on(kind);
+            let app = names(kind).app;
+            child.looped.world.forge.state().settings.remove(app);
+            let why = child.first_by(&child.args(), &[]).expect_err("unread");
+            assert!(
+                why.contains(&format!("cannot read {app}'s settings")),
+                "{why}"
+            );
+        }
+    }
+
     #[test]
     fn a_pr_from_a_fork_is_read_from_the_fork() {
         let child = Child::new();

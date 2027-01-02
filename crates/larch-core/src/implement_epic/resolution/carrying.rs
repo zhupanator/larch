@@ -9,14 +9,14 @@ use crate::{
             Confirmed, cause, landed_as, left_due, left_harms, note_leaves, note_left, told,
         },
         epic_snapshot::{Carried, is_kept_private},
-        fell_short::{FellShort, is_kept},
+        fell_short::{FellShort, is_kept, said},
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Told, operation},
         phases::mark_of,
+        repair_children::redacted,
         sorting::record::is_private,
         table::{epic_for, one_line, project_of},
     },
-    redact_issue_text_outbound,
     review_engine::{
         checked::Verdict,
         grouping::{Group, Grouping, Lines, Need, On},
@@ -362,9 +362,8 @@ impl Operation {
             let _ = writeln!(text, "\nWhat remains: {remains}");
         }
         let _ = writeln!(text, "\n{marker}");
-        let redacted = |text: &str| redact_issue_text_outbound(text);
-        let title = redacted(&note.title).map_err(|error| error.to_string())?;
-        let text = redacted(&text).map_err(|error| error.to_string())?;
+        let title = redacted(&note.title)?;
+        let text = redacted(&text)?;
         Ok((title.trim().to_owned(), text))
     }
 
@@ -483,8 +482,11 @@ impl Owing {
                 ..told.due.clone()
             };
             let cases = one.all_cases().len();
-            let change = "It had to take this harm away, by whatever change";
-            answers.push(landed_as(head, &prs, cases, change));
+            let mut change = "It had to take this harm away, by whatever change".to_owned();
+            if !told.fell_short.is_empty() {
+                let _ = write!(change, "\n{}", said(&told.fell_short));
+            }
+            answers.push(landed_as(head, &prs, cases, &change));
             due.push(one);
         }
         for (number, (id, text)) in (1..).zip(&self.criteria) {
@@ -562,7 +564,10 @@ impl Owing {
         for (at, one) in (1..).zip(&self.targets) {
             let told = told(verdicts, TARGET, at)?;
             // The next remedy's child is told why, where its words are told at all.
-            let is_named = || !one.unworded && is_kept(&told.why, &one.project, audience.projects);
+            let is_named = || {
+                is_private(&told.why, [])
+                    || !one.unworded && is_kept(&told.why, &one.project, audience.projects)
+            };
             conditions.push(Held {
                 defect: one.key().0.clone(),
                 project: one.project.clone(),

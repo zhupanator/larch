@@ -15,6 +15,7 @@ use super::{
 use crate::implement_epic::{
     brief::section,
     epic_snapshot::TreePath,
+    fell_short::said,
     grand_review::Finding,
     panel_answer::{CLOSE, Fault, OPEN, no_key_mark, quoted},
 };
@@ -246,6 +247,12 @@ impl Open {
             let _ = writeln!(text, "evidence: {}: {}", one.reference, one.shows);
         }
         let _ = writeln!(body, "{}", cited(&text));
+        if !told.fell_short.is_empty() {
+            let _ = writeln!(body, "{}", said(&told.fell_short));
+        }
+        if told.fell_short.iter().any(|it| it.untold) {
+            body.push_str("Not everyone in the project can read what a check was given. So put nothing of its words into a text for a project.\n\n");
+        }
     }
 }
 

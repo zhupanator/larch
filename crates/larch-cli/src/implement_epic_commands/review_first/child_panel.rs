@@ -74,6 +74,7 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
+    fs,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -339,6 +340,29 @@ pub(in super::super) async fn restored(
     Ok(round.brought_back(forge, &[]).await?.map(drop))
 }
 
+/// Bring the review of `step` back from `prs` into `dir`, which is made anew: what is in
+/// the step's own directory may be a part of it that goes on no more. As
+/// [`Round::brought_back`] otherwise.
+///
+/// # Errors
+/// The forge, or a file, can't be read or written.
+pub async fn brought_into(
+    dir: &Path,
+    forge: &dyn RunForge,
+    (run, step): (&Run, &str),
+    prs: &[&String],
+) -> Result<Result<bool, String>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
+    let mut round = Round::of(run, step)?;
+    let _held = round.held()?;
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(failed)?;
+    }
+    fs::create_dir_all(dir).map_err(failed)?;
+    dir.clone_into(&mut round.dir);
+    round.from(forge, prs, &dir.join(REVIEWS)).await
+}
+
 /// The log's line on why the third check came.
 pub(super) fn third(why: &Opens) -> String {
     format!("third check, since {why}")
@@ -580,12 +604,23 @@ impl<'a> Round<'a> {
     ) -> Result<Result<bool, String>, String> {
         let table = self.run.table()?;
         let own = (table.get(self.step)).map_or_else(Vec::new, |step| step.mr.clone());
-        let root = self.root();
-        let keeper = self.keeper(&root);
+        let more = prs.iter().filter(|pr| !own.contains(pr));
+        let all: Vec<_> = own.iter().chain(more).collect();
+        self.from(forge, &all, &self.root()).await
+    }
+
+    /// The same from `prs` alone, with the answers in `root`.
+    async fn from(
+        &self,
+        forge: &dyn RunForge,
+        prs: &[&String],
+        root: &Path,
+    ) -> Result<Result<bool, String>, String> {
+        let keeper = self.keeper(root);
         let kept = lasting::kept(self.run, self.step)?;
         let whole = kept.iter().find(|it| it.ends_with(WHOLE_REVIEW));
         let whole = whole.map(|it| read_file(it)).transpose()?;
-        for pr in own.iter().chain(prs.iter().filter(|pr| !own.contains(pr))) {
+        for pr in prs {
             match (keeper.bring_back(forge, pr, &self.dir, whole.as_deref())).await? {
                 Ok(false) => {}
                 there => return Ok(there),

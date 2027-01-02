@@ -31,7 +31,7 @@ use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
         relocation::rename_project,
-        remainder_record,
+        remainder_record::{self, Named},
         sorting::record::is_private,
     },
     read_optional_text,
@@ -49,11 +49,34 @@ const OLDER: &str = "older.md";
 /// loop has whole, and it didn't come back. What is lost by that, where there was one.
 const SOUGHT: &str = "older-sought";
 
+/// In the step's directory: the review as its PRs brought it back.
+const BROUGHT: &str = "older-review";
+
 /// The step's directories in the runs of the loop, the newest last.
 fn dirs(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
     let mut dirs = earlier_dirs(run, step)?;
     dirs.push(run.dir.join("steps").join(step));
     Ok(dirs)
+}
+
+/// Where the review of `step` may be, the newest first.
+fn places(run: &Run, step: &str) -> Result<Vec<PathBuf>, String> {
+    let newest = dirs(run, step)?.into_iter().rev();
+    Ok(newest.flat_map(|it| [it.join(BROUGHT), it]).collect())
+}
+
+/// The newest place with the review as `step` names it: one that stopped there may have
+/// ended on another machine.
+fn whole(run: &Run, step: &str, named: &Named) -> Result<Option<PathBuf>, String> {
+    let moves = relocating::moves(run)?;
+    for dir in places(run, step)? {
+        if let Ok(child) = loaded(&dir, &run.epic(), step, &moves)
+            && has_ended_as(named, &child, &moves)?
+        {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
 }
 
 /// Why the review of `step` can't be had here, if [`seek`] found that there is one.
@@ -89,20 +112,11 @@ fn is_lost(run: &Run, step: &str) -> Result<bool, String> {
     if row.mr.is_empty() {
         return Ok(false);
     }
-    let named = remainder_record::of(row);
-    let moves = relocating::moves(run)?;
-    for dir in dirs(run, step)?.iter().rev() {
-        let is_here = match &named {
-            // One that stopped here may have ended on another machine.
-            Some(named) => has_ended_as(named, &loaded(dir, &run.epic(), step, &moves)?, &moves)?,
-            // They are written last when a review comes back.
-            None => folder(dir, 1).join(INPUTS).exists(),
-        };
-        if is_here {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(match remainder_record::of(row) {
+        Some(named) => whole(run, step, &named)?.is_none(),
+        // They are written last when a review comes back.
+        None => !(places(run, step)?.iter()).any(|it| folder(it, 1).join(INPUTS).exists()),
+    })
 }
 
 /// Bring the review of `step` back from its PR where it [`is_missing`].
@@ -115,23 +129,26 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
     }
     let table = run.table()?;
     let row = named_step(&table, step)?;
-    let why = match child_panel::restored(forge, run, step).await {
-        Ok(Err(_)) => "it is only on the machine that ran the review",
-        Ok(Ok(())) if !is_lost(run, step)? => return Ok(()),
-        // It ended, as the step's row says.
-        Ok(Ok(())) if remainder_record::of(row).is_some() => {
-            "it is whole neither here nor on its PR"
+    let mut there = Vec::new();
+    for pr in &row.mr {
+        match forge.read_change(pr).await {
+            Ok(_) => there.push(pr),
+            Err(why) if matches!(why.kind, FailureKind::NotFound | FailureKind::Elsewhere) => {}
+            Err(why) => return Err(format!("{pr}: {why}")),
         }
-        Ok(Ok(())) => "",
-        Err(why) => {
-            for pr in &row.mr {
-                let gone = [FailureKind::NotFound, FailureKind::Elsewhere];
-                let read = forge.read_change(pr).await;
-                if !read.is_err_and(|it| gone.contains(&it.kind)) {
-                    return Err(why);
-                }
+    }
+    let dir = run.step_dir(step)?.join(BROUGHT);
+    let why = if there.is_empty() {
+        "its PR was deleted or moved"
+    } else {
+        match child_panel::brought_into(&dir, forge, (run, step), &there).await? {
+            Err(_) => "it is only on the machine that ran the review",
+            Ok(_) if !is_lost(run, step)? => return Ok(()),
+            // It ended, as the step's row says.
+            Ok(_) if remainder_record::of(row).is_some() => {
+                "it is whole neither here nor on its PR"
             }
-            "its PR was deleted or moved"
+            Ok(_) => "",
         }
     };
     write_durable(&run.step_dir(step)?, SOUGHT, why.as_bytes(), None)
@@ -143,13 +160,25 @@ pub async fn seek(forge: &dyn RunForge, run: &Run, step: &str) -> Result<(), Str
 /// # Errors
 /// A record that can't be read.
 pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
-    let dirs = dirs(run, step)?;
     let moves = relocating::moves(run)?;
     // What lies beside a private finding can tell of it.
     let private = has_private(run, step)?;
-    let issue = run.table()?.get(step).and_then(|it| it.issue.clone());
-    for dir in dirs.iter().rev() {
-        let child = loaded(dir, &run.epic(), step, &moves)?;
+    let table = run.table()?;
+    let row = table.get(step);
+    let issue = row.and_then(|it| it.issue.clone());
+    // One that goes on may have more by now than its row names.
+    let done = row.filter(|it| it.state.is_finished());
+    let named = done.and_then(remainder_record::of);
+    let own = named.as_ref().map(|it| whole(run, step, it)).transpose()?;
+    let own = own.flatten();
+    let all = own.map_or_else(|| places(run, step), |it| Ok(vec![it]))?;
+    for dir in &all {
+        let child = match loaded(dir, &run.epic(), step, &moves) {
+            Ok(child) => child,
+            // It is asked from the PR, which has all of it.
+            Err(_) if named.is_some() => continue,
+            Err(why) => return Err(why),
+        };
         let given = child_inputs::given(dir)?;
         let rounds = child.rounds().iter();
         let judged = rounds.filter_map(|of| {

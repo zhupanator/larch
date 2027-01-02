@@ -2350,15 +2350,25 @@ pub mod child_review_tests {
     #[test]
     fn an_older_defect_outlasts_the_folder() {
         for kind in KINDS {
-            let (child, _) = done_and_unfiled(kind);
-            let round = child.step_dir().join("review-1");
-            let sorted = fs::read(round.join("claims.json"));
+            let (child, pr) = done_and_unfiled(kind);
+            let inputs = child.step_dir().join("review-1/inputs.json");
+            let text = fs::read(&inputs).expect("inputs");
             fs::remove_dir_all(child.step_dir()).expect("the folder");
             assert_eq!(unfiled(&child), LOST_REVIEW);
-            fs::create_dir_all(&round).expect("the round");
-            if let Ok(sorted) = sorted {
-                fs::write(round.join("claims.json"), sorted).expect("claims");
+            if kind == ForgeKind::GitHub {
+                // Only a part of the review was here.
+                fs::create_dir_all(child.step_dir().join("review-1")).expect("a round");
+                fs::write(&inputs, text).expect("inputs");
+            } else {
+                fs::create_dir_all(child.step_dir().join("review-2")).expect("a round");
             }
+            // One of its PRs is there no more.
+            let mut table = child.run.table().expect("table");
+            let gone = format!("{pr}999");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr.insert(0, gone);
+            step.head.insert(0, step.head[0].clone());
+            child.run.save_table(&table).expect("table");
             assert_eq!(unfiled(&child), LOST_REVIEW);
             let told = file_older(&child, &[]);
             // Nobody here knows what its reviewers read.

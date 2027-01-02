@@ -15,8 +15,7 @@ use super::{
     sorted::{issue, record_row, row},
 };
 use crate::implement_epic_commands::{
-    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file,
-    readers::read_from, write_atomic,
+    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file, readers::read_from,
 };
 use larch_core::{
     implement_epic::{
@@ -38,7 +37,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -49,8 +48,6 @@ const FILED: &str = "filed";
 /// What a row has in an issue's place when the session agent's words told that
 /// the defect is about security. Other words don't change that.
 const PRIVATE: &str = "private";
-/// How the outcome in a row begins whose issue somebody took away.
-const GONE: &str = "gone ";
 
 const SECURITY: &str = "may be about security";
 
@@ -110,6 +107,28 @@ impl By {
 /// each session of the loop has them.
 fn filed_in(run: &Run) -> PathBuf {
     epic_snapshot::folder(run).join(FILED)
+}
+
+/// The list of the issues in those rows that somebody took away, a line each.
+fn gone_in(run: &Run) -> PathBuf {
+    epic_snapshot::folder(run).join("filed-gone")
+}
+
+/// Whether somebody took away `issue`, which a row has.
+fn is_gone(run: &Run, issue: &str) -> Result<bool, String> {
+    Ok((read_optional_file(&gone_in(run))?.lines()).any(|it| it == issue))
+}
+
+/// Note that somebody took away `issue`. Other commands write rows meanwhile, so none of
+/// these is changed.
+fn note_gone(run: &Run, issue: &str) -> Result<(), String> {
+    if is_gone(run, issue)? {
+        return Ok(());
+    }
+    let path = gone_in(run);
+    (fs::OpenOptions::new().create(true).append(true).open(&path))
+        .and_then(|mut file| file.write_all(format!("{issue}\n").as_bytes()))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
@@ -301,13 +320,12 @@ async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Ther
     let mut issues = (forge.open_issues(project).await).map_err(|why| why.to_string())?;
     let mut recorded = BTreeSet::new();
     for file in in_dir(&filed_in(run))? {
-        let mut rows = read_optional_file(&file)?;
-        for row in rows.clone().lines() {
+        for row in read_optional_file(&file)?.lines() {
             let mut parts = row.split('\t');
             let (Some(round), Some(issue)) = (parts.next(), parts.nth(1)) else {
                 continue;
             };
-            if issue.starts_with(GONE) || project_of(issue) != Some(project) {
+            if project_of(issue) != Some(project) {
                 continue;
             }
             if !issues.iter().any(|it| it.reference == issue) {
@@ -317,9 +335,7 @@ async fn there_in(forge: &dyn RunForge, run: &Run, project: &str) -> Result<Ther
                     Err(why)
                         if matches!(why.kind, FailureKind::NotFound | FailureKind::Elsewhere) =>
                     {
-                        let end = format!("\t{issue}\n");
-                        rows = rows.replace(&end, &format!("\t{GONE}{issue}\n"));
-                        write_atomic(&file, &rows)?;
+                        note_gone(run, issue)?;
                         continue;
                     }
                     Err(why) => return Err(format!("{issue}: {why}")),
@@ -358,9 +374,8 @@ async fn file_one(
         if issue == PRIVATE {
             return Ok(vec![withheld(&one.older, SECURITY)]);
         }
-        let gone = issue.strip_prefix(GONE);
-        let word = if gone.is_some() { "gone" } else { "kept" };
-        let issue = gone.unwrap_or(issue);
+        let is_gone = is_gone(run, issue)?;
+        let word = if is_gone { "gone" } else { "kept" };
         return Ok(vec![format!("{word} {round} {id} {issue}")]);
     }
     let marker = one.older.marker(&review.epic, &review.name);

@@ -3,7 +3,7 @@
 //! (#10618). The session command files them once their round is settled, and `finish`
 //! closes nothing before each has its issue, or stays private.
 
-use super::{Due, GONE, PRIVATE, SECURITY, file_judged, kept_back, looked, review};
+use super::{Due, PRIVATE, SECURITY, file_judged, is_gone, kept_back, looked, review};
 use crate::{
     implement_epic_commands::{
         OlderArgs, Outcome, Run, Verb,
@@ -145,14 +145,14 @@ pub(in crate::implement_epic_commands) fn withheld(run: &Run) -> Result<Vec<Stri
     } in sent_by_all(run)?
     {
         let rows = read_optional_file(&review(run, &claims)?.rows)?;
-        all.extend(filings.iter().filter_map(|it| {
+        for it in &filings {
             let why = match row(&rows, &it.older) {
-                Some(PRIVATE) => SECURITY,
-                Some(issue) if issue.starts_with(GONE) => "its issue was deleted or moved",
-                _ => kept_back(it)?,
+                Some(PRIVATE) => Some(SECURITY),
+                Some(issue) if is_gone(run, issue)? => Some("its issue was deleted or moved"),
+                _ => kept_back(it),
             };
-            Some(format!("{} ({why})", it.older.claim.title))
-        }));
+            all.extend(why.map(|why| format!("{} ({why})", it.older.claim.title)));
+        }
     }
     for step in done(run)? {
         if let Some(why) = elsewhere(run, &step)? {

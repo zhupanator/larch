@@ -27,12 +27,12 @@ use larch_core::{
     ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost,
     RecordedProcessIdentity,
     gitlab::GitLabLifecycleConfig,
-    implement_epic::forge::Failure,
+    implement_epic::{forge::Failure, read_dir_optional, read_optional},
     machine_room, private_atomic_write, read_live_process_identity,
     red_main::{
-        claim::{Me, Seen, Skill, short_hash},
-        enter::{Entered, Entry, RepairForge, Reported, enter, is_green},
-        land::{LandForge, Own, replace_agent},
+        claim::{Claim, Me, Seen, Skill, short_hash},
+        enter::{Entered, Entry, RepairForge, Reported, enter, is_green, unclaimed},
+        land::{LandForge, Own, give_up, replace_agent, withdraw},
     },
     validate_process_identity,
 };
@@ -163,14 +163,32 @@ fn wait(
     }
 }
 
+/// Whether the repair with these emergency issues begins later.
+pub type Paused<'a> = &'a dyn Fn(&[String]) -> Result<bool, String>;
+
 /// `enter` for a run of `/implement-epic`, whose landings may merge. A repair that is
 /// ready needs no agent while the merge queue has it, or while a person has to approve it.
 ///
+/// `paused` tells of the emergency issues of a repair that nobody has whether the run
+/// begins it later. Then it stays free for others.
+///
 /// # Errors
 /// Why nothing is known.
-pub fn enter_for_epic(project: &str, is_gitlab: bool) -> Result<Entered, String> {
+pub fn enter_for_epic(
+    project: &str,
+    is_gitlab: bool,
+    paused: Option<Paused<'_>>,
+) -> Result<Entered, String> {
     let place = Place::for_epic(project, is_gitlab)?;
-    let mut entered = enter_at(&place, SkillArgument::ImplementEpic, true)?;
+    let mut waits = false;
+    if let Some(paused) = paused {
+        let now = jiff::Timestamp::now().as_second();
+        let free = place.ask(now, async |repair| unclaimed(repair).await)?;
+        if let Some(claim) = free {
+            waits = paused(&issues_of(&claim))?;
+        }
+    }
+    let mut entered = enter_at(&place, SkillArgument::ImplementEpic, true, waits)?;
     let change = entered.change().map(|change| change.number);
     if let Some(number) = change.filter(|_| entered.entry == Entry::Mine) {
         let now = jiff::Timestamp::now().as_second();
@@ -240,6 +258,43 @@ pub fn replace_agent_for_epic(project: &str, is_gitlab: bool) -> Result<bool, St
     is_done
 }
 
+/// Leave the repair of `project`, which no agent has, to any session, as [`give_up`]. It
+/// stays as it is while an agent has it.
+///
+/// # Errors
+/// Why nothing is known.
+pub fn give_up_for_epic(project: &str, is_gitlab: bool) -> Result<(), String> {
+    let place = Place::for_epic(project, is_gitlab)?;
+    let (sessions, token) = Sessions::open(&place)?;
+    let own = Own {
+        token: &token,
+        now: jiff::Timestamp::now().as_second(),
+        waited: 0,
+    };
+    let give_up = || place.ask(own.now, async |forge| give_up(forge, own).await);
+    sessions.as_agent(&token, None, give_up).map(drop)
+}
+
+/// Take the repair of `project` out of the merge queue, if an agent of the run in `run`
+/// submitted it: that agent may have ended since, and no other command would do it.
+///
+/// # Errors
+/// Why that isn't known. It may merge then.
+pub fn withdraw_for_epic(project: &str, is_gitlab: bool, run: &Path) -> Result<(), String> {
+    let sessions = Sessions::of(project)?;
+    for token in sessions.of_run(run)? {
+        let place = Place::for_epic(project, is_gitlab)?;
+        let own = Own {
+            token: &token,
+            now: jiff::Timestamp::now().as_second(),
+            waited: 0,
+        };
+        let _alone = sessions.alone(&token)?;
+        place.ask(own.now, async |forge| withdraw(forge, forge, own).await)?;
+    }
+    Ok(())
+}
+
 /// Whether the emergency issue `number` of `project` is open.
 ///
 /// # Errors
@@ -266,11 +321,12 @@ pub fn is_green_for_epic(project: &str, is_gitlab: bool) -> Result<bool, String>
 
 /// The emergency issues of the claim.
 pub fn issues(entered: &Entered) -> Vec<String> {
-    let incidents = entered.claim.iter().flat_map(|claim| &claim.incidents);
-    incidents
-        .filter_map(|incident| incident.issue)
-        .map(|issue| issue.to_string())
-        .collect()
+    entered.claim.as_ref().map_or_default(issues_of)
+}
+
+fn issues_of(claim: &Claim) -> Vec<String> {
+    let issues = claim.incidents.iter().filter_map(|incident| incident.issue);
+    issues.map(|issue| issue.to_string()).collect()
 }
 
 /// The repository that a command names, the sessions of this machine there, and the
@@ -289,7 +345,7 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
         sessions.take_from(&token, NOBODY)?;
     }
     let entered = sessions.as_agent(&token, repair, || {
-        enter_at(&place, arguments.skill, arguments.may_merge)
+        enter_at(&place, arguments.skill, arguments.may_merge, false)
     })?;
     Ok(entered.unwrap_or_else(|| Entered::new(Entry::Claimed, None, None)))
 }
@@ -333,7 +389,12 @@ fn process_host() -> Box<dyn ProcessIdentityHost> {
     Box::new(FakeProcessHost::new(&live))
 }
 
-fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Entered, String> {
+fn enter_at(
+    place: &Place,
+    skill: SkillArgument,
+    may_merge: bool,
+    waits: bool,
+) -> Result<Entered, String> {
     let (sessions, token) = Sessions::open(place)?;
     let mut reported = sessions.reported();
     let known = reported.clone();
@@ -343,6 +404,7 @@ fn enter_at(place: &Place, skill: SkillArgument, may_merge: bool) -> Result<Ente
         skill: skill.into(),
         may_merge,
         owner_gone: false,
+        waits,
         incident: &short_hash(&format!("{token} {now}")),
         now: now.as_second(),
     };
@@ -522,14 +584,19 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// The sessions of `place`, and the token of this one.
-    fn open(place: &Place) -> Result<(Self, String), String> {
-        let sessions = Self {
+    /// Those of `project`.
+    fn of(project: &str) -> Result<Self, String> {
+        Ok(Self {
             // A forge takes a name in any case.
             directory: larch_state_dir()?
                 .join("red-main")
-                .join(short_hash(&place.project.to_ascii_lowercase())),
-        };
+                .join(short_hash(&project.to_ascii_lowercase())),
+        })
+    }
+
+    /// The sessions of `place`, and the token of this one.
+    fn open(place: &Place) -> Result<(Self, String), String> {
+        let sessions = Self::of(&place.project)?;
         let token = sessions.start(&session_process()?)?;
         Ok((sessions, token))
     }
@@ -661,6 +728,24 @@ impl Sessions {
         let run = run.to_str().ok_or("the run's directory is no text")?;
         private_atomic_write(&self.run_file(token), run, &directory)
             .map_err(|error| error.to_string())
+    }
+
+    /// The tokens of the sessions whose last agent for the repair was of the run in `run`.
+    fn of_run(&self, run: &Path) -> Result<Vec<String>, String> {
+        let unread = |error: std::io::Error| format!("who repairs can't be read: {error}");
+        let run = fs::canonicalize(run).map_err(unread)?;
+        let mut tokens = Vec::new();
+        for file in read_dir_optional(&self.directory)?.into_iter().flatten() {
+            let name = file.map_err(unread)?.file_name();
+            let Some(token) = name.to_str().and_then(|name| name.strip_suffix(".d")) else {
+                continue;
+            };
+            let of = read_optional(&self.run_file(token))?;
+            if of.is_some_and(|of| fs::canonicalize(of).is_ok_and(|of| of == run)) {
+                tokens.push(token.to_owned());
+            }
+        }
+        Ok(tokens)
     }
 
     /// Why the run whose agent has the repair lets nothing merge now. A repair of no run

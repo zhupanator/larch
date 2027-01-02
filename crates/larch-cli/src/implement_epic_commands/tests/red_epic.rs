@@ -41,7 +41,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 ChangeNow, Checked, Entry, FailedJob, FailedJobs, KnownIssue, PushRun, Reach,
                 RepairForge, Retry,
             },
-            land::{Checks, LandForge, Look, Merge, Obstacle, Own, give_up},
+            land::{Checks, LandForge, Look, Merge, Obstacle, Own, Stopped, give_up, refused},
         },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
@@ -177,6 +177,12 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 own.stores(&claim.render().expect("a record"));
             });
             self.merges(false);
+        }
+
+        /// Whether a session has the claim now.
+        fn is_claimed(&self) -> bool {
+            let claim = self.state(|own| own.claim.clone());
+            claim.is_some_and(|own| Claim::parse(&own.text).is_some_and(|own| own.owner.is_some()))
         }
 
         fn owners(&self) -> usize {
@@ -349,7 +355,10 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             done(self.state(|own| own.owed > 0))
         }
 
-        fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
+        fn merge<'a>(&'a self, _: u64, _: &'a str, stopped: Stopped<'a>) -> RunFuture<'a, Merge> {
+            if let Some(merge) = refused(stopped).transpose() {
+                return Box::pin(std::future::ready(merge));
+            }
             if self.state(|own| own.owed > 0) {
                 return done(Merge::Refused("a review is required".to_owned()));
             }
@@ -539,7 +548,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             answers(&branch);
             TEST_REAL_PROCESSES.set(true);
             session_of(parent_id());
-            let entered = enter_for_epic(app, kind == ForgeKind::GitLab).expect("an answer");
+            let entered = enter_for_epic(app, kind == ForgeKind::GitLab, None).expect("an answer");
             assert_eq!(entered.entry, Entry::Mine);
             ends(parent_id());
             branch.repaired();
@@ -956,6 +965,8 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let lines = whole.host.call(&[]);
         let pauses = |it: &String| it.contains("its agent gave it up");
         assert!(lines.iter().any(pauses), "{lines:?}");
+        // Meanwhile any other session may repair it.
+        assert!(!branch.is_claimed());
         assert!(!lines.iter().any(|it| it.contains(why)), "{lines:?}");
         let kept = whole.host.looped.dir().join("red-main-gave-up");
         assert!(fs::read_to_string(&kept).expect("why").contains(why));
@@ -1051,9 +1062,10 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=waiting");
             }
             whole.host.looped.end_as(true).expect("loop-end");
+            // No agent has to come back for that.
+            assert!(!branch.state(|own| own.is_queued));
             let before = branch.state(|own| own.newest);
             assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
-            assert!(!branch.state(|own| own.is_queued));
             assert_eq!(branch.state(|own| own.newest), before);
         }
     }
@@ -1234,6 +1246,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         let lines = whole.host.call(&[]);
         let pauses = |it: &String| it.contains("red after 2 repairs");
         assert!(lines.iter().any(pauses), "{lines:?}");
+        assert!(!branch.is_claimed());
         let token = branch.state(|own| own.owners.first().cloned());
         let token = token.expect("an owner");
         let own = Own {

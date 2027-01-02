@@ -66,6 +66,19 @@ pub enum Merge {
     Refused(String),
 }
 
+/// Why nothing may merge any more, as after a cancellation. An error says that nobody
+/// knows, so nothing merges then either.
+pub type Stopped<'a> = &'a (dyn Fn() -> Result<Option<String>, String> + Sync);
+
+/// The answer in place of a merge that `stopped` forbids.
+///
+/// # Errors
+/// When nobody knows whether anything may merge.
+pub fn refused(stopped: Stopped<'_>) -> Result<Option<Merge>, Failure> {
+    let why = stopped().map_err(|why| Failure::new(FailureKind::Other, why))?;
+    Ok(why.map(Merge::Refused))
+}
+
 /// What [`land`] asks of the forge beside the claim.
 pub trait LandForge: Send + Sync {
     /// The queue and the checks are read only for a merge, which gives the
@@ -73,7 +86,13 @@ pub trait LandForge: Send + Sync {
     fn look(&self, number: u64, waited: Option<u64>) -> RunFuture<'_, Look>;
     /// Merge the pull request if `head` is still its head and nothing is owed.
     /// A right to bypass a rule is never used.
-    fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
+    /// `stopped` is asked right before each request that could merge it, or queue it.
+    fn merge<'a>(
+        &'a self,
+        number: u64,
+        head: &'a str,
+        stopped: Stopped<'a>,
+    ) -> RunFuture<'a, Merge>;
     /// Take the pull request out of the merge queue: done only once the forge says so.
     fn leave_queue(&self, number: u64) -> RunFuture<'_, ()>;
     /// Whether it owes the approval of a person.
@@ -84,9 +103,8 @@ pub trait LandForge: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct May<'a> {
     pub merge: bool,
-    /// Why nothing may merge any more, as after a cancellation. It is asked at each look,
-    /// and right before the merge.
-    pub stopped: &'a (dyn Fn() -> Result<Option<String>, String> + Sync),
+    /// It is asked at each look, and right before the merge.
+    pub stopped: Stopped<'a>,
 }
 
 impl May<'_> {
@@ -234,6 +252,34 @@ pub async fn replace_agent(
     Ok(now.is_none_or(|now| now.generation != claim.generation))
 }
 
+/// Take what the session `own` submitted out of the merge queue, and leave it ready for
+/// others: no agent of its run may be left that asks [`land`] again.
+///
+/// # Errors
+/// As [`land`]. It may merge then.
+pub async fn withdraw(
+    forge: &dyn RepairForge,
+    changes: &dyn LandForge,
+    own: Own<'_>,
+) -> Result<(), Failure> {
+    let stored = parsed(forge.read_claim().await?.as_ref())?;
+    let Some(claim) = stored.filter(|claim| claim.is_owned_by(own.token)) else {
+        return Ok(());
+    };
+    let Repair::Submitted { change } = claim.repair else {
+        return Ok(());
+    };
+    if changes
+        .look(change.number, Some(own.waited))
+        .await?
+        .is_queued
+    {
+        changes.leave_queue(change.number).await?;
+        hand_over(forge, own, change, String::new(), claim.generation).await?;
+    }
+    Ok(())
+}
+
 /// Whether `look` is the change that the owner of `claim` made, or took over.
 ///
 /// # Errors
@@ -362,10 +408,7 @@ pub async fn land(
     {
         return Ok(Landing::NotMine);
     }
-    if let Some(why) = may.stopped()? {
-        return hand_over(forge, own, change, why, agreed.generation).await;
-    }
-    match changes.merge(number, head).await? {
+    match changes.merge(number, head, may.stopped).await? {
         Merge::Merged { commit } => merged(forge, own, &change, &commit).await,
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
         Merge::Refused(why) => hand_over(forge, own, change, why, agreed.generation).await,

@@ -22,7 +22,7 @@ use super::{
     outcomes, outside, owed_checks, own_merge, progress, read_optional_file,
     recording::{RecordLock, StateLock},
     recovering::{self, KEPT_CLONES, KEPT_REPAIR, loop_of, may_act},
-    red_main::{forget_try, loop_file, next_waits, note_try},
+    red_main::{PAUSED, forget_try, loop_file, next_waits, note_try},
     repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
@@ -40,7 +40,9 @@ use super::{
     watching::{self, AgentEnd, mtime, price_now},
     write_atomic,
 };
-use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
+use crate::red_main_commands::{
+    give_to_agent, give_up_for_epic, replace_agent_for_epic, take_from_agent,
+};
 use clap::Parser;
 use larch_core::{
     ENV_LARCH_CLAUDE_PID,
@@ -1913,7 +1915,7 @@ impl Driver<'_> {
                 // It stays ready until the machine has a place for it.
                 _ if self.lacks_place(&table, line, &places) => {}
                 ["red-main", "unasked", ..] => view.acts.push(self.red_unasked(line)),
-                ["red-main", _, "mine", _] | ["phase", ..] => {}
+                ["red-main", _, "mine" | PAUSED, _] | ["phase", ..] => {}
                 ["start", step, _] | ["review", step] => {
                     pass.began |= self.prepare(step, words[0] == "review", view)?;
                 }
@@ -2196,8 +2198,11 @@ impl Driver<'_> {
     fn red_main(&self, lines: &[String], view: &mut View) -> Result<Vec<String>, String> {
         let mut red = Vec::new();
         for line in lines {
-            if let ["red-main", project, "mine", issues] = line.split(' ').collect::<Vec<_>>()[..] {
-                red.push((project.to_ascii_lowercase(), project, issues));
+            if let ["red-main", project, answer @ ("mine" | PAUSED), issues] =
+                line.split(' ').collect::<Vec<_>>()[..]
+            {
+                let is_mine = answer == "mine";
+                red.push((project.to_ascii_lowercase(), project, issues, is_mine));
             }
         }
         let dir = self.dir(RED);
@@ -2222,7 +2227,7 @@ impl Driver<'_> {
             }
             held.push(key);
         }
-        for (key, project, issues) in red {
+        for (key, project, issues, is_mine) in red {
             if held.contains(&key) {
                 continue;
             }
@@ -2241,10 +2246,18 @@ impl Driver<'_> {
             }
             // What failed twice is tried again all the same, after longer and longer.
             if let Some(why) = next_waits(self.run, &key, issues, self.pace.now())? {
-                let why = format!("{why}: the next one begins later");
+                let mut why = format!("{why}: the next one begins later");
+                // Until then any session may repair it.
+                if is_mine && let Err(error) = give_up_for_epic(project, self.is_gitlab()) {
+                    why = format!("{why}, and no other session can take it over yet: {error}");
+                }
                 let name = format!("red-main {project}");
                 // No step of the project waits for it any longer.
                 view.pause(&name, &name, &why);
+                continue;
+            }
+            // The next look claims it.
+            if !is_mine {
                 continue;
             }
             held.push(key);
@@ -3206,11 +3219,11 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
         .iter()
         .filter_map(|line| line.strip_prefix("red-main "));
     let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
-        [own, "mine" | "waiting" | "claimed" | "retrying", issues]
-            if own.eq_ignore_ascii_case(project) =>
-        {
-            Some(issues)
-        }
+        [
+            own,
+            "mine" | "waiting" | "claimed" | "retrying" | PAUSED,
+            issues,
+        ] if own.eq_ignore_ascii_case(project) => Some(issues),
         _ => None,
     })?;
     let issues = issues

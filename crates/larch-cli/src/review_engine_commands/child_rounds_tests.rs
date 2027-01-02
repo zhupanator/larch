@@ -4,7 +4,7 @@ pub mod review_engine_child_rounds_tests {
         child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps, keep_repairs},
         driving::save,
     };
-    use crate::implement_epic_commands::review_cli::ReviewClone;
+    use crate::implement_epic_commands::{programs::set_test_programs, review_cli::ReviewClone};
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::review_engine::{
         call::{CallId, Duty},
@@ -24,7 +24,7 @@ pub mod review_engine_child_rounds_tests {
         verdict::{EXCHANGES, Grade, Side, Verdict as Word},
     };
     use larch_test_support::{RecordedGit, RunFolder, git};
-    use std::{fmt::Write as _, fs, path::Path};
+    use std::{fmt::Write as _, fs, path::Path, sync::Arc};
 
     fn place(round: u8) -> Place {
         Place {
@@ -326,11 +326,19 @@ pub mod review_engine_child_rounds_tests {
         review.next(&[]).expect_err("a round is missing");
     }
 
-    /// What follows the commit that the answer names is read by nobody after the last
-    /// round, so it isn't taken for a part of the repair.
+    /// What comes before or after the commit that the answer names is read by nobody after
+    /// the last round, so it isn't taken for a part of the repair.
     #[test]
     fn a_last_repair_brings_nothing_that_it_does_not_name() {
+        a_last_repair_with_another_commit("before");
+        a_last_repair_with_another_commit("after");
+    }
+
+    fn a_last_repair_with_another_commit(stands: &str) {
+        set_test_programs(Arc::new(RecordedGit::new("child_rounds")));
         let review = Review::new();
+        let own = review.repo();
+        git(&own, &["checkout", "--quiet", "-b", "pr"]);
         keep_claims(&review.dir(), &claims(review.push("change"), false)).expect("kept");
         review.repair("one", &[red_job()]);
         review.check();
@@ -339,9 +347,24 @@ pub mod review_engine_child_rounds_tests {
         let Ok(Next::Repair { round: 3, due }) = review.next(&[]) else {
             panic!("{:?}", review.next(&[]));
         };
-        let fix = review.push("three").remove(0).head;
-        let now = review.push("unrelated");
-        let head = &now[0].head;
+        let head = |name: &str| review.push(name).remove(0).head;
+        let (fix, unread) = if stands == "after" {
+            (head("three"), head("unrelated"))
+        } else {
+            let unread = head("unrelated");
+            (head("three"), unread)
+        };
+        // Neither the target's commit, its plain merge nor an empty commit has to be named.
+        git(&own, &["checkout", "--quiet", "main"]);
+        let base = commit(&own, "theirs");
+        git(&own, &["checkout", "--quiet", "pr"]);
+        git(&own, &["merge", "--quiet", "--no-edit", "main"]);
+        git(&own, &["commit", "--quiet", "--allow-empty", "-m", "none"]);
+        let now = [Revision {
+            of: "acme/widgets#12".to_owned(),
+            base,
+            head: Commit::new(&git(&own, &["rev-parse", "HEAD"])).expect("commit"),
+        }];
         let fixed = |change: &str| {
             let text = format!(
                 "## job CI/test. fixed in {fix}\nchange: {change}\nfailed: run crash: it fails\ncase 1: test cut_file: refused\nnearby: none: no other reader\nrecovery: none: it writes nothing\nelsewhere: no other\n"
@@ -350,9 +373,9 @@ pub mod review_engine_child_rounds_tests {
             review.keep(&repairs)
         };
         let refused = fixed("it waits").expect_err("unread");
-        assert!(refused.contains("no answer names"), "{refused}");
+        let only = format!("no answer names {unread}: ");
+        assert!(refused.contains(&only), "{refused}");
         // A commit of another project, which has none in common with this one.
-        let own = review.repo();
         let beside = own.join("beside");
         fs::create_dir(&beside).expect("a folder");
         git(&beside, &["init", "--quiet", "-b", "main"]);
@@ -360,7 +383,7 @@ pub mod review_engine_child_rounds_tests {
         let (from, to) = (beside.to_string_lossy(), "+refs/heads/main:refs/other/main");
         git(&own, &["fetch", "--quiet", &from, to]);
         fixed(&format!("it waits, to {other}")).expect_err("another project's");
-        let both = format!("it waits, to {other} and {head}");
+        let both = format!("it waits, to {other} and {unread}");
         fixed(&both).expect("all of it is the repair");
     }
 

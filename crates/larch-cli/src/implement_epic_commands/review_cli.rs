@@ -2912,6 +2912,7 @@ fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String
 /// layer.
 pub struct ReviewClone<'a> {
     dir: PathBuf,
+    runner: &'a dyn ExternalProcessRunner,
     git: Git<&'a dyn ExternalProcessRunner>,
 }
 
@@ -2919,6 +2920,7 @@ impl<'a> ReviewClone<'a> {
     pub fn new(dir: &Path, runner: &'a dyn ExternalProcessRunner) -> Self {
         Self {
             dir: dir.to_path_buf(),
+            runner,
             git: Git::run_by(runner, dir)
                 .with_output_limit(NonZeroUsize::new(DIFF_LIMIT).unwrap_or(NonZeroUsize::MIN)),
         }
@@ -3141,6 +3143,71 @@ impl<'a> ReviewClone<'a> {
         };
         let cli = self.git.cli()?;
         merged_tree(cli.merge_tree(request, &self.git.cancellation).await)
+    }
+
+    /// [`Self::merged`] without the repository's attributes, such as `merge=union`, which
+    /// git doesn't read in a bare clone: so each clone gives the same.
+    pub async fn merged_plainly(
+        &self,
+        first: &str,
+        second: &str,
+    ) -> Result<(String, Vec<String>), String> {
+        let own = self.dir.join(".git");
+        let dir = if own.is_dir() { &own } else { &self.dir };
+        Self::new(dir, self.runner).merged(first, second).await
+    }
+
+    /// The commits of `head` past `base` and `before` that change something themselves, the
+    /// oldest first: no empty one, and no merge that is what git makes of its parents.
+    ///
+    /// # Errors
+    /// A head that left `before` behind, whose commits nobody can tell then, and what can't
+    /// be read.
+    pub async fn made(&self, base: &str, before: &str, head: &str) -> Result<Vec<String>, String> {
+        let mut all = Vec::new();
+        {
+            let repository = self.repository()?;
+            let id = |name: &str| {
+                repository
+                    .resolve_revision(&Revision::new(name))
+                    .map_err(|error| format!("cannot read {name} in the clone: {error}"))
+            };
+            let past = |from: &str| {
+                repository
+                    .walk_commits_range(&id(from)?, &id(head)?, usize::MAX)
+                    .map_err(|error| format!("cannot read the commits past {from}: {error}"))
+            };
+            if !super::same::is_ancestor(&repository, before, head)? {
+                return Err(format!(
+                    "{head} doesn't go on from {before}, which was there before: merge that in again"
+                ));
+            }
+            let own: BTreeSet<String> = (past(base)?.iter()).map(|it| it.id.to_hex()).collect();
+            for commit in past(before)?.into_iter().rev() {
+                if !own.contains(&commit.id.to_hex()) {
+                    continue;
+                }
+                let is_empty = match commit.parents.as_slice() {
+                    [parent] => id(&format!("{}^{{tree}}", parent.to_hex()))? == commit.tree,
+                    _ => false,
+                };
+                if !is_empty {
+                    all.push(commit);
+                }
+            }
+        }
+        let mut made = Vec::new();
+        for commit in all {
+            if let [first, second] = commit.parents.as_slice() {
+                let [first, second] = [first, second].map(larch_core::ObjectId::to_hex);
+                let (tree, conflicts) = self.merged_plainly(&first, &second).await?;
+                if conflicts.is_empty() && tree == commit.tree.to_hex() {
+                    continue;
+                }
+            }
+            made.push(commit.id.to_hex());
+        }
+        Ok(made)
     }
 
     /// Each of [`Self::resolutions`], with its merge's first parent.

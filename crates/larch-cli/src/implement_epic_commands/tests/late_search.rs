@@ -56,12 +56,13 @@ mod late_search_tests {
                 "fetch",
                 "-q",
                 "origin",
-                "+refs/heads/main:refs/remotes/origin/main",
+                "+refs/heads/main:refs/remotes/larch-target/main",
             ],
         );
+        // As `merge-target` does it: the clone's `origin/main` stays behind.
         git(
             &child.own,
-            &["merge", "-q", "-m", "Merge main", "origin/main"],
+            &["merge", "-q", "-m", "Merge main", "larch-target/main"],
         );
         let edited = many.replacen("other", "another", 1);
         write(&child.own, "src/other.rs", &edited);
@@ -69,7 +70,7 @@ mod late_search_tests {
         fs::remove_file(child.own.join("src/guard.rs")).expect("the guard");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         // The target goes on from where the first round read the change.
-        let now = git(&child.own, &["rev-parse", "origin/main"]);
+        let now = git(&child.own, &["rev-parse", "larch-target/main"]);
         let pair = format!("{}:{read}:{now}", names(child.kind).app);
         (child.looped.world.forge.state().merge_bases).insert(pair, read);
         child
@@ -104,6 +105,17 @@ mod late_search_tests {
             "{own}"
         );
         assert!(own.lines().count() < 50, "{own}");
+        let reads = child.machine.panel.reads();
+        let shown: Vec<String> = { reads.iter() }
+            .filter_map(|read| {
+                let stage = Path::new(read.rsplit(' ').next()?);
+                fs::read_to_string(stage.join("own-1.patch")).ok()
+            })
+            .collect();
+        assert!(
+            !shown.is_empty() && shown.iter().all(|own| own.contains("guard")),
+            "{shown:?}"
+        );
         let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
         assert!(log.contains("search 2: 5 changed lines, parts 1"), "{log}");
 

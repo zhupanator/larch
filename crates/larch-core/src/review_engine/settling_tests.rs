@@ -633,6 +633,47 @@ mod review_engine_settling_tests {
         }
     }
 
+    /// The same: what a voice calls severe and wouldn't leave stays severe, with its steps,
+    /// whatever it says of the other claims, also beside the checked repairs.
+    #[test]
+    fn a_joined_claim_stays_as_severe_as_any_of_its_claims() {
+        const OLD: &str = "file | severe | src/f001.rs:1 lost it before";
+        const IDLE: &str = "leave | severe | src/a.rs:2 stops it";
+        for beside in [None, Some("lost work: a page")] {
+            let of = |number: u32, at| Proposal {
+                beside,
+                ..proposal("child-generic", number, at, "Situation: it is lost")
+            };
+            let inventory = collect(vec![of(1, "src/a.rs:3"), of(2, "src/b.rs:9")]);
+            for (first, is_severe) in [(OLD, true), (IDLE, false)] {
+                let played = play(&inventory, None, Vec::new(), &|ask, _| {
+                    let one = if is_first(ask) { first } else { REPAIR };
+                    Some(format!(
+                        "B001 | {one}\nB002 | {REPAIR}\nB002 | SAME | B001 | one cause"
+                    ))
+                });
+                let done = done(&played);
+                if beside.is_some() && !is_severe {
+                    assert_eq!(done.items.len(), 0);
+                    continue;
+                }
+                let [item] = &done.items[..] else {
+                    panic!("{first}, {beside:?}: {done:?}");
+                };
+                let Settled::Repair {
+                    severity,
+                    condition,
+                } = &item.outcome
+                else {
+                    panic!("it isn't repaired");
+                };
+                assert_eq!(*severity == Severity::Critical, is_severe, "{first}");
+                let steps = |it: &String| it.contains("lost it before");
+                assert_eq!(condition.cases.iter().any(steps), is_severe);
+            }
+        }
+    }
+
     /// The same: one voice alone joins nothing, so neither verdict falls on a claim that
     /// its voice didn't judge.
     #[test]

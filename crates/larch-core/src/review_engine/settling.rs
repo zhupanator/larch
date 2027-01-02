@@ -52,6 +52,8 @@ pub struct Material<'a> {
     /// What they are to read in the claims in place of a name that tells of an
     /// earlier judgment.
     pub known_as: &'a [(String, String)],
+    /// What of it not everyone in the projects that are told can read, by its references.
+    pub closed: &'a [String],
 }
 
 /// `text` with each whole name of `known_as` replaced.
@@ -134,6 +136,10 @@ pub struct Plan {
     pub parts: Vec<Vec<ClaimId>>,
     /// The defects of earlier rounds that the voices are shown.
     pub earlier: Vec<Earlier>,
+    /// What the voices of an epic read and not everyone in the projects that are told
+    /// can, by its references.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
 }
 
 impl Record for Plan {
@@ -177,6 +183,7 @@ pub fn plan(
         voices: [Party::new(level.generic())?, Party::new(level.peer())?],
         parts: parts(inventory.claims.iter(), PART),
         earlier,
+        closed: material.closed.to_vec(),
     })
 }
 
@@ -1173,11 +1180,15 @@ pub fn word(verdict: &Verdict) -> String {
     text
 }
 
-fn evidence(why: &str) -> Evidence {
+/// The evidence in a voice's reason. What lies beside the brief is no code: the words of
+/// a pull request and the epic's texts.
+#[must_use]
+pub fn evidence(why: &str) -> Evidence {
     let plain = why.replace('`', "");
     let place = places(&plain).next();
+    let beside = |path: &str| ["epic/", "pr-"].iter().any(|it| path.starts_with(it));
     Evidence {
-        kind: if place.is_some() {
+        kind: if place.is_some_and(|(path, _)| !beside(path)) {
             EvidenceKind::Code
         } else {
             EvidenceKind::Contract

@@ -25,7 +25,7 @@ use larch_core::{
         asking::Request,
         claims::Inventory,
         left::Carried,
-        localizing::{Locals, as_name, request, take},
+        localizing::{Audience, Locals, as_name, request, take},
         rounds::disagreements,
         settled::Settlement,
         settling::{Earlier, smaller_beside},
@@ -77,7 +77,14 @@ fn unchanged(file: &Path, request: &Request) -> Result<(), String> {
 impl Held {
     fn words(&self) -> Result<Option<Request>, String> {
         let projects = projects(&self.claims.revisions)?;
-        request(&self.settlement, &self.claims, &projects)
+        request(&self.settlement, &self.claims, self.audience(&projects))
+    }
+
+    fn audience<'a>(&'a self, projects: &'a [String]) -> Audience<'a> {
+        Audience {
+            projects,
+            closed: &self.closed,
+        }
     }
 
     /// The findings of the settled round for each project, or what the driver has
@@ -95,7 +102,8 @@ impl Held {
         {
             return requested(dir, LOCALS_REQUEST, &request).map(Told::Word);
         }
-        let all = findings(settlement, &self.claims, locals.as_ref(), &self.earlier)?;
+        let told = (locals.as_ref(), &self.closed[..]);
+        let all = findings(settlement, &self.claims, told, &self.earlier)?;
         for one in &all {
             let name = format!("findings-{}.json", as_name(&one.project));
             let id = FindingsId {
@@ -140,7 +148,7 @@ impl Held {
         let request = self.words()?.ok_or("no finding is to be worded")?;
         unchanged(&dir.join(LOCALS_REQUEST), &request)?;
         let projects = projects(&self.claims.revisions)?;
-        let locals = take(&request, settlement, &projects, answer);
+        let locals = take(&request, settlement, self.audience(&projects), answer);
         let locals = locals.map_err(|fault| fault.to_string())?;
         let _held = held_in_turn(dir)?;
         match load::<Locals>(dir, LOCALS, &settlement.place)? {
@@ -186,6 +194,8 @@ impl Before<'_> {
 pub struct Past {
     pub settlement: Settlement,
     pub claims: Inventory,
+    /// Whether it was given something that not everyone can read.
+    is_closed: bool,
     /// The earlier defects that its voices were shown.
     pub shown: Vec<Earlier>,
     pub verified: Option<Verified>,
@@ -264,12 +274,22 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
                 one.go_on_as(&was);
             }
         }
-        let checks = all.iter().filter_map(|it| it.verified.as_ref());
-        let checks: Vec<&Verified> = checks.chain(&verified).collect();
+        let is_closed = !held.closed.is_empty();
+        // A check reads what an earlier one said too.
+        let mut untold = false;
+        let mut checks: Vec<(&Verified, bool)> = Vec::new();
+        let now = (verified.as_ref(), is_closed);
+        for (check, is_closed) in
+            (all.iter().map(|it| (it.verified.as_ref(), it.is_closed))).chain([now])
+        {
+            untold |= is_closed;
+            checks.extend(check.map(|it| (it, untold)));
+        }
         fell_short::tell(&mut own, (&settlement, &claims), &known, &checks);
         all.push(Past {
             settlement,
             claims,
+            is_closed,
             shown: renamed(&held.earlier, moves)?,
             verified,
             back,

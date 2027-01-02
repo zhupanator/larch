@@ -970,10 +970,16 @@ project. The owner of the posts is
 records are made is in [Protocol 3's
 settling of claims](../implement-epic.md#protocol-3s-settling-of-claims).
 
+Words go only where each reader of the target can already read their source. A
+project, an issue or an epic whose readers the forge doesn't tell counts as
+private, so a group's epic does here.
+
 A project's record holds nothing of another project of the epic. Where there
-are several, no settled text is copied: the driver words each finding anew for
-each project, and a text that names another project or a file of its tree is
-refused. That check reads names. Whether the words give away more is left to the
+are several, or not everyone in the one can read each text that the reviewers
+were given, no settled text is copied: the driver words each finding anew for
+each project. A text that names another project or a file of its tree is
+refused, and so is evidence of any kind that doesn't name its own project. That
+check reads names. Whether the words give away more is left to the
 driver, whom the brief forbids it. A record names the epic, the project's own
 branches and commits, and names of defects such as `C1-R1-B002`, which say
 nothing by themselves.
@@ -1048,8 +1054,13 @@ repair, in each later cycle and in the resolution. Nobody can tell which new cla
 of such a check is about that repair, so all of them are private, and in the
 resolution each harm that the check finds still there. A claim that only repeats an
 earlier one makes that one private when it answers such an item. A disagreement on
-a private defect is handed on as private. A new claim that names no such item is
-sorted by its own words, like every other one.
+a private defect is handed on as private.
+
+In a search only a reviewer that has to examine such an item reads it, and links its
+finding to it. A finding of any search or check that names such an item, or lies in a
+file that the item names, is private too: nobody can tell whether it is about the
+same defect. Every other new claim is sorted by its own words. What a lost review
+showed before it found the defect private is handed on as private.
 
 Another machine can't go on with such a review. It stops and names a record that
 it lacks, and never takes the review for one without findings. What the owner

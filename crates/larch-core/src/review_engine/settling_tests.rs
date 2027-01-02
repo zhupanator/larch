@@ -110,6 +110,7 @@ mod review_engine_settling_tests {
         files: &[],
         spec: &["issue.md"],
         known_as: &[],
+        closed: &[],
     };
 
     fn planned(inventory: &Inventory) -> Plan {
@@ -835,6 +836,7 @@ mod review_engine_settling_tests {
         let known_as = [("s1.gap.x".to_owned(), "carried-1".to_owned())];
         let material = Material {
             known_as: &known_as,
+            closed: &[],
             ..MATERIAL
         };
         let plan = planned(&inventory);

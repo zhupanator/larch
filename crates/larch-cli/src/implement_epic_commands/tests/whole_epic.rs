@@ -902,9 +902,26 @@ pub mod whole_epic_tests {
             let head = git(own, &["rev-parse", "HEAD"]);
             let mut answer = String::new();
             for item in items(&text) {
+                let own = text.split_once(&format!("\n## {item}. "));
+                let own = own.map_or("", |it| it.1).split("\n## ").next();
+                let of_words = text_of(own.unwrap_or_default());
+                let (failed, case, nearby, no_test) = of_words.map_or_else(
+                    || {
+                        (
+                            "run order twice: one was gone".to_owned(),
+                            "test keeps_both: both are there".to_owned(),
+                            format!("code {source}:1: nothing else keeps"),
+                            "",
+                        )
+                    },
+                    |file| {
+                        let said = format!("contract {file}:1: it says it");
+                        (said.clone(), said.clone(), said, "no test: it is text\n")
+                    },
+                );
                 let _ = write!(
                     answer,
-                    "## {item}. fixed in {head}\nchange: it keeps both\nfailed: run order twice: one was gone\ncase 1: test keeps_both: both are there\nnearby: code {source}:1: nothing else keeps\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n"
+                    "## {item}. fixed in {head}\nchange: it keeps both\nfailed: {failed}\ncase 1: {case}\nnearby: {nearby}\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n{no_test}"
                 );
             }
             let file = change.own.with_file_name(format!("{step}-answer.md"));
@@ -1289,10 +1306,12 @@ pub mod whole_epic_tests {
     /// those words comes after it.
     const OF_WORDS: &str = "The description in ";
 
-    /// The file of the texts that the finding `title` is about.
+    /// The file of the texts that a finding is about, by its `title` or its whole text.
     fn text_of(title: &str) -> Option<&str> {
-        let (_, rest) = title.split_once(OF_WORDS)?;
-        rest.split_whitespace().next()
+        let named = title.split_once(OF_WORDS);
+        let file = named.and_then(|(_, rest)| rest.split_whitespace().next());
+        let of_pr = title.contains("The description of the pull request");
+        file.or_else(|| of_pr.then_some("description"))
     }
 
     /// What a voice of `plot` says of `claim`, its number and title.
@@ -1312,9 +1331,10 @@ pub mod whole_epic_tests {
 
     /// Each defect of `request` for the projects that its title speaks of: the
     /// library, both sides, or the shop itself.
-    fn words(request: &str) -> String {
+    pub fn words(request: &str) -> String {
         let (_, rest) = request.split_once("\n# The projects\n").expect("some");
         let (projects, defects) = rest.split_once("\n# The defects\n").expect("some");
+        let projects = projects.split("\n# ").next().expect("the projects");
         let projects = projects.lines().filter_map(|it| it.strip_prefix("- `"));
         let projects: Vec<&str> = projects.map(|it| it.trim_end_matches('`')).collect();
         let mut text = request.lines().next().expect("binding").to_owned() + "\n";
@@ -1322,7 +1342,7 @@ pub mod whole_epic_tests {
             let (name, title) = defect.split_once(". ").expect("a title");
             let of = match title {
                 it if it.contains("both sides") => &projects[..],
-                it if it.contains("the library") => &projects[1..],
+                it if it.contains("the library") && projects.len() > 1 => &projects[1..],
                 _ => &projects[..1],
             };
             for project in of {
@@ -1915,7 +1935,12 @@ pub mod whole_epic_tests {
                 .issues
                 .values()
                 .filter_map(|it| it.body.split_once(&by));
-            let is_told = all.any(|(_, why)| why.contains("line 1 of repair-"));
+            // Nobody knows who can read a group's epic, so its words stay on the machine.
+            let words = match kind {
+                ForgeKind::GitHub => "line 1 of repair-",
+                ForgeKind::GitLab => "stays on the machine of the review",
+            };
+            let is_told = all.any(|(_, why)| why.contains(words));
             assert!(is_told, "{cycle}: {:#?}", state.issues);
         }
         drop(state);

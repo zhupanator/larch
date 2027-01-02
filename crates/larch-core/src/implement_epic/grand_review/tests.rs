@@ -12,7 +12,7 @@ mod told_tests {
         call::{CallId, Duty},
         claims::{Claim, Known, Sorting},
         left::Cause,
-        localizing::{request, take},
+        localizing::{Audience, request, take},
         record::{RecordRef, write},
         settled::{Condition, Counts, Item, Said},
         subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
@@ -73,6 +73,8 @@ mod told_tests {
         inventory: Inventory,
         settlement: Settlement,
         known: Vec<Earlier>,
+        /// What not everyone in its projects can read.
+        closed: Vec<String>,
     }
 
     impl Round {
@@ -141,11 +143,13 @@ mod told_tests {
                 inventory,
                 settlement,
                 known: Vec::new(),
+                closed: Vec::new(),
             }
         }
 
         fn findings(&self, locals: Option<&Locals>) -> Result<Vec<Findings>, String> {
-            findings(&self.settlement, &self.inventory, locals, &self.known)
+            let told = (locals, &self.closed[..]);
+            findings(&self.settlement, &self.inventory, told, &self.known)
         }
 
         /// What it confirmed, for the next round.
@@ -176,9 +180,17 @@ mod told_tests {
             projects(&self.inventory.revisions).expect("projects")
         }
 
+        fn audience<'a>(&'a self, projects: &'a [String]) -> Audience<'a> {
+            Audience {
+                projects,
+                closed: &self.closed,
+            }
+        }
+
         fn request(&self) -> Option<Request> {
             let projects = self.projects();
-            request(&self.settlement, &self.inventory, &projects).expect("request")
+            let audience = self.audience(&projects);
+            request(&self.settlement, &self.inventory, audience).expect("request")
         }
 
         fn words(&self, answer: &str) -> Result<Locals, String> {
@@ -186,7 +198,14 @@ mod told_tests {
             let binding = request.text.lines().next().expect("binding");
             let answer =
                 format!("<<<IMPLEMENT-EPIC-ANSWER\n{binding}\n{answer}IMPLEMENT-EPIC-ANSWER>>>");
-            take(&request, &self.settlement, &self.projects(), &answer).map_err(|it| it.to_string())
+            let projects = self.projects();
+            let taken = take(
+                &request,
+                &self.settlement,
+                self.audience(&projects),
+                &answer,
+            );
+            taken.map_err(|it| it.to_string())
         }
     }
 
@@ -375,9 +394,50 @@ mod told_tests {
             assert!(refused.contains(why), "{refused}");
         }
         assert!(round.words(&web).is_ok(), "its own longer name");
+        // Each kind of evidence tells whose it is.
+        for kind in ["test", "contract", "run"] {
+            let evidence = |at: &str| {
+                let own = "code acme~app@main/src/b.rs:9";
+                good.replace(own, &format!("{kind} {at}"))
+            };
+            assert!(round.words(&evidence("acme~app@main/tests/b.rs:9")).is_ok());
+            let why = round
+                .words(&evidence("tests/fees.rb:17"))
+                .expect_err("whose?");
+            assert!(why.contains("not in this project's tree"), "{kind}: {why}");
+        }
+        assert!(
+            round
+                .words(&good.replace("code acme~app@main/src/b.rs:9", "contract acme/app#3"))
+                .is_ok()
+        );
         assert!(Round::new(&at, &[APP], &["a"]).request().is_none());
         let clean = Round::new(&at, &[APP, WEB], &[]).findings(None);
         assert_eq!(clean.expect("clean").len(), 2);
+    }
+
+    /// An epic that lands in one project can be reviewed by texts of another.
+    #[test]
+    fn one_project_is_told_in_its_own_words_what_others_keep() {
+        for closed in ["acme/plans#1", "acme&5", "acme/app#4"] {
+            let at = place(1, 1);
+            let mut round = Round::new(&at, &[APP], &["the plan says so"]);
+            round.closed = vec![closed.to_owned()];
+            let why = round.findings(None).expect_err("no words");
+            assert!(why.contains("has not worded"), "{why}");
+            let asked = round.request().expect("asked").text;
+            assert!(asked.contains(&format!("- `{closed}`")), "{asked}");
+            let words = local(&id(&at, 1), APP, "it is lost");
+            let locals = round.words(&words).expect("words");
+            let told = round.findings(Some(&locals)).expect("findings");
+            let text = write(&told[0]).expect("text");
+            assert!(
+                text.contains("it is lost") && !text.contains("the plan"),
+                "{text}"
+            );
+            let other = round.words(&words.replace("it is lost", "acme/plans#1 asks for it"));
+            assert_eq!(other.is_err(), closed == "acme/plans#1");
+        }
     }
 
     /// What is about security is posted by its name alone.
@@ -728,6 +788,39 @@ mod told_tests {
         }
     }
 
+    /// A project's own look at a defect that is back counts for each project that keeps it.
+    #[test]
+    fn a_defect_that_is_kept_open_stands_alike_in_each_project() {
+        let (first, second) = (place(1, 1), place(2, 1));
+        let one = Round::new(&first, &[APP], &["it is slow"]);
+        let told = one.findings(None).expect("findings");
+        let of = |record: &Findings, project: &str, at: &Place| {
+            let mut record = record.clone();
+            project.clone_into(&mut record.project);
+            record.revisions = vec![revision(project)];
+            record.place = at.clone();
+            record
+        };
+        let before = [told[0].clone(), of(&told[0], WEB, &first)];
+        for private in [false, true] {
+            let mut web = of(&told[0], WEB, &second);
+            web.findings[0].defect = id(&second, 1);
+            web.findings[0].first = Some(id(&first, 1));
+            let own = web.findings[0].told.as_mut().expect("told");
+            own.due.cause = Cause::Item(id(&second, 1));
+            web.findings[0].private = private;
+            let mut app = of(&told[0], APP, &second);
+            app.findings.clear();
+            let mut own = [app, web];
+            keep_open(&mut own, &before, |_, _| Some(false));
+            for record in &own {
+                assert_eq!(record.findings.len(), 1);
+                let public = record.public().expect("public");
+                assert_eq!(public.findings[0].told.is_none(), private);
+            }
+        }
+    }
+
     /// A check of the repairs of cycle 1, in which that of the first finding of `one` didn't
     /// hold, and in which something is wrong that a child's review had left.
     fn fell_short(one: &Round, first: &Place) -> Verified {
@@ -776,7 +869,7 @@ mod told_tests {
             &mut own,
             (&round.settlement, &round.inventory),
             known,
-            &[check],
+            &[(check, false)],
         );
         own.remove(0).findings
     }
@@ -803,6 +896,13 @@ mod told_tests {
         let mut posted = of_check[0].clone();
         posted.findings = own;
         assert_eq!(posted.public(), of_check[0].public(), "no post changes");
+        // Where not everyone can read what the check was given, no issue has its words.
+        let mut own = of_check.clone();
+        let given = (&one.settlement, &one.inventory);
+        tell(&mut own, given, &known, &[(&verified, true)]);
+        let said = &own[0].findings[0].told.as_ref().expect("told").fell_short;
+        assert_eq!(said[0].why, "an empty page is lost");
+        assert!(!said[0].told().contains("an empty page"));
 
         for name in ["b1.repair.R1-B005", "cycle-1.open.b1.repair.R1-B005"] {
             let mut two = Round::new(&next, &[APP], &["the tail", "other"]);

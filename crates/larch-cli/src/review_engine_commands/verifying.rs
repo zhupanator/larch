@@ -21,13 +21,14 @@ use larch_core::{
         epic_check::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
-        epic_snapshot::{Snapshot, map::Map},
+        epic_snapshot::{Snapshot, is_kept_private, map::Map},
         going_on::{Harm, LateChecked, Verified},
         grand_review::Findings,
+        sorting::record::is_on,
     },
     review_engine::{
         call::{CallId, Duty},
-        checked::{Checked, Verdict, smaller, together},
+        checked::{Checked, Raised, Verdict, smaller, together},
         claims::Inventory,
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, PrChange, revisions},
@@ -273,7 +274,14 @@ impl Merged<'_> {
             repairs: self.changes,
             only_repairs: of.repairs.only_repairs,
         };
-        let found = together(of.place, (&checked, of.kept), &known)?;
+        // It reads what is kept private too.
+        let kept = |it: &Raised| {
+            let older = it.older.as_deref().unwrap_or_default();
+            let mut private = self.snapshot.gathered.carried.iter();
+            let said = [&*it.title, &*it.text, older];
+            of.kept || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+        };
+        let found = together(of.place, (&checked, kept), &known)?;
         let settled = match settling.settled(&found, &earlier, calls)? {
             Ok(settled) => settled,
             Err(why) => return Ok(Err(Stand::Held(why))),

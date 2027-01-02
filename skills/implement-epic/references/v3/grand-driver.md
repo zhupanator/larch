@@ -110,7 +110,7 @@ Answer with one line for each item and nothing else: `<item>: <focus>`.
 
 ## The findings of several projects
 
-This epic lands in more than one project, and each may be private to its own readers. What is posted in one project may hold nothing of another: no name, path, code or text of it. The defects below are settled. For each, say which projects have to change to remove it, and word the finding for each of them alone.
+This epic lands in more than one project, or the reviewers read issues that not everyone in its project can read. Each project may be private to its own readers. What is posted in one project may hold nothing of another: no name, path, code or text of it. The same holds for each issue below "What not everyone there can read": neither quote it nor say what it tells. The defects below are settled. For each, say which projects have to change to remove it, and word the finding for each of them alone.
 
 Give one heading to each defect in each project that has to change: `## C1-R1-B001 in acme/app`. A defect at the interface of two projects gets one for each. Each defect needs at least one. Use the project's name as it stands in the list.
 
@@ -121,7 +121,7 @@ Below it write what a reader who knows only that project needs:
 - `required`: what has to hold in this project. All its projects' results together meet the settled condition whole.
 - `case`: one case to cover, one line for each.
 - `proof`: what tells a real repair from a superficial one, shown in this project alone.
-- `evidence`: at least one piece, from this project's tree only.
+- `evidence`: at least one piece, from this project only. In an epic of several projects, and where the epic's own issue is in another one, each piece names the project's tree, or an issue or a PR of the project, whatever its kind: `test acme~app@main/tests/pages.rs:12: <what it shows>`.
 - `repair`: one adequate way to do this project's part. It binds nobody.
 
 Keep the severity and the condition as they were settled. You divide them, and decide nothing again. An answer that names another project is refused.

@@ -99,6 +99,7 @@ mod own_text_tests {
                 repair: "say less".to_owned(),
                 // A check found it still open after the last repair.
                 fell_short: vec![FellShort {
+                    untold: false,
                     cycle: 1,
                     why: "it is there".to_owned(),
                 }],

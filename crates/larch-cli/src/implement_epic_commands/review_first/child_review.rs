@@ -478,6 +478,7 @@ impl Round<'_> {
             files: &files,
             spec: &spec,
             known_as: &[],
+            closed: &[],
         };
         then(&material, &|name| trees.lines(name))
     }

@@ -912,6 +912,16 @@
         "diff",
         "--no-ext-diff",
         "291bd83806e11ef8243339810858c0dd573e870b",
+        "bc261b2f8665679890d17d514e4a33047ed17f74"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b167.ex b/lib/b167.ex\nnew file mode 100644\nindex 0000000..9dd3699\n--- /dev/null\n+++ b/lib/b167.ex\n@@ -0,0 +1,3 @@\n+defmodule b167 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "291bd83806e11ef8243339810858c0dd573e870b",
         "bc261b2f8665679890d17d514e4a33047ed17f74",
         "--",
         ":(top,literal)lib/b167.ex"
@@ -1129,6 +1139,16 @@
       ],
       "code": 0,
       "stdout": ""
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "5233de45910c00bfba55ba222192e528d0fd9d37",
+        "0a367fbace816d77cd7822755e915d4bc8546e6f"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b142.ex b/lib/b142.ex\nnew file mode 100644\nindex 0000000..320e4ff\n--- /dev/null\n+++ b/lib/b142.ex\n@@ -0,0 +1,3 @@\n+defmodule b142 do\n+  def run, do: :ok\n+end\ndiff --git a/lib/b166.ex b/lib/b166.ex\nnew file mode 100644\nindex 0000000..5ef82d1\n--- /dev/null\n+++ b/lib/b166.ex\n@@ -0,0 +1,3 @@\n+defmodule b166 do\n+  def run, do: :ok\n+end\n"
     },
     {
       "arguments": [

@@ -7,7 +7,7 @@ mod repair_children_tests {
     };
     use crate::{
         implement_epic::{
-            epic_snapshot::shown_before,
+            epic_snapshot::{is_shown_before, shown_before},
             fell_short::FellShort,
             forge::Issue,
             going_on::{Condition, Verified},
@@ -19,7 +19,7 @@ mod repair_children_tests {
             grouping::{Group, Lines},
             left::Cause,
             repairs::Due,
-            subject::{ItemId, Place, Severity, Unit},
+            subject::{Evidence, EvidenceKind, ItemId, Place, Severity, Unit},
         },
     };
     use std::collections::BTreeMap;
@@ -205,6 +205,32 @@ mod repair_children_tests {
             ids[..2],
             ["review-1.acme-app-C1-R1-F2", "review-1.acme-app-C2-R1-F1"]
         );
+        // It became private later, in another project, where nobody has its text.
+        let mut secret = finding(&later, 1);
+        (secret.private, secret.told) = (true, None);
+        secret.first = Some(finding(&at, 2).defect);
+        let mut elsewhere = findings(&later, vec![secret]);
+        elsewhere.project = "acme/web".to_owned();
+        let mut by_code = finding(&at, 2);
+        let told = by_code.told.as_mut().expect("told");
+        told.due.evidence = vec![Evidence {
+            kind: EvidenceKind::Code,
+            reference: "src/a.rs:1".to_owned(),
+            shows: "it stops".to_owned(),
+        }];
+        let first = findings(&at, vec![by_code, finding(&at, 3)]);
+        let found = shown(&[first, elsewhere], &[]);
+        let ids: Vec<&str> = found.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "kept-private.review-1.acme-app-C1-R1-F2",
+                "review-1.acme-app-C1-R1-F3"
+            ]
+        );
+        let facts = found[0].what.facts().join("\n");
+        assert!(facts.ends_with("\ncode src/a.rs:1: it stops"), "{facts}");
+        assert!(found.iter().all(is_shown_before));
     }
 
     #[test]
@@ -285,7 +311,11 @@ mod repair_children_tests {
         ] {
             let mut one = finding(&at, 1);
             let why = format!("It fails in `{path}/steps/b2/a.rs`, line 4, see /tmp/app.sock.");
-            (one.told.as_mut().expect("told").fell_short).push(FellShort { cycle: 1, why });
+            (one.told.as_mut().expect("told").fell_short).push(FellShort {
+                cycle: 1,
+                why,
+                untold: false,
+            });
             let repaired = Repaired {
                 epic: EPIC,
                 waits: Waits::default(),

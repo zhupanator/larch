@@ -239,6 +239,7 @@ mod review_engine_settling_tests {
                     files: &self.material,
                     spec: &["issue.md"],
                     known_as: &[],
+                    closed: &[],
                 },
                 lines: &|name| Ok(usize::from(name == "src/a.rs") * 3),
                 lost: &self.lost,

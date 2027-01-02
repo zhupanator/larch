@@ -17,7 +17,7 @@ use super::{
 };
 use crate::review_engine::{
     claims::Inventory,
-    localizing::{Defect, Local, Locals, defects, of_an_epic, project_in, title},
+    localizing::{Audience, Defect, Local, Locals, defects, of_an_epic, project_in, title},
     posted::public,
     record::Record,
     repairs::Due,
@@ -414,8 +414,8 @@ pub fn projects(revisions: &[Revision]) -> Result<Vec<String>, String> {
 /// in, also for one that has none. They are whole, and so for this machine
 /// alone: [`Findings::public`] is what may be posted.
 ///
-/// `locals` are the driver's words, needed when there are several projects.
-/// `known` are the defects that the discussion was shown as confirmed before.
+/// `locals` are the driver's words, needed when there are several projects, or when
+/// not everyone in the one can read each of `closed`. `known` are the defects that the discussion was shown as confirmed before.
 ///
 /// # Errors
 /// Records that don't belong together, words that are missing or don't fit, and a
@@ -423,15 +423,19 @@ pub fn projects(revisions: &[Revision]) -> Result<Vec<String>, String> {
 pub fn findings(
     settlement: &Settlement,
     inventory: &Inventory,
-    locals: Option<&Locals>,
+    (locals, closed): (Option<&Locals>, &[String]),
     known: &[Earlier],
 ) -> Result<Vec<Findings>, String> {
     let projects = projects(&inventory.revisions)?;
     let defects: Vec<Defect<'_>> = defects(settlement).collect();
-    let several = projects.len() > 1;
-    if let Some(locals) = locals.filter(|_| several) {
-        locals.fit(settlement, &projects)?;
-    } else if several && !defects.is_empty() {
+    let audience = Audience {
+        projects: &projects,
+        closed,
+    };
+    let is_worded = audience.has_others();
+    if let Some(locals) = locals.filter(|_| is_worded) {
+        locals.fit(settlement, audience)?;
+    } else if is_worded && !defects.is_empty() {
         return Err("the driver has not worded the findings for each project".to_owned());
     }
     // Decided once for a defect, so that no project shows what another withholds.
@@ -444,7 +448,7 @@ pub fn findings(
     for project in projects {
         let mut own = Vec::new();
         for (defect, private) in &settled {
-            let told = if several {
+            let told = if is_worded {
                 worded(defect, &project, locals)
             } else {
                 Some(derived(defect, inventory)?)
@@ -720,7 +724,7 @@ pub fn back(
 /// there in a project, by its first name. `open` says whether it is private by now.
 ///
 /// It is unchanged, as the last of the records `before` has it. So it is repaired
-/// again, against the condition that it had. It is private when it was so in any
+/// again, against the condition that it had. It is private when it is or was so in any
 /// project. One that an earlier round found in the same frozen code is left out. What
 /// the check before this cycle left is not: its repair can be in this code.
 pub fn keep_open(
@@ -733,7 +737,7 @@ pub fn keep_open(
         .filter(|it| it.private)
         .map(Finding::known_as)
         .collect();
-    for record in own {
+    for record in own.iter_mut() {
         let mut last: BTreeMap<&ItemId, (Reference, &Finding)> = BTreeMap::new();
         for known in before.iter().filter(|it| it.project == record.project) {
             for finding in &known.findings {
@@ -753,11 +757,18 @@ pub fn keep_open(
                 let number = record.findings.last().map_or(0, |it| it.number) + 1;
                 record.findings.push(Finding {
                     number,
-                    private: is_private || private.contains(defect),
+                    private: is_private,
                     ..finding.clone()
                 });
             }
         }
+    }
+    // One project can have learned it from what came to light in another.
+    let here = own.iter().flat_map(|it| &it.findings);
+    let here = here.filter(|it| it.private).map(Finding::known_as);
+    let private: BTreeSet<ItemId> = private.into_iter().chain(here).cloned().collect();
+    for finding in own.iter_mut().flat_map(|it| &mut it.findings) {
+        finding.private |= private.contains(finding.known_as());
     }
 }
 

@@ -23,12 +23,9 @@ pub(super) mod broken_epic_tests {
         },
         review_engine_commands::driving::CONVERSATION,
     };
-    use larch_core::{
-        implement_epic::{
-            forge::{Closer, ForgeKind},
-            phases::Phase,
-        },
-        review_engine::subject::Digest,
+    use larch_core::implement_epic::{
+        forge::{Closer, ForgeKind},
+        phases::Phase,
     };
     use larch_test_support::{CallHook, git};
     use std::{cell::Cell, ffi::OsString, fs, mem::replace, path::Path, rc::Rc};

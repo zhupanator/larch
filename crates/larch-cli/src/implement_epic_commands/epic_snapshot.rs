@@ -15,6 +15,7 @@ use super::{
     lift_carry::{Bare, BareGit, is_detached_at},
     lifting::loop_dir,
     programs::programs,
+    readers::Readers,
     recording::{RecordLock, StateLock},
     relocating, remainders,
     repair_children::{self, has_private, reviewed_in_private},
@@ -268,7 +269,7 @@ pub(super) async fn left_by(
 /// # Errors
 /// As [`carried_by`] and [`has_private`].
 pub(super) fn named_by(run: &Run, landing: &Landing) -> Result<Vec<Carried>, String> {
-    let mut all = carried_by(landing)?;
+    let mut all = carried_by(landing, &run.table()?)?;
     if !all.is_empty() && has_private(run, &landing.step)? {
         for one in &mut all {
             one.id = kept_private(&one.id)?;
@@ -766,12 +767,30 @@ struct Read {
     named: usize,
     left_out: Vec<LeftOut>,
     missing: Vec<Missing>,
+    /// As [`Snapshot::closed`].
+    closed: Vec<String>,
     /// What the reviews of the children hand on.
     carried: Vec<Carried>,
     /// `github` or `gitlab`.
     forge: &'static str,
     host: String,
     lines: Vec<String>,
+}
+
+/// Whether `name`, an issue or a group's epic, is of the epic `subject` or of one of the
+/// `projects`. A group's epics are for who reads the group, and its projects lie within.
+fn is_within(name: &str, subject: &str, projects: &BTreeSet<String>) -> bool {
+    let Some((group, _)) = name.split_once('&') else {
+        return project_of(name)
+            .is_some_and(|name| projects.iter().any(|it| it.eq_ignore_ascii_case(name)));
+    };
+    let own = subject.split_once('&').map(|(own, _)| own);
+    let mut folders = projects.iter().filter_map(|it| {
+        let rest = it.get(group.len()..)?;
+        rest.starts_with('/').then(|| &it[..group.len()])
+    });
+    own.is_some_and(|it| it.eq_ignore_ascii_case(group))
+        || folders.any(|it| it.eq_ignore_ascii_case(group))
 }
 
 impl Freeze<'_> {
@@ -806,13 +825,24 @@ impl Freeze<'_> {
             listed: 0,
             named: 0,
             left_out: Vec::new(),
+            closed: Vec::new(),
             carried: Vec::new(),
             forge: forge.kind().as_str(),
             host: epic_host(&self.at.subject)?,
         };
         self.requirements(forge, &mut read).await;
-        self.references(forge, &mut read).await;
+        let mut readers = Readers::new(forge, &self.at.subject);
+        self.references(forge, &mut read, &mut readers).await;
         self.targets(forge, &mut read).await?;
+        let landed: BTreeSet<&str> = read.revisions.iter().map(|it| &*it.project).collect();
+        for source in &read.sources {
+            for project in &landed {
+                if !readers.reads_from(project, &source.reference).await {
+                    read.closed.push(source.reference.clone());
+                    break;
+                }
+            }
+        }
         self.remainders(forge, &mut read).await?;
         self.lost_reviews(forge, &mut read).await?;
         let projects = read.revisions.iter().map(|it| it.project.as_str());
@@ -871,8 +901,9 @@ impl Freeze<'_> {
         }
     }
 
-    /// The other issues that the epic and its children name.
-    async fn references(&self, forge: &dyn RunForge, read: &mut Read) {
+    /// The other issues that the epic and its children name. One outside the epic's
+    /// projects is read only where everyone can read it.
+    async fn references(&self, forge: &dyn RunForge, read: &mut Read, readers: &mut Readers<'_>) {
         let issues = self.table.steps.iter().filter_map(|it| it.issue.as_ref());
         let all = std::iter::once(&self.at.subject).chain(issues);
         let known: BTreeSet<&str> = all.filter_map(|it| project_of(it)).collect();
@@ -902,6 +933,14 @@ impl Freeze<'_> {
                     .push(format!("unused --without {}", one.reference));
             }
         }
+        let landed = &read.look.landed;
+        let prs = self.table.steps.iter().flat_map(|it| &it.mr);
+        let prs = prs.chain(landed.landings.iter().map(|it| &it.pr));
+        let own_projects: BTreeSet<String> = (prs.filter_map(|it| project_of(it)))
+            .chain(known.iter().copied())
+            .chain(landed.targets.iter().map(|it| &*it.project))
+            .map(str::to_owned)
+            .collect();
         for name in names {
             let mut without = self.without.iter();
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
@@ -921,6 +960,15 @@ impl Freeze<'_> {
                 read.named += 1;
                 let why = "it is on another forge than the epic";
                 read.missing.push(missing(name, why));
+                continue;
+            }
+            if !is_within(&name, &self.at.subject, &own_projects)
+                && !readers.read_named(&name).await
+            {
+                read.left_out.push(LeftOut {
+                    reference: name,
+                    why: "it is outside the epic's projects, and the forge doesn't say that everyone can read it".to_owned(),
+                });
                 continue;
             }
             if is_group_epic(&name) {
@@ -1079,7 +1127,11 @@ impl Freeze<'_> {
             .collect();
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
-        found_wrong(&mut all.carried, &self.harms)?;
+        let cycle = match self.at.unit {
+            Unit::Epic { cycle } => cycle,
+            _ => 1,
+        };
+        found_wrong(&mut all.carried, &self.harms, cycle.saturating_sub(1))?;
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {
@@ -1102,6 +1154,7 @@ impl Freeze<'_> {
                 named: read.named,
             },
             left_out: read.left_out,
+            closed: read.closed,
             later,
             told,
             touches: Vec::new(),

@@ -8,7 +8,7 @@
 use super::{
     covering::Covered,
     driving::{answered, load, save, text},
-    grand::{Discovered, Discovering, Held},
+    grand::{CARRIED, Discovered, Discovering, Held, handed_on},
     searching::{Asked, Ends, Searched, architecture_files, first_call, one, rule_files, together},
     settling::{Begin, at_once},
 };
@@ -22,6 +22,7 @@ use larch_core::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
         },
+        sorting::record::is_on,
     },
     review_engine::{
         call::CallId,
@@ -85,6 +86,7 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
             let settled = settled(given.snapshot);
             let mut carried = Vec::new();
             for answer in &answers {
+                carried.extend(on_private(given.snapshot, answer));
                 for one in &answer.examined {
                     if let (Obligation::Carried(item), Some(finding)) = (&one.what, one.finding)
                         && (settled.contains(item) || is_kept_private(item))
@@ -105,6 +107,27 @@ pub fn discover(given: &Discovering<'_>) -> Result<Discovered, String> {
         plan.waves.push(next);
         save(given.dir, PLAN, &plan)?;
     }
+}
+
+/// The findings of `answer` on items that are kept private, as their own words show it:
+/// whoever doesn't have such an item on its list can't link a finding to it.
+fn on_private(snapshot: &Snapshot, answer: &Findings) -> Vec<StillFails> {
+    let mut all = Vec::new();
+    for item in (snapshot.gathered.carried.iter()).filter(|it| is_kept_private(&it.id)) {
+        for (finding, one) in (1..).zip(&answer.findings) {
+            let older = one.older.as_deref().unwrap_or_default();
+            if is_on(item, &one.at, &[&*one.title, &*one.text, older]) {
+                all.push(StillFails {
+                    call: answer.call.clone(),
+                    finding,
+                    item: item.id.clone(),
+                    settled: false,
+                    kept: true,
+                });
+            }
+        }
+    }
+    all
 }
 
 /// The items that an earlier review settled and handed on. That one of them still
@@ -293,6 +316,17 @@ impl Brief {
     fn of(given: &Discovering<'_>, it: &Assigned) -> Result<Self, String> {
         let later = given.earlier.iter().any(|round| !round.claims.is_empty());
         let mut files = given.material.to_vec();
+        // Whoever reads a private item has to say which finding is on it.
+        if let Some((_, text)) = files.iter_mut().find(|(name, _)| name == CARRIED) {
+            let all = given.snapshot.gathered.carried.iter();
+            let own: Vec<&Carried> = all
+                .filter(|one| {
+                    !is_kept_private(&one.id)
+                        || it.part.owes.contains(&Obligation::Carried(one.id.clone()))
+                })
+                .collect();
+            *text = handed_on(&own)?;
+        }
         files.push(("assigned.md".to_owned(), it.list(given.map, given.snapshot)));
         if later {
             files.push((

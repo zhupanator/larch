@@ -188,7 +188,9 @@ mod review_engine_checked_tests {
         let of = |line: &str| check_with(true, &raising(line)).expect("read");
         let claims = |all: &[Checked]| {
             let place = &all[0].call.place;
-            let all = together(place, (all, false), &[]).expect("claims").claims;
+            let all = together(place, (all, |_| false), &[])
+                .expect("claims")
+                .claims;
             let all = all.into_iter().map(|it| (it.beside, it.kept));
             all.collect::<Vec<_>>()
         };

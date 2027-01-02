@@ -246,6 +246,7 @@ mod grand_resolution_tests {
                 files: &[],
                 spec: &[],
                 known_as: &[],
+                closed: &[],
             };
             let of = || RecordRef::of(&claims, &write(&claims).expect("text"));
             let parts = plan((&claims, of()), &nothing, Vec::new()).expect("a plan");

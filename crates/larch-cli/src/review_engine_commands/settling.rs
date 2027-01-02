@@ -106,6 +106,8 @@ pub struct Held {
     pub settlement: Settlement,
     /// The defects of earlier rounds that the voices were shown.
     pub earlier: Vec<Earlier>,
+    /// What the voices read and not everyone in the projects that are told can.
+    pub closed: Vec<String>,
 }
 
 impl Held {
@@ -226,6 +228,7 @@ pub fn again(keeper: &Keeper<'_>, dir: &Path, place: &Place) -> Result<Held, Str
         claims: claims.clone(),
         settlement: kept,
         earlier: plan.earlier.clone(),
+        closed: plan.closed.clone(),
     };
     if let Some(last) = load::<Settlement>(dir, SETTLED_ANEW, place)? {
         let contest = load::<Contest>(dir, CONTESTED, place)?.ok_or_else(|| gone(CONTESTED))?;
@@ -636,6 +639,7 @@ fn keep_settled(
         claims,
         settlement,
         earlier: plan.earlier.clone(),
+        closed: plan.closed.clone(),
     })
 }
 

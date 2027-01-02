@@ -1,7 +1,10 @@
 //! The ledger of an epic's resolution (#9568).
 #[cfg(test)]
 mod resolution_tests {
-    use super::super::{carrying::Owing, *};
+    use super::super::{
+        carrying::{Owing, found_late},
+        *,
+    };
     use crate::{
         implement_epic::{
             epic_check::Confirmed,
@@ -12,6 +15,7 @@ mod resolution_tests {
             checked::Verdict,
             ledger::Answer,
             left::Cause,
+            localizing::Audience,
             record::{read, write},
             remedies::{Judgment, Leaving, Note, Opinion, Plan},
             repairs::Due as Owed,
@@ -20,6 +24,43 @@ mod resolution_tests {
     };
 
     const APP: &str = "acme/app";
+
+    /// Everyone in `projects` can read all that the review was given.
+    const fn open_to(projects: &[String]) -> Audience<'_> {
+        Audience {
+            projects,
+            closed: &[],
+        }
+    }
+
+    /// What a check says is told to a project only where all can read what it was given.
+    #[test]
+    fn a_late_defect_is_told_by_who_can_read_its_sources() {
+        let harm = epic_harm("A", "the limit is 5");
+        let (one, two) = ([APP.to_owned()], [APP, "acme/web"].map(str::to_owned));
+        let closed = ["acme/app#4".to_owned()];
+        for (projects, closed, unworded) in [
+            (&one[..], &[][..], false),
+            (&one[..], &closed[..], true),
+            (&two[..], &[][..], true),
+        ] {
+            let audience = Audience { projects, closed };
+            let all = found_late(&harm, &["acme/app#9".to_owned()], audience);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].unworded, unworded);
+        }
+    }
+
+    fn epic_harm(name: &str, why: &str) -> crate::implement_epic::going_on::Harm {
+        crate::implement_epic::going_on::Harm {
+            defect: ItemId::new(name).expect("item"),
+            severity: Severity::Critical,
+            private: false,
+            findings: Vec::new(),
+            why: why.to_owned(),
+            older: false,
+        }
+    }
 
     fn open(name: &str) -> Open {
         let defect = ItemId::new(name).expect("item");
@@ -584,6 +625,58 @@ mod resolution_tests {
         assert!(run.state().account().left[0].private);
     }
 
+    /// What was said of one defect of a series stays with it, also once that one is gone.
+    #[test]
+    fn each_reader_is_told_of_the_defects_that_are_left_alone() {
+        for kept in [false, true] {
+            let mut both = harm("H", &["a"]);
+            both.open.push(open("K"));
+            both.open[1].finding.private = kept;
+            let mut run = Run::new(&[both]);
+            let number = run.choose("h1", Some(Choice::Repair));
+            let mut checked = run.check(number, false, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                "the second page is open".clone_into(&mut conditions[1].why);
+            }
+            run.add(checked);
+            let number = run.choose("h1", Some(Choice::Smaller));
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions[0].done = false;
+            }
+            run.add(checked);
+            let head = Commit::new(&"a".repeat(40)).expect("commit");
+            let read = [Revision {
+                of: "acme~app@main".to_owned(),
+                base: head.clone(),
+                head,
+            }];
+            let number = run.choose("h1", Some(Choice::Off));
+            let series = run.series("h1");
+            let one = series.operations.last().expect("chosen");
+            let made = one.children(&series, "acme/app#7", &read);
+            let made = made.expect("made").expect("some");
+            assert_eq!(made.findings[0].findings[0].private, kept);
+            let mut checked = run.check(number, true, &[]);
+            if let Event::Checked { conditions, .. } = &mut checked {
+                conditions[0].done = false;
+            }
+            run.add(checked);
+            run.choose("h1", None);
+            let series = run.series("h1");
+            let one = series.operations.last().expect("chosen");
+            assert_eq!(one.told_in(), [(APP.to_owned(), false)]);
+            let own = ("acme/app#7", APP);
+            let (_, text) = one.issue(&series, own, true, "it").expect("issue");
+            for words in ["the second page is open", "What remains: as it is"] {
+                assert_eq!(text.contains(words), !kept, "{words}: {text}");
+            }
+            assert!(text.contains("operation 1, `repair`") && text.contains("landed and failed"));
+            let (_, text) = one.issue(&series, own, false, "it").expect("issue");
+            assert!(!text.contains("the second page is open"), "{text}");
+        }
+    }
+
     /// A target that still fails becomes private in every project at once, and in its own
     /// series, also when it is what an earlier remedy did.
     #[test]
@@ -919,9 +1012,9 @@ mod resolution_tests {
                 number,
                 writes: writes(Err("its child ended".to_owned())),
             });
-            let one = run.series("h1").operations.remove(0);
-            let made = one
-                .children("acme/app#7", &read)
+            let series = run.series("h1");
+            let made = series.operations[0]
+                .children(&series, "acme/app#7", &read)
                 .expect("made")
                 .expect("some");
             assert_eq!(made.findings.len(), if number == 1 { 2 } else { 1 });
@@ -929,7 +1022,7 @@ mod resolution_tests {
             if number < 3 {
                 run.add(again);
             } else {
-                assert!(!one.may_go_on());
+                assert!(!series.operations[0].may_go_on());
                 run.refused(again);
             }
         }
@@ -997,7 +1090,8 @@ mod resolution_tests {
             for (done, private) in [(false, kept), (true, false)] {
                 let verdicts = [verdict(0, done), verdict(1, true)];
                 let given = (&verdicts[..], &[][..], &[][..]);
-                let events = owing.events(1, given, &[], (&run.state(), &[APP.to_owned()]));
+                let events =
+                    owing.events(1, given, &[], (&run.state(), open_to(&[APP.to_owned()])));
                 let events = events.expect("events");
                 let [Event::Checked { conditions, .. }] = &events[..] else {
                     panic!("{events:?}");
@@ -1053,12 +1147,17 @@ mod resolution_tests {
                 &[told("acme/web", "H")],
             ),
             &[told("acme/web", "R")],
-            (&run.state(), &projects),
+            (&run.state(), open_to(&projects)),
         );
         // What a checker saw go wrong is one, whatever the review left it as.
         let mut seen = verdicts;
         seen[1].why = "nobody can tell\nshown: the page is gone".to_owned();
-        let shown = owing.events(number, (&seen, &[], &[]), &[], (&run.state(), &projects));
+        let shown = owing.events(
+            number,
+            (&seen, &[], &[]),
+            &[],
+            (&run.state(), open_to(&projects)),
+        );
         let shown = shown.expect("events");
         let [Event::Checked { regressions, .. }] = &shown[..] else {
             panic!("{shown:?}");

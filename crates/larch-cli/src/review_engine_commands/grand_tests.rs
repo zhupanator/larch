@@ -374,6 +374,7 @@ pub mod review_engine_grand_tests {
             later: Vec::new(),
             told: Vec::new(),
             touches: Vec::new(),
+            closed: Vec::new(),
             missing: Vec::new(),
         }
     }
@@ -886,6 +887,29 @@ pub mod review_engine_grand_tests {
         };
         let stand = epic.goes((&[], ledger()), &alone, &says);
         assert!(matches!(stand, Ok(Stand::Done(_))), "{stand:?}");
+    }
+
+    /// Where not everyone in the one project can read all that the voices were given, no
+    /// word of theirs goes there: the driver is asked to word the finding.
+    #[test]
+    fn what_not_everyone_can_read_has_the_findings_worded() {
+        let mut epic = Epic::new();
+        epic.snapshot.closed = vec!["acme/plans#1".to_owned()];
+        epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
+        let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
+        let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
+        fs::write(file, open.expect("questions")).expect("questions");
+        epic.answer("map", &epic.judged(Status::Satisfied))
+            .expect("the map");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Search => finds(stage, true),
+            _ => kept(),
+        };
+        let stand = epic.goes((&[], ledger()), &alone, &says).expect("a stand");
+        let (name, file) = asked(&stand);
+        assert_eq!(name, "words");
+        let asked = fs::read_to_string(file).expect("the question");
+        assert!(asked.contains("\n- `acme/plans#1`\n"), "{asked}");
     }
 
     /// A voice reads the facts of what was handed on, and no earlier judgment.

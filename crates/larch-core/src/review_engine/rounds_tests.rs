@@ -5,6 +5,7 @@ pub mod review_engine_rounds_tests {
         checked::{Checked, Dispute, Raised, Verdict},
         claims::{Group, Inventory, Outcome, Sorting},
         division::SINCE,
+        gate::Agreed,
         left::{Cause, Change, Gap, Left, Touched},
         record::{Record, RecordRef, read, write},
         remainder::{any, file_name, in_form, is_of, read_parts, read_remainder, remainder},
@@ -513,6 +514,36 @@ pub mod review_engine_rounds_tests {
         let mut merged = repaired(false, true, 0);
         merged.push(repairs(2, 'c', &[due(Cause::Conflict(commit('e')))]), true);
         assert_eq!(merged.next(), Ok(agreed(2)));
+    }
+
+    /// However many ordinary defects each check finds or finds again, they start no third
+    /// round and hold nothing. A third round, once there, is the last whatever it finds.
+    #[test]
+    fn ordinary_defects_never_keep_a_review_going() {
+        let mut child = Child::searched('a', 2);
+        child.sorted(&[KEEP, KEEP]);
+        child.settled(true, false);
+        child.repaired('b', &[]);
+        child.checked(false, 3);
+        child.sorted(&[KEEP, KEEP, KEEP]);
+        child.settled(true, false);
+        child.repaired('c', &[]);
+        assert_eq!(child.next(), Ok(agreed(2)));
+        child.history(Agreed::of).expect("it lands");
+        // A red job has the last round made, which finds as many again.
+        child.repaired('d', &[due(job("CI/test"))]);
+        child.checked(false, 3);
+        child.sorted(&[KEEP, KEEP, KEEP]);
+        child.settled(true, false);
+        child.severe();
+        let Ok(Next::Repair { round: 3, due }) = child.next() else {
+            panic!("{:?}", child.next());
+        };
+        assert!(due.len() > 3);
+        child.repaired('e', &[]);
+        assert_eq!(child.next(), Ok(agreed(3)));
+        child.history(Agreed::of).expect("it lands");
+        assert_eq!(child.left().expect("left").repairs.len(), due.len() + 5);
     }
 
     /// A severe repair that the check calls incomplete holds the landing until it is made,

@@ -32,7 +32,7 @@ use larch_core::{
     review_engine::{
         left::Cause,
         repairs::{Answer, Because, Due, Repairs, answered, asked, contested, form, refusal},
-        rounds::{Next, Round as Records},
+        rounds::{Next, ROUNDS, Round as Records},
         settled::Contested,
         subject::{Commit, Digest, Evidence, EvidenceKind, Place, Revision, Severity},
     },
@@ -116,6 +116,9 @@ fn named(id: &str) -> Option<u8> {
 fn wanted_file(id: &str) -> String {
     format!("request-{id}.json")
 }
+
+/// What the owner is told of a severe defect that is open after the last check.
+const AFTER_THE_LAST: &str = "A severe defect is still open after the last check, and nobody checks this push. Don't try a larger repair. Make the change simpler, or take back the part that causes the defect, and answer with that as its repair. Where neither is possible without giving up what the issue asks for, push nothing and hand back `escalate: question`, which goes to the operator.\n\n";
 
 impl Round<'_> {
     /// The failed jobs and checks, and the conflicts, that nobody answered yet
@@ -219,6 +222,11 @@ impl Round<'_> {
             asks.push_str("\n# The form of the answer\n\n");
             asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");
             asks.push_str("Contest first what you hold to be wrong, before you repair anything: a file with nothing but `## <item>. contested: <a fact that the discussion below doesn't have, with its file and line>` for each such item. Two engineers test it once, and what is then asked you repair. An item whose last repair was called incomplete you contest the same way, by a passing test of the case, a contract's text or the code that makes the case impossible: the reviewer that called it so looks at that once. An item is contested once in a round, and not after its repair.\n\n");
+            let is_open =
+                |due: &Due| due.severity == Severity::Critical && due.cause.item().is_some();
+            if round == ROUNDS && wanted.due.iter().any(is_open) {
+                asks.push_str(AFTER_THE_LAST);
+            }
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;

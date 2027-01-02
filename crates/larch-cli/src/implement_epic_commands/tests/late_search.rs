@@ -194,6 +194,34 @@ mod late_search_tests {
         }
     }
 
+    /// A severe repair that the last check finds incomplete too isn't checked a fourth
+    /// time: its owner is told to take back what causes it, or to ask the operator.
+    #[test]
+    fn a_severe_repair_is_never_checked_a_fourth_time() {
+        let (child, pr, mut asked) = graded("severe");
+        for round in 2..=3 {
+            let head = child.pushes(&pr, &format!("fn login() {{ keep({round}) }}\n"));
+            child
+                .answers(&asked, &repaired(ITEM, &head))
+                .expect("taken");
+            child.says(
+                "codex",
+                &format!("heads: {head}\n## {ITEM}. not done: one is lost\nnew: 0"),
+            );
+            assert_eq!(child.job().code, 0);
+            let next = request(&child.first());
+            let text = fs::read_to_string(&next.evidence).expect("the request");
+            assert_eq!(text.contains("take back the part that causes"), round == 3);
+            asked = next.id;
+        }
+        let head = child.pushes(&pr, "fn login() {}\n");
+        let last = child
+            .answers(&asked, &repaired(ITEM, &head))
+            .expect("taken");
+        assert!(!has(&last, "STARTED "), "{:?}", last.lines);
+        agreed(&child.first(), 3);
+    }
+
     /// No round is kept of which a part was not searched.
     #[test]
     fn a_late_search_that_fails_leaves_no_round() {

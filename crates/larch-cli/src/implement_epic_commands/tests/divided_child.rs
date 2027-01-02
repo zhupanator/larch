@@ -4,7 +4,7 @@
 mod divided_child_tests {
     use super::super::{
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
-        child_review::child_review_tests::{ITEM, request},
+        child_review::child_review_tests::{ITEM, REPAIR, request},
         names,
     };
     use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
@@ -121,8 +121,9 @@ mod divided_child_tests {
         child.found();
         child.finds_nothing("codex", &head);
         assert_eq!(child.fixed().division.parts.len(), 2);
+        child.both_say(REPAIR);
         assert_eq!(child.job().code, 0);
-        let repair = child.settled(&request(&child.first()));
+        let repair = request(&child.first());
         let asked = fs::read_to_string(repair.evidence).expect("the request");
         assert!(asked.contains(ITEM), "{asked}");
     }

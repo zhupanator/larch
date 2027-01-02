@@ -21,7 +21,9 @@ mod grand_resolution_tests {
             child_rounds,
             driving::Brought,
             grand::{Calls, MAP, judged_map},
-            grand_tests::review_engine_grand_tests::{brought, frozen, judged, positions, runs_on},
+            grand_tests::review_engine_grand_tests::{
+                brought, frozen, judged, runs_on, to_request, verdict,
+            },
             keeping::REVIEWS,
             keeping_tests::review_engine_keeping_tests::ledger as prices,
             records::{LEDGER, OWING, Records},
@@ -52,8 +54,10 @@ mod grand_resolution_tests {
             evidence::unit_name,
             ledger::Status,
             material::{Origin, PrChange},
-            record::{Record as _, take as read, write},
+            record::{Record as _, RecordRef, take as read, write},
             remedies::Choice,
+            settled::{Counts, Settlement},
+            settling::{Material, plan},
             subject::{Assignment, Digest, ItemId, Party, Place, Revision, Severity, Unit},
         },
     };
@@ -241,11 +245,32 @@ mod grand_resolution_tests {
                 sorting: Sorting::Ended {
                     calls: Vec::new(),
                     groups: Vec::new(),
-                    maybe_same: Vec::new(),
-                    same: Vec::new(),
                 },
             };
-            fs::write(own.join("claims.json"), write(&claims).expect("text")).expect("claims");
+            let kept = |name: &str, text: Result<String, String>| {
+                fs::write(own.join(name), text.expect("text")).expect("a record");
+            };
+            let nothing = Material {
+                scope: "",
+                files: &[],
+                spec: &[],
+                known_as: &[],
+                closed: &[],
+            };
+            let of = || RecordRef::of(&claims, &write(&claims).expect("text"));
+            let parts = plan((&claims, of()), &nothing, Vec::new()).expect("a plan");
+            let settled = Settlement {
+                calls: Vec::new(),
+                place: place.clone(),
+                claims: of(),
+                verdicts: Vec::new(),
+                contest: None,
+                counts: Counts::default(),
+                items: Vec::new(),
+            };
+            kept("sorted.json", write(&claims));
+            kept("settling.json", write(&parts));
+            kept("settlement.json", write(&settled));
             let done = LateChecked {
                 place,
                 revisions,
@@ -358,14 +383,13 @@ mod grand_resolution_tests {
                     let number = check.trim_start_matches('x').parse().expect("a number");
                     self.checks(stage, (self.script.says)(number))
                 }
-                Duty::Sort => "B001 | KEEP | harm | src/a.rs:1 loses it".to_owned(),
+                Duty::Position if check.starts_with('x') => {
+                    let why = format!("{}/src/a.rs:1 drops the tail", self.tree());
+                    return verdict(&format!("B001 | repair | severe | {why}"));
+                }
                 _ => {
                     let request = fs::read_to_string(stage.join(REQUEST)).expect("request");
-                    if check.starts_with('x') {
-                        self.wanted(&request, check, call.reviewer.as_str())
-                    } else {
-                        self.weighs(&request)
-                    }
+                    self.weighs(&request)
                 }
             };
             brought(Ran::Answered, answer)
@@ -405,17 +429,6 @@ mod grand_resolution_tests {
             let count = usize::from(!said.new.is_empty());
             let _ = write!(answer, "new: {count}\nIMPLEMENT-EPIC-ANSWER>>>");
             answer
-        }
-
-        /// A position on the one new defect of the check `check`.
-        fn wanted(&self, request: &str, check: &str, by: &str) -> String {
-            let id = format!("resolution-{check}-R1-B001");
-            assert!(request.contains(&id), "{id} in {request}");
-            let tree = self.tree();
-            let own = format!(
-                "## {id}. repair blocking\nfailure: a stop loses the page\nrequired: keep it\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: way {by}\n"
-            );
-            positions(request, &own)
         }
 
         /// How anybody judges what is left for a harm.
@@ -492,7 +505,7 @@ mod grand_resolution_tests {
                     );
                 }
             }
-            positions(request, &text)
+            to_request(request, &text)
         }
 
         /// What the driver says to the question `name`.
@@ -509,32 +522,27 @@ mod grand_resolution_tests {
                     for name in names {
                         let _ = writeln!(text, "harm: {name}");
                     }
-                    return positions(request, &text);
+                    return to_request(request, &text);
                 }
                 for (number, name) in (1..).zip(names) {
                     let at = (self.script.at)(name);
                     let _ = writeln!(text, "## {number}\nharm: {name}\npath: {at}");
                 }
-                return positions(request, &text);
+                return to_request(request, &text);
             }
             let Some((check, what)) = name.strip_prefix('x').and_then(|it| it.split_once('-'))
             else {
                 return self.weighs(request);
             };
             let check = format!("x{check}");
-            if what.starts_with("choice") {
-                let id = format!("resolution-{check}-R1-B001");
-                return positions(request, &format!("## {id}. as 2\n"));
-            }
             if what.starts_with("words") {
                 let (tree, app) = (self.tree(), self.names().app);
                 let own = format!(
                     "## resolution-{check}-R1-B001 in {app}\ntitle: The page is lost\nfailure: a stop loses it\nrequired: keep it\ncase: a stop\nproof: cut it\nevidence: code {tree}/src/a.rs:1: it drops the tail\nrepair: drop it\n"
                 );
-                return positions(request, &own);
+                return to_request(request, &own);
             }
-            assert!(what.starts_with("positions"), "{name}: {request}");
-            self.wanted(request, &check, "driver")
+            panic!("{name}: {request}")
         }
 
         /// Answer what the job asked. Whether it asked anything.
@@ -1828,7 +1836,7 @@ mod grand_resolution_tests {
             epic: &epic,
         };
         let known = records.before(Some(&late_place(&epic, 9))).expect("read");
-        let known: Vec<String> = known.iter().map(|it| it.claims.place.to_string()).collect();
+        let known: Vec<String> = known.iter().map(|it| it.place.to_string()).collect();
         assert!(known.iter().any(|it| it.contains("x2")), "{known:?}");
     }
 

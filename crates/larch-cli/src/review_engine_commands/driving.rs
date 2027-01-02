@@ -490,7 +490,7 @@ impl<'a> Kept<'a> {
         if let Some(why) = self.conversation.corrects(id)
             && let Some((_, brief)) = files.iter_mut().find(|(name, _)| name == "brief.md")
         {
-            *brief = correction(id.duty, why);
+            *brief = correction(why);
         }
         let stage = stage(self.dir, id, &files)?;
         // One without a price is never launched.
@@ -563,8 +563,6 @@ impl<'a> Kept<'a> {
 fn below(id: &CallId) -> String {
     let duty = match id.duty {
         Duty::Search => "search",
-        Duty::Sort => "sort",
-        Duty::Join => "join",
         Duty::Position => "position",
         Duty::Discuss => "discuss",
         Duty::Check => "check",

@@ -512,6 +512,16 @@
         "diff",
         "--no-ext-diff",
         "1134a614a79ea0a01d8085e59b9e65fda719b024",
+        "5866efd9a912f6fa71e7605f78b9ba44e55b16e1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "1134a614a79ea0a01d8085e59b9e65fda719b024",
         "5866efd9a912f6fa71e7605f78b9ba44e55b16e1",
         "--",
         ":(top,literal)src/auth.rs"
@@ -604,12 +614,32 @@
         "diff",
         "--no-ext-diff",
         "a6cd2ce88ff46f1a4ea4662419050b353c341339",
+        "01bfc2cdec00ae016ffb9dfe20508d5a40897566"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 0068777..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_one() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "a6cd2ce88ff46f1a4ea4662419050b353c341339",
         "01bfc2cdec00ae016ffb9dfe20508d5a40897566",
         "--",
         ":(top,literal)src/auth.rs"
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 0068777..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_one() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
+        "59c9e29e2eb161256c5e8046b126052bfcc0d44b"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 48e6105..8917fcb 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_both() }\n+fn login() { keep_all() }\n"
     },
     {
       "arguments": [
@@ -628,12 +658,32 @@
         "diff",
         "--no-ext-diff",
         "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
+        "67ef0a6dd81fa1f6158f2c72ceaae08f0fa6f3f9"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 48e6105..bf9217e 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_both() }\n+fn login() { keep_both(); }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
         "67ef0a6dd81fa1f6158f2c72ceaae08f0fa6f3f9",
         "--",
         ":(top,literal)src/auth.rs"
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 48e6105..bf9217e 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep_both() }\n+fn login() { keep_both(); }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "c2df389727db119f5073c8833d2dcd97297bc277",
+        "329f311a6314f01ad62be50b815c0ffa1650dc11"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/db/ARCHITECTURAL_INVARIANTS.md b/db/ARCHITECTURAL_INVARIANTS.md\nindex 16a81bf..7ed36a0 100644\n--- a/db/ARCHITECTURAL_INVARIANTS.md\n+++ b/db/ARCHITECTURAL_INVARIANTS.md\n@@ -1,3 +1 @@\n # Invariants\n-\n-### I-1: Nothing is written here\ndiff --git a/db/log.rs b/db/log.rs\nnew file mode 100644\nindex 0000000..88bfac0\n--- /dev/null\n+++ b/db/log.rs\n@@ -0,0 +1 @@\n+fn log() {}\ndiff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
     },
     {
       "arguments": [
@@ -648,6 +698,16 @@
       ],
       "code": 0,
       "stdout": "diff --git a/db/ARCHITECTURAL_INVARIANTS.md b/db/ARCHITECTURAL_INVARIANTS.md\nindex 16a81bf..7ed36a0 100644\n--- a/db/ARCHITECTURAL_INVARIANTS.md\n+++ b/db/ARCHITECTURAL_INVARIANTS.md\n@@ -1,3 +1 @@\n # Invariants\n-\n-### I-1: Nothing is written here\ndiff --git a/db/log.rs b/db/log.rs\nnew file mode 100644\nindex 0000000..88bfac0\n--- /dev/null\n+++ b/db/log.rs\n@@ -0,0 +1 @@\n+fn log() {}\ndiff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d717442d370bc65e3eef42e326bdb3d04f8e39a1",
+        "ef267486795c3912b0e81b24ae6b793a0d4919d3"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex 8a9524d..8ec8b2d 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep(2) }\n+fn login() { keep(3) }\n"
     },
     {
       "arguments": [
@@ -678,6 +738,16 @@
         "diff",
         "--no-ext-diff",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "a6cd2ce88ff46f1a4ea4662419050b353c341339"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..0068777 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_one() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "a6cd2ce88ff46f1a4ea4662419050b353c341339",
         "--",
         ":(top,literal)src/auth.rs"
@@ -690,12 +760,32 @@
         "diff",
         "--no-ext-diff",
         "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
         "b78c9d4abcfbadd902b9a953c4a8df58ab4f176e",
         "--",
         ":(top,literal)src/auth.rs"
       ],
       "code": 0,
       "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..48e6105 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep_both() }\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "d9af55d2e2292a4e300a5ddf56d038ab92a2eb49",
+        "d717442d370bc65e3eef42e326bdb3d04f8e39a1"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/auth.rs b/src/auth.rs\nindex ece16e1..8a9524d 100644\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1 @@\n-fn login() { keep() }\n+fn login() { keep(2) }\n"
     },
     {
       "arguments": [

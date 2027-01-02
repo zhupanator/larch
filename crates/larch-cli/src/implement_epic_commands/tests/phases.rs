@@ -276,15 +276,16 @@ pub(super) mod phases_tests {
             let looped = looped(kind);
             larch_runs(3);
             let root = looped.root();
-            fs::remove_file(root.join("skills/shared/review/sort.md")).expect("the judge's brief");
+            fs::remove_file(root.join("skills/shared/review/settle.md"))
+                .expect("the voices' brief");
             let table = root.join("skills/implement-epic/panel.tsv");
             let rows = fs::read_to_string(&table).expect("table");
-            let other = |row: &&str| !row.starts_with("child-judge\t");
+            let other = |row: &&str| !row.starts_with("child-peer\t");
             let rows: Vec<_> = rows.lines().filter(other).collect();
             fs::write(&table, rows.join("\n")).expect("table");
             let all = [
-                "sort.md is missing",
-                "no row assigns child-judge",
+                "settle.md is missing",
+                "no row assigns child-peer",
                 "no independent reviewer can be called: child-generic",
             ];
             refused(&looped, &all, || {

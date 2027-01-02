@@ -10,7 +10,7 @@ mod going_on_tests {
                 TreePath,
                 map::{Interface, Kind},
             },
-            grand_review::{Finding, Findings, New, Reference, Repair, Told, keep_open, operation},
+            grand_review::{Finding, Findings, New, Reference, Told, keep_open, operation},
             phases::{Phase, Position},
             repair_children::{Searched, noted},
             table::{StateTable, Step, StepKind, StepState},
@@ -260,9 +260,7 @@ mod going_on_tests {
                     proof: "count them".to_owned(),
                     evidence: Vec::new(),
                 },
-                repair: Repair::Agreed {
-                    text: "read on".to_owned(),
-                },
+                repair: "read on".to_owned(),
                 fell_short: Vec::new(),
             })),
             defect,
@@ -608,8 +606,7 @@ mod going_on_tests {
         let told = anew.told.as_mut().expect("told");
         told.due.required = "some pages come".to_owned();
         told.due.cases = vec!["the last page".to_owned()];
-        let why = "nobody can".to_owned();
-        told.repair = Repair::Open { why };
+        told.repair = "read less".to_owned();
         played.findings[1].findings[0] = anew.clone();
         let refused = played.try_course().expect_err("another condition");
         assert!(refused.contains("kept nowhere"), "{refused}");
@@ -622,7 +619,7 @@ mod going_on_tests {
         assert!(anew.goes_on_as(&was) && anew.goes_on_as(&other));
         assert_eq!((anew.severity, anew.private), (Severity::Critical, true));
         let told = anew.told.as_ref().expect("told");
-        assert_eq!(told.repair.text(), "read on");
+        assert_eq!(told.repair, "read on");
         assert_eq!(told.due.required, "every page comes\n\nin their order");
         assert_eq!(told.due.cases, ["an empty page", "the last page"]);
         assert_eq!(told.due.cause.item(), Some(&anew.defect));
@@ -865,24 +862,17 @@ mod going_on_tests {
     }
 
     #[test]
-    fn a_defect_that_cannot_be_repaired_is_named_at_the_end() {
+    fn a_defect_that_nobody_repaired_is_named_at_the_end() {
         let mut played = Played::new();
         played.round(0, 1);
-        if let Some(told) = &mut played.findings[0].findings[0].told {
-            told.repair = Repair::Open {
-                why: "nothing helps".to_owned(),
-            };
-        }
-        assert_eq!(played.due(), [Action::Freeze { cycle: 2 }]);
-        played.freeze().round(0, 0);
-        assert_eq!(played.harms()[0].why, "no repair was possible");
+        assert_eq!(played.harms_left()[0].why, "nobody has repaired it");
         // The operator took it out of the epic, however often it is found.
         let mut again = played.findings[0].findings[0].clone();
         again.first = Some(again.defect.clone());
         again.defect = ItemId::new("C2-R1-B002").expect("item");
-        played.findings[1].findings.push(again);
+        played.findings[0].findings.push(again);
         played.moved.insert(name("C1-R1-F1"));
-        assert_eq!(played.harms(), []);
+        assert_eq!(played.harms_left(), []);
     }
 
     #[test]

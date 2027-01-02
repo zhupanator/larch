@@ -9,12 +9,11 @@
 use super::{
     child_rounds::{GAPS, folder, keep_checked, names},
     confirming::{IN_PRIVATE, keep_confirmed},
-    discussing::{SETTLEMENT, positions_file},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
         restored_file, save, text,
     },
-    sorting::{CLAIMS, PLAN, SORTED},
+    settling::{CLAIMS, CONTESTED, PLAN, SETTLED_ANEW, SETTLEMENT, SORTED},
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
@@ -33,14 +32,14 @@ use larch_core::{
         confirmed::Confirmed,
         conversation::{Conversation, ConversationId, review_of},
         evidence::{AnswerFile, Findings, unit_name},
-        position::Positions,
         posted::{
-            Answer, ConversationFile, Posted, Restored, answer_file, bundle_comments, for_everyone,
-            named_alone, public, read_answer, record_comments, restore, shown, units,
+            Answer, ConversationFile, Posted, Restored, bundle_comments, for_everyone, named_alone,
+            public, read_answer, record_comments, restore, shown, units,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
         subject::{Assignment, Digest, Party, Place, Unit},
+        verdict::Verdicts,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -52,7 +51,7 @@ use std::{
 
 /// What no comment holds of a review.
 const ONLY_LOCAL: &str = "only on the machine that ran it: the programs' replies, output and own \
-    sessions, the files staged for each call, the discussion's requests and why a negotiator was out";
+    sessions, the files staged for each call and the driver's requests";
 
 /// The directory of a run's reviews, below the run's own. The costs read the
 /// conversations there.
@@ -77,8 +76,17 @@ pub struct Cut {
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.
-const OF_ROUND: [&str; 8] = [
-    INPUTS, DESCRIBED, GAPS, CLAIMS, PLAN, SORTED, SETTLEMENT, IN_PRIVATE,
+const OF_ROUND: [&str; 10] = [
+    INPUTS,
+    DESCRIBED,
+    GAPS,
+    CLAIMS,
+    PLAN,
+    SORTED,
+    SETTLEMENT,
+    CONTESTED,
+    SETTLED_ANEW,
+    IN_PRIVATE,
 ];
 
 /// Which files of a review go to its pull request with their words.
@@ -147,32 +155,8 @@ impl Keeper<'_> {
         )
     }
 
-    /// The directory of the discussion of `round`, for
-    /// [`Held::open`](super::discussing::Held::open).
-    #[must_use]
-    pub fn discussion(&self, round: u8) -> PathBuf {
-        self.answers().join(format!("discussion-{round}"))
-    }
-
     fn answers(&self) -> PathBuf {
         self.root.join(unit_name(self.unit))
-    }
-
-    /// The directory and the name of an answer's file.
-    fn at(&self, file: &AnswerFile) -> (PathBuf, String) {
-        match file.duty {
-            Duty::Position => (
-                self.discussion(file.round),
-                positions_file(1, &file.reviewer),
-            ),
-            Duty::Discuss => (
-                self.discussion(file.round),
-                positions_file(2, &file.reviewer),
-            ),
-            Duty::Search | Duty::Sort | Duty::Join | Duty::Check | Duty::Confirm => {
-                (self.answers(), file.to_string())
-            }
-        }
     }
 
     /// The answer that `file` holds here, `None` when there is none.
@@ -180,8 +164,7 @@ impl Keeper<'_> {
     /// # Errors
     /// A file that can't be read, or holds another record.
     pub fn kept<T: Answer>(&self, file: &AnswerFile) -> Result<Option<T>, String> {
-        let (dir, name) = self.at(file);
-        (text(&dir.join(name))?)
+        (text(&self.answers().join(file.to_string()))?)
             .map(|text| read_answer(&self.place(file.round), file, &text))
             .transpose()
     }
@@ -212,13 +195,7 @@ impl Keeper<'_> {
         let call = work.call;
         self.owns(call.as_ref())?;
         is_bound(work)?;
-        // Whoever answered for the role, the conversation says.
-        let conversation = self.conversed(&ConversationId::of(call))?;
-        if let Some(by) = conversation.as_ref().and_then(|it| it.answered_by(call))
-            && let Some(file) = answer_file(by)
-            && let Some(answer) = self.standing::<T>(&file)?
-            && answer.calls().contains(by)
-        {
+        if let Some(answer) = self.given::<T>(call)? {
             fits(&answer)?;
             return Ok(Ended::Answered(answer));
         }
@@ -228,6 +205,20 @@ impl Keeper<'_> {
             self.keep(answer)?;
         }
         Ok(ended)
+    }
+
+    /// The answer that is kept to the work of `call`, whoever gave it: the conversation
+    /// says who.
+    ///
+    /// # Errors
+    /// A record that can't be read.
+    pub fn given<T: Answer>(&self, call: &CallId) -> Result<Option<T>, String> {
+        let conversation = self.conversed(&ConversationId::of(call))?;
+        let Some(by) = conversation.as_ref().and_then(|it| it.answered_by(call)) else {
+            return Ok(None);
+        };
+        let answer = self.standing::<T>(&AnswerFile::of(by))?;
+        Ok(answer.filter(|it| it.calls().contains(by)))
     }
 
     /// Have the answers to the work of `calls`, one role's first and its
@@ -246,9 +237,8 @@ impl Keeper<'_> {
             return Ok(());
         }
         let _held = held(&dir)?;
-        for file in calls.iter().filter_map(answer_file) {
-            let (answers, name) = self.at(&file);
-            let path = answers.join(name);
+        for file in calls.iter().map(AnswerFile::of) {
+            let path = self.answers().join(file.to_string());
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(format!("{}: {error}", path.display()));
@@ -294,16 +284,16 @@ impl Keeper<'_> {
         if public(answer).map_err(|fault| fault.to_string())? != *answer {
             return Err(format!("{file} is not in its public form"));
         }
-        let (dir, name) = self.at(&file);
+        let dir = self.answers();
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let _held = held_in_turn(&dir)?;
-        // One that doesn't stand, or has fewer parts, gives way.
+        // One that doesn't stand gives way.
         match self.standing::<T>(&file)? {
             Some(before) if before == *answer => Ok(()),
             Some(before) if !answer.extends(&before) => {
                 Err(format!("{file} holds another answer already"))
             }
-            _ => keep(&dir, &name, write(answer)?.as_bytes()),
+            _ => keep(&dir, &file.to_string(), write(answer)?.as_bytes()),
         }
     }
 
@@ -358,8 +348,7 @@ impl Keeper<'_> {
 
     /// What of the review is to be on its pull request, in the order in which it came
     /// about: the conversations, the answers, and the records of each round in
-    /// `step_dir`. A judge's conversation counts only with the claims that it sorted, so
-    /// it waits for them. What follows from these isn't among them.
+    /// `step_dir`. What follows from these isn't among them.
     pub(super) fn files(&self, step_dir: &Path) -> Result<Vec<Posted>, String> {
         let mut files = Vec::new();
         for path in self.conversations()? {
@@ -367,13 +356,6 @@ impl Keeper<'_> {
             let text = text(&path.join(CONVERSATION))?.unwrap_or_default();
             let conversation: Conversation =
                 take(&name, &text).map_err(|fault| fault.to_string())?;
-            let is_sorted = |call: &CallId| {
-                !matches!(call.duty, Duty::Sort | Duty::Join)
-                    || folder(step_dir, call.place.round).join(SORTED).exists()
-            };
-            if !conversation.calls.iter().all(|call| is_sorted(&call.id)) {
-                continue;
-            }
             let whose = ConversationFile {
                 role: conversation.id.reviewer.clone(),
                 assignment: conversation.id.assignment.clone(),
@@ -384,20 +366,6 @@ impl Keeper<'_> {
             });
         }
         for name in names(&self.answers())? {
-            if let Some(round) = name.strip_prefix("discussion-") {
-                let round = round
-                    .parse()
-                    .map_err(|_| format!("{name}: it is no round's"))?;
-                let dir = self.discussion(round);
-                for name in names(&dir)? {
-                    if name.starts_with("positions-") && name.strip_suffix(".json").is_some() {
-                        let text = text(&dir.join(&name))?.unwrap_or_default();
-                        let one: Positions = take(&name, &text).map_err(|why| why.to_string())?;
-                        files.extend(self.to_post::<Positions>(&one.file())?);
-                    }
-                }
-                continue;
-            }
             let Some(file) = AnswerFile::parse(&name) else {
                 continue;
             };
@@ -405,7 +373,7 @@ impl Keeper<'_> {
                 Duty::Search => self.to_post::<Findings>(&file)?,
                 Duty::Check => self.to_post::<Checked>(&file)?,
                 Duty::Confirm => self.to_post::<Confirmed>(&file)?,
-                Duty::Position | Duty::Discuss | Duty::Sort | Duty::Join => None,
+                Duty::Position | Duty::Discuss => self.to_post::<Verdicts>(&file)?,
             });
         }
         for round in 1..=ROUNDS {
@@ -414,7 +382,7 @@ impl Keeper<'_> {
             let pushes = there.iter().filter(|it| it.starts_with("repairs-"));
             for name in OF_ROUND.iter().copied().chain(pushes.map(String::as_str)) {
                 if let Some(text) = text(&dir.join(name))? {
-                    // Claims to be sorted follow from the answers.
+                    // Claims to be settled follow from the answers.
                     if name == CLAIMS {
                         let claims: Inventory = take(name, &text).map_err(|why| why.to_string())?;
                         if claims.sorting == Sorting::Pending {
@@ -484,6 +452,7 @@ impl Keeper<'_> {
             settings.map_err(|why| format!("cannot read {project}'s settings: {why}"))?;
         let silent = |file: &Posted| {
             let of_calls = file.name.starts_with("conversation-");
+            // A child's plan names its claims and has no word of them.
             of_calls
                 || [INPUTS, DESCRIBED, PLAN]
                     .iter()
@@ -608,16 +577,6 @@ impl Keeper<'_> {
                 of_round(path).ok_or_else(|| format!("{path} is no record of a round"))?;
             let dir = folder(step_dir, round);
             fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-            if name == SETTLEMENT {
-                for file in restored
-                    .positions
-                    .values()
-                    .filter(|it| it.place.round == round)
-                {
-                    let name = positions_file(file.exchange, &file.by);
-                    save(&dir, &name, file)?;
-                }
-            }
             keep(&dir, name, restored.files[path].as_bytes())?;
         }
         Ok(Ok(true))
@@ -716,9 +675,8 @@ impl Keeper<'_> {
             for call in conversation.calls.iter().filter(|call| call.answered()) {
                 let posted = self.restored(&call.id.place.unit, comments, account)?;
                 let answer = posted.text(&call.id);
-                // A judge's decisions are in the round's claims.
                 let is_here = answer.is_some() || replied(&dir, &call.launched())?;
-                if is_here || answer_file(&call.id).is_none() {
+                if is_here {
                     there.insert(call.id.clone(), answer);
                 }
             }
@@ -734,7 +692,7 @@ impl Keeper<'_> {
         self.bring(&restored.findings, &mut lines)?;
         self.bring(&restored.checks, &mut lines)?;
         self.bring(&restored.confirmed, &mut lines)?;
-        self.bring(&restored.positions, &mut lines)?;
+        self.bring(&restored.verdicts, &mut lines)?;
         lines.push(ONLY_LOCAL.to_owned());
         Ok(lines)
     }
@@ -879,8 +837,8 @@ pub fn untaken(root: &Path, calls: &[CallId]) -> Result<Option<String>, String> 
 /// # Errors
 /// It can't be read, or is another one.
 pub fn restored<T: Answer>(dir: &Path, call: &CallId) -> Result<Option<T>, String> {
-    let (Some(file), Some(text)) = (answer_file(call), text(&dir.join(restored_file(call)))?)
-    else {
+    let file = AnswerFile::of(call);
+    let Some(text) = text(&dir.join(restored_file(call)))? else {
         return Ok(None);
     };
     let answer: T = read_answer(&call.place, &file, &text)?;

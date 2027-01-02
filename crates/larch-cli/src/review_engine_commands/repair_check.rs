@@ -13,7 +13,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        confirmed::{Demands, split},
+        confirmed::{Demands, own},
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
@@ -101,9 +101,8 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                let own = split(&reply.answer).map(|(own, _)| own);
-                let own = own.as_ref().unwrap_or(&reply.answer);
-                read_answer(&reply.of.call, repairs, &revisions, own)
+                let own = own(asked.demands, &reply.answer);
+                read_answer(&reply.of.call, repairs, &revisions, &own)
             },
             lost: asked.lost,
             holds: asked.holds,
@@ -228,41 +227,29 @@ async fn apart(
     (files, resolutions): (Vec<(Origin, String)>, String),
 ) -> Result<PrChange, String> {
     let (from, to) = (reviewed.head.as_str(), now.head.as_str());
-    let own: Vec<&String> = (files.iter())
-        .filter(|(origin, _)| *origin != Origin::Target)
-        .map(|(_, path)| path)
-        .collect();
+    let of = |is_target: bool| -> Vec<String> {
+        let own = (files.iter()).filter(|(origin, _)| (*origin == Origin::Target) == is_target);
+        own.map(|(_, path)| format!(":(top,literal){path}"))
+            .collect()
+    };
     let diff = async |paths: Vec<String>| -> Result<String, String> {
+        if paths.is_empty() {
+            return Ok(String::new());
+        }
+        // Without a path it is the whole, however many files that has.
+        let every = paths.len() == files.len();
+        let paths = if every { Vec::new() } else { paths };
         let diff = clone.diff(from, to, &paths, false).await?;
         Ok(String::from_utf8_lossy(&diff).into_owned())
     };
-    let own_diff = if own.is_empty() {
-        String::new()
-    } else {
-        diff(
-            (own.iter())
-                .map(|path| format!(":(top,literal){path}"))
-                .collect(),
-        )
-        .await?
-    };
-    let target = if own.len() == files.len() {
-        String::new()
-    } else {
-        diff(
-            (own.iter())
-                .map(|path| format!(":(top,exclude,literal){path}"))
-                .collect(),
-        )
-        .await?
-    };
+    let (own, target) = (diff(of(false)).await?, diff(of(true)).await?);
     Ok(PrChange {
         reviewed: reviewed.clone(),
         now: now.clone(),
         goes_on,
         pushes,
         files,
-        own: own_diff,
+        own,
         target,
         resolutions,
     })

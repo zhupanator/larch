@@ -723,7 +723,6 @@ impl<'a> Work<'a> {
         for one in self.left(&table) {
             match one {
                 Left::Moved(reference) => (self.lines).push(format!("moved\t{reference}")),
-                Left::Open(reference) => (self.lines).push(format!("open\t{reference}")),
                 Left::Untold(reference) => (self.lines).push(format!("untold\t{reference}")),
                 Left::Group(..) | Left::Again(..) => {}
             }

@@ -159,10 +159,9 @@ Some lines, each given once as `judge @cycle-<n>`, tell what happened:
 - `joined` and `again` name a step that got more findings.
 - `private` names a file with the text of a private finding, in the folder of the step that repairs it. Nothing of it goes into an issue, a PR, a commit or a comment.
 - `untold` names a private finding whose text is on another machine, and its step if it has one. It can't be repaired from here: log an `anomaly` that names its step alone.
-- `open` names a finding that no repair is possible for. It has no child.
 - `moved` names a finding whose child was moved out of the epic. It gets no other one.
 
-`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review. No step waits for them, but the epic closes only when each is settled. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `discussion` line what was said of it. Write your answer for one review to a file, and run the printed `command` with it:
+`judge older` names older defects that the epic's review found outside its work and that have no issue yet, and `judge <step>:older` those of a step's review. No step waits for them, but the epic closes only when each is settled. Each line begins with the review, such as `@cycle-1` or the step, and has the round and the claim. Read the claim in the file of the `claims` line, and in the folder of the `records` line what was said of it: `settlement.json`, and `settlement-2.json` where it is there. Write your answer for one review to a file, and run the printed `command` with it:
 
 ```text
 ## <round> <claim>

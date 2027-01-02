@@ -20,8 +20,8 @@ macro_rules! shipped {
 const PANEL: &str = "skills/implement-epic/panel.tsv";
 const PRICES: &str = "skills/implement-epic/panel-prices.tsv";
 
-/// The briefs of every role, the judge's and the shared review texts included.
-const BRIEFS: [Text; 23] = shipped![
+/// The briefs of every role, the shared review texts included.
+const BRIEFS: [Text; 19] = shipped![
     "agents/epic-child-owner.md",
     "agents/epic-driver.md",
     "agents/epic-session.md",
@@ -32,18 +32,14 @@ const BRIEFS: [Text; 23] = shipped![
     "skills/implement-epic/references/v3/session.md",
     "skills/implement-epic/references/v3/skill-step.md",
     "skills/shared/review/check.md",
-    "skills/shared/review/choose.md",
     "skills/shared/review/confirm.md",
-    "skills/shared/review/discuss.md",
     "skills/shared/review/focus.md",
     "skills/shared/review/generic.md",
     "skills/shared/review/repair-check.md",
     "skills/shared/review/repair.md",
     "skills/shared/review/search.md",
+    "skills/shared/review/settle.md",
     "skills/shared/review/sort-existing.md",
-    "skills/shared/review/sort-join.md",
-    "skills/shared/review/sort-rules.md",
-    "skills/shared/review/sort-same.md",
     "skills/shared/review/sort.md",
 ];
 
@@ -136,13 +132,13 @@ mod tests {
 
     #[test]
     fn all_faults_are_named_at_once() {
-        let judge = |line: &&str| !line.starts_with("child-judge\t");
+        let peer = |line: &&str| !line.starts_with("child-peer\t");
         let found = faults(|path| {
             let text = installed(path)?;
             Ok(match path {
                 "skills/shared/review/sort.md" => return Err(io::ErrorKind::NotFound.into()),
                 "skills/shared/review/focus.md" => text + "One more.\n",
-                PANEL => text.lines().filter(judge).collect::<Vec<_>>().join("\n"),
+                PANEL => text.lines().filter(peer).collect::<Vec<_>>().join("\n"),
                 PRICES => text.replace("gpt-6.3-astra\t", "gpt-0\t"),
                 _ => text,
             })
@@ -152,7 +148,7 @@ mod tests {
             [
                 "skills/shared/review/focus.md is not the one that this executable was built with",
                 "skills/shared/review/sort.md is missing",
-                "skills/implement-epic/panel.tsv: no row assigns child-judge",
+                "skills/implement-epic/panel.tsv: no row assigns child-peer",
                 "skills/implement-epic/panel-prices.tsv: no price for child-generic (gpt-6.3-astra), epic-generic (gpt-6.3-astra)",
             ]
         );

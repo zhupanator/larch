@@ -461,7 +461,7 @@ per 1,000 lines, the shared in                                         283.50";
     fn an_unknown_count_is_a_dash_under_protocol_three_alone() {
         for kind in KINDS {
             for (protocol, at, want) in
-                [(2, 11, ["1", "0", "0", "0"]), (3, 13, ["1", "-", "0", "-"])]
+                [(2, 11, ["1", "0", "0", "0"]), (3, 12, ["1", "-", "0", "-"])]
             {
                 let world = fixture(kind, true, false, false);
                 let mut table = world.run.table().expect("table");

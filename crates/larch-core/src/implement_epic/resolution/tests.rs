@@ -10,7 +10,7 @@ mod resolution_tests {
             epic_check::Confirmed,
             epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
             fell_short::said,
-            grand_review::{Finding, Findings, Reference, Repair, Told},
+            grand_review::{Finding, Findings, Reference, Told},
         },
         review_engine::{
             checked::Verdict,
@@ -86,9 +86,7 @@ mod resolution_tests {
                         proof: "a test".to_owned(),
                         evidence: Vec::new(),
                     },
-                    repair: Repair::Agreed {
-                        text: "repair it".to_owned(),
-                    },
+                    repair: "repair it".to_owned(),
                     fell_short: Vec::new(),
                 })),
                 defect,

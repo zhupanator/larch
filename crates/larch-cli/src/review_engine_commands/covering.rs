@@ -66,15 +66,15 @@ pub type Drive<'a, T> = dyn FnMut(&CallId, Result<&RunsOn, &Out>) -> Result<Ende
 /// call isn't made again and its answer never becomes a gap.
 ///
 /// # Errors
-/// A reviewer without the right to the duty, a judge's duty, which has rules of
-/// its own, and what `drive` refuses.
+/// A reviewer without the right to the duty, a stand-in's call, and what `drive`
+/// refuses.
 pub fn cover<T: AsRef<CallId>>(
     call: &CallId,
     with: &Cover<'_>,
     drive: &mut Drive<'_, T>,
 ) -> Result<Covered<T>, String> {
     let first = with.panel.asked(call)?;
-    if first.role.may(Right::Sort) || call.stands_for.is_some() {
+    if call.stands_for.is_some() {
         return Err(format!("{call}: not a reviewer's own work"));
     }
     let why = if with.attempts[0] == 0 {
@@ -86,7 +86,9 @@ pub fn cover<T: AsRef<CallId>>(
         }
     };
     let first = record(with, call, why)?;
-    let Some(second) = with.panel.substitute(&call.reviewer) else {
+    // A stand-in covers only what it has a right to.
+    let second = with.panel.substitute(&call.reviewer);
+    let Some(second) = second.filter(|it| it.role.may(call.duty.right())) else {
         return Ok(if call.duty.right() == Right::Propose {
             Covered::Gap(Gap {
                 reviewer: call.reviewer.clone(),

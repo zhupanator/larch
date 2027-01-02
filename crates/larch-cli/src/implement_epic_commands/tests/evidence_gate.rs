@@ -265,8 +265,6 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: Vec::new(),
-                maybe_same: Vec::new(),
-                same: Vec::new(),
             },
         }
     }

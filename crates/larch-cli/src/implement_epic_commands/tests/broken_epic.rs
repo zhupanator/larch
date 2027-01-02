@@ -21,33 +21,19 @@ pub(super) mod broken_epic_tests {
             ledger::LEDGER,
             progress,
         },
-        review_engine_commands::{
-            driving::CONVERSATION,
-            keeping::{Keeper, REVIEWS},
-        },
+        review_engine_commands::driving::CONVERSATION,
     };
-    use larch_core::{
-        implement_epic::{
-            forge::{Closer, ForgeKind},
-            phases::Phase,
-        },
-        review_engine::subject::{Digest, Unit},
+    use larch_core::implement_epic::{
+        forge::{Closer, ForgeKind},
+        phases::Phase,
     };
     use larch_test_support::{CallHook, git};
-    use std::{
-        cell::Cell,
-        ffi::OsString,
-        fs,
-        mem::replace,
-        path::{Path, PathBuf},
-        rc::Rc,
-    };
+    use std::{cell::Cell, ffi::OsString, fs, mem::replace, path::Path, rc::Rc};
 
     /// What the review of the epic, its repair and the check of it take, once each.
-    const REPAIRED: [(&str, usize); 6] = [
+    const REPAIRED: [(&str, usize); 5] = [
         ("search 1-1 ", 7),
-        ("sort 1-1 ", 1),
-        ("position 1-1 ", 4),
+        ("verdict 1-1 ", 2),
         ("search b", 2),
         ("land b", 1),
         ("check @repairs-1 ", 2),
@@ -176,9 +162,7 @@ pub(super) mod broken_epic_tests {
         );
         whole.did(&[
             ("search s1 ", 2),
-            ("sort s1 ", 1),
-            ("owner-position s1", 1),
-            ("position s1 ", 1),
+            ("verdict s1 ", 2),
             ("repair s1", 1),
             ("check s1 ", 1),
             ("land ", 1),
@@ -669,7 +653,7 @@ pub(super) mod broken_epic_tests {
         whole.goes_to_its_end();
         let frozen = of_cycle(&whole.host.run, 1).expect("read").expect("whole");
         assert_eq!(frozen.0.gathered.carried.len(), 1);
-        whole.did(&[("search 1-1 ", 7), ("position 1-1 ", 0)]);
+        whole.did(&[("search 1-1 ", 7), ("verdict 1-1 ", 0)]);
     }
 
     #[test]
@@ -689,8 +673,7 @@ pub(super) mod broken_epic_tests {
         // Two attempts of Astra and two of its stand-in. The specialist isn't asked again.
         whole.did(&[
             ("search 1-1 ", 7 + 3),
-            ("sort 1-1 ", 0),
-            ("position 1-1 ", 2),
+            ("verdict 1-1 ", 2),
             ("search b", 0),
             ("search 1-2 ", 0),
             ("land ", 1),
@@ -728,71 +711,5 @@ pub(super) mod broken_epic_tests {
             unseen: Some("The item `"),
             ..Plot::default()
         }
-    }
-
-    /// An earlier build froze no texts of the PRs, and held the round for good once
-    /// everybody had answered. The next session goes on from that record.
-    fn goes_on_from_an_earlier_build(kind: ForgeKind) {
-        let mut whole = handed_on(kind, unseen());
-        whole.stops_at("after @cycle-1:epic-snapshot-1");
-        let cycle = epic_snapshot::cycle_dir(&whole.host.run, 1);
-        let read = |name: &str| fs::read_to_string(cycle.join(name)).expect(name);
-        let mut frozen: serde_json::Value =
-            serde_json::from_str(&read("snapshot.json")).expect("it");
-        let body = frozen["body"].as_object_mut().expect("a body");
-        assert!(body.remove("told").is_some());
-        let frozen = serde_json::to_string_pretty(&frozen).expect("text") + "\n";
-        let (old, new) = (read("snapshot.id"), Digest::of(&frozen).to_string());
-        fs::write(cycle.join("snapshot.json"), &frozen).expect("written");
-        fs::write(cycle.join("snapshot.id"), format!("{new}\n")).expect("written");
-        let open = read("to-judge.json").replace(old.trim(), &new);
-        fs::write(cycle.join("to-judge.json"), open).expect("written");
-        whole.takes_over();
-
-        let claims = cycle.join("round-1/claims.json");
-        let is_found = claims.clone();
-        *whole.halts.borrow_mut() =
-            Box::new(move |at| at.starts_with("after ") && is_found.exists());
-        whole.goes();
-        *whole.halts.borrow_mut() = Box::new(|_| false);
-        for made in [claims, cycle.join("round-1/sorting.json")] {
-            let _ = fs::remove_file(made);
-        }
-        let discussion = with_keeper(&whole);
-        fs::remove_dir_all(&discussion).expect("the discussion");
-        let held = serde_json::json!({
-            "version": 1,
-            "questions": [],
-            "held": "1 obligation(s) were examined by nobody",
-            "uncertain": [],
-            "done": false,
-            "run": null,
-            "lines": [],
-        });
-        let held = serde_json::to_string_pretty(&held).expect("text") + "\n";
-        fs::write(cycle.join("driver/stand-round-1.json"), held).expect("written");
-        whole.takes_over();
-        stays_open(&whole);
-    }
-
-    #[test]
-    fn a_round_that_an_earlier_build_held_goes_on_on_github() {
-        goes_on_from_an_earlier_build(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn a_round_that_an_earlier_build_held_goes_on_on_gitlab() {
-        goes_on_from_an_earlier_build(ForgeKind::GitLab);
-    }
-
-    /// The folder of the discussion of the epic's first round.
-    fn with_keeper(whole: &Whole) -> PathBuf {
-        let root = epic_snapshot::folder(&whole.host.run).join(REVIEWS);
-        let keeper = Keeper {
-            root: &root,
-            subject: whole.host.looped.epic,
-            unit: &Unit::Epic { cycle: 1 },
-        };
-        keeper.discussion(1)
     }
 }

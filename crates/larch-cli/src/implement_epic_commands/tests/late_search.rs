@@ -44,8 +44,9 @@ mod late_search_tests {
         let (child, pr, asked) = graded("moderate");
         let read = git(&child.own, &["rev-parse", "origin/main"]);
         let source = child.own.with_file_name("source");
-        let long = "fn other() {}\n".repeat(1_600);
-        write(&source, "src/other.rs", &long);
+        let many = "fn other() {}\n".repeat(1_600);
+        write(&source, "src/other.rs", &many);
+        write(&source, "src/guard.rs", "fn guard() {}\n");
         commit(&source, "Something else");
         let served = child.own.with_file_name("served.git").display().to_string();
         git(&source, &["push", "-q", &served, "main"]);
@@ -62,8 +63,10 @@ mod late_search_tests {
             &child.own,
             &["merge", "-q", "-m", "Merge main", "origin/main"],
         );
-        let edited = long.replacen("other", "another", 1);
+        let edited = many.replacen("other", "another", 1);
         write(&child.own, "src/other.rs", &edited);
+        // The file is then as the first round read it, and the target's guard is gone.
+        fs::remove_file(child.own.join("src/guard.rs")).expect("the guard");
         let head = child.pushes(&pr, "fn login() { keep_both() }\n");
         // The target goes on from where the first round read the change.
         let now = git(&child.own, &["rev-parse", "origin/main"]);
@@ -97,10 +100,12 @@ mod late_search_tests {
         );
         let own = fs::read_to_string(late(&child).join("own-1.patch")).expect("the change");
         assert!(
-            own.contains("keep_both") && own.contains("another"),
+            own.contains("keep_both") && own.contains("another") && own.contains("guard"),
             "{own}"
         );
-        assert!(own.lines().count() < 40, "{own}");
+        assert!(own.lines().count() < 50, "{own}");
+        let log = fs::read_to_string(child.step_dir().join("log.md")).expect("the log");
+        assert!(log.contains("search 2: 5 changed lines, parts 1"), "{log}");
 
         let second = request(&child.first());
         let text = fs::read_to_string(&second.evidence).expect("the request");
@@ -176,7 +181,7 @@ mod late_search_tests {
             let told = |of: &Path| fs::read_to_string(of).expect("the request");
             let text = told(&wanted.evidence);
             assert!(text.contains("a third one is lost"), "{text}");
-            assert!(!text.contains("can't be contested again"), "{text}");
+            assert!(!text.contains("can be contested again"), "{text}");
             let contest = |fact: &str| {
                 let text = format!("## {ITEM}. contested: {fact}\n");
                 child.answers(&wanted.id, &text)
@@ -199,7 +204,10 @@ mod late_search_tests {
                 assert_eq!(child.job().code, 0);
                 let again = request(&child.first());
                 let text = told(&again.evidence);
-                assert!(text.contains("can't be contested again"), "{text}");
+                assert!(
+                    text.contains("nothing that it said can be contested again"),
+                    "{text}"
+                );
                 let text = format!("## {ITEM}. contested: {fact} at all\n");
                 let twice = child.answers(&again.id, &text).expect_err("twice");
                 assert!(twice.contains("once"), "{twice}");

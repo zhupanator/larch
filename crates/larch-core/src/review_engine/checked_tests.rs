@@ -276,6 +276,16 @@ new: 1";
             checked.verdicts[0].why,
             "an empty tail still passes\n  as src/a.rs:9 shows"
         );
+        // Its author is told why, and not of a job that fails at a later commit.
+        let mut later = revisions();
+        later[0].head = commit('d');
+        let mut of_job = checked.clone();
+        of_job.verdicts[0].cause = Cause::job("CI/test");
+        let job = [due(Cause::job("CI/test"))];
+        for (of, due, told) in [(&checked, &repairs.due[..], 1), (&of_job, &job, 0)] {
+            assert_eq!(of.missing(due, &revisions()).len(), 1);
+            assert_eq!(of.missing(due, &later).len(), told);
+        }
         let inventory = checked.inventory(&[]).expect("inventory");
         assert_eq!(inventory.sorting, Sorting::Pending);
         assert_eq!(inventory.claims.len(), 1);

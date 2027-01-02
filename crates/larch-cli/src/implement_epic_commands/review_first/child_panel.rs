@@ -67,7 +67,7 @@ use larch_core::{
         division::Scope,
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
-        rounds::Round as Records,
+        rounds::{Opens, ROUNDS, Round as Records},
         searching::{A_CLONE, KNOWN, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -339,6 +339,11 @@ pub(in super::super) async fn restored(
     Ok(round.brought_back(forge, &[]).await?.map(drop))
 }
 
+/// The log's line on why the third check came.
+pub(super) fn third(why: &Opens) -> String {
+    format!("third check, since {why}")
+}
+
 impl<'a> Round<'a> {
     pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
@@ -562,6 +567,10 @@ impl<'a> Round<'a> {
             .filter_map(|it| it.verdicts().cloned())
             .collect();
         let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
+        // A machine that made no third check itself lacks this line.
+        if let Some(why) = child.history(|it| it.opened(ROUNDS)) {
+            self.tell_log(&third(&why));
+        }
         let line = figures(&repairs, (&checks, &stand), &judged)?.line();
         line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }

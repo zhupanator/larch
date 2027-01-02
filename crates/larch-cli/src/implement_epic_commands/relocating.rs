@@ -763,7 +763,7 @@ impl Change {
         let records = lasting::to_move(dir, (&key_of(epic)?, &key_of(now)?))?;
         if !self.begun
             && let Some((from, to)) = &records
-            && lasting::broke_off((from, to))
+            && lasting::broke_off((from, to))?
         {
             return Err(format!(
                 "{} holds records already, and no relocation was begun that put them there: those of this loop aren't in {}",
@@ -780,7 +780,7 @@ impl Change {
             // Before anything is written where they were.
             if self.begun
                 && let Some((from, to)) = &records
-                && lasting::broke_off((from, to))
+                && lasting::broke_off((from, to))?
             {
                 lasting::relocate(dir, (from, to))?;
             }

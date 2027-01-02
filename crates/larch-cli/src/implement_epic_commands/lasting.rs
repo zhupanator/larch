@@ -272,8 +272,11 @@ pub(super) fn relocate(dir: &Path, (from, to): (&Path, &Path)) -> Result<(), Str
 
 /// Whether an earlier [`relocate`] broke off once the records were at `to`, and before the
 /// loop named that.
-pub(super) fn broke_off((from, to): (&Path, &Path)) -> bool {
-    !from.exists() && to.exists()
+///
+/// # Errors
+/// Nobody can tell whether one of them is there.
+pub(super) fn broke_off((from, to): (&Path, &Path)) -> Result<bool, String> {
+    Ok(!is_folder(from)? && is_folder(to)?)
 }
 
 /// As [`keep_moves`], for the place that the loop `dir` names.

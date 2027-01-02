@@ -415,6 +415,39 @@ pub mod review_engine_verifying_tests {
         assert_eq!(cycle.course(&read), [Action::Freeze { cycle: 2 }]);
     }
 
+    /// What a checker saw of one case counts as its reason does: it is told on, and decides
+    /// whether the defect is private.
+    #[test]
+    fn what_fails_of_a_case_is_told_with_the_repair() {
+        for (shown, is_private) in [
+            ("the second page is lost", false),
+            ("it shows an attacker the credential", true),
+        ] {
+            let cycle = Cycle::new();
+            let mut subject = cycle.subject(check_place(EPIC, 1));
+            subject.only_repairs = true;
+            let says = |call: &CallId, stage: &Path| {
+                assert_eq!(call.duty, Duty::Check);
+                let is_peer = call.reviewer.as_str() == "epic-peer";
+                let mut told = checks(stage, |name| !(is_peer && name == "repair-1"), "");
+                let fails = format!("case 2: fails: {shown}");
+                told.answer = told.answer.replace("case 1: fails:", "case 1: holds:");
+                told.answer = told.answer.replace("case 2: fails: line 1", &fails);
+                told
+            };
+            let stand = cycle.with(&says, |merged, calls| merged.verify(&subject, calls));
+            let done = stand.expect("a stand").expect("the end");
+            let why = format!("line 1 of repair-1\ncase 2: fails: {shown}");
+            assert_eq!(
+                (done.conditions[0].done, &done.conditions[0].why),
+                (false, &why)
+            );
+            let findings = cycle.read().findings;
+            let last = findings.last().and_then(|it| it.findings.last());
+            assert_eq!(last.expect("still open").private, is_private);
+        }
+    }
+
     /// Without a new claim nobody is asked but the two checkers. A boundary that one
     /// of them sees counts.
     #[test]

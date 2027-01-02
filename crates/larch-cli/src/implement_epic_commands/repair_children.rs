@@ -37,15 +37,16 @@ use larch_core::{
         relocation::{names_before, rename_project},
         repair_children::{
             Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
-            keeps_back, kept_alone, left, marked, marker as repair_marker, markers, noted,
-            outlived, private_file, repaired_before, repaired_by, step_moved, unmarked, unmerged,
-            waited, withholds,
+            is_of_lost_review, keeps_back, kept_alone, left, marked, marker as repair_marker,
+            markers, noted, outlived, private_file, repaired_before, repaired_by, step_moved,
+            unmarked, unmerged, waited, withholds,
         },
         table::{MovedRow, StateTable, Step, StepState, epic_digest, project_of, same_mark},
     },
     review_engine::{
         asking::Request,
         grouping::{Group, Grouping, MOST, On, Ordered, Ungrouped, combinable, order},
+        localizing::Audience,
         subject::{Digest, Place, Severity, Unit},
     },
 };
@@ -71,8 +72,8 @@ const LATE: Duration = Duration::from_mins(10);
 pub struct Reviewed<'a> {
     pub place: &'a Place,
     pub all: &'a [Findings],
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     /// What the code had that each cycle searched.
     pub searched: &'a Searched,
 }
@@ -708,7 +709,7 @@ impl<'a> Work<'a> {
         let children = unmerged(&self.epic, &table, &self.issues_of(&table).await?);
         Ok(then(&Ungrouped {
             place: self.reviewed.place,
-            projects: self.reviewed.projects,
+            audience: self.reviewed.audience,
             findings: findings.collect(),
             children: &children,
             full: self.is_full()?,
@@ -938,13 +939,14 @@ impl<'a> Work<'a> {
 
     /// Whether the driver names for `group` an issue that a lost review made for the same
     /// defect and that the operator moved out of the epic. The defect is then out of it too,
-    /// and the issue says so, as it does for the findings of its own review.
+    /// and the issue says so, as it does for the findings of its own review. What was moved
+    /// of this review is known by its defects, and the driver's word adds none to it.
     async fn stays_out(&mut self, group: &Group) -> Result<bool, String> {
         let Some(same) = &group.same else {
             return Ok(false);
         };
         let issue = format!("{}#{}", group.project, same.number);
-        let of_repair = |it: &MovedRow| it.issue == issue && it.repairs.is_some();
+        let of_repair = |it: &MovedRow| it.issue == issue && is_of_lost_review(it);
         if !self.run.moved()?.iter().any(of_repair) {
             return Ok(false);
         }
@@ -1523,7 +1525,7 @@ impl<'a> Work<'a> {
             }
             if open.is_none() {
                 let mut all = Vec::new();
-                for project in self.reviewed.projects {
+                for project in self.reviewed.audience.projects {
                     let listed = self.forge.open_issues(project).await;
                     for issue in listed.map_err(|why| why.to_string())? {
                         all.push((project.clone(), issue.reference));

@@ -25,6 +25,7 @@ use super::{
 use crate::implement_epic::{
     brief::{section, shared_text},
     panel_answer::{CLOSE, OPEN},
+    sorting::record::is_private,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1034,7 +1035,7 @@ impl<'a> Table<'a> {
                     side: ruled.side,
                     said: said.clone(),
                     joined: self.joined(&claims),
-                    private: self.is_private_again(&claims),
+                    private: self.is_private_again(&claims) || self.is_named_in_private(&claims),
                 },
             });
             let ended_apart = ruled.apart.is_some() && !is_alone;
@@ -1058,6 +1059,15 @@ impl<'a> Table<'a> {
             .collect();
         let mut earlier = self.plan.earlier.iter();
         earlier.any(|it| it.private && named.contains(&&it.id))
+    }
+
+    /// Whether a voice says something private where it takes one of `claims` and another for
+    /// one defect, also when the other voice doesn't: the words are about both.
+    fn is_named_in_private(&self, claims: &[ClaimId]) -> bool {
+        let mut same = self.given.iter().flat_map(|it| &it.verdicts.same);
+        same.any(|it| {
+            (claims.contains(&it.claim) || claims.contains(&it.of)) && is_private(&it.why, [])
+        })
     }
 
     /// Why the voices take `claims` for one defect, or for one of an earlier round, and

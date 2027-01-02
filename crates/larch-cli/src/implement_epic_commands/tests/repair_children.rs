@@ -30,7 +30,7 @@ mod repair_children_tests {
         table::{MovedRow, StateTable, Step, StepState, epic_mark},
         withheld_words::{WHAT, WHAT_PRIVATE},
     };
-    use larch_core::review_engine::subject::Severity;
+    use larch_core::review_engine::{localizing::Audience, subject::Severity};
     use larch_test_support::{CallHook, LostWrite};
     use std::{
         collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration,
@@ -103,7 +103,10 @@ mod repair_children_tests {
             then(&Reviewed {
                 place: &place,
                 all: &self.all,
-                projects: &[n.app.to_owned(), n.lib.to_owned()],
+                audience: Audience {
+                    projects: &[n.app.to_owned(), n.lib.to_owned()],
+                    closed: &[],
+                },
                 searched: &self.searched,
             })
         }
@@ -1291,6 +1294,38 @@ mod repair_children_tests {
                 rounds.forget();
                 assert_eq!(rounds.next().expect("next").0, Next::Filed);
             }
+        }
+    }
+
+    /// Another defect of the same review is none of what was moved, whatever the driver says.
+    #[test]
+    fn a_new_finding_stays_when_it_is_likened_to_a_moved_child() {
+        for kind in KINDS {
+            let mut rounds = Rounds::new(kind, some(1, 1, &[]), Vec::new());
+            let n = names(kind);
+            let before = rounds.table();
+            let one = group(&format!("1 in {}", n.app), 1, &[1], &["changes: a.rs"]);
+            rounds.answer(&[one]).expect("filed");
+            let step = rounds.step(1, 1);
+            let issue = step.issue.expect("issue");
+            let run = &rounds.epic.world.run;
+            run.save_table(&before).expect("table");
+            let row = MovedRow {
+                issue: issue.clone(),
+                to: None,
+                repairs: entries(&step.note),
+            };
+            run.save_moved(std::slice::from_ref(&row)).expect("moved");
+            rounds.again(2, some(2, 1, &[]));
+            let number = issue.split_once('#').expect("number").1;
+            let same = format!("same as: #{number}: it asks for this");
+            let more = ["changes: a.rs", &same];
+            let one = group(&format!("1 in {}", n.app), 2, &[1], &more);
+            assert_eq!(rounds.answer(&[one]).expect("filed").0, Next::Filed);
+            assert_eq!(rounds.created().len(), 2);
+            assert_ne!(rounds.step(2, 1).issue, Some(issue));
+            let moved = rounds.epic.world.run.moved().expect("moved");
+            assert_eq!(moved, [row]);
         }
     }
 

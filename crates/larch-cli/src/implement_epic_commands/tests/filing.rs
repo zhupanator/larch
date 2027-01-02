@@ -635,6 +635,12 @@ pub mod filing_tests {
                 let asked = first.iter().any(|it| it.starts_with("word 1 B001: "));
                 assert_eq!(asked, asks, "{number}: {first:?}");
                 if asks {
+                    // What not everyone there may read isn't named either.
+                    for closed in read.iter().flatten() {
+                        let title = format!("a wait, as {closed} asks");
+                        let words = worded("B001", &title, &format!("{tree}/{at}"));
+                        assert!(go(&[words]).is_err(), "{closed}");
+                    }
                     let mut words = worded("B001", "a wait", &format!("{tree}/{at}"));
                     words.at = forge.state().issues.keys().cloned().collect();
                     let issue = filed(&go(&[words]).expect("filed")[0]);

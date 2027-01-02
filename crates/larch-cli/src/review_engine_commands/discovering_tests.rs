@@ -712,7 +712,12 @@ mod review_engine_discovering_tests {
             assert_eq!(launch.resume, None, "{call}");
             assert!(call.assignment.as_str().starts_with("round-2-"), "{call}");
             let list = file(stage, "epic/earlier.md");
-            let is_there = |claim: &Claim| list.contains(&claim.title);
+            // A private one goes to the reviewer alone whose findings all are.
+            let security = party("epic-security");
+            let is_there = |claim: &Claim| {
+                let is_private = claim.from.iter().any(|it| it.finder == security);
+                list.contains(&claim.title) == (!is_private || call.reviewer == security)
+            };
             assert!(first.claims.iter().all(is_there), "{list}");
             assert!(!list.contains("epic-"), "{list}");
             assert!(!list.contains("Kept in an earlier cycle"), "{list}");

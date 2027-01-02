@@ -1506,26 +1506,66 @@ pub mod child_review_tests {
     #[test]
     fn what_follows_a_security_claim_stays_off_a_public_pr() {
         const ATTACK: &str = "an attacker steals the credential";
-        private_from(
-            &FINDING.replace("keep() drops it", ATTACK),
-            "it is lost",
-            "open",
-            false,
-        );
-        private_from(FINDING, ATTACK, "open", false);
-        private_from(FINDING, "it is lost", ATTACK, false);
+        let finding = FINDING.replace("keep() drops it", ATTACK);
+        private_from(Child::new(), [&finding, "it is lost", "open"], false);
+        private_from(Child::new(), [FINDING, ATTACK, "open"], false);
+        private_from(Child::new(), [FINDING, "it is lost", ATTACK], false);
+    }
+
+    /// So does what the review of an issue left that names one for members alone.
+    #[test]
+    fn what_a_review_of_a_members_issue_left_is_private() {
+        let child = Child::on(ForgeKind::GitLab);
+        names_issue(&child, true);
+        private_from(child, [FINDING, "it is lost", "open"], false);
+    }
+
+    /// The issue of `child` names another of its project, which only `members` can read.
+    fn names_issue(child: &Child, members: bool) {
+        let app = names(child.kind).app;
+        let forge = &child.looped.world.forge;
+        let other = format!("{app}#9");
+        forge.add_issue(&other, "Limits", "Its limits.");
+        let mut state = forge.state();
+        (state.issues.get_mut(&other).expect("issue")).members_only = members;
+        let own = state.issues.get_mut(&format!("{app}#5"));
+        let body = &mut own.expect("issue").body;
+        *body = format!("{body}\n\nIts limits are in {other}.\n");
+    }
+
+    /// An older defect is told in other words where the issue names one for members alone.
+    #[test]
+    fn an_older_defect_beside_a_members_issue_gets_other_words() {
+        for members in [true, false] {
+            let child = Child::on(ForgeKind::GitLab);
+            names_issue(&child, members);
+            let (child, _) = child.opened(TEXT);
+            let head = child.head();
+            child.says("codex", &format!("heads: {head}\n{FINDING}"));
+            child.finds_nothing("sonnet", &head);
+            child.says(
+                "claude",
+                "B001 | FILE | older | src/auth.rs:1 lost it before too",
+            );
+            child.job();
+            let after = child.first();
+            agreed(&after, 1);
+            assert_eq!(has(&after, "word 1 B001: "), members, "{:?}", after.lines);
+            assert_eq!(has(&after, "filed\t"), !members, "{:?}", after.lines);
+        }
     }
 
     /// #10719: where only the loop's folder is lost, the epic's review still reads the words.
     #[test]
     fn what_a_private_review_left_outlasts_the_folder() {
-        private_from(FINDING, "an attacker steals the credential", "open", true);
+        let judged = "an attacker steals the credential";
+        private_from(Child::new(), [FINDING, judged, "open"], true);
     }
 
     /// `finding`, what the judge says of it, and what a check says of its repair, one of
     /// which is the first to tell of security. The machine keeps the review if it `lasts`.
-    fn private_from(finding: &str, judged: &str, checked: &str, lasts: bool) {
-        let (child, pr) = Child::begun();
+    fn private_from(child: Child, [finding, judged, checked]: [&str; 3], lasts: bool) {
+        let (child, pr) = child.opened(TEXT);
         if lasts {
             outlasts(&child.run);
         }
@@ -1571,6 +1611,7 @@ pub mod child_review_tests {
             serde_json::to_string(&left).expect("JSON")
         };
         assert!(left().contains("door 4"), "{}", left());
+        assert!(left().contains(r#""id":"kept-private."#), "{}", left());
         moves_away(&child);
         let there = left();
         assert_eq!(there.contains("door 4"), lasts, "{there}");

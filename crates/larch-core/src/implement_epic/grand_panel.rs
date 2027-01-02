@@ -14,6 +14,7 @@ use super::{
         Snapshot, TreePath,
         map::{Area, Interface, Map},
     },
+    sorting::record::{SECURITY, told_in_private},
 };
 use crate::review_engine::{
     call::CallId,
@@ -667,12 +668,16 @@ pub(super) fn facts_of(snapshot: &Snapshot, id: &ItemId) -> Vec<String> {
 }
 
 /// The file `epic/earlier.md` for the round `place`: the claims of the review's
-/// `rounds` before it.
+/// `rounds` before it, as `reviewer` may see them.
+///
+/// One that is private is told only to the reviewer whose findings are all private: what
+/// another says of it, or of the same mistake elsewhere, can't be told from the rest.
 ///
 /// # Errors
 /// One whose claims aren't sorted.
-pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
+pub fn earlier(place: &Place, rounds: &[Inventory], reviewer: &Party) -> Result<String, String> {
     let (mut closed, mut repaired) = (String::new(), String::new());
+    let mut withheld = 0;
     // One that this cycle raised again already.
     let here = rounds.iter().filter(|it| it.place.same_unit(place));
     let again: Vec<&ClaimRef> = here.flat_map(|it| &it.known).map(|it| &it.claim).collect();
@@ -680,6 +685,10 @@ pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
         let routed = round.routed()?;
         let is_kept = |id| routed.kept.iter().any(|it| it.claims.contains(id));
         for claim in &round.claims {
+            if reviewer.as_str() != SECURITY && told_in_private(round, [&claim.id]) {
+                withheld += 1;
+                continue;
+            }
             // An earlier cycle read other trees.
             let own = ClaimRef {
                 place: round.place.clone(),
@@ -708,6 +717,12 @@ pub fn earlier(place: &Place, rounds: &[Inventory]) -> Result<String, String> {
         if !claims.is_empty() {
             let _ = write!(text, "# {heading}\n{claims}\n");
         }
+    }
+    if withheld > 0 {
+        let _ = writeln!(
+            text,
+            "# Not shown\n\n{withheld} claims are another reviewer's alone."
+        );
     }
     Ok(text)
 }
@@ -1098,12 +1113,13 @@ mod tests {
             decision: Decision::DiscardMinor,
             fact: "it heals".to_owned(),
         };
+        let party = |name: &str| Party::new(name).expect("party");
         let rounds = [
             of(1, "kept before", Outcome::Unfiltered),
             of(1, "closed before", discarded()),
             of(2, "kept here", Outcome::Unfiltered),
         ];
-        let text = earlier(&cycle(2, 2), &rounds).expect("text");
+        let text = earlier(&cycle(2, 2), &rounds, &party("epic-data")).expect("text");
         let (closed, repaired) = text.split_once("# Kept in an earlier").expect("both");
         assert!(closed.contains("closed before") && closed.contains("kept here"));
         assert!(repaired.contains("kept before"));
@@ -1126,7 +1142,16 @@ mod tests {
             },
         };
         rounds[2].known.push(known);
-        let text = earlier(&cycle(2, 2), &rounds[..]).expect("text");
+        let text = earlier(&cycle(2, 2), &rounds[..], &party("epic-data")).expect("text");
         assert!(!text.contains("# Kept in an earlier"), "{text}");
+
+        // Only whose every finding is private sees a private one.
+        rounds[2].claims[0].texts = vec!["an attacker reads it".to_owned()];
+        for (reviewer, sees) in [("epic-data", false), ("epic-security", true)] {
+            let text = earlier(&cycle(2, 2), &rounds, &party(reviewer)).expect("text");
+            assert_eq!(text.contains("kept here"), sees, "{text}");
+            assert_eq!(text.contains("attacker"), sees, "{text}");
+            assert!(text.contains("closed before"), "{text}");
+        }
     }
 }

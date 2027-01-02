@@ -15,7 +15,7 @@ use crate::implement_epic_commands::{
 use larch_core::{
     implement_epic::{
         epic_snapshot::{Said, said},
-        forge::{Comment, FailureKind, ForgeKind, Issue, RunForge},
+        forge::{Comment, FailureKind, Issue, RunForge, for_review},
         staging::{REFERRED_MAX, issue_text, issues_named},
         table::{Step, project_of, reference_step},
     },
@@ -156,9 +156,7 @@ async fn found(
         {
             continue;
         }
-        // A comment on GitLab can be internal, and nothing read of it says so.
-        let with_comments = forge.kind() == ForgeKind::GitHub;
-        if let Ok(Ok(text)) = referred(forge, issue, with_comments).await {
+        if let Ok(Ok(text)) = referred(forge, issue).await {
             known.push(issue.clone());
             found.push((issue.clone(), text));
         }
@@ -238,7 +236,7 @@ async fn read(
         } else if staged == REFERRED_MAX {
             Err(format!("only the first {REFERRED_MAX} are staged"))
         } else {
-            referred(forge, &other, true).await?
+            referred(forge, &other).await?
         };
         match entry {
             Ok(text) => {
@@ -261,11 +259,7 @@ async fn read(
 /// The text of `other`, or why it is not staged. A pull request is not: its
 /// comments may hold what other reviewers found. An issue's own comments are in the
 /// text `with_comments` alone.
-async fn referred(
-    forge: &dyn RunForge,
-    other: &str,
-    with_comments: bool,
-) -> Result<Result<String, String>, String> {
+async fn referred(forge: &dyn RunForge, other: &str) -> Result<Result<String, String>, String> {
     let gone = |kind| {
         matches!(
             kind,
@@ -280,12 +274,9 @@ async fn referred(
         Err(error) if gone(error.kind) => return Ok(Err("it can't be read".to_owned())),
         Err(error) => return Err(format!("cannot read {other}: {error}")),
     };
-    let comments = if with_comments {
-        let comments = forge.comments(other).await;
-        comments.map_err(|error| format!("cannot read {other}'s comments: {error}"))?
-    } else {
-        Vec::new()
-    };
+    let comments = forge.comments(other).await;
+    let comments = comments.map_err(|error| format!("cannot read {other}'s comments: {error}"))?;
+    let (comments, _) = for_review(comments);
     Ok(Ok(issue_text(
         &issue.url,
         &issue.title,

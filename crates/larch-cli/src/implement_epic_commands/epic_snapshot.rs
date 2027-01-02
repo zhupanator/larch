@@ -41,7 +41,7 @@ use larch_core::{
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, shown_before, tree_name, unknown_rest,
         },
-        forge::{EpicView, ForgeKind, Issue, RunForge},
+        forge::{EpicView, ForgeKind, Issue, RunForge, for_review},
         going_on::Harm,
         landed::{Landed, LandedGit as _, Landing},
         lift_carry::CarryGit as _,
@@ -188,6 +188,21 @@ pub(super) fn of_cycle(run: &Run, cycle: u8) -> Result<Option<(Snapshot, Digest)
     Ok(found.filter(|(snapshot, _)| snapshot.is_complete()))
 }
 
+/// What the reviewers of any cycle read and not everyone in the projects can. `None` before
+/// a snapshot is whole.
+///
+/// # Errors
+/// As [`of_cycle`].
+pub(super) fn closed(run: &Run) -> Result<Option<Vec<String>>, String> {
+    let mut all: Option<Vec<String>> = None;
+    for cycle in 1..=SEARCHES {
+        if let Some((snapshot, _)) = of_cycle(run, cycle)? {
+            all.get_or_insert_default().extend(snapshot.closed);
+        }
+    }
+    Ok(all)
+}
+
 /// The PRs in the code that the cycles of `snapshots` searched.
 pub(super) fn searched_prs<'a>(snapshots: impl IntoIterator<Item = &'a Snapshot>) -> Searched {
     let all = snapshots.into_iter().flat_map(|one| {
@@ -237,7 +252,7 @@ pub(super) fn mapped(run: &Run, cycle: u8, moves: &Moves) -> Result<(Snapshot, M
 }
 
 /// What the review of `step` left, for whoever reviews the epic. What a private finding's
-/// repair left is private too, by its name.
+/// repair left is private too, by its name, and so is what the PR doesn't show.
 ///
 /// # Errors
 /// A record that can't be read.
@@ -252,7 +267,14 @@ pub(super) async fn left_by(
     }
     let left = remainders::read(forge, run, &step.name).await?;
     let mut all = match left {
-        Some(left) => carried_from(&with_words(forge, run, step, left).await?)?,
+        Some(left) => {
+            let shown = carried_from(&left)?;
+            let mut all = carried_from(&with_words(forge, run, step, left).await?)?;
+            for one in all.iter_mut().filter(|it| !shown.contains(it)) {
+                one.id = kept_private(&one.id)?;
+            }
+            all
+        }
         None => vec![unknown_rest(&step.name)?],
     };
     let table = run.table()?;
@@ -329,20 +351,22 @@ fn of_epic(role: Role, reference: &str, view: &EpicView) -> Source {
 ///
 /// # Errors
 /// They can't be read, or what an author may do there.
-async fn commented(
-    forge: &dyn RunForge,
-    source: Source,
-) -> Result<(Source, Option<String>), String> {
+async fn commented(forge: &dyn RunForge, source: Source) -> Result<(Source, Vec<String>), String> {
     let comments = forge.comments(&source.reference).await;
-    let mut comments = comments.map_err(|error| format!("its comments: {error}"))?;
+    let comments = comments.map_err(|error| format!("its comments: {error}"))?;
+    let (mut comments, internal) = for_review(comments);
     comments.retain(|it| !is_larchs(it));
     check_every_writer(forge, &source.reference, &mut comments).await?;
     let others = comments.iter().filter(|it| !it.trusted).count();
-    let line = (others > 0).then(|| {
-        let name = &source.reference;
-        format!("outside {name}: {others} comment(s) of accounts that aren't known to write there don't count")
-    });
-    Ok((source.commented(comments), line))
+    let name = &source.reference;
+    let mut lines = Vec::new();
+    if others > 0 {
+        lines.push(format!("outside {name}: {others} comment(s) of accounts that aren't known to write there don't count"));
+    }
+    if internal > 0 {
+        lines.push(format!("internal {name}: {internal} comment(s) that only members can read aren't shown to the reviewers"));
+    }
+    Ok((source.commented(comments), lines))
 }
 
 /// The group whose epics a text of `reference` names by their number alone, on
@@ -954,9 +978,9 @@ impl Freeze<'_> {
     async fn comments(&self, forge: &dyn RunForge, read: &mut Read, known: usize) {
         for source in read.sources.iter_mut().skip(known) {
             match commented(forge, source.clone()).await {
-                Ok((whole, line)) => {
+                Ok((whole, lines)) => {
                     *source = whole;
-                    read.lines.extend(line);
+                    read.lines.extend(lines);
                 }
                 Err(why) => read.missing.push(missing(&source.reference, why)),
             }

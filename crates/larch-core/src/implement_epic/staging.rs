@@ -903,6 +903,7 @@ mod tests {
             body: body.to_owned(),
             created_at: at.to_owned(),
             system,
+            internal: false,
         };
         let text = issue_text(
             "https://forge.test/o/r#5",

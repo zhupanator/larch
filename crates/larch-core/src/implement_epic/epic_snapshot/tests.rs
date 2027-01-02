@@ -1439,6 +1439,18 @@ After the list.
             done: false,
             why: "it is still wrong".to_owned(),
         };
+        // Of a private one the files too, whatever their names.
+        let mut private = changed.clone();
+        private.id = kept_private(&private.id).expect("an item");
+        for (one, is_it) in [(private, true), (changed, false)] {
+            let mut carried = vec![one];
+            let harms = left_harms(&carried, std::slice::from_ref(&verdict)).expect("harms");
+            found_wrong(&mut carried, &harms, 1).expect("marked");
+            for at in ["src/b.rs:4", "src/[id]/page (1).tsx:4", "Makefile:8"] {
+                assert_eq!(is_on(&carried[0], at, &[]), is_it, "{at}");
+            }
+            assert!(!is_on(&carried[0], "src/c.rs:4", &[]));
+        }
         let mut carried = vec![of(code)];
         let harms = left_harms(&carried, &[verdict]).expect("harms");
         found_wrong(&mut carried, &harms, 1).expect("marked");

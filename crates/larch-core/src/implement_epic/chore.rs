@@ -714,6 +714,7 @@ mod tests {
                 body: body.clone(),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             })
             .collect()
     }

@@ -372,6 +372,17 @@ pub struct GitLabNote {
     pub system: bool,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub internal: Option<bool>,
+}
+
+impl GitLabNote {
+    /// Whether only the project's members may read it. An answer that doesn't say so is
+    /// taken for one.
+    #[must_use]
+    pub fn members_only(&self) -> bool {
+        self.internal != Some(false)
+    }
 }
 
 /// A merge request named by a resource state event.

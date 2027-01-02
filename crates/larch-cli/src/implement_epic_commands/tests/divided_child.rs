@@ -220,6 +220,7 @@ mod divided_child_tests {
                     body: "A note.".to_owned(),
                     created_at: String::new(),
                     system: false,
+                    internal: number == "8",
                 };
                 let mut state = forge.state();
                 let noted = state.issues.get_mut(&issue).expect("the issue");
@@ -262,8 +263,8 @@ mod divided_child_tests {
                 assert_eq!(
                     text.ok()
                         .map(|it| (it.contains("Its work."), it.contains("A note."))),
-                    // A note on GitLab can be internal.
-                    number.map(|_| (true, kind == github))
+                    // One for members alone isn't shown.
+                    number.map(|it| (true, it != "8"))
                 );
             }
         }

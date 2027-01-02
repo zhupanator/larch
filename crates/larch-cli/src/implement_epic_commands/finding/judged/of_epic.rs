@@ -25,6 +25,8 @@ use std::path::PathBuf;
 pub(in crate::implement_epic_commands) struct Sent {
     pub claims: Inventory,
     pub filings: Vec<Filing>,
+    /// As in [`Due`].
+    pub read: Option<Vec<String>>,
     /// The file of the claims, and the folder of what was said of them.
     pub report: PathBuf,
     pub talk: PathBuf,
@@ -35,12 +37,14 @@ impl Sent {
         Due {
             inventory: &self.claims,
             filings: self.filings.clone(),
+            read: self.read.clone(),
         }
     }
 
     /// The same by the names that the projects have after `moves`.
     pub fn renamed(mut self, moves: &[(String, String)]) -> Result<Self, String> {
-        for project in self.filings.iter_mut().filter_map(|it| it.project.as_mut()) {
+        let projects = self.filings.iter_mut().filter_map(|it| it.project.as_mut());
+        for project in projects.chain(self.read.iter_mut().flatten()) {
             for (from, to) in moves {
                 *project = rename_project(project, from, to);
             }
@@ -68,6 +72,7 @@ fn done(run: &Run) -> Result<Vec<String>, String> {
 
 /// Those of every settled round and check, by the names that the projects have now.
 fn sent(run: &Run) -> Result<Vec<Sent>, String> {
+    let closed = epic_snapshot::closed(run)?;
     epic_snapshot::with_records(run, |records: &Records<'_>| {
         let mut all = Vec::new();
         for before in records.every()? {
@@ -79,6 +84,7 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
                 talk: before.dir.clone(),
                 claims: before.claims.clone(),
                 filings,
+                read: closed.clone(),
             };
             all.push(one.renamed(before.moves)?);
         }

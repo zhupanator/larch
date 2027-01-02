@@ -15,7 +15,7 @@ use super::{
     sorted::{issue, record_row, row},
 };
 use crate::implement_epic_commands::{
-    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file,
+    Outcome, Run, Verb, epic_snapshot, named_step, progress, read_optional_file, readers::read_from,
 };
 use larch_core::{
     implement_epic::{
@@ -162,6 +162,8 @@ fn rows_file(name: &str) -> String {
 pub struct Due<'a> {
     inventory: &'a Inventory,
     pub(in crate::implement_epic_commands) filings: Vec<Filing>,
+    /// What its reviewers read and not everyone may be able to. `None` where nobody knows.
+    pub(in crate::implement_epic_commands) read: Option<Vec<String>>,
 }
 
 impl Looked {
@@ -198,7 +200,12 @@ impl<'a> Due<'a> {
         let released = settled.map(|(settlement, ..)| settlement.released());
         let mut filings = to_file(inventory, released.as_deref())?;
         filings.extend(own);
-        Ok(Self { inventory, filings })
+        let read = None;
+        Ok(Self {
+            inventory,
+            filings,
+            read,
+        })
     }
 }
 
@@ -208,8 +215,8 @@ impl<'a> Due<'a> {
 /// to lie in one project: a line names it, and it stays in the review's own
 /// record. Where an open issue may be the defect, nothing is filed and lines name
 /// what the session agent has to look at. Where the review's own words may tell
-/// what another project's people or another issue alone may read, a line asks the
-/// session agent for its own. It runs this again with what it `looked` at.
+/// what another project's people, the readers of something closed or another issue alone
+/// may read, a line asks the session agent for its own. It runs this again with what it `looked` at.
 ///
 /// # Errors
 /// Another review's claims, before anything is filed, and a forge error; what was
@@ -222,7 +229,14 @@ pub async fn file_judged(
 ) -> Verb {
     run.protocol()?;
     let review = review(run, due.inventory)?;
-    let projects = projects(&run.table()?, due.inventory, &run.epic());
+    let epic = run.epic();
+    let mut projects = projects(&run.table()?, due.inventory, &epic);
+    let of_several = projects.len() > 1;
+    for read in due.read.iter().flatten().filter_map(|it| project_of(it)) {
+        if !projects.iter().any(|it| it == read) {
+            projects.push(read.to_owned());
+        }
+    }
     let mut there = BTreeMap::new();
     let mut lines = Vec::new();
     for one in &due.filings {
@@ -233,11 +247,24 @@ pub async fn file_judged(
             continue;
         };
         if !there.contains_key(project) {
-            there.insert(project.clone(), there_in(forge, run, project).await?);
+            let is_open = match &due.read {
+                Some(read) => read_from(forge, &epic, project, read).await,
+                None => false,
+            };
+            let found = there_in(forge, run, project).await?;
+            there.insert(project.clone(), (found, is_open));
         }
         let looked = looked.iter().find(|it| it.is_of(one));
-        let here = (project.as_str(), &there[project]);
-        lines.extend(file_one(forge, run, &review, (one, looked), here, &projects).await?);
+        let (found, is_open) = &there[project];
+        let why = if one.shared {
+            Some("its report holds more than this defect")
+        } else if of_several {
+            Some("the epic is of several projects")
+        } else {
+            (!is_open).then_some("the reviewers read what not everyone there may read")
+        };
+        let here = (project.as_str(), found);
+        lines.extend(file_one(forge, run, &review, (one, looked), here, (&projects, why)).await?);
     }
     Ok(Outcome::ok(lines))
 }
@@ -309,14 +336,15 @@ pub(in crate::implement_epic_commands) fn in_dir(dir: &Path) -> Result<Vec<PathB
 }
 
 /// File `one` in `project`, where the issues `there` are, or tell the issue it
-/// has or may have, and whether it needs other words.
+/// has or may have, and whether it needs other words and `why`. Those may name none of
+/// the other `projects`.
 async fn file_one(
     forge: &dyn RunForge,
     run: &Run,
     review: &Review,
     (one, looked): (&Filing, Option<&Looked>),
     (project, there): (&str, &There),
-    projects: &[String],
+    (projects, why): (&[String], Option<&str>),
 ) -> Result<Vec<String>, String> {
     let mut rows = read_optional_file(&review.rows)?;
     let (round, id) = (one.older.round, &one.older.claim.id);
@@ -361,12 +389,7 @@ async fn file_one(
             format!("maybe {round} {id} {} {}", it.reference, title.join(" "))
         }));
     }
-    if words.is_none() && (one.shared || projects.len() > 1) {
-        let why = if one.shared {
-            "its report holds more than this defect"
-        } else {
-            "the epic is of several projects"
-        };
+    if let Some(why) = why.filter(|_| words.is_none()) {
         let mut line =
             format!("word {round} {id}: not filed yet, say it for {project} alone, since {why}");
         if projects.len() > 1 {

@@ -259,6 +259,7 @@ pub(super) mod review_cli_tests {
                 body: body.to_owned(),
                 created_at: at.to_owned(),
                 system,
+                internal: false,
             };
             let mut state = world.forge.state();
             let comments = &mut state.issues.get_mut(&issue).expect("issue").comments;
@@ -1950,6 +1951,7 @@ pub(super) mod review_cli_tests {
                 body,
                 created_at: String::new(),
                 system: false,
+                internal: false,
             });
     }
 

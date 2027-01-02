@@ -375,6 +375,20 @@ pub struct Comment {
     /// `system`). The bindings leave these out of `comments`; a reader of a
     /// comment list skips any that carries it.
     pub system: bool,
+    /// A note that only members of the project can read (GitLab's `internal`). GitHub has
+    /// none.
+    #[serde(default)]
+    pub internal: bool,
+}
+
+/// `comments` without those that only members can read, for a review whose words others
+/// read, and how many these were.
+#[must_use]
+pub fn for_review(mut comments: Vec<Comment>) -> (Vec<Comment>, usize) {
+    let all = comments.len();
+    comments.retain(|it| !it.internal);
+    let left = all - comments.len();
+    (comments, left)
 }
 
 /// A PR's or MR's state.

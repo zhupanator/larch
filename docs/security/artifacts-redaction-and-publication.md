@@ -972,7 +972,13 @@ discussion](../implement-epic.md#protocol-3s-discussion).
 
 Words go only where each reader of the target can already read their source. A
 project, an issue or an epic whose readers the forge doesn't tell counts as
-private, so a group's epic does here.
+private, so a group's epic does here. A GitLab note that isn't said to be for
+everyone is given to no reviewer. An older defect is filed in the session's own
+words where its reviewers read more than everyone in that project can. What a
+child's PR doesn't show of its review is private in the epic's review too, and so
+is a finding in a file that such a repair changed, also when a check finds the
+repair unmet. Of the claims of earlier rounds, the private ones are shown to the
+security specialist alone.
 
 A project's record holds nothing of another project of the epic. Where there
 are several, or not everyone in the one can read each text that the reviewers

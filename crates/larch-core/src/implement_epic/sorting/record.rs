@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::{Carried, Handed, is_kept_private},
+    epic_snapshot::{CHANGED, Carried, Handed, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -523,6 +523,10 @@ pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
             let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
             paths.any(|it| at.contains(it.as_str()))
         }
+        Handed::Open(open) => {
+            let mut lines = open.why.lines();
+            lines.any(|it| it.strip_prefix(CHANGED).is_some_and(|it| at.contains(it)))
+        }
         _ => false,
     };
     // A file at the root can have a name like any word: alone it is a place.
@@ -848,7 +852,7 @@ const ATTACKS: [&str; 24] = [
 ];
 
 /// The specialist whose every finding is about security.
-const SECURITY: &str = "epic-security";
+pub(in crate::implement_epic) const SECURITY: &str = "epic-security";
 
 /// The most characters of an issue's title, under the 255 both forges take.
 const TITLE_LIMIT: usize = 200;

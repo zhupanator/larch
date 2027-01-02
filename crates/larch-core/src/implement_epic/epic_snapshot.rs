@@ -1028,6 +1028,10 @@ fn item_id(parts: &[&str]) -> Result<ItemId, String> {
     ItemId::new(&text.replace(|c| !kept(c), "-"))
 }
 
+/// How the line of a path begins that a repair changed, in the words of an item that is
+/// left open and kept private.
+pub(super) const CHANGED: &str = "changed: ";
+
 /// The part of an item's id that says that the item is kept private.
 const KEPT_PRIVATE: &str = "kept-private";
 

@@ -251,13 +251,25 @@ pub(super) async fn reads_review(
     let (Some(home), Some(named)) = (home, child_inputs::given(&run.step_dir(&step.name)?)?) else {
         return Ok(false);
     };
-    let mut readers = Readers::of(forge, epic.clone(), None);
-    for it in prs.iter().chain(&step.issue).chain(&named).chain([&epic]) {
+    let given = prs.iter().chain(&step.issue).chain(&named).chain([&epic]);
+    Ok(read_from(forge, &epic, home, given).await)
+}
+
+/// Whether everyone who reads the project `home` can read each of `references`, but for a
+/// group's epic, which is not counted.
+pub(super) async fn read_from<'r>(
+    forge: &dyn RunForge,
+    epic: &str,
+    home: &str,
+    references: impl IntoIterator<Item = &'r String>,
+) -> bool {
+    let mut readers = Readers::of(forge, epic.to_owned(), None);
+    for it in references {
         if !is_group_epic(it) && !readers.reads_from(home, it).await {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 /// The records of `run` that name issues and PRs.

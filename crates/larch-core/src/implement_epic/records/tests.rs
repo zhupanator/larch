@@ -26,6 +26,7 @@ mod records_tests {
             body: body.to_owned(),
             created_at: String::new(),
             system: false,
+            internal: false,
         }
     }
 

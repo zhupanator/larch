@@ -332,7 +332,7 @@ impl Brief {
         if later {
             files.push((
                 "epic/earlier.md".to_owned(),
-                earlier(given.place, given.earlier)?,
+                earlier(given.place, given.earlier, &it.reviewer)?,
             ));
         }
         let whole = it.part.kind == Kind::Whole;

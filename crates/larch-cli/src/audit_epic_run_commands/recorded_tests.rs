@@ -103,6 +103,7 @@ mod audit_epic_run_recorded_tests {
                 body: body.to_owned(),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             self.forge
                 .state()
@@ -523,6 +524,7 @@ None.\n",
                     body,
                     created_at: String::new(),
                     system: false,
+                    internal: false,
                 };
                 world
                     .forge

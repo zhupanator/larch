@@ -1026,6 +1026,7 @@ pub mod review_engine_grand_tests {
             body: "One copy.".to_owned(),
             created_at: "2026-01-01".to_owned(),
             system: false,
+            internal: false,
         }]);
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");

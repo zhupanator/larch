@@ -434,6 +434,16 @@ pub fn says_end_step(answer: &str) -> bool {
     says(answer, END_STEP)
 }
 
+/// The word that a pull request which the forge doesn't show was deleted.
+pub const DELETED_PR: &str = "deleted";
+
+/// Whether the operator's `answer` is exactly [`DELETED_PR`], as [`says_lift`] reads its
+/// word.
+#[must_use]
+pub fn says_deleted(answer: &str) -> bool {
+    says(answer, DELETED_PR)
+}
+
 fn says(answer: &str, words: &str) -> bool {
     let trimmed = answer.trim();
     let word = trimmed

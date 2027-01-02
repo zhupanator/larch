@@ -23,6 +23,7 @@ use larch_core::{
         relocation::{rename_project, rename_values},
     },
     review_engine::{
+        claims::{Inventory, Sorting},
         confirmed::ASKED as ASKED_BESIDE,
         record::{take, write},
         repairs::Push,
@@ -185,6 +186,11 @@ fn settle(files: &mut [File]) {
             if let (Some(was), Some(now)) = (repairs(&file.was), repairs(&file.now)) {
                 became.insert(was, now);
             }
+            // A plan names the claims as they were before they were settled, which a
+            // review from another machine doesn't have.
+            if let (Some(was), Some(now)) = (pending(&file.was), pending(&file.now)) {
+                became.insert(was, now);
+            }
         }
         let mut is_settled = true;
         for (file, based) in files.iter_mut().zip(&based) {
@@ -205,6 +211,13 @@ fn settle(files: &mut [File]) {
 fn repairs(text: &str) -> Option<Digest> {
     let push: Push = take("a push", text).ok()?;
     Some(Digest::of(&write(&push.repairs).ok()?))
+}
+
+/// The digest of the settled claims in `text` as they were before.
+fn pending(text: &str) -> Option<Digest> {
+    let claims: Inventory = take("the claims", text).ok()?;
+    let sorting = Sorting::Pending;
+    Some(Digest::of(&write(&Inventory { sorting, ..claims }).ok()?))
 }
 
 fn with_digests(text: &str, became: &HashMap<Digest, Digest>) -> String {

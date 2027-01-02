@@ -994,6 +994,37 @@ pub mod child_panel_tests {
         assert_eq!(rules[0].1, "Lose nothing.\n");
     }
 
+    /// The PR of one change of a stack is open. The other has to say where it goes,
+    /// whichever clone is named first.
+    #[test]
+    fn a_change_beside_an_open_one_names_its_target() {
+        let child = Child::new();
+        child.open(TEXT);
+        child.served();
+        let at = child.own.parent().expect("folder");
+        let served = at.join("served.git").display().to_string();
+        git(at, &["clone", "-q", &served, "upper"]);
+        let upper = at.join("upper");
+        git(&upper, &["checkout", "-q", "-b", "more", "origin/keep"]);
+        write(&upper, "src/more.rs", "fn more() {}\n");
+        commit(&upper, "More");
+        let given = |clone: [&PathBuf; 2], target: &[&str]| ReviewFirstArgs {
+            prs: vec!["a/app#10".to_owned()],
+            clone: clone.map(Clone::clone).to_vec(),
+            pr_text: vec![at.join("pr.md")],
+            target: target.iter().map(|&it| it.to_owned()).collect(),
+            ..child.args()
+        };
+        for clone in [[&child.own, &upper], [&upper, &child.own]] {
+            let why = child.first_by(&given(clone, &[]), &[]);
+            let why = why.expect_err("it may go to the other");
+            assert!(why.contains("1 of the clones have no PR"), "{why}");
+        }
+        let args = given([&child.own, &upper], &["keep"]);
+        child.first_by(&args, &[]).expect("fixed");
+        assert_eq!(child.fixed().changes[1].target, "keep");
+    }
+
     /// Two destinations with other rules in one file: the reader gets both.
     #[test]
     fn each_destination_keeps_its_rules() {

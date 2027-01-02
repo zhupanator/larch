@@ -499,7 +499,7 @@ mod review_engine_repair_check_tests {
     fn a_stopped_check_goes_on_and_repeats_no_call() {
         let first = round(1, 'c', "none: it writes nothing");
         let id = call(2, Duty::Check);
-        // Before the launch: the choice stands, whatever the account is now.
+        // Before the launch: a choice with a session stands, whatever the account is now.
         let reviewer = Reviewer::new();
         let mut conversation = reviewer.conversation();
         conversation.plan(&id, &runs_on("a")).expect("planned");

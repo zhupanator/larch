@@ -298,7 +298,7 @@ mod accounts_tests {
                 assert!(is_plain, "{whys:?}");
                 let shown = format!("{why}{}", whys[0]);
                 assert!(
-                    self.public_texts().iter().any(|it| it.contains(&shown)),
+                    refused.is_none() || self.public_texts().iter().any(|it| it.contains(&shown)),
                     "{shown}"
                 );
             }

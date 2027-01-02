@@ -27,7 +27,7 @@ use super::{
     relocation::rename_project,
     repair_children::repaired_before,
     staging::{comments_text, issues_named},
-    sync::PLAN_CHANGED,
+    sync::{PLAN_CHANGED, SIGNATURE},
     table::{StateTable, Step},
 };
 use crate::{
@@ -221,19 +221,24 @@ impl Source {
     }
 }
 
-/// Whether larch wrote `comment`: its records of a run, of a round and of its
-/// findings have a mark on a line of their own, and its notes on the plan and on a step say
-/// whose they are. None of them is a requirement, and a reviewer may not see them. The
-/// questions and answers of a clarification are kept: an operator decided there.
+/// Whether larch wrote `comment`.
+///
+/// Its records of a run, of a round and of its findings have a mark as their first or last
+/// line, and its notes on the plan and on a step say whose they are. None of them is a
+/// requirement, and a reviewer may not see them. The questions and answers of a
+/// clarification are kept: an operator decided there.
 #[must_use]
 pub fn is_larchs(comment: &Comment) -> bool {
     let body = comment.body.trim_start_matches('\u{feff}').trim();
-    let has_mark = body.starts_with("<!-- larch:") && !body.starts_with("<!-- larch:clarify-");
-    let is_marked = |line: &str| line.starts_with("<!-- implement-epic:");
-    has_mark
-        || body.lines().any(is_marked)
+    if body.starts_with("<!-- larch:clarify-") {
+        return false;
+    }
+    let ends = [body.lines().next(), body.lines().next_back()];
+    let mut ends = ends.into_iter().flatten();
+    body.starts_with("<!-- larch:")
+        || ends.any(|line| line.starts_with("<!-- implement-epic:"))
         || body.starts_with(PLAN_CHANGED.trim_end())
-        || body.ends_with("(/implement-epic)")
+        || body.ends_with(SIGNATURE)
 }
 
 /// How many sources each listing gave: a source that is lost later shows.

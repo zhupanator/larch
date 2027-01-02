@@ -2064,7 +2064,8 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
         match closer {
             Some(Closer::Change(pr)) => {
                 let text = format!(
-                    "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
+                    "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}. {}",
+                    sync::SIGNATURE
                 );
                 post_comment_once(forge, issue, &text).await?;
                 let wanted = larch_core::implement_epic::ops::shared_status(&table, issue);
@@ -2316,8 +2317,9 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         _ => "-".to_owned(),
     };
     let text = format!(
-        "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}.",
-        row.state
+        "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}. {}",
+        row.state,
+        sync::SIGNATURE
     );
     // Read before the comment, so a list that can't be read writes nothing.
     question_reads(run)?;

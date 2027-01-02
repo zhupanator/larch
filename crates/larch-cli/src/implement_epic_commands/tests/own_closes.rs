@@ -190,7 +190,7 @@ mod own_closes_tests {
         assert_eq!(
             comments(&world, &s(4)),
             [format!(
-                "Reopened: {c50} closed this issue through a closing keyword, but step `s4` of the epic is doing."
+                "Reopened: {c50} closed this issue through a closing keyword, but step `s4` of the epic is doing. (/implement-epic)"
             )]
         );
         // A person's close is a question, even while the owner runs, and

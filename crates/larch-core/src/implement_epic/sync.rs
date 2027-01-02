@@ -123,6 +123,9 @@ impl NotChild {
     }
 }
 
+/// How a note of larch on an issue ends that has no mark of its own.
+pub const SIGNATURE: &str = "(/implement-epic)";
+
 /// How the epic's comment on a changed plan begins.
 pub const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
 

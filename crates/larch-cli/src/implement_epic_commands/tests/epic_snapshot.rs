@@ -105,6 +105,14 @@ pub(super) mod epic_snapshot_tests {
             (self.epic.app(), names(self.epic.kind).lib)
         }
 
+        /// Whether everyone `can` read `project`.
+        fn everyone_reads(&self, project: &str, can: bool) {
+            let mut state = self.epic.looped.world.forge.state();
+            let settings = state.settings.get_mut(project).expect("project");
+            (settings.public_files, settings.public_items) = (can, can);
+            drop(state);
+        }
+
         fn issue(&self, name: &str, change: impl FnOnce(&mut larch_test_support::FakeIssue)) {
             let mut state = self.epic.looped.world.forge.state();
             change(state.issues.get_mut(name).expect("an issue"));
@@ -801,33 +809,8 @@ pub(super) mod epic_snapshot_tests {
         assert!(why.contains("map-read.json is gone"), "{why}");
     }
 
-    /// Acceptance 3, as #10655 changed it: the second cycle searches the whole epic again,
-    /// each landing and interface of it, and asks every criterion of the epic's end. What
-    /// the first one settled already is not asked again.
-    fn a_second_cycle(kind: ForgeKind) {
-        let mut review = Review::landed(kind);
-        let (app, lib) = review.projects();
-        let why = review
-            .epic
-            .verb("epic-snapshot --cycle 2")
-            .expect_err("no first");
-        assert!(why.contains("cycle 1 has no complete snapshot"), "{why}");
-        let interface = |name: &str, path: String| Interface {
-            name: name.to_owned(),
-            kind: Kind::FileFormat,
-            producers: Answer::Found(vec![path.try_into().expect("a path")]),
-            consumers: none(),
-            said: Vec::new(),
-        };
-        let tree = |project: &str, path: &str| format!("{}/{path}", tree_name(project, "main"));
-        let both = vec![
-            interface("letters", tree(app, "a.txt")),
-            interface("words", tree(lib, "lib.txt")),
-        ];
-        let first = review.snapshot(1);
-        review.judge(1, Answer::Found(both));
-
-        review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+    /// What the first cycle lacks refuses the second one.
+    fn no_second_cycle_yet(review: &Review) {
         let why = review
             .epic
             .verb("epic-snapshot --cycle 2")
@@ -857,6 +840,44 @@ pub(super) mod epic_snapshot_tests {
             .expect_err("a key twice");
         assert!(why.contains("status"), "{why}");
         fs::write(&map, sound).expect("map");
+    }
+
+    /// Acceptance 3, as #10655 changed it: the second cycle searches the whole epic again,
+    /// each landing and interface of it, and asks every criterion of the epic's end. What
+    /// the first one settled already is not asked again.
+    fn a_second_cycle(kind: ForgeKind) {
+        let mut review = Review::landed(kind);
+        let (app, lib) = review.projects();
+        let early = review.epic.verb("epic-snapshot --cycle 2");
+        let why = early.expect_err("no first");
+        assert!(why.contains("cycle 1 has no complete snapshot"), "{why}");
+        let interface = |name: &str, path: String| Interface {
+            name: name.to_owned(),
+            kind: Kind::FileFormat,
+            producers: Answer::Found(vec![path.try_into().expect("a path")]),
+            consumers: none(),
+            said: Vec::new(),
+        };
+        let tree = |project: &str, path: &str| format!("{}/{path}", tree_name(project, "main"));
+        let both = vec![
+            interface("letters", tree(app, "a.txt")),
+            interface("words", tree(lib, "lib.txt")),
+        ];
+        // An issue that not everyone can read, until the second cycle.
+        let apart = format!("{}/apart", app.split_once('/').expect("a group").0);
+        let forge = &review.epic.looped.world.forge;
+        forge.add_project(&apart);
+        forge.add_issue(&format!("{apart}#9"), "Limits", "Its limits.\n");
+        review.everyone_reads(&apart, false);
+        review.issue(&format!("{app}#3"), |it| {
+            it.body = format!("{}\nAs in {apart}#9.\n", it.body);
+        });
+        let first = review.snapshot(1);
+        review.everyone_reads(&apart, true);
+        review.judge(1, Answer::Found(both));
+
+        review.land(app, 3, 15, &[("a.txt", "a\nb\nc\ne5\n")]);
+        no_second_cycle_yet(&review);
         let main = first.revision(app, "main").expect("main").revision();
         let left = Left {
             place: place(&review.epic.run.epic(), 1),
@@ -920,7 +941,9 @@ pub(super) mod epic_snapshot_tests {
             let sources = it.gathered.sources.iter();
             sources.map(|it| it.reference.clone()).collect()
         };
-        assert_eq!(sources(&second), sources(&first));
+        let mut read = sources(&first);
+        assert!(read.insert(format!("{apart}#9")));
+        assert_eq!(sources(&second), read);
         let other = format!("{app}#9:title");
         let asks = |it: &Snapshot| inventory(it, "").items().iter().any(|it| it.id == other);
         assert_eq!([asks(&first), asks(&second)], [true, false]);
@@ -971,7 +994,7 @@ pub(super) mod epic_snapshot_tests {
             for name in [&epic, &child] {
                 review.issue(name, |it| {
                     it.comments = vec![
-                        says("Keep two copies.", "2026-01-01"),
+                        says("Keep two copies.\n\n```", "2026-01-01"),
                         says("<!-- implement-epic:x -->\nIt is wrong.", "2026-01-02"),
                         says(
                             "The /implement-epic plan changed:\n\nIt is wrong.",
@@ -980,13 +1003,24 @@ pub(super) mod epic_snapshot_tests {
                         says("It is wrong. (/implement-epic)", "2026-01-02"),
                         says("It is wrong.\n\n<!-- implement-epic:y -->", "2026-01-02"),
                         says(
-                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy, as in #40.",
+                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy, as in #40.\n\n```\n<!-- implement-epic:z -->\n```",
                             "2026-01-03",
                         ),
                         outside.clone(),
                     ];
                 });
             }
+            // Where nobody can tell who may write, nothing is taken for outside.
+            let failing = |is: bool| {
+                let mut state = forge.state();
+                state.failing.clear();
+                state.failing.extend(is.then(|| "access_level".to_owned()));
+            };
+            failing(true);
+            let lines = review.freeze(1, "");
+            let end = lines.last().expect("a line");
+            assert!(end.ends_with(" incomplete"), "{lines:?}");
+            failing(false);
             let lines = review.freeze(1, "");
             let told = lines.iter().filter(|it| it.starts_with("outside ")).count();
             assert_eq!(told, 2, "{lines:?}");

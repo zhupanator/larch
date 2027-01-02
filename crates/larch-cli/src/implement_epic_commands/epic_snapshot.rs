@@ -31,7 +31,7 @@ use crate::review_engine_commands::{
 use clap::Args;
 use larch_core::{
     implement_epic::{
-        authority::check_writers,
+        authority::check_every_writer,
         blocks::without_blocks,
         epic_snapshot::{
             Carried, Change, Child, Collected, Gathered, Grown, Handed, LaterEdit, LeftOut,
@@ -336,7 +336,7 @@ async fn commented(
     let comments = forge.comments(&source.reference).await;
     let mut comments = comments.map_err(|error| format!("its comments: {error}"))?;
     comments.retain(|it| !is_larchs(it));
-    check_writers(forge, &source.reference, &mut comments, |_| true).await?;
+    check_every_writer(forge, &source.reference, &mut comments).await?;
     let others = comments.iter().filter(|it| !it.trusted).count();
     let line = (others > 0).then(|| {
         let name = &source.reference;
@@ -823,6 +823,10 @@ fn later(read: &mut Read, trees: &Trees, all: &mut Gathered) -> Result<Vec<Later
     Ok(later)
 }
 
+/// Why an issue is left out that nobody decided about. The next cycle looks again.
+const OUTSIDE: &str =
+    "it is outside the epic's projects, and the forge doesn't say that everyone can read it";
+
 /// Whether `name`, an issue or a group's epic, is of the epic `subject` or of one of the
 /// `projects`. A group's epics are for who reads the group, and its projects lie within.
 fn is_within(name: &str, subject: &str, projects: &BTreeSet<String>) -> bool {
@@ -974,12 +978,12 @@ impl Freeze<'_> {
         for source in &read.sources {
             let own = project_of(&source.reference).into_iter();
             let projects: Vec<&str> = own.chain(known.iter().copied()).collect();
-            let mut text = format!("{}\n\n{}", source.title, source.body);
-            for comment in &source.comments {
-                text = format!("{text}\n\n{}", comment.body);
-            }
+            let text = format!("{}\n\n{}", source.title, source.body);
+            let comments = source.comments.iter().map(|it| it.body.as_str());
             let group = group_of(forge, &source.reference);
-            for name in named_in(&text, &projects, group, &read.host) {
+            // Each is a text by itself: a fence that one leaves open hides nothing of the next.
+            let all = std::iter::once(text.as_str()).chain(comments);
+            for name in all.flat_map(|it| named_in(it, &projects, group, &read.host)) {
                 let there = read.sources.iter().map(|it| &it.reference).chain(&names);
                 let mut there = there.chain(read.missing.iter().map(|it| &it.what));
                 if !there.any(|it| it.eq_ignore_ascii_case(&name)) {
@@ -1005,8 +1009,9 @@ impl Freeze<'_> {
             .map(str::to_owned)
             .collect();
         for name in names {
-            // What an earlier cycle left out stays out.
+            // What somebody left out in an earlier cycle stays out.
             let before = self.earlier.iter().flat_map(|it| &it.left_out);
+            let before = before.filter(|it| it.why != OUTSIDE);
             let mut without = self.without.iter().chain(before);
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
                 read.left_out.push(one.clone());
@@ -1032,7 +1037,7 @@ impl Freeze<'_> {
             {
                 read.left_out.push(LeftOut {
                     reference: name,
-                    why: "it is outside the epic's projects, and the forge doesn't say that everyone can read it".to_owned(),
+                    why: OUTSIDE.to_owned(),
                 });
                 continue;
             }

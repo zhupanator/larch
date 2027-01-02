@@ -9,6 +9,7 @@ use super::{
     searching::readable,
     subject::{Assignment, WHOLE, distinct, filled},
 };
+use crate::redact_issue_text_outbound;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -175,9 +176,12 @@ impl Division {
             .collect();
         let is_named = |file: &File| {
             let shown = file.path.escape_debug().to_string();
-            [file.path.replace(", ", ","), shown.replace('`', "\\u{60}")]
+            let own = [file.path.replace(", ", ","), shown.replace('`', "\\u{60}")];
+            // An answer is kept in its public form, also where a name looks like a key.
+            let public = own
                 .iter()
-                .any(|path| names(&read, path, &others))
+                .filter_map(|it| redact_issue_text_outbound(it).ok());
+            (own.iter().cloned().chain(public)).any(|path| names(&read, &path, &others))
         };
         (!part.iter().any(is_named)).then(|| {
             "the `read:` line names no file of your part. Search the files under `Your part`, and name there each whose change you searched"

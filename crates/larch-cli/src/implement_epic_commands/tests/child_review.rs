@@ -1700,8 +1700,9 @@ pub mod child_review_tests {
     #[test]
     fn a_files_name_that_looks_like_a_key_stops_no_review() {
         const FILE: &str = "docs/task-background-processing-notes.md";
+        const OTHER: &str = "docs/task-background-processing-caf\u{e9} more.md";
         let child = Child::new();
-        for file in [FILE, "docs/task-background-processing-caf\u{e9} more.md"] {
+        for file in [FILE, OTHER] {
             write(&child.own, file, &"1\n".repeat(800));
         }
         commit(&child.own, "More of it");
@@ -1716,7 +1717,7 @@ pub mod child_review_tests {
                 answer_of(&format!("heads: {head}\n{FINDING}"))
             } else {
                 answer_of(&format!(
-                    "heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0"
+                    "heads: {head}\nresult: none\nread: src/auth.rs, {FILE}, {OTHER}\nfindings: 0"
                 ))
             })
         });

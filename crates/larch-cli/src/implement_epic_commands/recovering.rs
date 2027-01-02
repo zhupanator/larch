@@ -150,7 +150,7 @@ impl Hold {
             Kind::Handback(_) => "unrecorded",
             Kind::Files => "files",
         };
-        let steps = self.all_steps().join(",");
+        let steps = super::steps::dashed(&self.all_steps());
         format!(
             "recovering {steps} session {} {kind} {}: {}",
             self.session, self.who, self.what
@@ -501,7 +501,8 @@ fn taken(dir: &Path) -> Result<Vec<Taken>, String> {
         .collect())
 }
 
-fn run_name(run: &Path) -> String {
+/// What a run is called: its directory's name.
+pub(super) fn run_name(run: &Path) -> String {
     let name = run.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -676,11 +677,18 @@ impl<'a> Broken<'a> {
                 AgentEnd::Unread(why) => (Kind::Unsure, why.as_str()),
             };
             let what = format!("`{}` {why}", agent.chain[0]);
+            // The repair of a default branch is no step's work, whatever a step is called.
+            if let Some(project) = project_repaired(agent) {
+                holds.push(Hold {
+                    repairs: Some(project),
+                    steps: Vec::new(),
+                    finished: Vec::new(),
+                    ..self.hold(kind, None, &agent.stem, &what)
+                });
+                continue;
+            }
             let step = self.step_of(&agent.chain);
-            holds.push(Hold {
-                repairs: project_repaired(agent),
-                ..self.hold(kind, step.as_deref(), &agent.stem, &what)
-            });
+            holds.push(self.hold(kind, step.as_deref(), &agent.stem, &what));
         }
         holds.extend(self.lost_starts(&agents, each_brief)?);
         Ok(holds)

@@ -12,7 +12,10 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         implement_epic_commands::{
             binding::Pace,
             bindings::{larch_state_dir, set_test_var},
+            deciding_alone,
             ledger::LEDGER,
+            recovering,
+            red_main::note_given_up,
             session_command::repair_id,
             session_requests::{red_dir, requests_of},
         },
@@ -38,14 +41,14 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                 ChangeNow, Checked, Entry, FailedJob, FailedJobs, KnownIssue, PushRun, Reach,
                 RepairForge, Retry,
             },
-            land::{Checks, LandForge, Look, Merge, Own, give_up},
+            land::{Checks, LandForge, Look, Merge, Obstacle, Own, give_up},
         },
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID};
     use std::{
         collections::BTreeSet,
         fs,
-        os::unix::process::parent_id,
+        os::unix::{fs::PermissionsExt as _, process::parent_id},
         path::{Path, PathBuf},
         pin::pin,
         process::id,
@@ -81,6 +84,9 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         change: Option<String>,
         /// The merge queue has it.
         is_queued: bool,
+        obstacle: Option<Obstacle>,
+        /// How many approvals it owes.
+        owed: usize,
     }
 
     /// A forge that answers `red-main` about it.
@@ -328,7 +334,7 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
                     is_ours: true,
                     is_draft: false,
                     is_queued: own.is_queued,
-                    obstacle: None,
+                    obstacle: own.obstacle.clone(),
                     checks: Checks::Passed,
                 }
             }))
@@ -339,7 +345,14 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
             done(())
         }
 
+        fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
+            done(self.state(|own| own.owed > 0))
+        }
+
         fn merge<'a>(&'a self, _: u64, _: &'a str) -> RunFuture<'a, Merge> {
+            if self.state(|own| own.owed > 0) {
+                return done(Merge::Refused("a review is required".to_owned()));
+            }
             self.merges(false);
             done(self.state(|own| Merge::Merged {
                 commit: commit(own.newest),
@@ -796,6 +809,204 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         "0",
     ];
 
+    /// A repair's agent ends with a pull request that a person has to approve. That is
+    /// asked once, no second agent takes it up, and the project's steps go on, though the
+    /// branch was red at the start. Once it is approved, an agent lands it.
+    fn a_repair_waits_for_an_approval(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Working);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let first = named(&whole, 0);
+        let head = commit(900);
+        branch.state(|own| (own.change, own.owed) = (Some(head.clone()), 1));
+        agree(app, 5, &head);
+        assert_eq!(of_repair(app, &LAND, &first), "RED_MAIN_LAND=ready");
+        whole.host.agent("id-red", &described, Says::Ended);
+
+        let asked = || {
+            let rows = whole.host.run.waiting().expect("the rows").into_iter();
+            let rows = rows.map(|row| (row.kind.to_string(), row.reference, row.holds));
+            rows.collect::<Vec<_>>()
+        };
+        let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
+        let row = ("approval".to_owned(), format!("{app}{separator}5"), vec![]);
+        assert_eq!(whole.host.next(), "start s1.1");
+        assert_eq!(asked(), std::slice::from_ref(&row));
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        assert_eq!(whole.host.next(), "wait -");
+        assert_eq!(asked(), std::slice::from_ref(&row));
+        assert_eq!(
+            requests_of(&red_dir(&whole.host.run)).expect("them").len(),
+            1
+        );
+        // The hand-back asks for it only as long as it is owed.
+        let told = || {
+            let lines = deciding_alone::told(&whole.host.run).expect("the lines");
+            let of = format!("waits for a person {}: ", row.1);
+            lines.iter().filter(|line| line.starts_with(&of)).count()
+        };
+        assert_eq!(told(), 1);
+
+        branch.state(|own| own.owed = 0);
+        let lines = whole.host.call(&[]);
+        let mut rows = whole.host.run.waiting().expect("the rows");
+        rows.retain(|own| own.reference != row.1);
+        whole.host.run.save_waiting(&rows).expect("settled");
+        assert_eq!(told(), 0);
+        let begins = |it: &String| it.starts_with("action start @red-main.2");
+        assert!(lines.iter().any(begins), "{lines:?}");
+    }
+
+    #[test]
+    fn a_repair_waits_for_an_approval_on_github() {
+        a_repair_waits_for_an_approval(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_repair_waits_for_an_approval_on_gitlab() {
+        a_repair_waits_for_an_approval(ForgeKind::GitLab);
+    }
+
+    /// A change that owes an approval and can't be merged as it is needs an agent first.
+    #[test]
+    fn a_repair_in_conflict_waits_for_no_approval() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let app = names(kind).app;
+            let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+            whole.host.agent("id-red", &described, Says::Working);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            let head = commit(900);
+            branch.state(|own| (own.change, own.owed) = (Some(head.clone()), 1));
+            agree(app, 5, &head);
+            let ready = of_repair(app, &LAND, &named(&whole, 0));
+            assert_eq!(ready, "RED_MAIN_LAND=ready");
+            let conflict = Obstacle::Conflict("a conflict".to_owned());
+            branch.state(|own| own.obstacle = Some(conflict));
+            whole.host.agent("id-red", &described, Says::Ended);
+            assert_eq!(whole.host.next(), "start @red-main.2");
+            assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
+        }
+    }
+
+    /// Two repairs failed: the next one begins after a pause, and the steps of the project
+    /// wait no longer, nor does the only slot stay empty for them.
+    #[test]
+    fn steps_go_on_while_the_next_repair_pauses() {
+        set_test_var("LARCH_IMPLEMENT_EPIC_AGENTS", "1");
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (whole, _, described) = repairing(kind, &[("s1", names(kind).app, "")]);
+            whole.host.agent("id-red", &described, Says::Ended);
+            assert_eq!(whole.host.after(&GIVEN), "start @red-main.2");
+            whole
+                .host
+                .agent("id-2", &format!("{described} 2"), Says::Ended);
+            let words = ["--started", "@red-main.2", "--agent", "id-2"];
+            assert_eq!(whole.host.after(&words), "start s1.1");
+        }
+    }
+
+    /// The host never shows a repair's agent that it said it had started. After an hour
+    /// another one makes the repair.
+    #[test]
+    fn a_repair_that_the_host_does_not_show_is_made_anew() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (whole, ..) = repairing(kind, &[("s1", names(kind).app, "")]);
+            assert_eq!(whole.host.after(&GIVEN), "wait -");
+            let at = |minutes: i64| {
+                let pace = Pace::fake(Host::now() + minutes * 60);
+                whole.host.call_at(&pace, &[]).expect("session").lines
+            };
+            assert_eq!(at(50)[0], "action wait -");
+            let lines = at(62);
+            assert_eq!(lines[0], "action start @red-main.2", "{lines:?}");
+        }
+    }
+
+    /// An agent gives its repair up. The next one begins after a pause, the project's steps
+    /// wait no longer, and why it did so stays on this machine.
+    fn a_given_up_repair_pauses(kind: ForgeKind) {
+        let app = names(kind).app;
+        let (whole, branch, described) = repairing(kind, &[("s1", app, "")]);
+        whole.host.agent("id-red", &described, Says::Working);
+        assert_eq!(whole.host.after(&GIVEN), "wait -");
+        let why = "alert 7 is a false alarm";
+        let give_up = ["give-up", "--why", why];
+        let first = named(&whole, 0);
+        // The reason is there before the claim is free, so that a stop loses nothing.
+        let file = whole.host.looped.dir().join("red-main-gave-up");
+        let is_kept = Arc::new(Mutex::new(false));
+        let seen = (file.clone(), Arc::clone(&is_kept));
+        branch.state(|own| {
+            own.meanwhile = Some(Box::new(move || {
+                *seen.1.lock().expect("a lock") = seen.0.exists();
+            }));
+        });
+        assert_eq!(of_repair(app, &give_up, &first), "RED_MAIN_CLAIM=given-up");
+        assert!(*is_kept.lock().expect("a lock"));
+        // A try that was cut off is made again, and leaves one line.
+        note_given_up(&whole.host.run.dir, &first, why).expect("again");
+        let text = fs::read_to_string(&file).expect("why");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        whole.host.agent("id-red", &described, Says::Ended);
+
+        let lines = whole.host.call(&[]);
+        assert_eq!(lines[0], "action start s1.1", "{lines:?}");
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        let lines = whole.host.call(&[]);
+        let pauses = |it: &String| it.contains("its agent gave it up");
+        assert!(lines.iter().any(pauses), "{lines:?}");
+        assert!(!lines.iter().any(|it| it.contains(why)), "{lines:?}");
+        let kept = whole.host.looped.dir().join("red-main-gave-up");
+        assert!(fs::read_to_string(&kept).expect("why").contains(why));
+        let mode = fs::metadata(&kept).expect("the file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(whole.host.run.waiting(), Ok(Vec::new()));
+        let later = Pace::fake(Host::now() + 7_200);
+        let lines = whole.host.call_at(&later, &[]).expect("session").lines;
+        let again = |it: &String| it.starts_with("action start @red-main.2");
+        assert!(lines.iter().any(again), "{lines:?}");
+    }
+
+    #[test]
+    fn a_given_up_repair_pauses_on_github() {
+        a_given_up_repair_pauses(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_given_up_repair_pauses_on_gitlab() {
+        a_given_up_repair_pauses(ForgeKind::GitLab);
+    }
+
+    /// A project was red at the start, and its repair outlives the session. The next one
+    /// still holds the project's steps for it, and no other project's.
+    #[test]
+    fn a_surviving_repair_holds_its_own_project_alone() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (app, lib) = (names(kind).app, names(kind).lib);
+            let (mut whole, _, described) = repairing(kind, &[("s1", app, ""), ("s2", lib, "")]);
+            let first = whole.host.run.session().1;
+            fs::write(whole.host.looped.dir().join("by-person"), first).expect("the mark");
+            whole.host.agent("id-red", &described, Says::Working);
+            assert_eq!(whole.host.after(&GIVEN), "start s2.1");
+            whole.host.agent("id-s2", "s2 own", Says::Ended);
+            whole.host.started("s2.1", "id-s2", "s2 own");
+            whole.host.agent("id-s2", "s2 own", Says::Ended);
+            whole.takes_over();
+            *whole.halts.borrow_mut() = Box::new(|it| it.contains(" s2."));
+            assert_eq!(whole.goes()[0], "action wake s2.2");
+            whole.host.agent("id-s2", "s2 own", Says::Working);
+            let next = whole.host.after(&["--started", "s2.2", "--agent", "id-s2"]);
+            assert_eq!(next, "wait -");
+            let lines = whole.host.call(&[]);
+            let waits = |it: &String| it.starts_with(&format!("outstanding red-main:{app} "));
+            assert!(lines.iter().any(waits), "{lines:?}");
+            let (steps, held) = recovering::held(&whole.host.run).expect("the holds");
+            assert!(steps.is_empty(), "{steps:?}");
+            assert!(held[0].starts_with("recovering - session 1 "), "{held:?}");
+        }
+    }
+
     /// An agreement is for the agent that had the review made, and nobody else.
     #[test]
     fn an_agreement_is_for_one_agent_alone() {
@@ -1017,11 +1228,12 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         ends(repair(4));
         ends(repair(5));
         let lines = whole.host.call(&[]);
-        assert_eq!(lines[0], "action wait -", "{lines:?}");
+        // The step waited for the repair, and goes on while the next one pauses.
+        assert_eq!(lines[0], "action start s1.1", "{lines:?}");
+        assert_eq!(whole.host.started("s1.1", "id-s1", "s1 own"), "wait -");
+        let lines = whole.host.call(&[]);
         let pauses = |it: &String| it.contains("red after 2 repairs");
         assert!(lines.iter().any(pauses), "{lines:?}");
-        let left = format!("{app}\n");
-        whole.host.run.write("red-main-left", &left).expect("left");
         let token = branch.state(|own| own.owners.first().cloned());
         let token = token.expect("an owner");
         let own = Own {
@@ -1034,16 +1246,15 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(given_up.poll(&mut context).is_ready());
         assert!(!whole.host.next().contains("red-main"));
         assert_eq!(branch.open(), [false, false, false, true]);
-        // A person repairs it, and its issue stays open.
+        // A person repairs it, which ends the tries, and its issue stays open: nobody has
+        // to wait for the pause any more.
         branch.merges(false);
-        whole.host.call(&[]);
-        branch.merges(true);
         let agent = repair(6);
-        assert_eq!(branch.open(), [false, false, false, true, true]);
+        assert_eq!(branch.open(), [false, false, false, true]);
         branch.repaired();
         whole.host.call(&[]);
         ends(agent);
-        assert_eq!(branch.open(), [false, false, false, true, false]);
+        assert_eq!(branch.open(), [false; 4]);
     }
 
     #[test]

@@ -840,6 +840,10 @@ mod review_engine_discussion_tests {
             (simple("R1-B003", "no defect"), "no item asked about"),
             (simple(ONE, "no defect").repeat(2), "answered twice"),
             (String::new(), "R1-B001 has no position"),
+            (
+                "unread: src/a.rs, it can't be opened\n".to_owned(),
+                "you could not read",
+            ),
         ] {
             talk.refused(ASTRA, 1, &format!("{item}{good}"), why);
         }
@@ -1829,6 +1833,7 @@ mod review_engine_discussion_tests {
             text.contains("Whichever you choose or write breaks no entry"),
             "{text}"
         );
+        assert!(text.contains("give a line `unread: <what"), "{text}");
         let other = talk.chosen("C1-R1-B002. as 1").expect_err("not asked");
         assert!(other.contains("needs one heading"), "{other}");
         let settled = talk.chosen(&format!("{DEFECT}. as 2")).expect("chosen");

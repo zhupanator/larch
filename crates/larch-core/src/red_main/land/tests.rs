@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod land_tests {
     use super::super::{
-        Agreed, Checks, LandForge, Landing, Look, May, Merge, Own, change_own, give_up, land,
-        replace_agent, set,
+        Agreed, Checks, LandForge, Landing, Look, May, Merge, Obstacle, Own, change_own, give_up,
+        land, replace_agent, set,
     };
     use crate::{
         implement_epic::forge::RunFuture,
@@ -42,6 +42,10 @@ mod land_tests {
         fn leave_queue(&self, _: u64) -> RunFuture<'_, ()> {
             self.change(|look| look.is_queued = false);
             done(())
+        }
+
+        fn owes_approval(&self, _: u64) -> RunFuture<'_, bool> {
+            done(false)
         }
     }
 
@@ -159,7 +163,7 @@ mod land_tests {
             |look| "larch/red-main-0123456789ab-1".clone_into(&mut look.branch),
             |look| look.is_ours = false,
             |look| look.is_draft = true,
-            |look| look.obstacle = Some("a conflict".to_owned()),
+            |look| look.obstacle = Some(Obstacle::Conflict("a conflict".to_owned())),
             |look| look.checks = Checks::Failed(vec!["tests".to_owned()]),
         ];
         for (case, spoil) in spoils.into_iter().enumerate() {

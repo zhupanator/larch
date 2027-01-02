@@ -1755,10 +1755,32 @@ fn floor_cents(amount: Amount) -> u64 {
 }
 
 /// A line naming what the figures lack: `missing <item> <what>`, `-` for
-/// what may belong to any step.
+/// what may belong to any step. The epic shows it, so of a file here it has the name alone.
 #[must_use]
 pub fn missing_line(item: &str, what: &str) -> String {
-    format!("missing {item} {}", super::table::one_line(what))
+    format!(
+        "missing {item} {}",
+        without_directories(&super::table::one_line(what))
+    )
+}
+
+/// `text` with each path from the root cut to its last name. A path begins a word, may have
+/// spaces, and ends with its last `/` before the next `: `.
+#[must_use]
+pub fn without_directories(text: &str) -> String {
+    let begins = |part: &str| {
+        (part.match_indices('/').map(|(at, _)| at)).find(|at| {
+            !part[..*at].ends_with(|it: char| it.is_alphanumeric() || "/.-_~".contains(it))
+        })
+    };
+    let short = |part: &str| match (
+        begins(part),
+        part.trim_end_matches(['/', '\'', '"', '`']).rfind('/'),
+    ) {
+        (Some(from), Some(to)) => format!("{}{}", &part[..from], &part[to.max(from) + 1..]),
+        _ => part.to_owned(),
+    };
+    text.split(": ").map(short).collect::<Vec<_>>().join(": ")
 }
 
 /// Read a [`missing_line`] back: the item and what is missing.

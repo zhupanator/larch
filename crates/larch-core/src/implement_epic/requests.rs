@@ -368,10 +368,7 @@ impl Request {
         match (back, seen) {
             (Back::Unrecorded, _) => Stands::Returned,
             // The host knows whether it made the call, whatever its records say.
-            (_, Seen::Nothing | Seen::Unread(_)) if self.is_unconfirmed() => Stands::Unconfirmed,
-            (_, Seen::Nothing) => {
-                Stands::Uncertain("the host's records don't show its agent".to_owned())
-            }
+            (_, Seen::Unread(_)) if self.is_unconfirmed() => Stands::Unconfirmed,
             (_, Seen::Unread(why)) => Stands::Uncertain(why.clone()),
             (Back::Read | Back::Refused, Seen::Running(_)) => Stands::Leaving,
             (Back::Nothing, Seen::Running(_)) => Stands::Live,
@@ -406,10 +403,9 @@ pub fn failed_starts(requests: &[Request], session: u32) -> usize {
 /// What the host's records say of a request's own agent, by its id.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Seen {
-    Nothing,
     Running(String),
     Ended(String),
-    /// They can't tell, and why.
+    /// They can't tell, or don't show it, and why.
     Unread(String),
 }
 

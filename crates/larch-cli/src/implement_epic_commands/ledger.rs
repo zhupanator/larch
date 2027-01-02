@@ -833,7 +833,11 @@ fn publish(dir: &Path, rows: &[LedgerRow], by: StartedBy, id: &str) -> Result<()
     write_atomic(&dir.join(BY_PERSON), id)?;
     let mut kept = Vec::new();
     let mut replaces = || {
-        for name in [super::red_main::LEFT, super::red_main::TRIES] {
+        for name in [
+            super::red_main::LEFT,
+            super::red_main::TRIES,
+            super::session_requests::RED_AT_START,
+        ] {
             let file = dir.join(name);
             let aside = file.with_extension("before");
             match fs::rename(&file, &aside) {
@@ -1267,7 +1271,7 @@ pub(super) fn check_finished(run: &Path, summary: &Path) -> Result<(), String> {
             .steps
             .iter()
             .any(|step| !step.state.is_finished())
-        || !of.waiting()?.is_empty();
+        || of.waiting()?.iter().any(WaitingRow::is_open_work);
     if open {
         return Err(unfinished(run));
     }
@@ -1464,11 +1468,29 @@ fn done_closed(
 }
 
 /// `done`, the summary as `finish` wrote it, a blank line, then the epic's
-/// cost table or why there is none (#9156).
+/// cost table or why there is none (#9156). Under protocol 3 it is the summary that
+/// others may read, with the name of the operator's own. The name alone is told where the
+/// run doesn't say which of the two forms it has.
 fn done_output(handback: &SessionHandback) -> Vec<String> {
     let mut lines = vec!["done".to_owned()];
-    let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
-    lines.extend(summary.lines().map(str::to_owned));
+    let summary = Path::new(handback.summary.as_deref().unwrap_or(""));
+    let opened = Run::open(Path::new(&handback.run));
+    let known = opened.and_then(|run| Ok((run.protocol()?, run))).ok();
+    if known
+        .as_ref()
+        .is_none_or(|(of, _)| protocol::keeps_phases(*of))
+    {
+        lines.extend(super::closing::told_of(
+            known.map(|(_, run)| run).as_ref(),
+            summary,
+        ));
+    } else {
+        lines.extend(
+            read(Path::new(""), &summary.display().to_string())
+                .lines()
+                .map(str::to_owned),
+        );
+    }
     lines.push(String::new());
     lines.extend(super::cost_table::done_lines(&handback.run));
     lines

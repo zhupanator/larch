@@ -5,6 +5,7 @@
 //! judgment of what was settled before.
 
 use super::{
+    asking::was_read,
     call::{CallId, Duty},
     claims::{Inventory, Proposal, even, failure},
     conversation::review_of,
@@ -403,12 +404,7 @@ pub fn read_answer(
     answer: &str,
 ) -> Result<Checked, Fault> {
     let lines = about(answer, revisions)?;
-    let mut above = lines.iter().take_while(|line| !line.starts_with("## "));
-    if above.any(|line| line.starts_with("unread:")) {
-        return Err(Fault::new(
-            "you could not read what you need to judge".to_owned(),
-        ));
-    }
+    was_read(&lines)?;
     let (body, count) = match lines.split_last() {
         Some((last, body)) if !body.is_empty() => (&body[1..], last.strip_prefix("new: ")),
         _ => (&[][..], None),

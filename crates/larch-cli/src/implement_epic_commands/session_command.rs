@@ -19,10 +19,10 @@ use super::{
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
-    outcomes, outside, owed_checks, own_merge, progress,
+    outcomes, outside, owed_checks, own_merge, progress, read_optional_file,
     recording::{RecordLock, StateLock},
     recovering::{self, KEPT_REPAIR, loop_of, may_act},
-    red_main::{MOST_TRIES, forget_try, note_try, tries_of},
+    red_main::{forget_try, loop_file, next_waits, note_try},
     repair_children,
     replying::{jobs_stopped, modified, stop_for_successor},
     review_first::{
@@ -37,6 +37,7 @@ use super::{
     },
     steps, telling,
     watching::{self, AgentEnd, mtime, price_now},
+    write_atomic,
 };
 use crate::red_main_commands::{give_to_agent, replace_agent_for_epic, take_from_agent};
 use clap::Parser;
@@ -44,7 +45,6 @@ use larch_core::{
     ENV_LARCH_CLAUDE_PID,
     implement_epic::{
         brief::{NextPhase, Phase, Role},
-        deciding,
         grand_driver::cycle_of,
         handback::{Verdict, recording::last_record, v2::parse_owner_v2},
         is_token,
@@ -2122,7 +2122,7 @@ impl Driver<'_> {
     fn unissued(&self, view: &mut View) -> Result<bool, String> {
         let (table, waiting) = (self.run.table()?, self.run.waiting()?);
         let held = scheduler::held(&table, &waiting);
-        let repaired = repaired(self.run, &table);
+        let repaired = repaired(self.run, &table)?;
         let mut changed = false;
         for step in &table.steps {
             let dir = self.dir(&step.name);
@@ -2192,30 +2192,24 @@ impl Driver<'_> {
                 held.push(key);
                 continue;
             }
-            let failed = tries_of(self.run, &key)?;
-            held.push(key);
             if self.stopping() {
+                held.push(key);
                 continue;
             }
             let whom = red_agent(project);
             if declined.iter().any(|one| one.is_agent_of(&whom)) {
+                held.push(key);
                 continue;
             }
             // What failed twice is tried again all the same, after longer and longer.
-            let last = requests
-                .iter()
-                .rfind(|of| red_project(of).eq_ignore_ascii_case(project));
-            let last = last
-                .and_then(|request| request.ended.as_ref())
-                .map_or(0, |ended| ended.at);
-            if let Some(more) = failed.checked_sub(MOST_TRIES)
-                && self.pace.now() < last + deciding::pause(more)
-            {
-                let why = format!("red after {failed} repairs: the next one begins later");
+            if let Some(why) = next_waits(self.run, &key, issues, self.pace.now())? {
+                let why = format!("{why}: the next one begins later");
                 let name = format!("red-main {project}");
+                // No step of the project waits for it any longer.
                 view.pause(&name, &name, &why);
                 continue;
             }
+            held.push(key);
             let of = (RED, "red-main agent");
             let mut request = self.next_request(of, &requests, Cause::Red);
             request.due = vec![Due {
@@ -2230,9 +2224,11 @@ impl Driver<'_> {
             }
             earlier.retain(|of| of.eq_ignore_ascii_case(project));
             let earlier = earlier.len();
-            let launch = red_launch(self.ports.root, project, &repair_id(&request), earlier);
+            let logs = dir.join(request.number.to_string());
+            let id = repair_id(&request);
+            let launch = red_launch(self.ports.root, project, (&id, &logs), earlier);
             request.launch = Some(launch);
-            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
             save(&dir, &request)?;
             view.acts.push(self.begin_repair(&request));
             requests.push(request);
@@ -2246,15 +2242,17 @@ impl Driver<'_> {
         self.since_start(held)
     }
 
-    /// Those of the projects `red` that have been red since the run's first look.
+    /// Those of the projects `red` that have been red since the first look of the session
+    /// that a person started. A later session of the loop goes on with them.
     fn since_start(&self, mut red: Vec<String>) -> Result<Vec<String>, String> {
-        if self.run.exists(RED_AT_START) {
-            let first = self.run.read(RED_AT_START);
+        let file = loop_file(self.run, RED_AT_START);
+        if file.exists() {
+            let first = read_optional_file(&file)?;
             red.retain(|project| first.lines().any(|own| own == project));
         } else if !self.is_first()? {
             red.clear();
         }
-        self.run.write(RED_AT_START, &red.join("\n"))?;
+        write_atomic(&file, &red.join("\n"))?;
         Ok(red)
     }
 
@@ -3128,14 +3126,15 @@ fn launched(request: &Request) -> Vec<String> {
 /// What tells the agent of the repair `request` from every other one, also of another run
 /// that made one in the same second: the run's name is its own.
 pub(super) fn repair_id(request: &Request) -> String {
-    let run = Path::new(&request.run).file_name().unwrap_or_default();
-    let run = run.to_string_lossy().replace(char::is_whitespace, "_");
+    let run = recovering::run_name(Path::new(&request.run)).replace(char::is_whitespace, "_");
     format!("{}-{}-{run}", request.number, request.made)
 }
 
 /// The call that repairs the red default branch of `project` as `id`, after `made`
-/// others, whose descriptions are never its own.
-fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
+/// others, whose descriptions are never its own. What is read of the failed jobs goes
+/// into `logs`.
+fn red_launch(root: &str, project: &str, (id, logs): (&str, &Path), made: usize) -> Launch {
+    let logs = logs.display();
     let again = if made == 0 {
         String::new()
     } else {
@@ -3145,7 +3144,7 @@ fn red_launch(root: &str, project: &str, id: &str, made: usize) -> Launch {
         description: format!("red-main {project}{again}"),
         agent_type: Some("general-purpose".to_owned()),
         prompt: format!(
-            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, and --may-merge on enter and land. Return what it says to tell the person."
+            "Repair the red default branch of {project}: follow {root}/skills/shared/red-main.md from its Ask, with \"{root}/scripts/larch.sh\" as the launcher of its commands, with --repo {project} and --repair {id} on each red-main command, --skill implement-epic on enter, --may-merge on enter and land, and --why \"<the reason>\" on give-up, which only the person sees. For the logs of step 2, run \"{root}/scripts/larch.sh\" implement-epic checks red --dir \"{logs}\" --project {project} --branch <the default branch> --head <a red commit>, with a `timeout` of 600000 and again where it begins with `open:`, and read the file that it names: it lists each failure of each failed job. Read a log yourself where it says that it isn't read in full. Return what it says to tell the person."
         ),
         ..Launch::default()
     }
@@ -3169,7 +3168,9 @@ fn emergency(lines: &[String], project: &str) -> Option<String> {
         .iter()
         .filter_map(|line| line.strip_prefix("red-main "));
     let issues = rows.find_map(|row| match row.split(' ').collect::<Vec<_>>()[..] {
-        [own, "mine" | "claimed" | "retrying", issues] if own.eq_ignore_ascii_case(project) => {
+        [own, "mine" | "waiting" | "claimed" | "retrying", issues]
+            if own.eq_ignore_ascii_case(project) =>
+        {
             Some(issues)
         }
         _ => None,

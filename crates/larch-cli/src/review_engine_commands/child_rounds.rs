@@ -99,7 +99,7 @@ impl Child {
                 ..first.clone()
             };
             let before: Vec<Inventory> = (child.rounds.iter())
-                .filter_map(|it| it.claims.clone())
+                .filter_map(Round::as_settled)
                 .collect();
             let of = Self::round(&folder(dir, round), &place, &before)?;
             child.rounds.push(of);

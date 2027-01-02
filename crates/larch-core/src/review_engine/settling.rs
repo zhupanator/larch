@@ -1123,7 +1123,11 @@ impl<'a> Table<'a> {
     ) -> Result<Item, String> {
         let place = &self.plan.place;
         let own = self.claims(claims);
-        let wants = |it: &&Said| ruled.side != Side::Repair || it.verdict.side == Side::Repair;
+        // Those that the repair rests on: one that calls it severe counts whatever it wants.
+        let wants = |it: &&Said| {
+            let Verdict { side, grade, .. } = &it.verdict;
+            ruled.side != Side::Repair || *side == Side::Repair || *grade == Grade::Severe
+        };
         let mut backing: Vec<&Said> = last.iter().flatten().filter(wants).collect();
         if backing.is_empty() {
             backing = last.iter().flatten().collect();

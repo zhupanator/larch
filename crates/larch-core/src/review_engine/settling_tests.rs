@@ -334,8 +334,19 @@ mod review_engine_settling_tests {
         let first = "file | severe | src/f001.rs:1 is older";
         let words = [[first, LEAVE], [older, STILL_LEFT], [older, STILL_LEFT]];
         let played = course(&place(), &words);
-        let item = &done(&played).items[0];
-        assert!(matches!(item.outcome, Settled::Repair { .. }));
+        let Settled::Repair {
+            severity,
+            condition,
+        } = &done(&played).items[0].outcome
+        else {
+            panic!("it isn't repaired");
+        };
+        assert_eq!(*severity, Severity::Critical);
+        assert_eq!(
+            condition.cases,
+            ["src/f001.rs:1 is older"],
+            "its steps alone"
+        );
         // Without a place in the work, severe alone starts no repair.
         let severe_leave = "leave | severe | stays | src/a.rs:3 comes first";
         let left = course(

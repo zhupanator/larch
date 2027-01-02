@@ -117,6 +117,13 @@ pub fn step_moved(row: &MovedRow) -> Step {
     step
 }
 
+/// Whether the child of `row` repaired something of a lost review.
+#[must_use]
+pub fn is_of_lost_review(row: &MovedRow) -> bool {
+    let note = row.repairs.as_deref().unwrap_or_default();
+    note_parts(note).any(|it| of_retired(it).is_some())
+}
+
 /// How the name of a file begins that keeps something of a private finding on this
 /// machine, for the owner of the step in whose directory it is.
 pub const PRIVATE_FILE: &str = "private-";
@@ -716,7 +723,7 @@ static RUN_PATHS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `text` for an issue: without secrets and the paths of this machine.
-fn redacted(text: &str) -> Result<String, String> {
+pub(super) fn redacted(text: &str) -> Result<String, String> {
     let text = RUN_PATHS.replace_all(text, "$1<TMPDIR>");
     redact_issue_text_outbound(&redact_sensitive_paths(&text)).map_err(|error| error.to_string())
 }

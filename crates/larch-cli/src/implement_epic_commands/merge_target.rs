@@ -58,7 +58,7 @@ pub struct MergeTargetArgs {
 }
 
 /// The remote the target is fetched through.
-const REMOTE: &str = "larch-target";
+pub(super) const REMOTE: &str = "larch-target";
 
 /// The heading line of a conflict round's one finding.
 const HEADING: &str = "## 1. blocking: a conflict with ";

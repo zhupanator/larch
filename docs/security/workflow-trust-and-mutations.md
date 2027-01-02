@@ -249,10 +249,13 @@ damaged or contradictory blocks, and so do comments that can't be read. Each PR'
 target must still hold the commit that the PR was read on, so a reset target
 brings in nothing that nobody read. The gate
 proves nothing about whether a last repair is right: that no one reviewed it is
-said on the PR. Each PR has to end at a commit that an answer names, or at one
-that makes the same change, so a commit after the repair blocks. It judges no
-commit within a push, and takes the author's word for the name, so what an author
-adds to the repair of a real failure is shown there by its paths. A description
+said on the PR. An answer has to name each commit of the push that changes
+something itself, so an unnamed one blocks, before the repair or after it. The
+target's commits and a merge that is exactly what git makes of its parents need
+no name, and a head that left the reviewed one behind is refused. The gate takes
+the author's word for a name, so what an author adds to the repair of a real
+failure is shown there by its paths. Among these is a file in which the PR undid
+what a merge of its target brought. A description
 has to keep the repair of a finding that is in it alone and that a check read. The
 checks that the
 repository demands must have passed on what the review left. The owner writes the
@@ -1203,8 +1206,11 @@ land their steps, so they may merge a repair too.
   and each review writes into a directory of its own.
 - Once the operator has cancelled the epic's run, or while the session hasn't read a
   hold of theirs, `land` merges nothing. It looks for that at each step and again right
-  before the merge, and takes a pull request that waits in the merge queue out of it.
-  When that can't be read, nothing merges either.
+  before each request that could merge or queue it, and takes a pull request that
+  waits in the merge queue out of it. When that can't be read, nothing merges either.
+  The agent may have ended while the queue still had its repair. So the cancellation
+  itself takes that out too, for every session of the loop. What it can't reach, or
+  what was ready for others and a person may have queued, it names in a `still` line.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever

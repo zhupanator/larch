@@ -379,6 +379,15 @@ pub struct Push {
     pub seen: Vec<Failed>,
 }
 
+/// A check of the step's own as it ran: the same words elsewhere are another one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnRun {
+    pub words: Vec<String>,
+    /// Empty for the top of the checkout.
+    pub directory: String,
+}
+
 /// Something that larch saw fail.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -390,6 +399,9 @@ pub struct Failed {
     pub names: Vec<String>,
     /// It in words.
     pub said: String,
+    /// The check in the step's own clone that it is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<OwnRun>,
 }
 
 impl Push {
@@ -472,8 +484,8 @@ impl Record for Push {
 }
 
 impl Repairs {
-    /// The commits that the repairs end with: where each is `fixed in`, and those that
-    /// its `change` names in full, as one of another PR.
+    /// The commits that the repairs name: where each is `fixed in`, and those that its
+    /// `change` names in full, as further ones and those of another PR.
     #[must_use]
     pub fn commits(&self) -> Vec<&str> {
         let fixes = self.answers.iter().filter_map(|answer| match answer {

@@ -5,7 +5,9 @@
 //! operation follows the other here: nobody is woken to collect or to sort.
 
 use super::{
-    child_inputs::{Described, Inputs, Stays, by_name, description, lost, rules_since},
+    child_inputs::{
+        Described, Inputs, Stays, by_name, described_after, description, lost, rules_since,
+    },
     child_panel::{Calls, Round, third},
     child_requests::{Commits, Request, stands},
 };
@@ -441,13 +443,14 @@ impl Round<'_> {
                     }
                     continue;
                 }
+                if known.is_none() {
+                    // Before the text goes where that of a last repair is.
+                    let stays = staying((&self.dir, child, inputs), (round, number), &told)?;
+                    now.insert(pr.clone(), Described::new(&told, stays));
+                }
                 keep(&dir, &name, told.as_bytes())?;
                 told
             };
-            if known.is_none() {
-                let stays = staying((&self.dir, child, inputs), (round, number), &told)?;
-                now.insert(pr.clone(), Described::new(&told, stays));
-            }
             all.push((name, told));
         }
         if known.is_none() {
@@ -813,10 +816,16 @@ impl Round<'_> {
         let root = self.root();
         let books = Books::of(self)?;
         let (_, _, launch) = hands.calls;
+        let dir = folder(&self.dir, round);
         let ended = self.with_ground(child, inputs, claims, |material, lines| {
+            if hands.works && settling::is_read_anew(&dir, &claims.place, material)? {
+                self.tell_log(&format!(
+                    "review {round}: the epic or an issue says something else than when the settling began, and the texts of then are lost: its voices are told"
+                ));
+            }
             settling::settle(
                 &settling::Asked {
-                    dir: &folder(&self.dir, round),
+                    dir: &dir,
                     keeper: &self.keeper(&root),
                     inventory: &undecided,
                     earlier: &[],
@@ -1001,17 +1010,19 @@ fn staying(
 ) -> Result<Vec<Stays>, String> {
     let change = &inputs.fixed.changes[number as usize - 1];
     let pr = change.pr.as_deref().unwrap_or_default();
-    let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let mut pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
     let mut stays = Vec::new();
     let before = if round > 2 {
-        let dir = folder(dir, round - 2);
-        let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
+        let (file, since) = described_after(dir, round - 1, pushes)?;
+        pushes = since;
+        let read: BTreeMap<String, Described> = by_name(&file)?;
+        let dir = file.parent().unwrap_or(dir);
         let read = read
             .get(pr)
-            .ok_or_else(|| format!("{}: it lacks {pr}", dir.join(DESCRIBED).display()))?;
+            .ok_or_else(|| format!("{}: it lacks {pr}", file.display()))?;
         for it in read.stays() {
             let (is_anew, of) = it.anew(pushes);
-            if !is_anew && let Some(why) = lost(pr, it, (&dir, told))? {
+            if !is_anew && let Some(why) = lost(pr, it, (dir, told))? {
                 return Err(why);
             }
             // Of lines that repaired several findings the others keep what is left: the
@@ -1073,9 +1084,9 @@ fn loosened(
     if round < 3 {
         return Ok(told);
     }
-    let dir = folder(dir, round - 2);
-    let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
     let pushes = &child.rounds()[usize::from(round) - 2].repairs;
+    let (file, pushes) = described_after(dir, round - 1, pushes)?;
+    let read: BTreeMap<String, Described> = by_name(&file)?;
     for (number, change) in (1..).zip(&inputs.fixed.changes) {
         let name = format!("pr-{number}.md");
         let text = descriptions.iter().find(|it| it.0 == name);

@@ -161,6 +161,15 @@ pub fn settle(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Settled, Strin
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let _held = held(dir)?;
     let plan = frozen(asked)?;
+    let mut scope = asked.material.scope.to_owned();
+    if is_read_anew(dir, place, asked.material)? {
+        scope = [&scope, READ_ANEW].join("\n\n");
+    }
+    let material = &Material {
+        scope: &scope,
+        ..*asked.material
+    };
+    let asked = &Asked { material, ..*asked };
     let mut held = match load::<Settlement>(dir, SETTLEMENT, place)? {
         Some(_) => again(asked.keeper, dir, place)?,
         None => match talk(asked, &plan, None, launch)? {
@@ -182,6 +191,19 @@ pub fn settle(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Settled, Strin
         save(dir, SETTLED_ANEW, &held.settlement)?;
     }
     Ok(Settled::Done(Box::new(held)))
+}
+
+/// What the voices are told where [`is_read_anew`].
+const READ_ANEW: &str = "The texts of the epic and the issues were read anew since this settling began, and say something else by now. An earlier verdict may rest on the old words. Where the difference matters to a claim, say so, and judge by what stands now.";
+
+/// Whether the round `place` in `dir` is settled by other texts than its settling began
+/// with: these were lost with their machine.
+///
+/// # Errors
+/// A plan that can't be read.
+pub fn is_read_anew(dir: &Path, place: &Place, material: &Material<'_>) -> Result<bool, String> {
+    let plan = load::<Plan>(dir, PLAN, place)?;
+    Ok(plan.is_some_and(|it| it.material != Digest::of(&material.text())))
 }
 
 /// How many exchanges of `contest` the `settlement` has.
@@ -747,6 +769,18 @@ fn frozen(asked: &Asked<'_>) -> Result<Plan, String> {
     for ask in asks(&now, 0) {
         let (conversation, _) = calls(asked, &ask)?;
         if conversation.join(CONVERSATION).exists() {
+            // The machine that asked them kept beside the plan what they read. Without it
+            // that is made again, and the epic or an issue can say something else by now.
+            let is_lost = !dir.join(MATERIAL).is_file();
+            if let Some(here) = here.filter(|_| is_lost) {
+                let same = Plan {
+                    material: here.material.clone(),
+                    ..now.clone()
+                };
+                if same == here {
+                    return Ok(here);
+                }
+            }
             return Err(format!(
                 "{}: the settling was begun with other claims, another brief or material",
                 dir.join(PLAN).display()

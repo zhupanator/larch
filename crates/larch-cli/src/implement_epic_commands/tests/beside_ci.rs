@@ -5,7 +5,9 @@ mod beside_ci_tests {
     use super::super::{
         check,
         child_panel::child_panel_tests::{Child, has},
-        child_review::child_review_tests::{ITEM, Told, repaired, repairs, request, second},
+        child_review::child_review_tests::{
+            ITEM, Told, moves_away, repaired, repairs, request, second,
+        },
         names,
     };
     use crate::implement_epic_commands::{
@@ -799,6 +801,22 @@ mod beside_ci_tests {
         assert_eq!(job.code, 0, "{:?}", job.lines);
         assert!(sorted.exists(), "{:?}", job.lines);
         assert_eq!(child.machine.panel.reads().len(), asked);
+    }
+
+    /// As above, of a settled review that came back from its PR: the plan names claims that
+    /// aren't posted.
+    #[test]
+    fn a_review_that_came_back_goes_on_under_the_new_name() {
+        let (mut child, _) = Child::begun();
+        child.found();
+        let job = child.job();
+        assert_eq!(job.code, 0, "{:?}", job.lines);
+        moves_away(&child);
+        request(&child.first());
+        let pending = child.step_dir().join("review-1/claims.json");
+        assert!(!pending.exists(), "it came back too");
+        relocated(&mut child);
+        request(&child.first());
     }
 
     /// As above, of a review that isn't at its end: the repair is checked under the new

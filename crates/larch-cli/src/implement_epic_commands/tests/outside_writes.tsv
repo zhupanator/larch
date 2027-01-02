@@ -265,6 +265,7 @@ call	larch-core/src/red_main/filing.rs	report_one	add_to_issue	larch-core/src/re
 call	larch-core/src/red_main/filing.rs	without_twins	close_issue	larch-core/src/red_main/enter/tests.rs::two_issues_that_a_crash_left_become_one_at_the_end
 call	larch-core/src/red_main/land.rs	land	leave_queue	larch-cli/src/implement_epic_commands/tests/red_epic.rs::a_cancelled_run_merges_no_repair
 call	larch-core/src/red_main/land.rs	land	merge	larch-core/src/red_main/land/tests.rs::a_merge_without_an_answer_is_looked_up
+call	larch-core/src/red_main/land.rs	withdraw	leave_queue	larch-cli/src/implement_epic_commands/tests/red_epic.rs::a_cancelled_run_merges_no_repair
 local	larch-cli/src/implement_epic_commands/merge_target.rs	merge	merge
 local	larch-cli/src/implement_epic_commands/merge_target.rs	merge_target_verb	merge
 local	larch-cli/src/implement_epic_commands/same.rs	replay	merge

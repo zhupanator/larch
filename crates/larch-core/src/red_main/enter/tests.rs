@@ -389,6 +389,7 @@ pub(in crate::red_main) mod enter_tests {
                 skill: Skill::Implement,
                 may_merge: true,
                 owner_gone: false,
+                waits: false,
                 incident: &self.incident,
                 now,
             }
@@ -556,6 +557,42 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Green);
         assert_eq!(fake.claim(), None);
         assert!(!fake.issues()[0].1.open);
+    }
+
+    /// One merge repairs two workflows: each issue names the green run of its own one.
+    #[test]
+    fn each_repaired_workflow_is_proven_by_its_own_run_in_its_issue() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("failure"));
+        fake.fail(BESIDE + 1, 1, &[("tests", false, "x::bin two")]);
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.green(3);
+        fake.run_at(BESIDE + 2, 3, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Green);
+        let (issues, comments) = (fake.issues(), fake.state(|state| state.comments.clone()));
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        for (number, comment) in comments {
+            let of = |(_, own): &&(String, KnownIssue)| own.number == number;
+            let body = &issues.iter().find(of).expect("its issue").1.body;
+            let green = if body.contains("x::bin two") {
+                BESIDE + 2
+            } else {
+                3
+            };
+            assert!(
+                comment.ends_with(&format!("/actions/runs/{green}")),
+                "{comment}"
+            );
+        }
     }
 
     #[test]

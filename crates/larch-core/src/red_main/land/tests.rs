@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod land_tests {
     use super::super::{
-        Agreed, Checks, LandForge, Landing, Look, May, Merge, Obstacle, Own, change_own, give_up,
-        land, replace_agent, set,
+        Agreed, Checks, LandForge, Landing, Look, May, Merge, Obstacle, Own, Stopped, change_own,
+        give_up, land, refused, replace_agent, set,
     };
     use crate::{
         implement_epic::forge::RunFuture,
@@ -33,7 +33,15 @@ mod land_tests {
             done(self.look.lock().expect("a look").clone())
         }
 
-        fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
+        fn merge<'a>(
+            &'a self,
+            number: u64,
+            head: &'a str,
+            stopped: Stopped<'a>,
+        ) -> RunFuture<'a, Merge> {
+            if let Some(merge) = refused(stopped).transpose() {
+                return Box::pin(std::future::ready(merge));
+            }
             let merge = (number, head.to_owned());
             self.merges.lock().expect("merges").push(merge);
             done(self.merge.clone())

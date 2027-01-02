@@ -276,6 +276,18 @@ enum Read {
     Red(Vec<Red>),
 }
 
+impl Read {
+    /// The green run of a workflow that had `incident`.
+    fn proof_of(&self, incident: &Incident) -> Option<u64> {
+        let Self::Green(green) = self else {
+            return None;
+        };
+        let mut all = std::iter::once(&**green).chain(&green.beside);
+        let own = all.find(|own| incident.workflows.contains_key(&own.run.workflow_name));
+        own.map(|own| own.run.database_id)
+    }
+}
+
 struct Green {
     run: WorkflowRun,
     /// All commits whose results it takes.
@@ -359,6 +371,15 @@ pub async fn enter(
     ))
 }
 
+/// The record while no session has the claim, `None` else.
+///
+/// # Errors
+/// When the forge can't be asked, or this larch can't read the record.
+pub async fn unclaimed(forge: &dyn RepairForge) -> Result<Option<Claim>, Failure> {
+    let claim = parsed(forge.read_claim().await?.as_ref())?;
+    Ok(claim.filter(|claim| claim.owner.is_none()))
+}
+
 /// Whether all of the default branch is surely green, without a claim or any other
 /// change.
 ///
@@ -430,10 +451,10 @@ async fn enter_once(
         unproven,
     } = decide_all(forge, &claim, &read, me).await?;
     let mut next = record.unwrap_or(claim);
-    let proof = Some(run.database_id);
     for mut incident in resolved {
         cover(forge, &read, &mut incident).await?;
-        next.end(incident, proof);
+        let proof = read.proof_of(&incident).unwrap_or(run.database_id);
+        next.end(incident, Some(proof));
     }
     for incident in unproven {
         next.end(incident, None);

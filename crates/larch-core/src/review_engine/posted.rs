@@ -60,6 +60,11 @@ pub(super) const NAMES: [&str; 11] = [
     "pr",
 ];
 
+/// The fields besides [`NAMES`] that name what a repository has: its files and branches.
+/// larch reads these from git and the forge itself. In a reviewer's answer such a field is
+/// a text like any other.
+const OF_REPOSITORY: [&str; 6] = ["path", "paths", "name", "branch", "source", "target"];
+
 /// `record` with every text in it in its public form. Names stay as they are.
 ///
 /// This is taken once, when an answer is read and before anything is kept or
@@ -358,9 +363,14 @@ pub(super) fn spelled(text: &str) -> Result<String, String> {
             Value::Array(items) => items.iter().for_each(|item| names(item, found)),
             Value::Object(fields) => {
                 for (field, value) in fields {
+                    let field = field.as_str();
+                    let of_repository = OF_REPOSITORY.contains(&field);
                     match value {
-                        Value::String(name) if NAMES.contains(&field.as_str()) => {
+                        Value::String(name) if of_repository || NAMES.contains(&field) => {
                             found.insert(name);
+                        }
+                        Value::Array(all) if of_repository => {
+                            found.extend(all.iter().filter_map(Value::as_str));
                         }
                         _ => names(value, found),
                     }
@@ -386,12 +396,17 @@ pub(super) fn spelled(text: &str) -> Result<String, String> {
     }
 }
 
-/// `name` as [`spelled`] writes it, with an escape for each character. JSON as
-/// records are written has none for such a character: a text's own backslash is
-/// two there.
+/// `name` as [`spelled`] writes it, with an escape for each character that a key can
+/// have. JSON as records are written has none for such a character: a text's own
+/// backslash is two there. Every other character stays as it is written there.
 fn escaped(name: &str) -> String {
-    (name.encode_utf16()).fold(String::new(), |mut text, unit| {
-        let _ = write!(text, "\\u{unit:04x}");
+    name.chars().fold(String::new(), |mut text, character| {
+        if character.is_ascii_graphic() && !matches!(character, '"' | '\\') {
+            let _ = write!(text, "\\u{:04x}", u32::from(character));
+        } else {
+            let own = Value::from(character.to_string()).to_string();
+            text.push_str(&own[1..own.len() - 1]);
+        }
         text
     })
 }

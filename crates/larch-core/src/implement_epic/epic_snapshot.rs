@@ -16,18 +16,25 @@ pub mod map;
 mod tests;
 
 use super::{
-    forge::ForgeKind,
+    deciding,
+    forge::{Comment, ForgeKind},
     going_on::Harm,
     grand_review::{Findings, Reference},
-    landed::{FileChange, LEFT_TARGET, Landed, LandedGit, Landing, Sure, identity, patch_of},
+    landed::{
+        FileChange, LEFT_ALONE, LEFT_CAPPED, LEFT_DISPUTED, LEFT_REMAINDER, LEFT_TARGET,
+        LEFT_UNREAD, Landed, LandedGit, Landing, Sure, identity, patch_of,
+    },
     relocation::rename_project,
     repair_children::repaired_before,
-    staging::issues_named,
-    table::StateTable,
+    staging::{comments_text, issues_named},
+    sync::{PLAN_CHANGED, SIGNATURE},
+    table::{StateTable, Step},
 };
 use crate::{
+    design::events_from_comment_bodies,
     gitlab::GitLabHost,
     review_engine::{
+        examined::NONE,
         ledger::Inventory,
         left::{self, Cause, Gap, LastRepair, Left, Open},
         localizing::{MARK, as_name},
@@ -162,7 +169,15 @@ pub struct Source {
     /// Its text as written, without the blocks that larch keeps in an epic's.
     /// The lines that a criterion names are counted in it from 1.
     pub body: String,
-    /// Of the title and the body.
+    /// Its comments of accounts that can write to its project, the oldest first, without
+    /// those that larch wrote: an operator can decide there what the text doesn't say. None
+    /// in a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+    /// Whether an earlier cycle's map accounts for this text. A child's role says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_settled: bool,
+    /// Of the title and the body, and of the comments where there are any.
     pub digest: Digest,
 }
 
@@ -179,15 +194,52 @@ impl Source {
             role,
             reference: reference.to_owned(),
             url: url.to_owned(),
-            digest: Self::digest_of(title, &body),
+            digest: Self::digest_of(title, &body, ""),
             title: title.to_owned(),
             body,
+            comments: Vec::new(),
+            is_settled: false,
         }
     }
 
-    fn digest_of(title: &str, body: &str) -> Digest {
-        Digest::of(&format!("{title}\n{body}"))
+    /// The same with those of its `comments` that count.
+    #[must_use]
+    pub fn commented(mut self, comments: Vec<Comment>) -> Self {
+        let counts = |it: &Comment| it.trusted && !is_larchs(it);
+        self.comments = comments.into_iter().filter(counts).collect();
+        self.digest = Self::digest_of(&self.title, &self.body, &self.said());
+        self
     }
+
+    /// Its comments as a reader has them below its text.
+    #[must_use]
+    pub fn said(&self) -> String {
+        comments_text(self.comments.iter())
+    }
+
+    fn digest_of(title: &str, body: &str, comments: &str) -> Digest {
+        Digest::of(&format!("{title}\n{body}{comments}"))
+    }
+}
+
+/// Whether larch wrote `comment`.
+///
+/// Its records of a run, of a round and of its findings have a mark as their first or last
+/// line, and its notes on the plan and on a step say whose they are. None of them is a
+/// requirement, and a reviewer may not see them. The questions and answers of a
+/// clarification are kept: an operator decided there.
+#[must_use]
+pub fn is_larchs(comment: &Comment) -> bool {
+    if !events_from_comment_bodies([&comment.body]).is_empty() {
+        return false;
+    }
+    let body = comment.body.trim_start_matches('\u{feff}').trim();
+    let ends = [body.lines().next(), body.lines().next_back()];
+    let mut ends = ends.into_iter().flatten();
+    body.starts_with("<!-- larch:")
+        || ends.any(|line| line.starts_with("<!-- implement-epic:"))
+        || body.starts_with(PLAN_CHANGED.trim_end())
+        || body.ends_with(SIGNATURE)
 }
 
 /// How many sources each listing gave: a source that is lost later shows.
@@ -844,14 +896,6 @@ impl Handed {
     /// earlier judgment: without a grade, an outcome, a side or a reviewer.
     #[must_use]
     pub fn facts(&self) -> Vec<String> {
-        let shown = |one: &Evidence| {
-            let Evidence {
-                kind,
-                reference,
-                shows,
-            } = one;
-            format!("{} {reference}: {shows}", kind.word())
-        };
         match self {
             Self::Named(name) => vec![name.clone()],
             Self::Repair(repair) => {
@@ -899,6 +943,16 @@ impl Handed {
     }
 }
 
+/// `one` as the line that [`Handed::facts`] has of it.
+pub(super) fn shown(one: &Evidence) -> String {
+    let Evidence {
+        kind,
+        reference,
+        shows,
+    } = one;
+    format!("{} {reference}: {shows}", kind.word())
+}
+
 /// One carried item.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -926,10 +980,20 @@ static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 
 impl Carried {
     /// Whether it asks about what a pull request or a commit says of itself. Only the
-    /// failure tells that, as the earlier review put it: not the evidence, nor what the
-    /// author says of a repair.
+    /// failure tells that, as the earlier review put it, and no code or test was shown
+    /// for it or for its repair: code can handle such words too.
     #[must_use]
     pub fn is_about_words(&self) -> bool {
+        let evidence = self.what.facts();
+        let is_of_code = |line: &str| {
+            ["code ", "test "].iter().any(|kind| {
+                let rest = line.strip_prefix(kind);
+                rest.is_some_and(|it| it.split(": ").next() != Some(NONE))
+            })
+        };
+        if evidence.iter().flat_map(|it| it.lines()).any(is_of_code) {
+            return false;
+        }
         let asks = match &self.what {
             Handed::Named(name) => name.clone(),
             Handed::Repair(repair) => repair.due.failure.clone(),
@@ -988,25 +1052,35 @@ pub fn is_kept_private(id: &ItemId) -> bool {
 /// `id` without the mark that [`kept_private`] puts before it.
 #[must_use]
 pub fn bare_name(id: &ItemId) -> &str {
-    let rest = id.as_str().strip_prefix(KEPT_PRIVATE);
-    rest.and_then(|it| it.strip_prefix('.'))
-        .unwrap_or_else(|| id.as_str())
+    unmarked_name(id.as_str())
 }
 
-/// What the landing record names of `landing`'s step, but for the file of what its
-/// review left: [`carried_from`] has the items of that one.
+fn unmarked_name(name: &str) -> &str {
+    let rest = name.strip_prefix(KEPT_PRIVATE);
+    rest.and_then(|it| it.strip_prefix('.')).unwrap_or(name)
+}
+
+/// What the landing record names of `landing`, whose step is in `table`, but for the file
+/// of what its review left: [`carried_from`] has the items of that one, and with them
+/// what was capped or disputed.
 ///
 /// # Errors
 /// A step without a name.
-pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
+pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>, String> {
+    let row = table.get(&landing.step);
     let one = |name: &String| {
         // The name alone tells nobody what to look at.
-        let is_unread = name.starts_with("unread:");
+        let is_unread = name.starts_with(LEFT_UNREAD);
         // Each PR of the step has an item of its own then: one can hold where another doesn't.
         let id = if is_unread {
             item_id(&[&landing.step, name, &landing.pr])?
         } else {
             item_id(&[&landing.step, name])?
+        };
+        let id = if name.starts_with(LEFT_ALONE) && is_of_others(row) {
+            kept_private(&id)?
+        } else {
+            id
         };
         let told = if is_unread {
             let at = |commit: &Option<String>| commit.clone().unwrap_or_else(|| "-".to_owned());
@@ -1016,6 +1090,8 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
                 at(&landing.head),
                 at(&landing.last)
             )
+        } else if name.starts_with(LEFT_ALONE) {
+            alone(name, landing, row)
         } else {
             name.clone()
         };
@@ -1026,11 +1102,44 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             demands: None,
         })
     };
+    let starts = |name: &String, all: &[&str]| all.iter().any(|it| name.starts_with(it));
+    let is_listed = landing.left.iter().any(|it| starts(it, &[LEFT_REMAINDER]));
     let names = landing.left.iter();
     names
-        .filter(|name| !name.starts_with("remainder:"))
+        .filter(|it| !starts(it, &[LEFT_REMAINDER]))
+        .filter(|it| !(is_listed && starts(it, &[LEFT_CAPPED, LEFT_DISPUTED])))
         .map(one)
         .collect()
+}
+
+/// Whether a decision in the note of `row` was one for another step too: its words can be
+/// of that one, which fewer may read. Nothing here knows who may.
+fn is_of_others(row: Option<&Step>) -> bool {
+    let mut entries = row.into_iter().flat_map(|row| deciding::entries(&row.note));
+    entries.any(|entry| deciding::steps_of(entry).next().is_some())
+}
+
+/// What the step of `landing` settled without a reviewer or the operator, `name` in the
+/// landing record: where, and each decision that its `row` tells.
+fn alone(name: &str, landing: &Landing, row: Option<&Step>) -> String {
+    let prs = row.map_or_else(|| landing.pr.clone(), |row| row.mr.join(", "));
+    let mut told = format!(
+        "{name}: the step {} ({prs}) settled this many findings and questions without a reviewer or the operator",
+        landing.step
+    );
+    let mut decisions = row.into_iter().flat_map(|row| deciding::entries(&row.note));
+    if let Some(first) = decisions.next() {
+        for one in std::iter::once(first).chain(decisions) {
+            told.push_str("\n- ");
+            told.push_str(one);
+        }
+    } else {
+        told.push_str(", and no record tells which");
+    }
+    told.push_str(
+        "\nRead what its PRs changed: this item holds unless something serious is wrong there",
+    );
+    told
 }
 
 /// The item of a `step` whose record names no file of what its review left: nobody
@@ -1107,7 +1216,7 @@ const BEFORE: &str = "review-";
 /// Whether `item` is one of [`shown_before`]: nothing that a lost review agreed on counts.
 #[must_use]
 pub fn is_shown_before(item: &Carried) -> bool {
-    let review = item.id.as_str().strip_prefix(BEFORE);
+    let review = bare_name(&item.id).strip_prefix(BEFORE);
     let review = review.and_then(|it| it.split_once('.'));
     item.step.is_none() && review.is_some_and(|(number, _)| number.parse::<u32>().is_ok())
 }
@@ -1117,7 +1226,8 @@ pub fn is_shown_before(item: &Carried) -> bool {
 /// What the operator `moved` out of the epic isn't among it, and what a later round found
 /// again counts as it was found last.
 /// Nothing tells whether it still holds, so the new review is handed it. What is private
-/// was posted without its text, and nobody has that.
+/// was posted without its text, and nobody has that. What was told before it became private
+/// is handed on as private.
 ///
 /// # Errors
 /// As [`ItemId::new`].
@@ -1154,14 +1264,25 @@ pub fn shown_before(
             if is_over {
                 continue;
             }
-            let id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
+            let mut id = item_id(&[&format!("{BEFORE}{review}"), &reference.to_string()])?;
+            // It can have become private later, in any project.
+            let of_review = records.iter().filter(|it| of(it) == review);
+            let mut alike = of_review.flat_map(|it| &it.findings);
+            if alike.any(|it| it.private && it.known_as() == finding.known_as()) {
+                id = kept_private(&id)?;
+            }
+            let mut why = format!("{}\n\n{}", told.due.failure, told.due.required);
+            for one in &told.due.evidence {
+                why.push('\n');
+                why.push_str(&shown(one));
+            }
             all.push(Carried {
                 id,
                 step: None,
                 what: Handed::Open(Open {
                     item: finding.known_as().clone(),
                     severity: finding.severity,
-                    why: format!("{}\n\n{}", told.due.failure, told.due.required),
+                    why,
                 }),
                 demands: None,
             });
@@ -1170,14 +1291,18 @@ pub fn shown_before(
     Ok(all)
 }
 
-/// Let `carried` say what a check found wrong there, by the names in its `harms`. An item
-/// with a private harm is private from then on.
+/// Let `carried` say what a check found wrong there, by the names in its `harms`.
+///
+/// An item with a private harm is private from then on. The check was of the repairs of `cycle`, and
+/// what that cycle hands on may have the same harm already, by its other name.
 ///
 /// # Errors
 /// As [`ItemId::new`].
-pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), String> {
+pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Result<(), String> {
     for harm in harms {
-        let id = if harm.private {
+        let is_it = |it: &Carried| is_harm(&it.id, &harm.defect, cycle);
+        let is_private = |it: &Carried| is_it(it) && is_kept_private(&it.id);
+        let id = if harm.private || carried.iter().any(is_private) {
             kept_private(&harm.defect)?
         } else {
             harm.defect.clone()
@@ -1187,8 +1312,12 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), Str
             severity: harm.severity,
             why: harm.why.clone(),
         });
-        if let Some(known) = carried.iter_mut().find(|it| it.id == harm.defect) {
-            (known.id, known.what) = (id, what);
+        let own = carried
+            .iter()
+            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
+        if let Some(at) = own.or_else(|| carried.iter().position(is_it)) {
+            (carried[at].id, carried[at].what) = (id.clone(), what);
+            carried.retain(|it| it.id == id || !is_it(it));
         } else {
             carried.push(Carried {
                 id,
@@ -1205,11 +1334,12 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), Str
 /// check of the repairs of `cycle` left.
 ///
 /// It goes by the harm's own name, as [`found_wrong`] gives it, or by that of
-/// [`carried_from`]. Either can be marked as private.
+/// [`carried_from`]. Either can be marked as private, and the second in its middle too.
 #[must_use]
 pub fn is_harm(item: &ItemId, defect: &ItemId, cycle: u8) -> bool {
-    let handed = item_id(&[&format!("cycle-{cycle}"), "open", defect.as_str()]);
-    bare_name(item) == bare_name(defect) || handed.is_ok_and(|it| it.as_str() == bare_name(item))
+    let (item, defect) = (bare_name(item), bare_name(defect));
+    let handed = item.strip_prefix(&format!("cycle-{cycle}.open."));
+    item == defect || handed.is_some_and(|it| unmarked_name(it) == defect)
 }
 
 /// A direct child of the epic, or a step without an issue.
@@ -1395,6 +1525,7 @@ fn rename(value: &mut Value, moves: &[(String, String)]) {
                     key,
                     "title"
                         | "body"
+                        | "comments"
                         | "url"
                         | "why"
                         | "text"
@@ -1465,8 +1596,8 @@ pub struct Snapshot {
     pub host: String,
     pub revisions: Vec<Pinned>,
     pub gathered: Gathered,
-    /// The other children that earlier cycles read. Nothing of theirs is read
-    /// anew, and they can still answer a criterion.
+    /// The other children that earlier cycles read, which changed no code. They can still
+    /// answer a criterion.
     pub earlier: Vec<Child>,
     pub collected: Collected,
     pub left_out: Vec<LeftOut>,
@@ -1477,9 +1608,13 @@ pub struct Snapshot {
     /// have been edited since. None in a snapshot of an older build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<Told>,
-    /// In a later cycle, the interfaces that the last one's map has and that
-    /// the changes since touch.
+    /// In a later cycle, the interfaces that the earlier maps have and that a change of the
+    /// epic touches.
     pub touches: Vec<Interface>,
+    /// The sources that not everyone can read in each project that the epic lands in, by
+    /// their references: one whose readers nobody knows is among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     pub missing: Vec<Missing>,
 }
 
@@ -1580,7 +1715,7 @@ impl Record for Snapshot {
             if !is_source(&source.reference) && source.role != Role::Epic {
                 return Err(format!("`{}` is no issue", source.reference));
             }
-            if source.digest != Source::digest_of(&source.title, &source.body) {
+            if source.digest != Source::digest_of(&source.title, &source.body, &source.said()) {
                 return Err(format!(
                     "{}: its text is not the one read",
                     source.reference

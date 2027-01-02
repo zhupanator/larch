@@ -22,10 +22,11 @@ use crate::implement_epic_commands::{
     replying::newest_owner,
     review_first::{
         child_panel::{self, Looked},
+        child_requests::left_to_target,
         child_review::Stand,
         dispatch::Effects,
     },
-    reviewing, round_files, write_atomic,
+    reviewing, round_files, round_inputs, write_atomic,
 };
 use crate::review_engine_commands::child_rounds::Child;
 use larch_adapters::GixRepository;
@@ -36,6 +37,7 @@ use larch_core::implement_epic::{
     conflict_round::{Record, conflict_findings},
     forge::{ChangeState, Gate, RunForge},
     handback::{Verdict, v2::parse_owner_v2},
+    red_round::End,
     requests::{Cause, Due},
     table::one_line,
 };
@@ -379,6 +381,15 @@ impl Operation<'_> {
                 // The owner left it, so its repair isn't asked for again.
                 known.told = true;
                 let why = known.unmet.join("; ");
+                let first = remainders::place(self.run, &made.step, 1);
+                let heads: Vec<&str> = made.open().map(|it| it.1.as_str()).collect();
+                if conflicts(self.dir, &heads)?.is_empty()
+                    && left_to_target(self.dir, &Child::load(self.dir, &first)?, &heads)?
+                {
+                    return Ok(Some(Halt::Ends(Ending::Escalate(format!(
+                        "infra {why}: its target has the same failure, which others repair: once it passes there, merge the target into the PR's branch and push"
+                    )))));
+                }
                 return Ok(Some(Halt::Ends(Ending::Escalate(format!(
                     "stuck {why}: the review has ended, and the owner's answer leaves this"
                 )))));
@@ -460,6 +471,11 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     let (changes, _) = with_forge(&run.epic(), async |forge, _| {
         reviewing::current(forge, prs).await
     })?;
+    for pr in prs {
+        if let Some(why) = round_inputs::taken(run, step, pr)? {
+            return Err(why);
+        }
+    }
     let table = run.table()?;
     let row = named_step(&table, step)?;
     let (mut all, mut merged) = (Vec::new(), Vec::new());
@@ -627,12 +643,15 @@ fn ci_now(
         Ok(found) => found,
         Err(why) => return Ok(Some(format!("ci {pr} {head}: {why}"))),
     };
-    if running > 0 {
+    let red = red_round::read(dir, round)?;
+    // Optional jobs hold no push: the round says what its repair waits for.
+    let open = red.as_ref().filter(|red| red.end == End::Open);
+    if let Some(running) = open.map(|red| red.running.len()) {
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed, and {running} are still to end: push nothing before they did. Run `ci-wait --ended` as a job, then this again"
         )));
     }
-    let known = red_round::read(dir, round)?.and_then(|red| red.repair);
+    let known = red.and_then(|red| red.repair);
     if let Some(repair) = known.filter(|repair| repair.head != head) {
         return Ok(Some(format!(
             "ci {pr} {head}: {failed} failed, and round {round} is answered: push its repair, {}",

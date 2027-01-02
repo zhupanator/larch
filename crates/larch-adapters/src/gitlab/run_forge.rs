@@ -49,9 +49,10 @@ use larch_core::{
             Branch, BranchCommit, ChangeRequest, ChangeSize, ChangeState, ChangeText, Closer,
             Comment, Commit, CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
             Gate, Issue, IssueClosure, IssueText, JobStep, Kept, LastEditor, LiftReport,
-            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, RebaseResult,
-            RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            LiftRequest, MergeResult, Mergeability, OpenChanges, Parent, Pipeline, QueueRed,
+            RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content,
+            cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -994,6 +995,7 @@ impl<'a> GitLabRunForge<'a> {
                 .and_then(|item| work_item_resolution(&item, &self.lifecycle, open))
         };
         Ok(Issue {
+            members_only: item.members_only(),
             reference: reference.to_owned(),
             title: item.title,
             body: item.description.unwrap_or_default(),
@@ -1003,7 +1005,6 @@ impl<'a> GitLabRunForge<'a> {
             url: item.web_url,
             author: item.author.as_ref().map(account),
             resolution,
-            members_only: item.confidential != Some(false),
         })
     }
 
@@ -2270,6 +2271,13 @@ fn public_items(project: &larch_core::gitlab::GitLabProject) -> bool {
             .all(|level| level.as_deref() == Some("enabled"))
 }
 
+/// Whether GitLab says that whoever can read the project's merge requests can read its
+/// issues: in a private project both are for its members.
+fn open_issues(project: &larch_core::gitlab::GitLabProject) -> bool {
+    project.visibility.as_deref() == Some("private")
+        || project.issues_access_level.as_deref() == Some("enabled")
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -2892,6 +2900,7 @@ impl GitLabRunForge<'_> {
             .map(|issue| {
                 let reference = format!("{project_path}#{}", issue.iid);
                 Ok(Issue {
+                    members_only: issue.members_only(),
                     open: is_open_issue(&issue.state, &reference)?,
                     reference,
                     title: issue.title,
@@ -2901,7 +2910,6 @@ impl GitLabRunForge<'_> {
                     url: issue.web_url,
                     author: issue.author.as_ref().map(account),
                     resolution: None,
-                    members_only: issue.confidential != Some(false),
                 })
             })
             .collect()
@@ -3452,6 +3460,7 @@ impl GitLabRunForge<'_> {
             squash: squash_policy(settings.squash_option.as_ref()),
             public_files: public_files(&settings),
             public_items: public_items(&settings),
+            open_issues: open_issues(&settings),
         })
     }
 
@@ -3653,6 +3662,13 @@ impl GitLabRunForge<'_> {
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
         let (path, iid) = issue_parts(change)?;
         Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)
+    }
+
+    /// GitLab has no queue with checks of its own here: an auto-merge waits for the merge
+    /// request's own pipeline.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn queue_red(&self, _change: &str) -> std::future::Ready<Result<Option<QueueRed>, Failure>> {
+        std::future::ready(Ok(None))
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

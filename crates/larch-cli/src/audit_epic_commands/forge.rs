@@ -977,7 +977,7 @@ impl LiveAuditHost<'_> {
         // Corrective leaves quoting this issue are filed in the `origin`
         // project, so its text must already be visible to everyone who can
         // read that project.
-        if issue.confidential == Some(true) {
+        if issue.members_only() {
             return Err(format!("{item} is confidential; audit this epic privately"));
         }
         if *project != self.origin.project {

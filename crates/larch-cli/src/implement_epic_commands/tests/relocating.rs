@@ -39,7 +39,7 @@ mod relocating_tests {
             recording::{RecordLine, digest},
             unfinished::Unfinished,
         },
-        landing::{SentMerge, lock_line},
+        landing::{SentAs, SentMerge, lock_line},
         last_line,
         ledger::{ledger_running, loop_key, state_name},
         lift::disk,
@@ -999,7 +999,7 @@ mod relocating_tests {
             pr: "a/app#8".to_owned(),
             head: head.clone(),
             agreed: head,
-            queue: false,
+            how: SentAs::Merge,
             at: 0,
         };
         let sent = rename_project(&sent.line(), "a/app", "new/r");

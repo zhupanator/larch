@@ -22,7 +22,7 @@ mod interrupted_lifts_tests {
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{ApprovalSetting, AutoMerge, ChangeState, ForgeKind, MergeResult},
-        landing::{SentMerge, lock_name},
+        landing::{SentAs, SentMerge, lock_name},
         lift::disk,
         settings::MergeMethod,
         table::StepKind,
@@ -431,7 +431,7 @@ mod interrupted_lifts_tests {
             pr: format!("{LIB}!8"),
             head: sha('b'),
             agreed: sha('b'),
-            queue: true,
+            how: SentAs::Queue,
             at: world.pace.now(),
         };
         world.forge.state().queued.insert(sent.pr.clone());

@@ -31,6 +31,7 @@ use crate::{
         named_step,
         outage::Waiting,
         read_file,
+        readers::reads_review,
         repair_children::reviewed_in_private,
         review_cli::{
             call_environment,
@@ -94,6 +95,8 @@ const POST_SECONDS: u64 = 5;
 pub(super) const WHOLE: &str = "whole";
 /// What the step has in [`lasting::keep`] of a review that its PR doesn't show whole.
 const WHOLE_REVIEW: &str = "review.json";
+/// How the line begins that says why the review can't go on.
+pub(in super::super) const BLOCKED: &str = "blocked ";
 
 /// How a call begins, ends and is made: [`Ledger::admit`], [`Ledger::leave`]
 /// and the launch.
@@ -298,7 +301,7 @@ pub fn look(
         }
         Stand::Asks => 0,
         Stand::Blocked(why) => {
-            lines.push(format!("blocked {}", one_line(why)));
+            lines.push(format!("{BLOCKED}{}", one_line(why)));
             REFUSED_EXIT
         }
         Stand::Agreed(number) => match round.ended(&inputs, *number) {
@@ -307,7 +310,7 @@ pub fn look(
                 0
             }
             Err(why) => {
-                lines.push(format!("blocked {}", one_line(&why)));
+                lines.push(format!("{BLOCKED}{}", one_line(&why)));
                 let outcome = Outcome::with_code(lines, REFUSED_EXIT);
                 return Ok(Looked::over(outcome, Stand::Blocked(why)));
             }
@@ -604,7 +607,7 @@ impl<'a> Round<'a> {
         with_forge(&self.run.epic(), async |forge, pace| {
             let post = async || {
                 let private = reviewed_in_private(forge, self.run, (&table, step)).await?;
-                let shown = if private {
+                let shown = if private || !reads_review(forge, self.run, (step, &prs), pr).await? {
                     Shown::NamesAlone
                 } else {
                     Shown::ToReaders

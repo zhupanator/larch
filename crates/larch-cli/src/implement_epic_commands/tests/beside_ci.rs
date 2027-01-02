@@ -12,11 +12,12 @@ mod beside_ci_tests {
     };
     use crate::implement_epic_commands::{
         AdvanceArgs, LoopRelocateArgs, Outcome, ReviewedArgs,
-        advancing::{Ports, advance_at, beside},
+        advancing::{Ports, advance_at, asked, beside},
         binding::Pace,
         bindings::env,
         evidence_gate::TEST_DEMANDS,
         looping,
+        posting::Unposted,
         recovering::RECOVERED,
         red_round,
         relocating::{relocate, set_test_break},
@@ -26,9 +27,11 @@ mod beside_ci_tests {
     use crate::review_engine_commands::confirming;
     use larch_core::{
         implement_epic::{
+            advance::Ending,
             ci::{Check, CheckState, Conclusion},
             forge::{Branch, ChangeState, ForgeKind, Mergeability, Moved},
             handback::recording::{RecordLine, digest},
+            red_round::End,
         },
         review_engine::{
             call::{CallId, Duty},
@@ -442,7 +445,11 @@ mod beside_ci_tests {
         handed(&child, &pr, "round 1 check");
         let why = came_to(&child, "escalate");
         assert!(
-            why.starts_with(&format!("stuck red-ci {pr} at {head}")),
+            why.starts_with(&format!("infra red-ci {pr} at {head}")),
+            "{why}"
+        );
+        assert!(
+            why.contains("merge the target into the PR's branch"),
             "{why}"
         );
 
@@ -486,6 +493,24 @@ mod beside_ci_tests {
         assert_eq!(child.machine.panel.reads().len(), 2);
     }
 
+    /// A post of the review that got no answer is settled by larch, in whatever words the
+    /// command tells of it.
+    #[test]
+    fn a_post_without_an_answer_is_asked_about() {
+        let question = "Whether x/app!9 holds step a's remainder-1.md is unknown: posting it ended with no answer, sha256 0, send 1, account 1";
+        let pending = Unposted::Pending(question.to_owned());
+        let told = Ending::Escalate(format!("question {question}"));
+        for why in [
+            question.to_owned(),
+            pending.to_string(),
+            format!("blocked {pending}"),
+            format!("pending x/app!9 remainder-1.md {question}"),
+        ] {
+            assert_eq!(asked(&why).as_ref(), Some(&told), "{why}");
+        }
+        assert_eq!(asked("blocked its review can't be read"), None);
+    }
+
     /// What CI shows an owner before a push: only a job that runs holds the push, and a
     /// slow one is for the next check.
     #[test]
@@ -506,7 +531,15 @@ mod beside_ci_tests {
         let line = seen(vec![failed(), running("docs")]);
         assert!(line.contains("push nothing before"), "{line}");
         let first = red_round::read(&child.step_dir(), 1).expect("read");
-        assert_eq!(first.expect("a round").still_to_end(), "ci/docs");
+        let mut first = first.expect("a round");
+        assert_eq!(first.still_to_end(), "ci/docs");
+        // An optional job that still runs holds no push once the round waits for none.
+        first.end = End::Limit;
+        let file = child.step_dir().join("red-1.json");
+        fs::write(&file, first.write().expect("text")).expect("ended");
+        let line = seen(vec![failed(), running("docs")]);
+        assert!(line.contains("ci/test failed: "), "{line}");
+        assert!(!line.contains("push nothing"), "{line}");
         let line = seen(vec![of("docs", CheckState::Missing)]);
         assert!(line.contains("ci/docs waits for an approval"), "{line}");
         let infra = Check {

@@ -280,7 +280,7 @@ impl Checked {
     pub fn inventory(&self, before: &[Inventory]) -> Result<Inventory, String> {
         together(
             &self.call.place,
-            (std::slice::from_ref(self), false),
+            (std::slice::from_ref(self), |_| false),
             before,
         )
     }
@@ -299,7 +299,7 @@ impl Checked {
 /// What [`Record::check`] refuses, no check, and checks of different revisions.
 pub fn together(
     place: &Place,
-    (all, kept): (&[Checked], bool),
+    (all, kept): (&[Checked], impl Fn(&Raised) -> bool),
     before: &[Inventory],
 ) -> Result<Inventory, String> {
     let revisions = &all.first().ok_or("nobody checked it")?.revisions;
@@ -325,7 +325,7 @@ pub fn together(
                 },
                 carried: std::collections::BTreeSet::new(),
                 unseen: None,
-                kept: kept || raised.reach.as_ref().is_some_and(Reach::is_private),
+                kept: kept(raised) || raised.reach.as_ref().is_some_and(Reach::is_private),
             });
         }
     }

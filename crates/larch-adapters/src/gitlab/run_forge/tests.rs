@@ -1714,6 +1714,25 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    #[test]
+    fn who_reads_the_requests_reads_the_issues_only_when_gitlab_says_so() {
+        for (visibility, issues, expected) in [
+            (Some("public"), Some("enabled"), true),
+            (Some("internal"), Some("enabled"), true),
+            (Some("public"), Some("private"), false),
+            (Some("public"), None, false),
+            (Some("private"), Some("private"), true),
+            (None, None, false),
+        ] {
+            let project = serde_json::from_value(serde_json::json!({
+                "id": 1, "path_with_namespace": "g/p", "merge_method": "merge",
+                "visibility": visibility, "issues_access_level": issues,
+            }));
+            let read = open_issues(&project.expect("project"));
+            assert_eq!(read, expected, "{visibility:?} {issues:?}");
+        }
+    }
+
     fn approval_answer(
         case: &ApprovalCase,
         request: &larch_test_support::StubRequest,

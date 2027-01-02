@@ -15,7 +15,7 @@ use super::{
     argument,
     binding::Pace,
     carrying::{CONTINUATION_READ, EPIC_CONTINUATION},
-    cleaning, debugging, deciding_alone, declined, dispatch, handles,
+    cleaning, debugging, deciding_alone, declined, dispatch, handles, landing_left,
     ledger::{APPROVALS_LEFT, ledger},
     named_step,
     one_owner::{self, OWNER},
@@ -767,6 +767,8 @@ impl Driver<'_> {
         if let Some(ending) = Ending::begun(self.run)?
             && !self.run.exists(SUPERSEDED)
         {
+            let note = |(step, why): (String, String)| format!("note {step}: {}", one_line(&why));
+            notes.extend(self.leave_queues().into_iter().map(note));
             return self.give(&self.conclude(ending)?, &notes);
         }
         // The forge may have settled what a step waits for. A record that can't
@@ -1863,6 +1865,14 @@ impl Driver<'_> {
     fn pass(&self, view: &mut View) -> Result<Pass, String> {
         let mut pass = Pass::default();
         self.asked.take();
+        // What fails there is told after the barrier, which it is no part of.
+        let unknown = self.leave_queues();
+        let tell = |view: &mut View| {
+            for (step, why) in &unknown {
+                let why = format!("what the merge queue has of it isn't known: {why}");
+                view.fail(step, &why);
+            }
+        };
         if let Some(acts) = self.barrier(view)? {
             view.acts.retain(|act| !act.kind.begins());
             let looked = |act| Act {
@@ -1870,9 +1880,11 @@ impl Driver<'_> {
                 ..act
             };
             view.acts.extend(acts.into_iter().map(looked));
+            tell(view);
             pass.barred = true;
             return Ok(pass);
         }
+        tell(view);
         for (step, why) in self.keep_holds()? {
             view.fail(&step, &why);
         }
@@ -2041,6 +2053,22 @@ impl Driver<'_> {
             }
         }
         Ok(failed)
+    }
+
+    /// Take out of the merge queue what is there of each held step, also while something
+    /// keeps the scheduler back: an operator's word that isn't read yet holds too. The
+    /// steps of which that isn't known, each with why.
+    fn leave_queues(&self) -> Vec<(String, String)> {
+        // Without a state the pass asks for it.
+        let Ok(table) = self.run.table() else {
+            return Vec::new();
+        };
+        let open = table.steps.iter().filter(|it| !it.state.is_finished());
+        open.filter_map(|step| {
+            let left = landing_left::leave_held(self.run, &table, step);
+            left.err().map(|why| (step.name.clone(), why))
+        })
+        .collect()
     }
 
     /// What must be settled before the scheduler may start anything: its acts,

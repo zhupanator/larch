@@ -4,19 +4,23 @@
 #[cfg(test)]
 pub(super) mod lift_carry_tests {
     use super::super::{
-        World, in_turn, lines,
+        World, block_on,
+        evidence_gate::evidence_gate_tests::reviewed_clean,
+        in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
+        phases::phases_tests,
     };
     use crate::implement_epic_commands::{
-        Run, WaitingAddArgs,
-        lift_carry::{LiftCarryArgs, lift_carry},
+        Run, Verb, WaitingAddArgs, authorizing,
+        lift_carry::{Bare, LiftCarryArgs, lift_carry},
         programs::set_test_programs,
         steps::waiting_add,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         forge::ForgeKind,
+        identity::{ObjectSource, Target},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, RunFolder, git, prepared, recorded_merge};
@@ -137,6 +141,10 @@ pub(super) mod lift_carry_tests {
     }
 
     fn carry(run: &Path, pr: &str, from: &str, to: &str) -> Vec<String> {
+        lines(carried(run, pr, from, to))
+    }
+
+    fn carried(run: &Path, pr: &str, from: &str, to: &str) -> Verb {
         let cli = CarryCli::try_parse_from([
             "lift-carry",
             "--run",
@@ -151,7 +159,7 @@ pub(super) mod lift_carry_tests {
             to,
         ])
         .expect("arguments");
-        lines(lift_carry(&cli.args))
+        lift_carry(&cli.args)
     }
 
     fn record(run: &Path) -> String {
@@ -370,6 +378,54 @@ pub(super) mod lift_carry_tests {
         }
     }
 
+    /// #10476: a review of protocol 3 writes none of those files. Its own record says what
+    /// its reviewers read, and that nothing serious is open.
+    #[test]
+    fn under_protocol_three_the_record_of_the_review_carries_a_lift() {
+        for (kind, is_read) in in_turn([true, false]) {
+            let (world, repos, to, pr) = conflicted(kind);
+            let dir = world.run.step_dir("s1").expect("dir");
+            fs::create_dir_all(&dir).expect("folder");
+            phases_tests::larch_runs(3);
+            fs::write(world.run.path("protocol"), "3\n").expect("protocol");
+            // Nobody knows yet what a review that hasn't ended comes to, and nothing is
+            // kept that would say no later.
+            let why = carried(&world.run.dir, &pr, &repos.from, &to).expect_err("no review");
+            assert!(why.contains("nobody has reviewed it"), "{why}");
+            assert!(!dir.join("carry-1.txt").exists());
+            let read = if is_read { &to } else { &repos.from };
+            reviewed_clean(&world, "s1", &[(&pr, read)]);
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            if is_read {
+                assert!(printed[0].ends_with(": carried"), "{printed:?}");
+            } else {
+                let why = format!(": not carried: no reviewer of the step has read {to}");
+                assert!(printed[0].ends_with(&why), "{printed:?}");
+            }
+        }
+    }
+
+    /// A review of protocol 3 can read the same head in a later round, so its "no" isn't
+    /// kept for it.
+    #[test]
+    fn a_later_round_of_the_review_carries_a_lift_that_an_earlier_one_did_not() {
+        for kind in KINDS {
+            let (world, repos, to, pr) = conflicted(kind);
+            reviewed_clean(&world, "s1", &[(&pr, &to)]);
+            let from = &repos.from;
+            let dir = world.run.step_dir("s1").expect("dir");
+            let no = format!("carry {pr} {from} {to}: not carried: no reviewer has read it\n");
+            fs::write(dir.join("carry-1.txt"), no).expect("record");
+            let step = Step::new("s1", StepKind::Issue, None);
+            let forge = world.dyn_forge();
+            let now = block_on(authorizing::carried(
+                forge, &world.run, &step, &pr, from, &to,
+            ));
+            assert!(now.is_ok());
+            assert!(dir.join("carry-2.txt").exists());
+        }
+    }
+
     /// Acceptance 5: a reworded PR commit does not carry, and the fresh
     /// question bound to the new head names the record.
     #[test]
@@ -467,5 +523,16 @@ pub(super) mod lift_carry_tests {
             )]
         );
         assert!(!world.run.dir.join("steps/s1/carry-1.txt").exists());
+
+        // #10476: a target project that can't be read says nothing of the head.
+        let source = ObjectSource {
+            url: repos.served.display().to_string(),
+            head_ref: head_ref(kind).to_owned(),
+            target: Target::Branch("main".to_owned()),
+        };
+        let bare = Bare::fetch(&source).expect("a bare clone");
+        assert_eq!(bare.find(&gone), Ok(None));
+        fs::rename(&repos.served, repos.work.join("away")).expect("moved");
+        assert!(bare.find(&gone).is_err());
     }
 }

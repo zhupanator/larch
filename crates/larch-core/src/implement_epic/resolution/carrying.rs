@@ -5,11 +5,9 @@
 use super::{Event, Held, Operation, Series, State};
 use crate::{
     implement_epic::{
-        epic_check::{
-            Confirmed, cause, is_shown, landed_as, left_due, left_harms, note_left, told,
-        },
+        epic_check::{Confirmed, cause, landed_as, left_due, left_harms, note_left, told},
         epic_snapshot::{Carried, is_kept_private},
-        fell_short::FellShort,
+        fell_short::{FellShort, is_kept},
         going_on::Harm,
         grand_review::{Finding, Findings, Reference, Told, operation},
         phases::mark_of,
@@ -21,8 +19,7 @@ use crate::{
         checked::Verdict,
         grouping::{Group, Grouping, Lines, Need, On},
         left::Cause,
-        localizing::Audience,
-        localizing::project_in,
+        localizing::{Audience, project_in},
         record::Record,
         remedies::{Choice, Note, Open, Plan, plans},
         repairs::{Due, Repairs},
@@ -106,7 +103,6 @@ impl Operation {
             return all;
         }
         let own = self.targets.iter().filter(|it| it.project == project);
-        let own = own.filter(|it| !it.unworded);
         let told = own.filter_map(|it| it.finding.told.as_ref());
         for one in told.flat_map(|it| &it.fell_short) {
             if !all.contains(one) {
@@ -188,15 +184,17 @@ impl Operation {
                     all.join("\n")
                 }
             };
-            let (required, proof) = if self.choice == Choice::Document {
+            let (required, proof, cases) = if self.choice == Choice::Document {
                 (
                     "The docs name the effect and what a user can do".to_owned(),
                     "The text says both, at a place where users of the part look".to_owned(),
+                    Vec::new(),
                 )
             } else {
                 (
                     each(|it| &it.required, "The change is made as the repair says"),
                     each(|it| &it.proof, "A test that fails without the change"),
+                    cases(&own),
                 )
             };
             let finding = Finding {
@@ -212,7 +210,7 @@ impl Operation {
                         severity: severity(&self.targets),
                         failure: each(|it| &it.failure, part.title),
                         required,
-                        cases: Vec::new(),
+                        cases,
                         proof,
                         evidence: own.iter().flat_map(|it| it.evidence.clone()).collect(),
                     },
@@ -557,12 +555,15 @@ impl Owing {
         let mut conditions = Vec::new();
         for (at, one) in (1..).zip(&self.targets) {
             let told = told(verdicts, TARGET, at)?;
+            // The next remedy's child is told why, where its words are told at all.
+            let is_named = || !one.unworded && is_kept(&told.why, &one.project, audience.projects);
             conditions.push(Held {
                 defect: one.key().0.clone(),
                 project: one.project.clone(),
                 done: told.done,
                 why: told.why.clone(),
-                private: !told.done && self.is_kept(),
+                private: !told.done && (self.is_kept() || is_named()),
+                untold: one.unworded || audience.has_others(),
             });
         }
         let mut unmet = Vec::new();
@@ -602,13 +603,10 @@ impl Owing {
             harms.push((open, one.older));
         }
         for one in left_harms(&self.left, verdicts)? {
-            // Only what somebody saw go wrong is a harm of the change. A doubt is told of.
-            let mut own = (1..).zip(&self.left);
-            let is_shown = match own.find(|(_, it)| it.id == one.defect) {
-                Some((number, it)) => is_shown(it, number, verdicts)?,
-                None => false,
-            };
-            harms.push((found_late(&one, &self.prs, audience), !is_shown));
+            harms.push((
+                found_late(&one, &self.prs, audience),
+                one.older || one.unshown,
+            ));
         }
         let (mut before, mut regressions, mut after) = (Vec::new(), Vec::new(), Vec::new());
         for (open, older) in harms {
@@ -627,6 +625,7 @@ impl Owing {
                     touches: BTreeSet::new(),
                 },
                 change: None,
+                of: None,
             };
             if is_open {
                 before.push(found);
@@ -647,10 +646,13 @@ impl Owing {
 }
 
 /// The defect `harm` that a check found in the change of `prs`, for each of their
-/// projects. Its words are for all of `audience`: where not everyone there can read what
-/// they come from, none is told them.
+/// projects.
+///
+/// Only those PRs count that it came with, where that is known. Its words are for all of
+/// `audience`: where not everyone there can read what they come from, none is told them.
 #[must_use]
 pub fn found_late(harm: &Harm, prs: &[String], audience: Audience<'_>) -> Vec<Open> {
+    let prs = if harm.prs.is_empty() { prs } else { &harm.prs };
     let mut of: BTreeSet<&str> = prs.iter().filter_map(|it| project_of(it)).collect();
     if of.is_empty() {
         // Nobody can tell which, and it must not get lost.
@@ -683,6 +685,19 @@ pub fn found_late(harm: &Harm, prs: &[String], audience: Audience<'_>) -> Vec<Op
         },
     });
     each.collect()
+}
+
+/// The cases that all of `own` name. What names none has its failure for one.
+fn cases(own: &[&Due]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    if own.iter().any(|it| !it.cases.is_empty()) {
+        for case in own.iter().flat_map(|it| it.all_cases()) {
+            if !all.contains(case) {
+                all.push(case.clone());
+            }
+        }
+    }
+    all
 }
 
 /// The findings that the child of operation `number` in `project` repairs.

@@ -27,11 +27,15 @@ pub const CHECK_WRONG: &str = "check wrong";
 /// finding, so it stays there.
 pub const EVIDENCE: &str = "check-wrong.md";
 
-/// What the check of a cycle's repairs said of a finding that it still found open.
+/// What a check said of a finding that it still found open: that of a cycle's repairs, or
+/// of an operation of the resolution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FellShort {
     pub cycle: u8,
+    /// The number of the operation after that cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<u16>,
     /// The checkers' words, with the cases that they tried.
     pub why: String,
     /// Not everyone in the project can read all that the checkers were given, so no post
@@ -48,14 +52,47 @@ impl FellShort {
     }
 }
 
+/// The check of an operation of the resolution, or of the repairs of a cycle, in words.
+fn check(of: Result<u16, u16>) -> String {
+    match of {
+        Ok(operation) => format!("check of operation {operation} of the resolution"),
+        Err(cycle) => format!("check of the repairs of cycle {cycle}"),
+    }
+}
+
+/// Whether `text` is what [`FellShort::check`] says of one.
+pub(super) fn is_check(text: &str) -> bool {
+    let mut numbers = text.split(' ').filter_map(|it| it.parse().ok());
+    numbers.any(|it| text == check(Ok(it)) || text == check(Err(it)))
+}
+
+impl FellShort {
+    /// The check that said it, in words.
+    #[must_use]
+    pub fn check(&self) -> String {
+        let of = self.operation.ok_or_else(|| self.cycle.into());
+        check(of)
+    }
+
+    /// Where it stands among the checks of a finding: the last one counts.
+    #[must_use]
+    pub const fn order(&self) -> (Option<u16>, u8) {
+        (self.operation, self.cycle)
+    }
+}
+
+/// Whether the words `why` of a check, for the people of `project`, have to stay on this
+/// machine: they may be about security, or name another of `projects`.
+pub(super) fn is_kept(why: &str, project: &str, projects: &[String]) -> bool {
+    is_private(why, []) || stays_in("", project, (&[why], &[]), projects).is_err()
+}
+
 /// What each check of `all` said, quoted for whoever judges next.
 #[must_use]
 pub fn said(all: &[FellShort]) -> String {
-    let each = all.iter().map(|FellShort { cycle, why, .. }| {
-        format!(
-            "The check of the repairs of cycle {cycle} found it not met:\n\n{}\n",
-            cited(why)
-        )
+    let each = all.iter().map(|one| {
+        let (check, why) = (one.check(), cited(&one.why));
+        format!("The {check} found it not met:\n\n{why}\n")
     });
     each.collect()
 }
@@ -150,14 +187,15 @@ pub fn tell(
                 });
                 let all: Vec<(&String, bool)> = failed.chain(left).collect();
                 for (why, is_secret) in all {
-                    if is_secret
-                        || is_private(why, [])
-                        || stays_in("", &record.project, (&[why], &[]), &projects).is_err()
-                    {
+                    if is_secret || is_kept(why, &record.project, &projects) {
                         private.insert(finding.known_as().clone());
                     }
-                    let why = why.clone();
-                    let one = FellShort { cycle, why, untold };
+                    let one = FellShort {
+                        cycle,
+                        operation: None,
+                        why: why.clone(),
+                        untold,
+                    };
                     if let Some(told) = &mut finding.told
                         && !told.fell_short.contains(&one)
                     {

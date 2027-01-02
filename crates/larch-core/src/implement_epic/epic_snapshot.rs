@@ -953,6 +953,9 @@ pub struct Carried {
     pub id: ItemId,
     /// The step it comes from; `None` for the epic's own review.
     pub step: Option<String>,
+    /// The PRs of that step which a check reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<String>,
     pub what: Handed,
     /// For a gap of the last cycle in an obligation, what the obligation demanded.
     /// Its id goes by the numbers of its criteria, which are others when somebody
@@ -1091,6 +1094,7 @@ pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>,
         Ok(Carried {
             id,
             step: Some(landing.step.clone()),
+            prs: Vec::new(),
             what: Handed::Named(told),
             demands: None,
         })
@@ -1145,6 +1149,7 @@ pub fn unknown_rest(step: &str) -> Result<Carried, String> {
     Ok(Carried {
         id: item_id(&[step, NAME])?,
         step: Some(step.to_owned()),
+        prs: Vec::new(),
         what: Handed::Named(NAME.to_owned()),
         demands: None,
     })
@@ -1174,6 +1179,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         items.push(Carried {
             id,
             step: step.clone(),
+            prs: Vec::new(),
             what,
             demands: None,
         });
@@ -1276,6 +1282,7 @@ pub fn shown_before(
             all.push(Carried {
                 id,
                 step: None,
+                prs: Vec::new(),
                 what: Handed::Open(Open {
                     item: finding.known_as().clone(),
                     severity: finding.severity,
@@ -1319,6 +1326,7 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
             carried.push(Carried {
                 id,
                 step: None,
+                prs: Vec::new(),
                 what,
                 demands: None,
             });

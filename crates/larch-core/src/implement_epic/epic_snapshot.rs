@@ -31,6 +31,7 @@ use super::{
     table::{StateTable, Step},
 };
 use crate::{
+    design::events_from_comment_bodies,
     gitlab::GitLabHost,
     review_engine::{
         examined::NONE,
@@ -229,10 +230,10 @@ impl Source {
 /// clarification are kept: an operator decided there.
 #[must_use]
 pub fn is_larchs(comment: &Comment) -> bool {
-    let body = comment.body.trim_start_matches('\u{feff}').trim();
-    if body.starts_with("<!-- larch:clarify-") {
+    if !events_from_comment_bodies([&comment.body]).is_empty() {
         return false;
     }
+    let body = comment.body.trim_start_matches('\u{feff}').trim();
     let ends = [body.lines().next(), body.lines().next_back()];
     let mut ends = ends.into_iter().flatten();
     body.starts_with("<!-- larch:")

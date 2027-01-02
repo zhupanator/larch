@@ -1003,7 +1003,7 @@ pub(super) mod epic_snapshot_tests {
                         says("It is wrong. (/implement-epic)", "2026-01-02"),
                         says("It is wrong.\n\n<!-- implement-epic:y -->", "2026-01-02"),
                         says(
-                            "<!-- larch:clarify-response id=1 -->\nNo: keep one copy, as in #40.\n\n```\n<!-- implement-epic:z -->\n```",
+                            "<!--  larch:clarify-response id=1 -->\nNo: keep one copy, as in #40.\n\n```\nx\n```\n<!-- implement-epic:z -->",
                             "2026-01-03",
                         ),
                         outside.clone(),

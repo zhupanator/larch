@@ -1182,7 +1182,7 @@ impl RedRound {
         let mut places = Vec::new();
         for part in self.logged().flat_map(|job| &job.unread) {
             if let (Some(file), Some(Whole::File { name, .. })) = (short, &part.whole) {
-                places.push([name, &beside(file, name)].map(|it| format!(" in {it}: ")));
+                places.push((name.as_str(), beside(file, name)));
             }
         }
         let running = match self.end {
@@ -1213,8 +1213,8 @@ impl RedRound {
                 let name = bound(&job.name, SHOWN_NAME);
                 let why = places
                     .iter()
-                    .fold(bound(&job.why, SHOWN_CHARS), |why, [name, place]| {
-                        why.replace(name, place)
+                    .fold(bound(&job.why, SHOWN_CHARS), |why, (name, place)| {
+                        why.replace(*name, place)
                     });
                 let _ = writeln!(text, "- {name}: {why}, {}", bound(url, SHOWN_URL));
             }

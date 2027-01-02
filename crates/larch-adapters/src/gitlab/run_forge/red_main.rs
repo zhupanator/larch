@@ -4,6 +4,8 @@
 
 mod merged;
 
+pub(super) use merged::SOURCES;
+
 use super::{
     GitLabRunForge, failure, is_open_issue, issue_parts, other, project, redact_issue_text_outbound,
 };
@@ -23,7 +25,7 @@ use larch_core::{
         claim::{ClaimStore, ClaimWrite, Seen, StoredClaim},
         enter::{ChangeNow, Checked, FailedJobs, KnownIssue, PushRun, Reach, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
-        land::{Checks, LandForge, Look, Merge},
+        land::{Checks, LandForge, Look, Merge, Stopped, refused},
     },
 };
 
@@ -295,7 +297,12 @@ impl LandForge for GitLabRepair<'_> {
         })
     }
 
-    fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
+    fn merge<'a>(
+        &'a self,
+        number: u64,
+        head: &'a str,
+        stopped: Stopped<'a>,
+    ) -> RunFuture<'a, Merge> {
         Box::pin(async move {
             let name = self.change_name(number);
             let (_, default_branch) = self.place().await?;
@@ -320,6 +327,9 @@ impl LandForge for GitLabRepair<'_> {
             if change.mergeable != Mergeability::Clean {
                 let why = "GitLab doesn't allow the merge yet";
                 return Ok(Merge::Refused(why.to_owned()));
+            }
+            if let Some(merge) = refused(stopped)? {
+                return Ok(merge);
             }
             // The project's own method merges, whatever is asked for.
             let forge = self.run_forge();
@@ -602,6 +612,7 @@ mod tests {
                 skill: Skill::ImplementEpic,
                 may_merge: true,
                 owner_gone: false,
+                waits: false,
                 incident: &incident,
                 now: 1000,
             };
@@ -1035,6 +1046,7 @@ mod tests {
                 skill: Skill::ImplementEpic,
                 may_merge: true,
                 owner_gone: false,
+                waits: false,
                 incident: &token,
                 now: 1000,
             };
@@ -1076,7 +1088,10 @@ mod tests {
         let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop)
             .with_lift_watch(watch);
         let repair = GitLabRepair::new(&forge, "g/p", STORE);
-        let merge = repair.merge(5, &sha(9)).await.expect("an answer");
+        let merge = repair
+            .merge(5, &sha(9), &|| Ok(None))
+            .await
+            .expect("an answer");
         let why = "an approval rule of the project is lifted";
         assert_eq!(merge, Merge::Refused(why.to_owned()));
     }

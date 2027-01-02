@@ -1206,8 +1206,11 @@ land their steps, so they may merge a repair too.
   and each review writes into a directory of its own.
 - Once the operator has cancelled the epic's run, or while the session hasn't read a
   hold of theirs, `land` merges nothing. It looks for that at each step and again right
-  before the merge, and takes a pull request that waits in the merge queue out of it.
-  When that can't be read, nothing merges either.
+  before each request that could merge or queue it, and takes a pull request that
+  waits in the merge queue out of it. When that can't be read, nothing merges either.
+  The agent may have ended while the queue still had its repair. So the cancellation
+  itself takes that out too, for every session of the loop. What it can't reach, or
+  what was ready for others and a person may have queued, it names in a `still` line.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever

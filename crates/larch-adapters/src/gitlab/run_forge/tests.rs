@@ -1494,7 +1494,7 @@ pub(super) mod gitlab_run_forge_tests {
             "/pipelines" => answer(
                 200,
                 &json!([
-                    {"id": 12, "sha": SHA, "ref": "main", "status": "failed", "source": "schedule"},
+                    {"id": 12, "sha": SHA, "ref": "main", "status": "failed", "source": "push"},
                     {"id": 7, "sha": SHA, "ref": "main", "status": "running", "source": "push"}
                 ]),
             ),
@@ -1535,9 +1535,62 @@ pub(super) mod gitlab_run_forge_tests {
                         "failure_reason": "downstream_pipeline_creation_failed"}
                 ]),
             ),
+            _ if rest.ends_with("/statuses") => answer(200, &json!([])),
             "/jobs/31/trace" => text_answer(200, stopped),
             "/jobs/21/trace" => answer(502, &json!({"message": "502 Bad Gateway"})),
             _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    /// The nightly pipeline of a commit says nothing of what its push left red (#10465):
+    /// whoever repairs that reads the push's jobs, and what other providers report.
+    #[tokio::test]
+    async fn a_red_branch_is_read_by_what_its_push_started() {
+        use serde_json::json;
+        for nightly in ["success", "failed"] {
+            let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
+                let path = request.path.split('?').next().unwrap_or_default();
+                let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+                let pipeline = |id: u64, source: &str, status: &str| {
+                    json!({"id": id, "sha": SHA, "ref": "main", "status": status,
+                        "source": source, "tag": false})
+                };
+                let job = |id: u64, name: &str, status: &str| {
+                    json!([{"id": id, "name": name, "stage": "ci", "status": status}])
+                };
+                let status = json!([{"id": 71, "name": "other/ci", "status": "failed",
+                    "finished_at": "2026-12-01T00:00:00Z"}]);
+                let body = match rest {
+                    "/pipelines" => json!([
+                        pipeline(12, "schedule", nightly),
+                        pipeline(8, "external", "failed"),
+                        pipeline(7, "push", "failed"),
+                    ]),
+                    "/pipelines/12" => pipeline(12, "schedule", nightly),
+                    "/pipelines/8" => pipeline(8, "external", "failed"),
+                    "/pipelines/7" => pipeline(7, "push", "failed"),
+                    "/pipelines/12/jobs" => job(21, "nightly", nightly),
+                    "/pipelines/7/jobs" => job(31, "tests", "failed"),
+                    _ if rest.ends_with("/statuses") && request.path.contains("pipeline_id=8") => {
+                        status
+                    }
+                    _ if rest.ends_with("/trace") => return text_answer(200, "no reason"),
+                    _ => json!([]),
+                };
+                json_answer(200, &body)
+            })
+            .expect("GitLab stub");
+            let client = stub_client(stub.base_url()).await;
+            let stop = crate::runtime::Cancellation::new();
+            let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop);
+            let red = forge.red_default_ci("g/p", SHA, "main").await;
+            let red = red.expect("read").expect("the push's pipeline");
+            let failed = red.checks.iter().filter(|check| check.failed());
+            let failed: Vec<_> = failed.map(|check| check.name.as_str()).collect();
+            assert_eq!(
+                (red.pipeline.as_str(), failed),
+                ("7", vec!["tests", "other/ci"])
+            );
         }
     }
 

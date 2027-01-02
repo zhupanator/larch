@@ -63,7 +63,7 @@ pub const INPUTS: &str = "inputs.json";
 pub const DESCRIBED: &str = "descriptions.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
-const POSTED: &str = "posted.json";
+pub const POSTED: &str = "posted.json";
 
 /// The files of a round in the step's directory that nothing else of the review gives.
 /// Those of `repairs-<k>.json` are the pushes.

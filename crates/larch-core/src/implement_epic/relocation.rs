@@ -79,6 +79,29 @@ pub fn rename_project(text: &str, from: &str, to: &str) -> String {
     renamed
 }
 
+/// The record `text`, which is JSON, with each of its values that names `from`, or an
+/// issue or change of it, and nothing else, named of `to`. What it quotes stays as it
+/// was: a digest may be of it.
+#[must_use]
+pub fn rename_values(text: &str, from: &str, to: &str) -> String {
+    let quoted = format!("\"{from}");
+    let mut renamed = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, _) in text.match_indices(&quoted) {
+        let rest = &text[start + quoted.len()..];
+        let number = rest.strip_prefix(['#', '!']).map_or(rest, |rest| {
+            rest.trim_start_matches(|digit: char| digit.is_ascii_digit())
+        });
+        if number.starts_with('"') && !text[..start].ends_with('\\') {
+            renamed.push_str(&text[at..=start]);
+            renamed.push_str(to);
+            at = start + quoted.len();
+        }
+    }
+    renamed.push_str(&text[at..]);
+    renamed
+}
+
 const fn in_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
 }
@@ -111,7 +134,7 @@ fn ends(after: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Relocation, rename_project};
+    use super::{Relocation, rename_project, rename_values};
 
     #[test]
     fn only_the_whole_name_is_changed() {
@@ -141,6 +164,14 @@ mod tests {
         // The new name may hold the old one.
         let once = rename_project("o/r#5", "o/r", "o/r-2");
         assert_eq!(rename_project(&once, "o/r", "o/r-2"), "o/r-2#5");
+    }
+
+    #[test]
+    fn only_a_whole_value_of_a_record_is_changed() {
+        let text = r#"{"of": "o/r#5", "on": ["o/r", "o/r!7"], "o/r#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        let wanted = r#"{"of": "n/w#5", "on": ["n/w", "n/w!7"], "n/w#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        assert_eq!(rename_values(text, "o/r", "n/w"), wanted);
+        assert_eq!(rename_values(wanted, "o/r", "n/w"), wanted);
     }
 
     #[test]

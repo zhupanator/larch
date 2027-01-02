@@ -85,6 +85,11 @@ pub(super) fn all_words(dir: &Path) -> Option<PathBuf> {
     Some(of_loop(dir)?.join(WORDS))
 }
 
+/// As [`steps`], of the loop in `dir`.
+pub(super) fn all_steps(dir: &Path) -> Option<PathBuf> {
+    Some(of_loop(dir)?.join(STEPS))
+}
+
 /// The folder with one for each step that [`keep`] has files of.
 pub(super) fn steps(run: &Run) -> Option<PathBuf> {
     Some(of(run)?.join(STEPS))

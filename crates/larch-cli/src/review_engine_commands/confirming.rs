@@ -27,9 +27,9 @@ use std::{
 };
 
 /// The owner's list of what is due before a push.
-const DEMANDED: &str = "demanded.json";
+pub const DEMANDED: &str = "demanded.json";
 /// That of what is due only before the merge. A step may have none.
-const DEMANDED_MERGE: &str = "demanded-merge.json";
+pub const DEMANDED_MERGE: &str = "demanded-merge.json";
 const CONFIRMED: &str = "confirmed.json";
 /// The newest one of the round that tells of security.
 pub const IN_PRIVATE: &str = "confirmed-private.json";

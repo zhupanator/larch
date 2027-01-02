@@ -1,0 +1,198 @@
+//! The records of the reviews of a relocated loop's steps (B710 of #10465).
+//!
+//! A record says itself which epic, step and changes it is of, and is refused
+//! under any other name. Another names it by the digest of its text. So all of
+//! them are changed together: the names in each, and then each digest of one
+//! whose text became another.
+
+use super::{Change, names_in, unfinished::RECORDING};
+use crate::{
+    implement_epic_commands::{lasting, red_round::PASSED},
+    review_engine_commands::{
+        confirming::{DEMANDED, DEMANDED_MERGE},
+        keeping::{POSTED, REVIEWS},
+    },
+};
+use larch_core::{
+    implement_epic::{
+        advance::ADVANCE_FILE, handback::recording::digest, relocation::rename_values,
+    },
+    review_engine::{
+        record::{take, write},
+        repairs::Push,
+        subject::Digest,
+    },
+};
+use std::{
+    collections::HashMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+/// What was staged for a call: no record refers to it.
+const STAGE: &str = "stage";
+
+/// One record.
+struct File {
+    path: PathBuf,
+    was: String,
+    now: String,
+    /// The pass that changed it last: one that names another is changed after it.
+    pass: usize,
+}
+
+impl Change {
+    /// The operation in the step directory `dir` whose hand-back, not recorded yet, gets
+    /// the new name: it knows that text by its digest.
+    pub(super) fn operation(&mut self, dir: &Path) -> Result<(), String> {
+        let (path, handback) = (dir.join(ADVANCE_FILE), dir.join("handback.md"));
+        if !path.is_file() {
+            return Ok(());
+        }
+        let there = fs::read_to_string(&handback)
+            .map_err(|error| format!("{}: {error}", handback.display()))?;
+        self.file(&path, |own, text| {
+            let Ok(mut all) = serde_json::from_str::<serde_json::Value>(text) else {
+                return text.to_owned();
+            };
+            if all["end"]["digest"] != digest(there.as_bytes()) {
+                return text.to_owned();
+            }
+            let now = own.renamed(&there);
+            all["end"]["digest"] = digest(now.as_bytes()).into();
+            all["end"]["handback"] = now.into();
+            serde_json::to_string_pretty(&all).map_or_else(|_| text.to_owned(), |now| now + "\n")
+        })
+    }
+
+    /// The records of the reviews in the runs `roots`, and those that the loop's
+    /// lasting `place` has of its steps.
+    pub(super) fn reviews(&mut self, roots: &[PathBuf], place: &Path) -> Result<(), String> {
+        let mut files = Vec::new();
+        for root in roots {
+            for step in names_in(&root.join("steps"))? {
+                let dir = root.join("steps").join(&step);
+                if dir.join(PASSED).is_file() {
+                    self.file(&dir.join(PASSED), Self::renamed)?;
+                }
+                in_step(&dir, &mut files)?;
+                below(&root.join(REVIEWS).join(&step), &mut files)?;
+            }
+        }
+        if let Some(steps) = lasting::all_steps(place) {
+            below(&steps, &mut files)?;
+        }
+        let (from, to) = (self.one.from.clone(), self.one.to.clone());
+        for file in &mut files {
+            file.now = rename_values(&file.was, &from, &to);
+        }
+        settle(&mut files);
+        // One that names another is written before it. So after a break the other still
+        // has the text whose digest tells what its name becomes.
+        files.sort_by_key(|file| std::cmp::Reverse(file.pass));
+        for File { path, now, .. } in files {
+            self.file(&path, |_, _| now.clone())?;
+        }
+        Ok(())
+    }
+}
+
+/// The records of a step in its directory `dir`. Its recording is changed by itself, and
+/// its lists of demanded checks are the owner's words.
+fn in_step(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
+    for name in names_in(dir)? {
+        if name.starts_with("review-") && dir.join(&name).is_dir() {
+            for file in names_in(&dir.join(&name))? {
+                record(&dir.join(&name).join(file), files)?;
+            }
+        } else if ![RECORDING, DEMANDED, DEMANDED_MERGE].contains(&name.as_str()) {
+            record(&dir.join(name), files)?;
+        }
+    }
+    Ok(())
+}
+
+/// The records in `dir` and the folders below it. What the changes have under their old
+/// names stays noted so: under the new ones it is posted again, and can be read there.
+fn below(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
+    for name in names_in(dir)? {
+        let path = dir.join(&name);
+        if path.is_dir() && !path.is_symlink() && name != STAGE {
+            below(&path, files)?;
+        } else if name != POSTED {
+            record(&path, files)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take the file at `path` if it is a record: all of them are JSON, whatever the name.
+fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+        return Ok(());
+    }
+    let was = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(()),
+        Err(error) => return Err(failed(error)),
+    };
+    if was.starts_with(['{', '[']) {
+        files.push(File {
+            path: path.to_owned(),
+            now: was.clone(),
+            was,
+            pass: 0,
+        });
+    }
+    Ok(())
+}
+
+/// Change each digest of a file whose text became another, until none is left: that
+/// changes the text of the file that holds it in its turn.
+fn settle(files: &mut [File]) {
+    let based: Vec<String> = files.iter().map(|file| file.now.clone()).collect();
+    for pass in 1..=files.len() {
+        let mut became = HashMap::new();
+        for file in files.iter().filter(|file| file.was != file.now) {
+            became.insert(Digest::of(&file.was), Digest::of(&file.now));
+            // The reviewer's record names the repairs of a push, which are in no file of
+            // their own.
+            if let (Some(was), Some(now)) = (repairs(&file.was), repairs(&file.now)) {
+                became.insert(was, now);
+            }
+        }
+        let mut is_settled = true;
+        for (file, based) in files.iter_mut().zip(&based) {
+            let now = with_digests(based, &became);
+            if now != file.now {
+                file.now = now;
+                file.pass = pass;
+                is_settled = false;
+            }
+        }
+        if is_settled {
+            return;
+        }
+    }
+}
+
+/// The digest of the repairs in the push `text`.
+fn repairs(text: &str) -> Option<Digest> {
+    let push: Push = take("a push", text).ok()?;
+    Some(Digest::of(&write(&push.repairs).ok()?))
+}
+
+fn with_digests(text: &str, became: &HashMap<Digest, Digest>) -> String {
+    let now: HashMap<&str, &str> = (became.iter())
+        .map(|(was, now)| (was.as_str(), now.as_str()))
+        .collect();
+    (text.split_inclusive('"'))
+        .map(|part| {
+            let value = part.strip_suffix('"').unwrap_or(part);
+            now.get(value)
+                .map_or_else(|| part.to_owned(), |now| format!("{now}\""))
+        })
+        .collect()
+}

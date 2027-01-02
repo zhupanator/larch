@@ -11,18 +11,24 @@ mod beside_ci_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        AdvanceArgs, Outcome,
+        AdvanceArgs, LoopRelocateArgs, Outcome, ReviewedArgs,
         advancing::{Ports, advance_at, beside},
+        binding::Pace,
+        bindings::env,
+        looping,
+        recovering::RECOVERED,
         red_round,
+        relocating::{relocate, set_test_break},
         review_first::dispatch::{Effects, LiveJob, NO_JOB, STARTED},
+        reviewing::reviewed,
     };
     use larch_core::implement_epic::{
         ci::{Check, CheckState, Conclusion},
-        forge::{Branch, ChangeState, ForgeKind, Mergeability},
+        forge::{Branch, ChangeState, ForgeKind, Mergeability, Moved},
         handback::recording::{RecordLine, digest},
     };
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{fs, path::Path};
+    use std::{fs, path::Path, rc::Rc};
 
     const ACCOUNT: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
 
@@ -581,5 +587,145 @@ mod beside_ci_tests {
         );
         handed(&child, &both, "round 1 check");
         agrees(&child);
+    }
+
+    /// The repository of `child`'s epic becomes `new/r`, and its stopped loop goes along.
+    fn relocated(child: &mut Child) {
+        let run = child.run.dir.clone();
+        // The loop itself is of protocol 2.
+        fs::write(run.join("protocol"), "2\n").expect("protocol");
+        let looped = Rc::get_mut(&mut child.looped).expect("its only owner");
+        let settled = format!("{}\t-\tnothing runs\n", child.run.session().1);
+        fs::write(looped.dir().join(RECOVERED), settled).expect("settled");
+        {
+            let now = |name: &String| name.replacen("a/app", "new/r", 1);
+            let mut state = looped.world.forge.state();
+            let moved = Moved {
+                from: "a/app".to_owned(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            };
+            state.moved_projects.insert("a/app".to_owned(), moved);
+            macro_rules! renamed {
+                ($($field:ident),*) => {$(
+                    let all = std::mem::take(&mut state.$field);
+                    state.$field = all.into_iter().map(|(name, it)| (now(&name), it)).collect();
+                )*};
+            }
+            renamed!(
+                issues,
+                changes,
+                checks,
+                settings,
+                branches,
+                requires_checks,
+                sources
+            );
+            renamed!(merge_bases, contents);
+        }
+        // Its driver is gone. The relocation ends the session.
+        let locks = looping::epic_locks(looped.epic, &env).expect("locks");
+        fs::remove_file(locks.looping).expect("the driver's lock");
+        let args = LoopRelocateArgs {
+            dir: looped.dir(),
+            from: None,
+            to: "new/r".to_owned(),
+            dry_run: false,
+        };
+        // Broken off after any of its writes, it goes on from there.
+        for writes in 1.. {
+            set_test_break(Some(writes));
+            let done = relocate(&args, &Pace::fake(0));
+            set_test_break(None);
+            let Err(why) = done else { break };
+            assert_eq!(why, "broken off", "after {writes}");
+        }
+        looped.epic = Box::leak(child.run.epic().into_boxed_str());
+        assert!(looped.epic.starts_with("new/r#"), "{}", looped.epic);
+        fs::write(run.join("protocol"), "3\n").expect("protocol");
+    }
+
+    /// Whether the review lets `pr` land at the child's head.
+    fn gate(child: &Child, pr: &str) -> Outcome {
+        reviewed(&ReviewedArgs {
+            run: child.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: vec![pr.to_owned()],
+            heads: vec![child.head()],
+            merged: Vec::new(),
+            fetch: true,
+        })
+        .expect("judged")
+    }
+
+    /// B710 of #10465: the records of a review name its epic and its PR, and each other
+    /// by their digests. A step that is agreed lands after `loop-relocate` too.
+    #[test]
+    fn an_agreed_step_lands_under_the_new_name() {
+        let (mut child, pr) = Child::begun();
+        let head = child.head();
+        finds_nothing(&child);
+        ci(
+            &child,
+            &head,
+            vec![vec![check("test", Conclusion::Failure)]],
+        );
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
+        let left = "## job ci/test. left: target: main has the same failure\n";
+        child.answers(id, left).expect("taken");
+        ci(
+            &child,
+            &head,
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        handed(&child, &pr, "round 1 check");
+        agrees(&child);
+        let before = gate(&child, &pr);
+        assert_eq!(before.code, 0, "{:?}", before.lines);
+        relocated(&mut child);
+        let after = gate(&child, &pr.replace("a/app", "new/r"));
+        assert_eq!(after.code, 0, "{:?}", after.lines);
+    }
+
+    /// As above, of a review that isn't at its end: the repair is checked under the new
+    /// name, by what the records say was raised and answered under the old one.
+    #[test]
+    fn a_review_goes_on_under_the_new_name() {
+        let (mut child, pr) = Child::begun();
+        child.found();
+        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
+        child.says("codex", &item);
+        handed(&child, &pr, "first review");
+        ci(
+            &child,
+            &child.head(),
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        let next = came_to(&child, "next");
+        let id = next.strip_prefix("round 1 triage: ").expect("a position");
+        let asks = request(&child.first());
+        assert_eq!(asks.id, id);
+        let repair = request(&child.answers(id, &ours(&asks, &item)).expect("taken"));
+        let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+        child
+            .answers(&repair.id, &repaired(ITEM, &now))
+            .expect("taken");
+
+        relocated(&mut child);
+        let pr = pr.replace("a/app", "new/r");
+        child.says(
+            "codex",
+            &format!("heads: {now}\n## {ITEM}. done: it is\nnew: 0"),
+        );
+        let green = vec![vec![check("test", Conclusion::Success)]];
+        let forge = &child.looped.world.forge;
+        forge.script_checks("new/r", &now, green);
+        handed(&child, &pr, "round 1 check");
+        let text = agrees(&child);
+        assert!(text.contains("rounds: 2\nblocking: 1\n"), "{text}");
+        let landed = gate(&child, &pr);
+        assert_eq!(landed.code, 0, "{:?}", landed.lines);
     }
 }

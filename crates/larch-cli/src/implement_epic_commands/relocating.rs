@@ -7,6 +7,8 @@
 //! A pinned loop's own `loop-end` may be too old to end a session whose epic
 //! it can't read, so a last session with no end is ended here first.
 
+mod records;
+
 use super::{
     LoopRelocateArgs, Outcome, Run, Verb,
     account::EpicAccount,
@@ -445,7 +447,8 @@ impl Change {
     }
 
     /// The run in `root`: its own files, and of each step what the next
-    /// session acts on. Round records, posted text and logs stay as they are.
+    /// session acts on. Round records, posted text and logs stay as they are. The
+    /// records of its review are changed before ([`Self::reviews`]).
     /// `roots` are all of the epic's runs.
     fn run(&mut self, root: &Path, roots: &[PathBuf]) -> Result<(), String> {
         let names = root.join(inputs::RENAMED_FILE);
@@ -465,6 +468,7 @@ impl Change {
                 .map(|root| root.join("steps").join(&name))
                 .collect();
             if step.join("handback.md").is_file() && !recording::is_recorded(&step, &receipts)? {
+                self.operation(&step)?;
                 self.handback(&step.join("handback.md"))?;
             }
             self.recording(&step)?;
@@ -771,6 +775,7 @@ impl Change {
                 wrote()?;
             }
         }
+        self.reviews(roots, &place)?;
         for root in roots {
             self.run(root, roots)?;
         }

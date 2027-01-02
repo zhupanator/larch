@@ -224,6 +224,8 @@ pub mod phases_tests {
                 assert!(what.ends_with(" C1-R1-F1") && of == review);
                 assert_eq!(mark_of(&new, "a/b#2"), None);
                 assert!(same_mark(&old, &new) && same_mark(&new, &old));
+                let other = |it: &str| it.replace("implement-epic:", "larch:epic-left ");
+                assert!(same_mark(&other(&old), &other(&new)));
                 assert!(!same_mark(&old.replace("F1", "F2"), &new));
                 assert!(!same_mark(&old.replace('1', "3"), &new));
             }

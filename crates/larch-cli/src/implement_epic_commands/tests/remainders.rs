@@ -7,7 +7,7 @@ mod remainders_tests {
         DecideArgs, RoundFetchArgs, Run,
         deciding::decide,
         posting::Unposted,
-        remainders::{publish, read},
+        remainders::{name_again, publish, read},
         round_files::round_review,
     };
     use larch_core::{
@@ -170,6 +170,16 @@ mod remainders_tests {
             step.note = remainder_record::noted("", &named);
             child.world.run.save_table(&table).expect("table");
             assert_eq!(child.read(), Ok(Some(child.left.clone())));
+            // Its name was lost with a session that broke off.
+            table.get_mut("s1").expect("step").note = String::new();
+            child.world.run.save_table(&table).expect("table");
+            let of = ("s1", child.pr.as_str());
+            let forge: &dyn RunForge = &*child.world.forge;
+            block_on(name_again(forge, &child.world.run, of, &child.left)).expect("read");
+            assert_eq!(child.named(), Some(named.clone()));
+            // It isn't posted again either.
+            assert_eq!(child.publish(&child.left).expect("there"), named);
+            assert_eq!(child.comments().len(), 1);
         }
     }
 

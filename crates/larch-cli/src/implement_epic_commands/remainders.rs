@@ -79,7 +79,14 @@ pub async fn publish(
         }
     }
     let to = establish(forge, run, step, pr, None).await?;
-    let texts = remainder(&shown_on(pr, left))?;
+    let shown = shown_on(pr, left);
+    if shown != *left
+        && let Some(named) = named_as(forge, (step, pr), left, left).await?
+    {
+        keep(run, step, &named)?;
+        return Ok(named);
+    }
+    let texts = remainder(&shown)?;
     let round = u32::from(left.place.round);
     let named = name_of(round, &texts);
     // A part is judged with the others.
@@ -149,12 +156,27 @@ pub async fn name_again(
     (step, pr): (&str, &str),
     left: &Left,
 ) -> Result<(), String> {
-    let texts = remainder(&shown_on(pr, left))?;
-    let named = name_of(u32::from(left.place.round), &texts);
-    match on_the_pr(forge, (step, pr), &named, &left.place).await? {
-        Ok(shown) if shown == read_back(&texts, &named, (pr, left))? => keep(run, step, &named),
-        _ => Ok(()),
+    for shown in [&shown_on(pr, left), left] {
+        if let Some(named) = named_as(forge, (step, pr), left, shown).await? {
+            return keep(run, step, &named);
+        }
     }
+    Ok(())
+}
+
+/// The name of the record of `left` on `pr`, if it is there as `shown`: as [`shown_on`]
+/// gives it or, where an earlier larch put it there, with the epic's name.
+async fn named_as(
+    forge: &dyn RunForge,
+    (step, pr): (&str, &str),
+    left: &Left,
+    shown: &Left,
+) -> Result<Option<Named>, String> {
+    let texts = remainder(shown)?;
+    let named = name_of(u32::from(left.place.round), &texts);
+    let there = on_the_pr(forge, (step, pr), &named, &left.place).await?;
+    let own = read_back(&texts, &named, (pr, left))?;
+    Ok(there.is_ok_and(|there| there == own).then_some(named))
 }
 
 /// The record as its own texts hold it, without its secrets.

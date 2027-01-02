@@ -539,18 +539,25 @@ impl Keeper<'_> {
             .map(|(name, text)| Posted { name, text })
             .collect();
         if !kept.is_empty() {
-            // Read as if it had been posted there.
-            let bodies = bundle_comments(self.unit, &kept)?.into_iter();
-            comments.extend(bodies.map(|body| IdComment {
-                id: HERE.to_owned(),
-                author: account.clone(),
-                body,
-            }));
+            // Read as if it had been posted there. Of an answer the first comment counts and
+            // of a round's file the last, so it stands at both ends: after a move the PR has
+            // the old names.
+            for body in bundle_comments(self.unit, &kept)? {
+                comments.extend([FIRST, HERE].map(|id| IdComment {
+                    id: id.to_owned(),
+                    author: account.clone(),
+                    body: body.clone(),
+                }));
+            }
         }
         let restored = self.restored(self.unit, &comments, &account)?;
         tell(
             target,
-            restored.skipped.iter().filter(|it| !it.contains(HERE)),
+            (restored.skipped.iter()).filter(|it| {
+                [FIRST, HERE]
+                    .iter()
+                    .all(|id| !it.contains(&format!(" comment {id}:")))
+            }),
         );
         let inputs = format!("review-1/{INPUTS}");
         if !restored.files.contains_key(&inputs) {
@@ -764,8 +771,10 @@ pub async fn records_of_all<T: Record>(
     Ok(all)
 }
 
-/// What stands for the id of a comment where the text is from this machine.
+/// What stands for the id of a comment where the text is from this machine: after every
+/// posted one, and before.
 const HERE: &str = "kept here";
+const FIRST: &str = "0";
 
 /// What was `restored` without a comment that should hold a record, and why.
 fn skipped_records(restored: &Restored) -> impl Iterator<Item = &String> {

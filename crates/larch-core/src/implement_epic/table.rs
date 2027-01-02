@@ -496,7 +496,7 @@ pub fn same_mark(line: &str, mark: &str) -> bool {
         });
         each.collect()
     };
-    line == mark || line.starts_with("<!-- implement-epic:") && by_digest(line) == by_digest(mark)
+    line == mark || line.starts_with("<!-- ") && by_digest(line) == by_digest(mark)
 }
 
 /// The project path of an issue or change reference.

@@ -828,16 +828,26 @@ mod beside_ci_tests {
     /// lost after the move.
     #[test]
     fn a_kept_review_comes_back_under_the_new_name() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        for (kind, is_late) in [
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitLab, false),
+            (ForgeKind::GitLab, true),
+        ] {
             let (mut child, pr) = Child::begun_on(kind);
             let epic = child.looped.epic;
             let key = loop_key(&epic_host(epic).expect("its host"), epic);
             lasting::begin(&child.looped.dir(), &key).expect("a lasting place");
             assert!(lasting::of(&child.run).is_some_and(|it| it.is_dir()));
-            repairs(&child, Told::File);
+            if !is_late {
+                repairs(&child, Told::File);
+            }
             child.found();
             assert_eq!(child.job().code, 0);
             let repair = request(&child.first());
+            if is_late {
+                // Its PR has the whole of what came before, by the old name.
+                repairs(&child, Told::File);
+            }
             let now = child.pushes(&pr, "fn login() { keep_both() }\n");
             (child.answers(&repair.id, &repaired(ITEM, &now))).expect("taken");
             child.checked(&now, ITEM);

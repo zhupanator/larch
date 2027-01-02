@@ -15,7 +15,7 @@ use larch_core::{
     implement_epic::{
         epic_snapshot::renamed,
         going_on::{LateChecked, Round, Verified, check_place, late_place},
-        grand_result::{GrandResult, examined},
+        grand_result::{GrandResult, answered},
         grand_review::{Findings, new_defects, operation},
         resolution::{Resolution, carrying::Owing},
     },
@@ -234,7 +234,7 @@ impl<'a> Records<'a> {
                 place: one.settlement.place.clone(),
                 new: new_defects(&one.settlement),
                 back: one.back.into_keys().collect(),
-                examined: examined(&one.claims, &generic),
+                answered: answered(&one.claims, &one.settlement, &generic),
             });
         }
         read.late_checked = self.late()?.into_iter().map(|(one, _)| one).collect();

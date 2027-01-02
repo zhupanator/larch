@@ -277,6 +277,25 @@ fn is_shown(one: &Carried, number: usize, verdicts: &[Verdict]) -> Result<bool, 
     Ok(!told.done && (is_repair || lines.any(|it| it.trim_start().starts_with("shown:"))))
 }
 
+/// The condition that was settled for `one`, of which the checkers were asked `asked`. Of
+/// what nobody settled that is only a question.
+fn settled_due(one: &Carried, asked: Due) -> Option<Due> {
+    match &one.what {
+        Handed::Repair(_) => Some(asked),
+        Handed::Disagreement(left::Carried {
+            outcome: Settled::Repair { condition, .. },
+            ..
+        }) => Some(Due {
+            failure: condition.failure.clone(),
+            required: condition.required.clone(),
+            cases: condition.cases.clone(),
+            proof: condition.proof.clone(),
+            ..asked
+        }),
+        _ => None,
+    }
+}
+
 /// What of `left` the `verdicts` don't clear.
 pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<Harm>, String> {
     let mut all = Vec::new();
@@ -294,19 +313,27 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             }
         }
         why.push_str(&told.why);
+        let severity = due.severity;
+        let due = settled_due(one, due);
+        if let Some(due) = due.as_ref().filter(|it| !why.contains(&it.failure)) {
+            let _ = write!(
+                why,
+                "\nSettled as: {}\nRequired: {}",
+                due.failure, due.required
+            );
+        }
         all.push(Harm {
             defect: one.id.clone(),
-            severity: due.severity,
+            severity,
             private: is_kept_private(&one.id)
                 || is_private(&why, [])
-                || due.texts().any(|it| is_private(it, [])),
+                || due.iter().any(|it| it.texts().any(|it| is_private(it, []))),
             findings: Vec::new(),
             why,
             prs: one.prs.clone(),
             older: false,
             unshown: !is_shown(one, number, verdicts)?,
-            // Of anything else it is only a question for the checkers.
-            due: matches!(one.what, Handed::Repair(_)).then(|| Box::new(due)),
+            due: due.map(Box::new),
         });
     }
     Ok(all)

@@ -6,16 +6,20 @@ mod told_tests {
     use crate::implement_epic::epic_snapshot::{Role, Source, kept_private};
     use crate::implement_epic::fell_short::tell;
     use crate::implement_epic::going_on::{self, Harm, Repaired, Verified};
+    use crate::implement_epic::grand_result::answered;
     use crate::implement_epic::sorting::record::settled_to_file;
     use crate::review_engine::{
         asking::Request,
         call::{CallId, Duty},
-        claims::{Claim, Known, Sorting},
+        claims::{Claim, Coverage, Examined, Known, Sorting},
         left::Cause,
         localizing::{Audience, request, take},
         record::{RecordRef, write},
         settled::{Condition, Counts, Item, Said},
-        subject::{Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Party},
+        subject::{
+            Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, FindingRef, Obligation,
+            Party,
+        },
         verdict::{Grade, Side, Verdict},
     };
 
@@ -235,6 +239,33 @@ mod told_tests {
         format!(
             "## {item} in {project}\ntitle: A page is lost\nfailure: {failure}\nrequired: every page comes\nproof: count them\nevidence: code {tree}@main/src/b.rs:9: it stops early\nrepair: read to the end\n"
         )
+    }
+
+    /// What was handed on is answered where a search found it in order or has a repair for
+    /// it. A claim that was turned down answers nothing.
+    #[test]
+    fn only_a_repair_or_a_look_answers_what_was_handed_on() {
+        let at = place(2, 1);
+        let item = ItemId::new("cycle-1.open.b1.repair.1").expect("item");
+        let mut round = Round::new(&at, &[APP], &["a"]);
+        let answered = |round: &Round| {
+            let all = answered(&round.inventory, &round.settlement, &[]);
+            all.contains(&item)
+        };
+        assert!(!answered(&round), "nobody looked");
+        round.inventory.coverage.push(Coverage {
+            what: Obligation::Carried(item.clone()),
+            reviewer: party("epic-generic"),
+            assignment: Assignment::whole(),
+            result: Examined::Yes {
+                evidence: Vec::new(),
+            },
+        });
+        assert!(answered(&round));
+        round.inventory.claims[0].carried.insert(item.clone());
+        assert!(answered(&round));
+        round.settlement.items[0].outcome = Settled::Left;
+        assert!(!answered(&round));
     }
 
     /// Acceptance 3 of #9565.

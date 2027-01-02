@@ -83,7 +83,7 @@ mod going_on_tests {
                 place: at,
                 new: New { critical, blocking },
                 back: BTreeSet::new(),
-                examined: BTreeSet::new(),
+                answered: BTreeSet::new(),
             });
             self
         }
@@ -273,7 +273,7 @@ mod going_on_tests {
             place: place(cycle, round),
             new: New::default(),
             back: BTreeSet::new(),
-            examined: BTreeSet::new(),
+            answered: BTreeSet::new(),
         }
     }
 
@@ -869,11 +869,11 @@ mod going_on_tests {
         for name in ["cycle-1.open.b1.repair.1", "kept-private.b1.repair.1"] {
             let mut seen = played.clone();
             let item = ItemId::new(name).expect("item");
-            seen.rounds[1].examined.insert(item);
+            seen.rounds[1].answered.insert(item);
             assert_eq!(seen.harms(), []);
         }
         let item = harm.defect.clone();
-        played.rounds[1].examined.insert(item);
+        played.rounds[1].answered.insert(item);
         assert_eq!(played.harms(), []);
         played.ended = Some(played.course().position);
         played.verified[1].left.push(harm.clone());

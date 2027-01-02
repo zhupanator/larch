@@ -51,7 +51,7 @@ pub struct Verified {
     pub new: New,
     /// What the reviews of the repairs left and the check didn't clear. The next
     /// cycle's snapshot hands it to the search, and the resolution has it when none
-    /// follows or looks at it.
+    /// follows or has an answer on it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Harm>,
     /// What the check saw beside the repairs and that isn't ultra-serious, a line each
@@ -237,6 +237,21 @@ pub struct Harm {
     pub due: Option<Box<Due>>,
 }
 
+impl Harm {
+    /// `why`, with the cases and the proof of its condition, for whoever searches next.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let mut text = self.why.clone();
+        if let Some(due) = &self.due {
+            for case in &due.cases {
+                let _ = write!(text, "\nCase: {case}");
+            }
+            let _ = write!(text, "\nProof: {}", due.proof);
+        }
+        text
+    }
+}
+
 /// A finished round. One that isn't complete has no figures, and so is none.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Round {
@@ -247,9 +262,9 @@ pub struct Round {
     /// round of its cycle, have each: see
     /// [`keep_open`](super::grand_review::keep_open).
     pub back: BTreeSet<ItemId>,
-    /// What was handed on to it and it looked at: see
-    /// [`examined`](super::grand_result::examined).
-    pub examined: BTreeSet<ItemId>,
+    /// What was handed on to it and it has an answer on: see
+    /// [`answered`](super::grand_result::answered).
+    pub answered: BTreeSet<ItemId>,
 }
 
 /// All that the decision is taken from.
@@ -708,20 +723,19 @@ impl Review<'_> {
             }
         }
         // What an earlier check left went to a search. What it showed to fail is open until one
-        // has looked at it.
+        // has an answer on it.
         let searched = self.searched();
-        let is_looked_at = |one: &Harm, cycle: u8| {
+        let is_answered = |one: &Harm, cycle: u8| {
             self.rounds.iter().any(|it| {
                 let of = cycle_of(&it.place);
-                let mut seen = it.examined.iter();
+                let mut seen = it.answered.iter();
                 of > cycle && seen.any(|item| is_harm(item, &one.defect, of - 1))
             })
         };
         let left = self.verified.iter();
         let left = left.flat_map(|it| it.left.iter().map(move |one| (cycle_of(&it.place), one)));
-        let left = left.filter(|(cycle, one)| {
-            *cycle >= searched || !one.unshown && !is_looked_at(one, *cycle)
-        });
+        let left = left
+            .filter(|(cycle, one)| *cycle >= searched || !one.unshown && !is_answered(one, *cycle));
         for (_, one) in left {
             if harms.iter().all(|it| it.defect != one.defect) {
                 harms.push(one.clone());

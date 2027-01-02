@@ -740,6 +740,16 @@
         "diff",
         "--no-ext-diff",
         "26b87159d4f3a9864f37509031d14fec02cfb0a2",
+        "24164b5684b72e537aab0d1d0638947f1b6ace28"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/b.txt b/b.txt\nnew file mode 100644\nindex 0000000..6178079\n--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+b\ndiff --git a/src/a.rs b/src/a.rs\nindex 814f4a4..dcfb2c6 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+late\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26b87159d4f3a9864f37509031d14fec02cfb0a2",
         "24164b5684b72e537aab0d1d0638947f1b6ace28",
         "--",
         ":(top,literal)b.txt",

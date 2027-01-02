@@ -355,6 +355,7 @@ pub mod review_engine_grand_tests {
                 }],
             }],
             carried: Vec::new(),
+            leaves: Vec::new(),
         };
         Snapshot {
             place: place(EPIC, 1),

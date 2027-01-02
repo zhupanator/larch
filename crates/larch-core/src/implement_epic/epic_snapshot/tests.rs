@@ -235,6 +235,7 @@ mod epic_snapshot_tests {
                 ),
             ],
             carried: carried_by(&second, &StateTable::default()).expect("items"),
+            leaves: Vec::new(),
         }
     }
 
@@ -1144,6 +1145,7 @@ After the list.
                     .collect(),
                 changes: vec![change.clone()],
                 carried: Vec::new(),
+                leaves: Vec::new(),
             });
         }
         assert_eq!(grown.changes, now.changes);

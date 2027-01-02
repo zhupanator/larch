@@ -560,6 +560,16 @@ impl Owing {
         earlier: &[Findings],
         (state, audience): (&State, Audience<'_>),
     ) -> Result<Vec<Event>, String> {
+        let mut unmet = Vec::new();
+        // A criterion tells of no one target, so its words count for each.
+        let mut is_exposed = false;
+        for (at, (id, _)) in (1..).zip(&self.criteria) {
+            let told = told(verdicts, EXIT, at)?;
+            if !told.done {
+                unmet.push(id.clone());
+                is_exposed |= is_private(&told.why, []);
+            }
+        }
         let mut conditions = Vec::new();
         for (at, one) in (1..).zip(&self.targets) {
             let told = told(verdicts, TARGET, at)?;
@@ -573,15 +583,9 @@ impl Owing {
                 project: one.project.clone(),
                 done: told.done,
                 why: told.why.clone(),
-                private: !told.done && (self.is_kept() || is_named()),
+                private: !told.done && (self.is_kept() || is_exposed || is_named()),
                 untold: one.unworded || audience.has_others(),
             });
-        }
-        let mut unmet = Vec::new();
-        for (at, (id, _)) in (1..).zip(&self.criteria) {
-            if !told(verdicts, EXIT, at)?.done {
-                unmet.push(id.clone());
-            }
         }
         let mut harms: Vec<(Vec<Open>, bool)> = Vec::new();
         for one in confirmed {

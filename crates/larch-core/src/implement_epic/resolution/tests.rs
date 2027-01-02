@@ -1193,6 +1193,40 @@ mod resolution_tests {
         }
     }
 
+    /// What a check says of a criterion counts for each target that still fails.
+    #[test]
+    fn a_criterion_that_fails_counts_for_how_a_target_is_told() {
+        let run = Run::new(&[harm("H", &["a"])]);
+        let mut owing = owing(1);
+        owing.criteria = vec![("acme/app#7:exit:1".to_owned(), "It lists all".to_owned())];
+        let due = owing.repairs().expect("repairs").due;
+        for (why, done, private) in [
+            ("a page is lost", false, false),
+            ("an attacker gets the token", false, true),
+            ("an attacker gets the token", true, false),
+        ] {
+            let verdict = |at: usize, done, why: &str| Verdict {
+                cause: due[at].cause.clone(),
+                done,
+                why: why.to_owned(),
+                cases: Vec::new(),
+            };
+            let verdicts = [
+                verdict(0, false, "seen"),
+                verdict(1, done, why),
+                verdict(2, true, "seen"),
+            ];
+            let given = (&verdicts[..], &[][..], &[][..]);
+            let projects = [APP.to_owned()];
+            let events = owing.events(1, given, &[], (&run.state(), open_to(&projects)));
+            let events = events.expect("events");
+            let [Event::Checked { conditions, .. }] = &events[..] else {
+                panic!("{events:?}");
+            };
+            assert_eq!(conditions[0].private, private, "{why}, {done}");
+        }
+    }
+
     /// A check names a defect that nobody worded anew, one that is open already, now in
     /// another project and private, and what the child's review left.
     #[test]

@@ -1036,6 +1036,7 @@ mod grand_resolution_tests {
                 let mut state = forge.state();
                 let change = state.changes.get_mut(pr).expect("a PR");
                 change.description = format!("part of {issue}");
+                drop(state);
             }
             let mut table = run.table().expect("table");
             table.get_mut("s1").expect("another step").mr = vec![others.clone()];

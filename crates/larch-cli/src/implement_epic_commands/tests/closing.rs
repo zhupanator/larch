@@ -216,6 +216,7 @@ mod closing_tests {
                 let issue = state.issues.get_mut(&of).expect("child");
                 issue.parent = Some(epic.to_owned());
                 issue.open = true;
+                drop(state);
             };
             let hook = [("post_comment".to_owned(), CallHook(Box::new(comes)))];
             ended.looped.world.forge.state().before.extend(hook);

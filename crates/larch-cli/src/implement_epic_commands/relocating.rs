@@ -7,6 +7,8 @@
 //! A pinned loop's own `loop-end` may be too old to end a session whose epic
 //! it can't read, so a last session with no end is ended here first.
 
+mod records;
+
 use super::{
     LoopRelocateArgs, Outcome, Run, Verb,
     account::EpicAccount,
@@ -71,7 +73,7 @@ pub fn set_test_break(writes: Option<u32>) {
         reason = "only a test breaks off here"
     )
 )]
-fn wrote() -> Result<(), String> {
+pub(super) fn wrote() -> Result<(), String> {
     #[cfg(test)]
     if let Some(left) = WRITES_LEFT.get() {
         if left <= 1 {
@@ -357,6 +359,15 @@ fn unsettled(roots: &[PathBuf], one: &Relocation, begun: bool) -> Result<Vec<Str
     Ok(kept)
 }
 
+/// The text of the file at `path`. `None` for what is no file, or no text.
+fn text_of(path: &Path) -> Result<Option<String>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(fs::read(path).map_err(failed)?).ok())
+}
+
 /// One `loop-relocate`: what it changes, and whether it does.
 struct Change {
     one: Relocation,
@@ -382,12 +393,8 @@ impl Change {
     /// Put `change` of the file at `path` in its place, when it differs. A file
     /// that is no text names no project.
     fn file(&mut self, path: &Path, change: impl Fn(&Self, &str) -> String) -> Result<(), String> {
-        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-        if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
-            return Ok(());
-        }
-        let Ok(text) = String::from_utf8(fs::read(path).map_err(failed)?) else {
-            if path.ends_with(readers::PUBLISHED) {
+        let Some(text) = text_of(path)? else {
+            if path.ends_with(readers::PUBLISHED) && !path.is_symlink() {
                 eprintln!("{} keeps the old name: it is no text", path.display());
             }
             return Ok(());
@@ -445,7 +452,8 @@ impl Change {
     }
 
     /// The run in `root`: its own files, and of each step what the next
-    /// session acts on. Round records, posted text and logs stay as they are.
+    /// session acts on. Round records, posted text and logs stay as they are. The
+    /// records of its review are changed before ([`Self::reviews`]).
     /// `roots` are all of the epic's runs.
     fn run(&mut self, root: &Path, roots: &[PathBuf]) -> Result<(), String> {
         let names = root.join(inputs::RENAMED_FILE);
@@ -465,6 +473,7 @@ impl Change {
                 .map(|root| root.join("steps").join(&name))
                 .collect();
             if step.join("handback.md").is_file() && !recording::is_recorded(&step, &receipts)? {
+                self.operation(&step)?;
                 self.handback(&step.join("handback.md"))?;
             }
             self.recording(&step)?;
@@ -752,12 +761,29 @@ impl Change {
             self.lines.push(format!("account\t{now}"));
         }
         let records = lasting::to_move(dir, (&key_of(epic)?, &key_of(now)?))?;
+        if !self.begun
+            && let Some((from, to)) = &records
+            && lasting::broke_off((from, to))?
+        {
+            return Err(format!(
+                "{} holds records already, and no relocation was begun that put them there: those of this loop aren't in {}",
+                to.display(),
+                from.display()
+            ));
+        }
         if let Some(n) = self.unended {
             self.conclude(dir, epic, n, waits)?;
         }
         self.lines.push(format!("loop\t{}", self.dir.display()));
         let mut place = dir.to_path_buf();
         if self.write {
+            // Before anything is written where they were.
+            if self.begun
+                && let Some((from, to)) = &records
+                && lasting::broke_off((from, to))?
+            {
+                lasting::relocate(dir, (from, to))?;
+            }
             lasting::note_moves(dir, true)?;
             self.record(dir)?;
             if *dir != self.dir {
@@ -771,6 +797,7 @@ impl Change {
                 wrote()?;
             }
         }
+        self.reviews(roots, &place)?;
         for root in roots {
             self.run(root, roots)?;
         }

@@ -4,7 +4,9 @@
 use super::{
     checks::{list_in, vouched_on},
     child_rounds::{begin, folder, kept},
-    driving::{Ended, Launcher, Ledger, Out, Work, begun_for, drive, ended_as, save, text, wrote},
+    driving::{
+        Ended, Launcher, Ledger, Out, Work, begun_for, drive, ended_as, keep, save, text, wrote,
+    },
     keeping::restored,
 };
 use crate::{
@@ -27,10 +29,12 @@ use std::{
 };
 
 /// The owner's list of what is due before a push.
-const DEMANDED: &str = "demanded.json";
+pub const DEMANDED: &str = "demanded.json";
 /// That of what is due only before the merge. A step may have none.
-const DEMANDED_MERGE: &str = "demanded-merge.json";
+pub const DEMANDED_MERGE: &str = "demanded-merge.json";
 const CONFIRMED: &str = "confirmed.json";
+/// How the files begin that have the demands which a reviewer was asked about.
+const ASKED_DEMANDS: &str = "asked-demands-";
 /// The newest one of the round that tells of security.
 pub const IN_PRIVATE: &str = "confirmed-private.json";
 
@@ -223,6 +227,22 @@ pub fn joined(dir: &Path, call: &CallId, demands: &Demands) -> Result<Option<Con
         call.part += 1;
     }
     Ok(found)
+}
+
+/// Keep the `demands` that a reviewer is asked about in `place`'s round, as the text whose
+/// digest the records of that have: where a repository moves, its present name goes into
+/// both.
+///
+/// # Errors
+/// It can't be written.
+pub fn keep_demands(step_dir: &Path, place: &Place, demands: &Demands) -> Result<(), String> {
+    let dir = begin(&folder(step_dir, place.round))?;
+    let digest = demands.digest()?;
+    let name = format!("{ASKED_DEMANDS}{}.json", &digest.as_str()[..16]);
+    if dir.join(&name).exists() {
+        return Ok(());
+    }
+    keep(&dir, &name, demands.text()?.as_bytes())
 }
 
 /// Keep the newest confirmation of the round it is of.

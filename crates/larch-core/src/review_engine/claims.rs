@@ -200,7 +200,8 @@ pub struct Outcome {
     /// they said of each of several before that.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<String>,
-    /// A voice takes it for an earlier defect that is kept private, so it is private too.
+    /// A voice takes it for an earlier defect that is kept private, or joins one of its
+    /// claims to another in words that are about security. So it is private too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
 }

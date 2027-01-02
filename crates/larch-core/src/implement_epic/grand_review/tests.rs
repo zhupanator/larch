@@ -490,7 +490,7 @@ mod told_tests {
             let why = round.words(&words.replace("it is lost", said));
             let why = why.expect_err(said);
             assert!(
-                why.contains("not everyone in the project can read"),
+                why.contains("not everyone in the epic's projects can read"),
                 "{why}"
             );
         }

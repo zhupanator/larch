@@ -345,6 +345,16 @@ impl Audience<'_> {
         all
     }
 
+    /// What no answer may name, as a section of its request.
+    pub(super) fn note_closed(&self, body: &mut String) {
+        if !self.closed.is_empty() {
+            body.push_str("\n# What not everyone there can read\n\n");
+            for reference in self.closed {
+                let _ = writeln!(body, "- `{reference}`");
+            }
+        }
+    }
+
     /// Refuse `texts` and `evidence`, for the people of `own`, that are of another project
     /// or name what not everyone there can read.
     pub(crate) fn admits(
@@ -353,10 +363,10 @@ impl Audience<'_> {
         own: &str,
         (texts, evidence): (&[&str], &[Evidence]),
     ) -> Result<(), String> {
-        let is_named = |it: &String| texts.iter().any(|text| names_closed(text, it, own));
-        if self.closed.iter().any(is_named) {
+        let is_named = |it: &&String| texts.iter().any(|text| names_closed(text, it, own));
+        if let Some(closed) = self.closed.iter().find(is_named) {
             return Err(format!(
-                "{what} names an issue that not everyone in the project can read: say it without that one's name and words"
+                "{what} names {closed}, which not everyone in the epic's projects can read: say it without that one's name and words"
             ));
         }
         stays_in(what, own, (texts, evidence), &self.sources())
@@ -435,12 +445,7 @@ pub fn request(
     for project in audience.projects {
         let _ = writeln!(body, "- `{project}`");
     }
-    if !audience.closed.is_empty() {
-        body.push_str("\n# What not everyone there can read\n\n");
-        for reference in audience.closed {
-            let _ = writeln!(body, "- `{reference}`");
-        }
-    }
+    audience.note_closed(&mut body);
     body.push_str("\n# The defects\n\n");
     for defect in &defects {
         let item = defect.item;

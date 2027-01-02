@@ -377,6 +377,7 @@ impl Question<'_> {
         for (id, text) in self.criteria {
             let _ = writeln!(body, "- `{id}`: {}", one_line(text));
         }
+        self.audience.note_closed(&mut body);
         Ok(Request::new(role.clone(), Vec::new(), &body))
     }
 

@@ -164,7 +164,7 @@ Give one heading to each child: `## 1 in acme/app`, numbered from 1, with the pr
 - `joins`: the step of an earlier repair that hasn't begun, when these findings are part of that very repair. When it can't take them any more, they get a child of their own that lands after it. Give `needs` for that step when they build on it.
 - `same as`: an open issue of the project that you have read and that asks for this very repair, and why it is the same: `#45: ...`. A like title is no reason.
 
-Leave out `needs`, `joins` and `same as` where there is nothing to say. Where the epic lands in several projects, name none of the others in a child's texts.
+Leave out `needs`, `joins` and `same as` where there is nothing to say. Where the epic lands in several projects, name none of the others in a child's texts. Name nothing there that stands below "What not everyone there can read", and don't quote it.
 
 End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
 
@@ -222,7 +222,7 @@ Give one heading to each choice, such as `## repair`. Below it write:
 - `breaks`: what it would break, with each exit criterion that it would leave unmet, or `nothing`.
 - `stands`, for `revert` alone: a PR that was built on a reverted one and can stand without it, and why, one line for each: `acme/app#12: it only uses the older call`.
 
-A choice that you call better has a further heading for each project that changes: `## repair in acme/app`. Below it write, in words that a reader who knows only that project understands, and with no name, path or text of another one:
+A choice that you call better has a further heading for each project that changes: `## repair in acme/app`. Below it write, in words that a reader who knows only that project understands, and with no name, path or text of another one or of what stands below "What not everyone there can read":
 
 - `title`: one line, what is changed.
 - `do`: what is changed, and what must stay as it is. For `off` and `disable`, how it is switched off and what a user sees then.
@@ -235,7 +235,7 @@ When `document` is listed, always answer it, also when another choice is better.
 - `remains`: the state that remains, and why it does the least harm of those that can be had without another change.
 - `unmet`: the id of an exit criterion that stays unmet, one line for each. Leave it out when there is none.
 
-Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project:
+Below `## document in acme/app`, for each project where the harm, or what else the request says is left, is open, and for no other. Name no path of another project, and nothing below "What not everyone there can read":
 
 - `title`: one line, the harm that is left.
 - `effect`: what goes wrong, when, and for whom.

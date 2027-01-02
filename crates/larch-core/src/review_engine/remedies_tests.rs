@@ -72,7 +72,7 @@ mod asked_tests {
             before: "",
             audience: Audience {
                 projects: &projects,
-                closed: &[],
+                closed: &["acme/app#4".to_owned()],
             },
             landed: &landed,
             criteria: &[("acme/app#7:exit:1".to_owned(), "It lists all".to_owned())],
@@ -80,6 +80,7 @@ mod asked_tests {
         let role = Party::new("epic-peer").expect("party");
         let request = question.request(&role).expect("request");
         assert!(request.text.contains("it stops"));
+        assert!(request.text.contains("can read\n\n- `acme/app#4`\n"));
         assert!(request.text.contains("\n> case: a stop in the middle\n"));
         assert!(request.text.contains("Built on it: acme/app#2, acme/web#3"));
         let first = request.text.lines().next().unwrap_or_default();
@@ -175,6 +176,11 @@ mod asked_tests {
                 &[Choice::Repair],
                 text.replace("ask twice", "see acme/web"),
                 "names another project",
+            ),
+            (
+                &[Choice::Repair],
+                text.replace("ask twice", "see #4"),
+                "not everyone in the epic's projects can read",
             ),
             (
                 &[Choice::Repair],

@@ -22,7 +22,7 @@ use crate::{
     redact_issue_text_outbound,
     review_engine::{
         claims,
-        localizing::{project_in, projects_in, stays_in},
+        localizing::{Audience, project_in, projects_in},
         posted::is_sensitive,
         record::{RecordRef, write},
         settled::{Settled, Settlement},
@@ -461,13 +461,12 @@ pub struct Words {
 }
 
 impl Filing {
-    /// This filing with `words` in place of all that the review said, in an epic
-    /// that lands in `projects`.
+    /// This filing with `words` in place of all that the review said, for `audience`.
     ///
     /// # Errors
-    /// Blank words, no evidence, no project, and what is of another project. Words
+    /// Blank words, no evidence, no project, and what is of another project or can't be read by all of its own. Words
     /// about security are never refused: they make the filing private.
-    pub fn worded(&self, words: &Words, projects: &[String]) -> Result<Self, String> {
+    pub fn worded(&self, words: &Words, audience: Audience<'_>) -> Result<Self, String> {
         let what = &self.older.claim.id;
         let own = (self.project.as_deref()).ok_or_else(|| format!("{what} has no project"))?;
         let mut said = vec![words.title.as_str(), &words.failure];
@@ -480,7 +479,7 @@ impl Filing {
         filled(what, "title", &words.title)?;
         filled(what, "failure", &words.failure)?;
         check_evidence(what, &words.evidence, true)?;
-        stays_in(what, own, (&said, &words.evidence), projects)?;
+        audience.admits(what, own, (&said, &words.evidence))?;
         let lines = shown(&words.evidence).collect();
         let (texts, line) = fitted(vec![words.failure.clone()], lines)?;
         words.title.clone_into(&mut one.older.claim.title);
@@ -519,10 +518,13 @@ struct Named {
     is_sure: bool,
 }
 
-/// Whether two texts name a file that is the same. Where neither has a sure path, nobody
-/// can tell, and any word that they share counts.
+/// Whether two texts name a file that is the same. Where neither has a word with the form of
+/// a path, nobody can tell, and any word that they share counts.
 fn is_shared(one: &[Named], other: &[Named]) -> bool {
-    let is_unread = !one.iter().chain(other).any(|it| it.is_sure);
+    let is_unread = !one
+        .iter()
+        .chain(other)
+        .any(|it| it.path.contains(['/', '.']));
     one.iter().any(|a| {
         other.iter().any(|b| {
             a.path == b.path

@@ -268,7 +268,7 @@ mod groups_tests {
                     rest(&[changes]),
                     web.clone(),
                 ],
-                "not everyone in the project can read",
+                "not everyone in the epic's projects can read",
             ),
             (
                 vec![one, rest(&[changes, "changes: acme/web/a.ts"]), web.clone()],

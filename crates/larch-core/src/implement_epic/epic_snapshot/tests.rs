@@ -1416,6 +1416,7 @@ After the list.
             ("Makefile (the check target)", "a~app@main/Makefile:3", true),
             ("Dockerfile lines 3-9", "Dockerfile:4", true),
             ("in the Jenkinsfile", "Jenkinsfile (the last stage)", true),
+            ("Dockerfile lines 3, 9", "Dockerfile lines 4-6", true),
             ("src/a.rs(30,4)", "**src/a.rs:Lock**", true),
             ("docs/a.md#the-rule", "docs/a.md:30", true),
             ("a/app#12: the first", "a/app#14: the first", false),

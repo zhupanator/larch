@@ -378,6 +378,7 @@ impl Ungrouped<'_> {
         if self.full {
             body.push_str("\n# The epic is full\n\nThe forge takes no more children for it. Put findings together wherever they can still be one repair. Two groups of one project that change the same lines, and that the limits let you join, have to be one.\n");
         }
+        self.audience.note_closed(&mut body);
         Ok(Some(Request::new(lead, Vec::new(), &body)))
     }
 

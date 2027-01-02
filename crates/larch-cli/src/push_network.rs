@@ -14,7 +14,7 @@ use larch_adapters::{
     GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest,
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::{Head, RefName, RepositoryRead, SafeText, emit_kv};
+use larch_core::{Head, ProcessError, ProcessOutput, RefName, RepositoryRead, SafeText, emit_kv};
 
 use crate::{git_command_runtime::GitCommandRuntime, programs::programs, push_guard::own_tip};
 
@@ -481,18 +481,21 @@ fn input_failure_result(error: &larch_adapters::GitCliInputError) -> PushFailure
 fn diagnostic(error: &GitCliError) -> String {
     match error {
         GitCliError::Failed(result) => result.safe_stderr().as_str().to_owned(),
-        GitCliError::Process(error) => error.output().map_or_else(
-            || {
-                SafeText::from_untrusted(error.to_string())
-                    .as_str()
-                    .to_owned()
-            },
-            |output| output.safe_stderr().as_str().to_owned(),
-        ),
+        GitCliError::Process(error) => interrupted(error),
         _ => SafeText::from_untrusted(error.to_string())
             .as_str()
             .to_owned(),
     }
+}
+
+/// Why git was stopped before its end, as at its time limit, then all that it had said:
+/// what it printed can name another reason, or none.
+pub fn interrupted(error: &ProcessError) -> String {
+    let reason = SafeText::from_untrusted(error.to_string());
+    let said = error.output().map(ProcessOutput::safe_stderr);
+    let said = said.iter().map(|said| said.as_str().trim_end());
+    let lines = std::iter::once(reason.as_str()).chain(said.filter(|said| !said.is_empty()));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn exit_code(error: &GitCliError) -> u8 {
@@ -538,7 +541,27 @@ fn write_deduplicated(blocks: &[String]) {
 
 #[cfg(test)]
 mod pause_tests {
-    use super::{Duration, MAX_ATTEMPTS, RECOVERY_DELAY, attempt_delay, pause};
+    use super::{
+        Duration, GitCliError, MAX_ATTEMPTS, ProcessError, RECOVERY_DELAY, attempt_delay,
+        diagnostic, pause,
+    };
+    use larch_core::ProcessErrorKind;
+    use larch_test_support::ProcessOutputBuilder;
+
+    #[test]
+    fn a_push_past_its_time_says_so_before_what_git_printed() {
+        let late = |stderr: &[u8]| {
+            let output = ProcessOutputBuilder::failure(1).stderr(stderr).build();
+            let kind = ProcessErrorKind::TimedOut;
+            let late = ProcessError::new(kind, "process timed out", Some(output));
+            diagnostic(&GitCliError::Process(late))
+        };
+        assert_eq!(late(b""), "process timed out");
+        assert_eq!(
+            late(b"Writing objects: 7%\n"),
+            "process timed out\nWriting objects: 7%"
+        );
+    }
 
     #[test]
     fn a_failed_push_waits_longer_each_time() {

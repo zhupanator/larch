@@ -5,17 +5,19 @@
 //! `checks same`.
 
 use super::{
-    CheckWorkerArgs, Outcome, Verb, all_file_names,
-    binding::with_forge,
+    CheckWorkerArgs, Outcome, Run, Verb, all_file_names,
+    binding::{Pace, with_forge},
     file_names, locks, read_file,
-    red_round::{TargetArgs, red as whole_red},
+    red_round::{OPEN, READ_SECONDS, Red, TargetArgs, red as whole_red, red_until, round_for},
     same::{SameArgs, same},
+    session_requests::RED_MAIN,
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
 pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
+    forge::RunForge,
     inputs::drop_strays,
     panel_answer::{self, CheckGround},
     protocol,
@@ -23,7 +25,15 @@ use larch_core::implement_epic::{
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{File, TryLockError},
+    path::{Path, PathBuf},
+};
+
+/// How long one call waits for the jobs of a red default branch, beside the time that a
+/// forge takes to answer.
+const REPAIR_WAIT_SECONDS: i64 = 80;
+const LOOK_SECONDS: u64 = 15;
 
 #[derive(Args)]
 pub struct ChecksArgs {
@@ -119,9 +129,10 @@ struct RedArgs {
     /// The step directory, inside a run's `steps`.
     #[arg(long)]
     dir: PathBuf,
-    /// The red's round `n`, reserved with `round`.
-    #[arg(long)]
-    round: String,
+    /// The red's round `n`, reserved with `round`. The repair of a red default branch has
+    /// none: the command finds it by the head.
+    #[arg(long, required_unless_present = "head")]
+    round: Option<String>,
     /// The unchanged output of the CI wait or of the landing that ended red,
     /// in a file.
     #[arg(long, required_unless_present = "head", conflicts_with = "head")]
@@ -277,9 +288,76 @@ fn exhausted(args: &ExhaustedArgs) -> Verb {
     Ok(Outcome::ok(vec![args.dir.join(name).display().to_string()]))
 }
 
+/// The run whose repair of a red default branch has the directory `dir`, which is no
+/// step's: `<run>/red-main/<request>`, and that directory. `None` for any other.
+///
+/// # Errors
+/// It is no directory of a repair of that run itself, as behind `..` or a symlink.
+fn repair_of(dir: &Path) -> Result<Option<(Run, PathBuf)>, String> {
+    let all = dir.parent().filter(|all| all.ends_with(RED_MAIN));
+    let Some(run) = all.and_then(Path::parent) else {
+        return Ok(None);
+    };
+    let run = Run::open(run)?;
+    let number = dir.file_name().and_then(|name| name.to_str()?.parse().ok());
+    let own = number.map(|number: u32| run.dir.join(RED_MAIN).join(number.to_string()));
+    let own = own.filter(|own| own.canonicalize().is_ok_and(|real| real == *own));
+    let own = own.ok_or_else(|| format!("{} is no directory of a repair", dir.display()))?;
+    Ok(Some((run, own)))
+}
+
+/// Read the red run of `target` for the agent that repairs it, in the newest round of that
+/// run or the next one. Jobs that have yet to end are waited for, for a while, and so is
+/// another call for this repair: two at once would take the same round.
+pub(super) async fn red_of_repair(
+    (forge, pace): (&dyn RunForge, &Pace),
+    dir: &Path,
+    target: &Red<'_>,
+) -> Verb {
+    let start = pace.now();
+    let wait = async || {
+        let left = start + REPAIR_WAIT_SECONDS - pace.now();
+        let pause = u64::try_from(left).unwrap_or(0).min(LOOK_SECONDS);
+        pace.sleep(pause).await;
+        pause > 0
+    };
+    let path = dir.join("reading.lock");
+    let failed = |error| format!("{}: {error}", path.display());
+    let file = File::create(&path).map_err(failed)?;
+    while let Err(error) = file.try_lock() {
+        if let TryLockError::Error(error) = error {
+            return Err(failed(error));
+        }
+        if !wait().await {
+            let line = "open: another call for this repair still reads".to_owned();
+            return Ok(Outcome::with_code(vec![line], OPEN));
+        }
+    }
+    let end = pace.now() + READ_SECONDS;
+    let round = round_for((forge, pace), dir, target, end).await?;
+    loop {
+        let found = red_until(forge, pace, dir, round, target, end).await?;
+        if found.code != OPEN || !wait().await {
+            return Ok(found);
+        }
+    }
+}
+
 fn red(args: &RedArgs) -> Verb {
-    let round = whole(&args.round, "--round")?;
-    let (run, _) = protocol_two(&args.dir)?;
+    if let Some((run, dir)) = repair_of(&args.dir)? {
+        if !protocol::reads_every_fault(run.protocol()?) {
+            return Err("only protocol 3 has a repair's directory".to_owned());
+        }
+        let target = args.target.red()?.ok_or(
+            "a repair reads the red run itself: `--project <project> --branch <branch> --head <commit>`",
+        )?;
+        return with_forge(&run.epic(), async |forge, pace| {
+            red_of_repair((forge, pace), &dir, &target).await
+        });
+    }
+    let run = protocol_two(&args.dir)?.0;
+    let round = args.round.as_ref().ok_or("a step's red needs `--round`")?;
+    let round = whole(round, "--round")?;
     if protocol::reads_every_fault(run.protocol()?) {
         let target = args.target.red()?.ok_or(
             "protocol 3 reads the red run itself: `--pr <PR> --head <commit>`, or `--project <project> --branch <branch> --head <commit>`",

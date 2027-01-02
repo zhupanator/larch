@@ -2,20 +2,28 @@
 //! project's other steps where the run finds it so at its start (#10622).
 
 use super::{
-    Outcome, Run, Verb, binding::is_gitlab, read_optional_file, recovering::loop_of,
-    steps::log_anomaly, write_atomic,
+    Outcome, Run, Verb,
+    binding::is_gitlab,
+    read_optional_file,
+    recovering::{loop_of, run_name},
+    steps::log_anomaly,
+    waitlist::add_row,
+    write_atomic,
 };
 use crate::red_main_commands::issues;
 use larch_core::{
     implement_epic::{
-        protocol,
-        table::{one_line, project_of},
+        deciding, protocol,
+        table::{WaitingKind, one_line, project_of},
     },
     private_atomic_write,
     red_main::enter::{Entered, Entry},
     sanitize_diagnostic_line,
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// The projects whose repair the session gave up, one a line. The loop has a file
 /// of this name too: its later sessions leave them alone until a person starts
@@ -32,9 +40,15 @@ const REFUSED: &str = "red-main-refused";
 /// What of a project's default branch couldn't be read, one a line. Private too.
 const UNREAD: &str = "red-main-unread";
 
+/// Why an emergency issue couldn't be written, one a line. Private too.
+const UNFILED: &str = "red-main-issues-unwritten";
 /// Why nobody knows whether a project at its limit is repaired, one a line.
 /// Private too.
 const ISSUES_UNREAD: &str = "red-main-issues-unread";
+
+/// The repairs that their agents gave up, one a line: `<request> <why>`, in the loop's
+/// directory as [`TRIES`]. Private: a reason may name what a security scan found.
+const GAVE_UP: &str = "red-main-gave-up";
 
 /// Whether an emergency issue of a project is open.
 pub(super) type IsOpen<'a> = &'a dyn Fn(&str, u64) -> Result<bool, String>;
@@ -129,11 +143,21 @@ pub fn before_steps(
                 } else {
                     eprintln!("{what}: {why}");
                 }
-                let left = format!("{}{project}\n", run.read(LEFT));
+                let left = format!("{}{project}\n", run.read_kept(LEFT)?);
                 run.write(LEFT, &left)?;
             }
-            Ok(own) => {
+            Ok(mut own) => {
                 name_tries(run, &name, &issues(&own))?;
+                if let (true, Entry::Mine, Some(why)) = (is_driven, own.entry, &own.problem) {
+                    tell_unfiled(run, project, why)?;
+                }
+                if own.entry == Entry::Waiting {
+                    if is_driven {
+                        ask_approval(run, project, &own)?;
+                    } else {
+                        own.entry = Entry::Mine;
+                    }
+                }
                 // This very look may have proved an earlier repair.
                 match own.entry {
                     Entry::Green => {
@@ -159,8 +183,11 @@ pub fn before_steps(
 }
 
 /// What the session and the loop's earlier ones gave up.
-fn left(run: &Run) -> Result<String, String> {
-    let own = run.read(LEFT);
+///
+/// # Errors
+/// A record that can't be read or written.
+pub(super) fn left(run: &Run) -> Result<String, String> {
+    let own = run.read_kept(LEFT)?;
     let Some(file) = loop_of(run).map(|dir| dir.join(LEFT)) else {
         return Ok(own);
     };
@@ -176,7 +203,12 @@ fn left(run: &Run) -> Result<String, String> {
 
 /// The file of the tries: the loop's, so that they count in its later sessions.
 fn tries_file(run: &Run) -> PathBuf {
-    loop_of(run).unwrap_or_else(|| run.dir.clone()).join(TRIES)
+    loop_file(run, TRIES)
+}
+
+/// The file `name` of the run's loop, or of the run that has none.
+pub(super) fn loop_file(run: &Run, name: &str) -> PathBuf {
+    loop_of(run).unwrap_or_else(|| run.dir.clone()).join(name)
 }
 
 /// A line of [`TRIES`].
@@ -189,6 +221,8 @@ struct Try {
     /// The request, by a name that no other run has.
     name: String,
     state: TryState,
+    /// When it was first seen over, in seconds since 1970, in any session.
+    ended: Option<i64>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -226,8 +260,12 @@ fn issues_in(text: &str) -> Option<Vec<u64>> {
 
 impl Try {
     fn parse(line: &str) -> Option<Self> {
-        let [project, issues, name, state] = line.split(' ').collect::<Vec<_>>()[..] else {
-            return None;
+        let (project, issues, name, state, ended) = match line.split(' ').collect::<Vec<_>>()[..] {
+            [project, issues, name, state] => (project, issues, name, state, None),
+            [project, issues, name, state, ended] => {
+                (project, issues, name, state, Some(ended.parse().ok()?))
+            }
+            _ => return None,
         };
         let mut states = TryState::WORDS.iter();
         Some(Self {
@@ -235,6 +273,7 @@ impl Try {
             issues: issues_in(issues)?,
             name: name.to_owned(),
             state: states.find(|(_, word)| *word == state)?.0,
+            ended,
         })
     }
 
@@ -249,7 +288,8 @@ impl Try {
         } else {
             issues.join(",")
         };
-        format!("{} {issues} {} {state}\n", self.project, self.name)
+        let ended = self.ended.map_or_else(String::new, |at| format!(" {at}"));
+        format!("{} {issues} {} {state}{ended}\n", self.project, self.name)
     }
 
     fn is_of(&self, project: &str, state: TryState) -> bool {
@@ -288,6 +328,80 @@ pub(super) fn tries_of(run: &Run, project: &str) -> Result<usize, String> {
     Ok(failed.count())
 }
 
+/// Why the next repair of `project` begins later than `now`, if it does. The project is
+/// named in small letters, its emergency issues are `issues`, and no agent repairs it.
+/// Each failure has tries of its own, and a try without an issue counts for each. The
+/// pause counts from the last one's end, whichever session of the loop had it.
+///
+/// # Errors
+/// Tries that can't be read or written.
+pub(super) fn next_waits(
+    run: &Run,
+    project: &str,
+    issues: &str,
+    now: i64,
+) -> Result<Option<String>, String> {
+    let issues = issues_in(issues).ok_or_else(|| format!("no emergency issues: {issues}"))?;
+    let before = tries(run)?;
+    let mut all = before.clone();
+    let failed = |it: &&mut Try| it.is_of(project, TryState::Failed);
+    for it in all.iter_mut().filter(failed) {
+        it.ended.get_or_insert(now);
+    }
+    save_tries(run, &before, &all)?;
+    let of = |issue: Option<u64>| {
+        let own = all.iter().filter(|it| it.is_of(project, TryState::Failed));
+        own.filter(|it| {
+            it.issues.is_empty() || issue.is_none_or(|issue| it.issues.contains(&issue))
+        })
+        .collect::<Vec<_>>()
+    };
+    let each = issues.iter().map(|issue| of(Some(*issue)));
+    let least = each.min_by_key(Vec::len).unwrap_or_else(|| of(None));
+    let gave_up = read_optional_file(&loop_file(run, GAVE_UP))?;
+    let is_given_up = |name: &str| {
+        let mut names = gave_up.lines().filter_map(|line| line.split(' ').next());
+        names.any(|own| own == name)
+    };
+    let newest = least.iter().max_by_key(|it| it.ended);
+    let is_given_up = newest.is_some_and(|it| is_given_up(&it.name));
+    let count = least.len();
+    let pause = deciding::pause(count.saturating_sub(MOST_TRIES));
+    let ended = newest.and_then(|it| it.ended).unwrap_or(now);
+    if now >= ended + pause || !(is_given_up || count >= MOST_TRIES) {
+        return Ok(None);
+    }
+    Ok(Some(if is_given_up {
+        format!("its agent gave it up, and `{GAVE_UP}` of the loop says why")
+    } else {
+        format!("red after {count} repairs")
+    }))
+}
+
+/// Keep why the agent `repair` of the run in `dir` gave its repair up.
+///
+/// # Errors
+/// The record can't be read or written.
+pub fn note_given_up(dir: &Path, repair: &str, why: &str) -> Result<(), String> {
+    let run = Run {
+        dir: dir.to_owned(),
+    };
+    let number = repair.split('-').next().and_then(|own| own.parse().ok());
+    let number = number.ok_or_else(|| format!("`{repair}` names no repair"))?;
+    let file = loop_file(&run, GAVE_UP);
+    let known = read_optional_file(&file)?;
+    let why = sanitize_diagnostic_line(why);
+    let name = name_of(&run, number);
+    // One line for each, also after a try that was cut off.
+    let others = known
+        .lines()
+        .filter(|line| line.split(' ').next() != Some(&*name));
+    let own = format!("{name} {why}\n");
+    let all = others.chain([own.as_str()]).collect::<Vec<_>>().join("\n");
+    let place = file.parent().ok_or("the record has no directory")?;
+    private_atomic_write(&file, &all, place).map_err(|error| error.to_string())
+}
+
 /// Note that the request `number` of this run repairs `project`, whose emergency
 /// issues are `issues`. Noted again, it is still one try.
 ///
@@ -303,6 +417,7 @@ pub(super) fn note_try(
         issues: issues_in(issues).ok_or_else(|| format!("no emergency issues: {issues}"))?,
         name: name_of(run, number),
         state: TryState::Failed,
+        ended: None,
     };
     let before = tries(run)?;
     let others = before.iter().filter(|it| it.name != new.name).cloned();
@@ -338,7 +453,7 @@ pub(super) fn forget_try(run: &Run, number: u32) -> Result<(), String> {
 
 /// A request's name that no other run of the loop has: a session can have two runs.
 fn name_of(run: &Run, number: u32) -> String {
-    let own = run.dir.file_name().unwrap_or_default().to_string_lossy();
+    let own = run_name(&run.dir);
     format!("{}/{number}", own.replace(char::is_whitespace, "_"))
 }
 
@@ -484,6 +599,17 @@ fn tell_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
     tell_once(run, (UNREAD, project, &why), &what, instead)
 }
 
+/// Say once in the run that an emergency issue of `project` isn't up to date. Each look
+/// tries again, and the repair goes on without it.
+fn tell_unfiled(run: &Run, project: &str, why: &str) -> Result<(), String> {
+    let what = format!(
+        "the emergency issue of {project} can't be written, so others may not see that its red default branch is repaired: `{UNFILED}` of the run says why"
+    );
+    let why = sanitize_diagnostic_line(why);
+    let instead = "the repair goes on, and each look tries the issue again";
+    tell_once(run, (UNFILED, project, &why), &what, instead)
+}
+
 /// Say once in the run that what ends the tries of `project` is unread.
 fn tell_issues_unread(run: &Run, project: &str, why: &str) -> Result<(), String> {
     let what = format!(
@@ -494,10 +620,22 @@ fn tell_issues_unread(run: &Run, project: &str, why: &str) -> Result<(), String>
     tell_once(run, (ISSUES_UNREAD, project, &why), &what, instead)
 }
 
+/// Ask a person once for the approval that the repair of `project` owes. No step waits
+/// for it, and no other agent repairs meanwhile.
+fn ask_approval(run: &Run, project: &str, own: &Entered) -> Result<(), String> {
+    let Some(change) = own.change() else {
+        return Ok(());
+    };
+    let separator = if is_gitlab(&run.epic()) { '!' } else { '#' };
+    let reference = format!("{project}{separator}{}", change.number);
+    let why = "the repair of the red default branch is ready, and owes a person's approval";
+    add_row(run, WaitingKind::Approval, &reference, &[], why).map(drop)
+}
+
 fn line(project: &str, own: &Entered) -> Option<String> {
     let is_red = matches!(
         own.entry,
-        Entry::Mine | Entry::Claimed | Entry::Retrying | Entry::Refused
+        Entry::Mine | Entry::Waiting | Entry::Claimed | Entry::Retrying | Entry::Refused
     );
     let mut issues = issues(own).join(",");
     if issues.is_empty() {

@@ -55,7 +55,7 @@ use larch_core::implement_epic::{
     },
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
-    table::{StateTable, Step, StepKind, WaitingKind, project_of},
+    table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of},
     timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
     withheld_words::{self, Hidden},
@@ -2505,7 +2505,8 @@ pub(super) fn open_work(
             Child::from(child).open_word()
         )
     }));
-    open.extend(run.waiting()?.iter().map(|row| {
+    let waiting = run.waiting()?.into_iter();
+    open.extend(waiting.filter(WaitingRow::is_open_work).map(|row| {
         let holds = if row.holds.is_empty() {
             "-".to_owned()
         } else {
